@@ -5,13 +5,13 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use super::*;
-use crate::agents::FullAccessConsent;
+use crate::agents::{AgentConsent, AgentConsentPrompt};
 
 struct ApproveLocalMode;
 
-impl FullAccessConsent for ApproveLocalMode {
-    fn approve(&self, host: String) -> BoxFuture<'_, bool> {
-        assert_eq!(host, "This computer");
+impl AgentConsent for ApproveLocalMode {
+    fn approve(&self, prompt: AgentConsentPrompt) -> BoxFuture<'_, bool> {
+        assert!(matches!(prompt, AgentConsentPrompt::FullAccess(host) if host == "This computer"));
         Box::pin(async { true })
     }
 }
@@ -43,7 +43,7 @@ fn supervised_raw_with_non_resume_arguments_stays_usable_after_chat_refuses() {
 fn assert_raw_only(name: &str, mode: &str, args: &[&str], permission: &str) {
     let (stdout, received) = mpsc::channel();
     let builder = tauri::test::mock_builder()
-        .manage(Arc::new(ApproveLocalMode) as Arc<dyn FullAccessConsent>)
+        .manage(Arc::new(ApproveLocalMode) as Arc<dyn AgentConsent>)
         .manage(Arc::new(Approval(Arc::new(AtomicBool::new(false)))) as Arc<dyn ChatTrust>)
         .channel_interceptor(move |_, channel, _, body| {
             if channel.0 == 12

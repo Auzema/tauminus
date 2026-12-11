@@ -122,6 +122,59 @@ test.describe("saved hosts", () => {
     );
   });
 
+  test("reviews local PuTTY sessions and imports a host through its group's SOCKS5 proxy", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      window.tauminusSeed = {
+        groups: [
+          {
+            id: "putty",
+            name: "PuTTY",
+            settings: { route: { kind: "socks5", host: "gateway.example", port: 1080 } },
+          },
+        ],
+        hosts: [],
+        projects: [],
+      };
+    });
+    await page.reload();
+    await palettePage(page).runFromHeader("Import hosts from PuTTY on this computer");
+    const dialog = frame(page).addHostDialog;
+    await expect(dialog.getByRole("tab", { name: "File or cloud" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await dialog.getByRole("button", { name: "PuTTY on this computer" }).click();
+    const preview = dialog.getByRole("region", { name: "PuTTY import preview" });
+    const inherited = preview.getByRole("checkbox", { name: /^Item 1: putty-web,/ });
+    const relayed = preview.getByRole("checkbox", {
+      name: /putty-web.*SSH route: ops@relay\.example:2222.*ProxyPassword omitted/,
+    });
+    await expect(inherited).toHaveAccessibleName(
+      "Item 1: putty-web, web.putty.internal:22, SSH route: SOCKS5 gateway.example:1080",
+    );
+    await expect(inherited).toBeChecked();
+    await expect(relayed).not.toBeChecked();
+    await relayed.check();
+    await expect(inherited).not.toBeChecked();
+    await inherited.check();
+    await expect(relayed).not.toBeChecked();
+    await expect(preview.getByRole("checkbox", { name: /kitty-db/ })).toBeChecked();
+    await expect(frame(page).host("kitty-db")).toHaveCount(0);
+    await preview.getByRole("button", { name: "Import selected hosts" }).click();
+    const report =
+      "Imported 2 hosts from PuTTY; skipped 2: putty-web (item 3: duplicate name), " +
+      "serial-console (item 4: a serial session, not SSH). Ignored fields: private key for item 2 (kitty-db)";
+    await expect(dialog.getByRole("alert")).toHaveText(report);
+    await dialog.getByRole("button", { name: "Done", exact: true }).click();
+    await expect(frame(page).host("kitty-db")).toBeVisible();
+    const editor = await frame(page).editHost("putty-web");
+    await expect(
+      editor.getByText("Inherited from PuTTY: SOCKS5 proxy gateway.example:1080", { exact: true }),
+    ).toBeVisible();
+  });
+
   test("imports a cloud account after showing what would change", async ({ page }) => {
     await frame(page).addHostButton.click();
     const dialog = frame(page).addHostDialog;

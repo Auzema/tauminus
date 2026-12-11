@@ -12,10 +12,10 @@ use tauminus_app::ports::ConfigHost;
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
-    RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
+    RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
 };
 
-use super::{MAX_SESSIONS, Value, session, unescape};
+use super::{LOCAL_FIELDS, MAX_SESSIONS, Value, session, unescape};
 
 /// PuTTY's and KiTTY's session keys under the current user.
 pub const PUTTY: &str = r"Software\SimonTatham\PuTTY\Sessions";
@@ -61,96 +61,127 @@ fn open(parent: HKEY, path: &str) -> std::io::Result<Option<Key>> {
 /// # Errors
 /// The registry refusing to open or list the key.
 pub fn read_registry(path: &str) -> std::io::Result<Vec<ConfigHost>> {
-    let Some(root) = open(HKEY_CURRENT_USER, path)? else {
-        return Ok(Vec::new());
-    };
-    let mut hosts = Vec::new();
-    for index in 0..u32::try_from(MAX_SESSIONS).unwrap_or(u32::MAX) {
-        // Key names are at most 255 characters.
-        let mut name = [0u16; NAME];
-        let mut len = NAME_LEN;
-        // SAFETY: `name` holds `len` characters; the other pointers may be
-        // null, as the API allows.
-        let status = unsafe {
-            RegEnumKeyExW(
-                root.0,
-                index,
-                name.as_mut_ptr(),
-                &raw mut len,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        if status == ERROR_NO_MORE_ITEMS {
-            break;
-        }
-        if status != ERROR_SUCCESS {
-            return Err(std::io::Error::from_raw_os_error(status.cast_signed()));
-        }
-        let escaped = String::from_utf16_lossy(&name[..len as usize]);
-        let Some(key) = open(root.0, &escaped)? else {
-            continue;
-        };
-        if let Some(host) = session(&unescape(&escaped), &values(&key)) {
-            hosts.push(host);
-        }
-    }
-    Ok(hosts)
+    Ok(read_registries(&[path], MAX_SESSIONS)?.0)
 }
 
-/// A session key's string and number values; any other kind is left out.
-fn values(key: &Key) -> HashMap<String, Value> {
-    let mut values = HashMap::new();
-    for index in 0..1024 {
-        let mut name = [0u16; NAME];
-        let mut name_len = NAME_LEN;
-        // Values PuTTY writes are short; a longer one is skipped.
-        let mut data = vec![0u8; DATA];
-        let mut data_len = DATA_LEN;
-        let mut kind = 0u32;
-        // SAFETY: the buffers hold the lengths passed; the reserved
-        // pointer is null.
-        let status = unsafe {
-            RegEnumValueW(
-                key.0,
-                index,
-                name.as_mut_ptr(),
-                &raw mut name_len,
-                std::ptr::null(),
-                &raw mut kind,
-                data.as_mut_ptr(),
-                &raw mut data_len,
-            )
-        };
-        if status == ERROR_NO_MORE_ITEMS {
-            break;
-        }
-        if status != ERROR_SUCCESS {
+/// Reads at most `limit` source entries across the stores, in order.
+/// Returns 1 when a further entry exists. Its values and the rest of the
+/// store are left unread, so the omission count is a lower bound.
+///
+/// # Errors
+/// The registry refusing to open or enumerate a key.
+pub fn read_registries(paths: &[&str], limit: usize) -> std::io::Result<(Vec<ConfigHost>, usize)> {
+    let mut remaining = limit.min(MAX_SESSIONS);
+    let mut hosts = Vec::new();
+    for path in paths {
+        let Some(root) = open(HKEY_CURRENT_USER, path)? else {
             continue;
-        }
-        let name = String::from_utf16_lossy(&name[..name_len as usize]);
-        let data = &data[..data_len as usize];
-        let value = match kind {
-            REG_DWORD if data.len() == 4 => {
-                Value::Number(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
-            }
-            REG_SZ | REG_EXPAND_SZ => {
-                let units: Vec<u16> = data
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&p| u16::from_le_bytes(p))
-                    .take_while(|&u| u != 0)
-                    .collect();
-                Value::Text(String::from_utf16_lossy(&units))
-            }
-            _ => continue,
         };
-        values.insert(name, value);
+        let last = u32::try_from(remaining).unwrap_or(u32::MAX);
+        for index in 0..=last {
+            // Key names are at most 255 characters.
+            let mut name = [0u16; NAME];
+            let mut len = NAME_LEN;
+            // SAFETY: `name` holds `len` characters; the other pointers may be
+            // null, as the API allows.
+            let status = unsafe {
+                RegEnumKeyExW(
+                    root.0,
+                    index,
+                    name.as_mut_ptr(),
+                    &raw mut len,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if status != ERROR_SUCCESS {
+                return Err(std::io::Error::from_raw_os_error(status.cast_signed()));
+            }
+            if index == last {
+                return Ok((hosts, 1));
+            }
+            remaining -= 1;
+            let escaped = String::from_utf16_lossy(&name[..len as usize]);
+            let name = unescape(&escaped);
+            if name == "Default Settings" {
+                continue;
+            }
+            let Some(key) = open(root.0, &escaped)? else {
+                continue;
+            };
+            let values = LOCAL_FIELDS
+                .iter()
+                .filter_map(|&field| read_value(&key, field).map(|value| (field.to_owned(), value)))
+                .collect::<HashMap<_, _>>();
+            if let Some(mut host) = session(&name, &values) {
+                host.proxy_password_omitted = has_proxy_password(&key);
+                hosts.push(host);
+            }
+        }
     }
-    values
+    Ok((hosts, 0))
+}
+
+/// PuTTY writes a NUL-terminated UTF-16 string, including a single NUL for an empty setting.
+/// A null data buffer asks Windows only for the type and stored size.
+fn has_proxy_password(key: &Key) -> bool {
+    let name = wide("ProxyPassword");
+    let mut kind = 0;
+    let mut len = 0;
+    // SAFETY: key is open, name is NUL-terminated, and both outputs are writable.
+    let status = unsafe {
+        RegQueryValueExW(
+            key.0,
+            name.as_ptr(),
+            std::ptr::null(),
+            &raw mut kind,
+            std::ptr::null_mut(),
+            &raw mut len,
+        )
+    };
+    status == ERROR_SUCCESS && matches!(kind, REG_SZ | REG_EXPAND_SZ) && len > 2
+}
+
+/// Reads only a setting the SSH importer uses, with the same 8 KiB bound as a saved value.
+fn read_value(key: &Key, field: &str) -> Option<Value> {
+    let name = wide(field);
+    let mut data = vec![0u8; DATA];
+    let mut len = DATA_LEN;
+    let mut kind = 0;
+    // SAFETY: key is open, name is NUL-terminated, and data is writable for len bytes.
+    let status = unsafe {
+        RegQueryValueExW(
+            key.0,
+            name.as_ptr(),
+            std::ptr::null(),
+            &raw mut kind,
+            data.as_mut_ptr(),
+            &raw mut len,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let data = &data[..len as usize];
+    match kind {
+        REG_DWORD => Some(Value::Number(u32::from_le_bytes(data.try_into().ok()?))),
+        REG_SZ | REG_EXPAND_SZ => {
+            let units: Vec<_> = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|bytes| u16::from_le_bytes(*bytes))
+                .take_while(|&unit| unit != 0)
+                .collect();
+            Some(Value::Text(String::from_utf16_lossy(&units)))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -205,6 +236,44 @@ mod tests {
     }
 
     #[test]
+    fn local_registry_proxy_password_uses_only_the_configured_string_size() {
+        const MARKER: &str = "synthetic-registry-field-canary";
+        let root = format!(r"Software\Tauminus-proxy-field-test-{}", std::process::id());
+        let primary = format!(r"{root}\PuTTY\Sessions");
+        let kitty = format!(r"{root}\KiTTY\Sessions");
+        let long = MARKER.repeat(DATA);
+        for path in [&primary, &kitty] {
+            write(
+                path,
+                "used",
+                &[("HostName", "db.example"), ("ProxyPassword", &long)],
+                &[],
+            );
+            write(
+                path,
+                "empty",
+                &[("HostName", "empty.example"), ("ProxyPassword", "")],
+                &[],
+            );
+            write(path, "absent", &[("HostName", "plain.example")], &[]);
+        }
+        let (rows, omitted) = read_registries(&[&primary, &kitty], MAX_SESSIONS).unwrap();
+        // SAFETY: deletes only the synthetic test subtree created above.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&root).as_ptr()) };
+        assert_eq!(omitted, 0);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(
+            rows.iter().filter(|row| row.proxy_password_omitted).count(),
+            2
+        );
+        for row in &rows {
+            assert_eq!(row.proxy_password_omitted, row.alias == "used");
+            assert!(!row.key_omitted);
+        }
+        assert!(!format!("{rows:?}").contains(MARKER));
+    }
+
+    #[test]
     fn sessions_in_the_registry_read_as_putty_wrote_them() {
         let path = format!(r"Software\Tauminus-test-{}\Sessions", std::process::id());
         write(
@@ -220,10 +289,13 @@ mod tests {
         );
         write(&path, "Default%20Settings", &[("HostName", "x")], &[]);
         let hosts = read_registry(&path).unwrap();
+        let limited = read_registries(&[&path], 0).unwrap();
         let parent = wide(&path[..path.rfind('\\').unwrap()]);
         // SAFETY: deletes this test's own key tree.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, parent.as_ptr()) };
         assert_eq!(hosts.len(), 1, "{hosts:?}");
+        assert!(limited.0.is_empty());
+        assert_eq!(limited.1, 1, "at least one source entry was left unread");
         assert_eq!(hosts[0].alias, "prod db");
         assert_eq!(hosts[0].hostname, "10.0.0.5");
         assert_eq!(hosts[0].port, Some(2222));

@@ -452,6 +452,7 @@ mod sessions {
                     project_id: None,
                     folder: None,
                     executable: None,
+                    orchestration: None,
                 }
                 .try_into()
                 .unwrap(),
@@ -468,6 +469,7 @@ mod sessions {
             project_id: None,
             folder: None,
             executable: None,
+            orchestration: None,
         };
         assert_eq!(
             StartRequest::try_from(unknown).unwrap_err().code,
@@ -543,12 +545,20 @@ pub(super) mod runtime {
     struct Tmux {
         next: AtomicU8,
         starts: Mutex<Vec<(HostRef, AgentTmuxStart)>>,
+        start_reply: Mutex<
+            Option<(
+                tokio::sync::oneshot::Sender<()>,
+                tokio::sync::oneshot::Receiver<()>,
+            )>,
+        >,
         /// When enabled, an inert child echoes the arguments it receives at dispatch.
         #[cfg(unix)]
         received_arguments: Mutex<Option<Vec<String>>>,
         keys: Mutex<Vec<(SessionKey, Option<LaunchPane>, CancelKey)>>,
         /// The session is made and the reply is lost.
         lose_replies: std::sync::atomic::AtomicBool,
+        /// A reconnected host can find the original process after losing the start reply.
+        recovered_process: Mutex<Option<AgentTmuxCreated>>,
         /// The reply of a start does not name the pane.
         no_pane: std::sync::atomic::AtomicBool,
         /// The pane that carries the launch tag, as the host reads it: `None`
@@ -559,13 +569,33 @@ pub(super) mod runtime {
         key_reply: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     }
 
+    fn fixture_login(host: &HostRef) -> Option<&str> {
+        match host {
+            HostRef::Local => None,
+            HostRef::Saved(id) => Some(id.as_str()),
+        }
+    }
+
     impl AgentTmux for Tmux {
+        fn login_binding<'a>(
+            &'a self,
+            host: &'a HostId,
+        ) -> BoxFuture<'a, Result<String, AgentRuntimeError>> {
+            Box::pin(async move { Ok(host.as_str().to_owned()) })
+        }
+
         fn start<'a>(
             &'a self,
             host: &'a HostRef,
             _link: Option<&'a tauminus_app::ports::AgentLink>,
+            host_binding: Option<&'a str>,
             start: &'a AgentTmuxStart,
         ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>> {
+            let expected = fixture_login(host);
+            assert_eq!(host_binding, expected);
+            if let Some(checked) = &start.checked_checkout {
+                assert_eq!(checked.host_binding(), expected);
+            }
             #[cfg(unix)]
             if let Some(received) = self.received_arguments.lock().unwrap().as_mut() {
                 let output = std::process::Command::new("/usr/bin/printf")
@@ -582,7 +612,12 @@ pub(super) mod runtime {
                 .push((host.clone(), start.clone()));
             let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
             let lost = self.lose_replies.load(Ordering::Relaxed);
+            let wait = self.start_reply.lock().unwrap().take();
             Box::pin(async move {
+                if let Some((queued, reply)) = wait {
+                    queued.send(()).unwrap();
+                    reply.await.unwrap();
+                }
                 if lost {
                     return Err(AgentRuntimeError::MayExist("the reply was lost".into()));
                 }
@@ -629,11 +664,28 @@ pub(super) mod runtime {
 
         fn find<'a>(
             &'a self,
-            _host: &'a HostRef,
+            host: &'a HostRef,
             _link: Option<&'a tauminus_app::ports::AgentLink>,
-            _session: &'a LaunchToken,
-            _agent: &'a LaunchToken,
+            host_binding: Option<&'a str>,
+            checked_exec: bool,
+            session: &'a LaunchToken,
+            agent: &'a LaunchToken,
         ) -> BoxFuture<'a, Result<Option<AgentTmuxCreated>, AgentRuntimeError>> {
+            assert_eq!(host_binding, fixture_login(host));
+            if let Some((_, start)) =
+                self.starts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(started_host, start)| {
+                        started_host == host && &start.session == session && &start.agent == agent
+                    })
+            {
+                assert_eq!(checked_exec, start.checked_checkout.is_some());
+                if let Some(process) = self.recovered_process.lock().unwrap().clone() {
+                    return Box::pin(async move { Ok(Some(process)) });
+                }
+            }
             // The host cannot be asked: what a lost reply leaves in doubt.
             Box::pin(async { Err(AgentRuntimeError::Unavailable("not connected".into())) })
         }
@@ -692,7 +744,7 @@ pub(super) mod runtime {
         tauri::App<tauri::test::MockRuntime>,
         crate::ipc_tests::Scratch,
     ) {
-        let (app, scratch, _, _) = app(name);
+        let (app, scratch, _, _, _) = app_with_approved_orchestration(name);
         (app, scratch)
     }
 
@@ -1092,25 +1144,30 @@ pub(super) mod runtime {
         assert!(broker.state(&hosts.id).is_none());
     }
 
+    struct FixedHostGuard(bool);
+
+    impl HostGuards for FixedHostGuard {
+        fn guarded<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async { Ok(self.0) })
+        }
+    }
+
     /// Through the production wrapper: 16 unconfirmed starts on a host fill
     /// that host's own share and no other's, and when the host is removed
     /// (the link watcher tells the use case, which tells the wrapper, which
     /// tells the runtime) its share is free again.
     #[tokio::test]
     async fn the_unconfirmed_starts_of_a_removed_host_are_forgotten_through_the_wrapper() {
-        struct Open;
-        impl HostGuards for Open {
-            fn guarded<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<bool, String>> {
-                Box::pin(async { Ok(false) })
-            }
-        }
         let tmux = Arc::new(Tmux::default());
         let runtime: Arc<dyn AgentRuntime> = Arc::new(tauminus_agents::TmuxAgentRuntime::new(
             Arc::new(Inventory),
             Arc::clone(&tmux) as Arc<dyn AgentTmux>,
         ));
         let sessions = Arc::new(AgentSessions::new(
-            Arc::new(GuardedHostGate::new(runtime, Arc::new(Open))),
+            Arc::new(GuardedHostGate::new(
+                runtime,
+                Arc::new(FixedHostGuard(false)),
+            )),
             Arc::new(SessionManager::new(SessionConfig::default())),
             || HostTime(1_700_000_000_000),
         ));
@@ -1122,6 +1179,7 @@ pub(super) mod runtime {
             project: None,
             folder: None,
             executable: None,
+            orchestration: None,
         };
         tmux.lose_replies.store(true, Ordering::Relaxed);
         for n in 0..16 {
@@ -1183,6 +1241,7 @@ pub(super) mod runtime {
             fn reconcile_one<'a>(
                 &'a self,
                 _: &'a HostRef,
+                _binding: Option<&'a str>,
             ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>> {
                 self.0.lock().unwrap().push("reconcile_one");
                 Box::pin(async { Ok(None) })
@@ -1203,18 +1262,11 @@ pub(super) mod runtime {
                 Box::pin(async { Ok(Some(launch_pane(5))) })
             }
         }
-        struct Gate(bool);
-        impl HostGuards for Gate {
-            fn guarded<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<bool, String>> {
-                let guarded = self.0;
-                Box::pin(async move { Ok(guarded) })
-            }
-        }
         for guarded in [false, true] {
             let inner = Arc::new(Recorder::default());
             let wrapper = GuardedHostGate::new(
                 Arc::clone(&inner) as Arc<dyn AgentRuntime>,
-                Arc::new(Gate(guarded)),
+                Arc::new(FixedHostGuard(guarded)),
             );
             let host = HostRef::Saved(HostId::parse("web").unwrap());
             let key = SessionKey::new(
@@ -1224,6 +1276,9 @@ pub(super) mod runtime {
             );
             let launch = LaunchToken::from_bytes([3; 16]);
             let start = AgentStart {
+                retry_binding: None,
+                checked_checkout: None,
+                worker_dispatch: None,
                 guard: None,
                 link: None,
                 host: host.clone(),
@@ -1234,13 +1289,14 @@ pub(super) mod runtime {
                 executable: None,
                 resume: None,
                 project: None,
+                orchestration: None,
             };
             let _ = wrapper.start(&start).await;
             wrapper
                 .cancel(&key, None, None, Some(&launch))
                 .await
                 .unwrap();
-            assert_eq!(wrapper.reconcile_one(&host).await, Ok(None));
+            assert_eq!(wrapper.reconcile_one(&host, None).await, Ok(None));
             assert_eq!(
                 wrapper.locate_pane(&key, Some(&launch)).await,
                 Ok(Some(launch_pane(5)))
@@ -1348,6 +1404,7 @@ pub(super) mod runtime {
             project: None,
             folder: None,
             executable: None,
+            orchestration: None,
         };
         let error = sessions.start(request).await.unwrap_err();
         let AgentError::Runtime(AgentRuntimeError::Unavailable(why)) = error else {
@@ -1520,8 +1577,9 @@ pub(super) mod runtime {
             fn reconcile_one<'a>(
                 &'a self,
                 host: &'a HostRef,
+                binding: Option<&'a str>,
             ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>> {
-                self.inner.reconcile_one(host)
+                self.inner.reconcile_one(host, binding)
             }
             fn host_removed(&self, host: &HostRef) {
                 self.inner.host_removed(host);
@@ -1638,6 +1696,7 @@ pub(super) mod runtime {
             project: None,
             folder: None,
             executable: None,
+            orchestration: None,
         };
         let error = sessions.start(request.clone()).await.unwrap_err();
         assert!(error.to_string().contains("--no-daemon"), "{error}");
@@ -3622,6 +3681,7 @@ pub(super) mod runtime {
         fn reconcile_one<'a>(
             &'a self,
             _: &'a HostRef,
+            _binding: Option<&'a str>,
         ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>> {
             Box::pin(async { Ok(None) })
         }
@@ -3667,6 +3727,7 @@ pub(super) mod runtime {
         let agent = LaunchToken::from_bytes([61; 16]);
         let sessions = Arc::new(AgentSessions::new(
             Arc::new(Fixed(AgentStarted {
+                recovered: false,
                 mode: None,
                 session: None,
                 key: key.clone(),
@@ -3740,6 +3801,7 @@ pub(super) mod runtime {
                 project: None,
                 folder: None,
                 executable: None,
+                orchestration: None,
             })
             .await
             .unwrap();
@@ -5996,6 +6058,7 @@ pub(super) mod runtime {
             project: None,
             folder: None,
             executable: None,
+            orchestration: None,
         };
         let mut keys = Vec::new();
         for n in 0..=MAX_ATTACHED {
@@ -6100,13 +6163,32 @@ pub(super) mod runtime {
     struct RecordingConsent {
         allow: std::sync::atomic::AtomicBool,
         asked: Mutex<Vec<String>>,
+        allow_orchestration: std::sync::atomic::AtomicBool,
+        reviews: Mutex<Vec<String>>,
+        during_review: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
-    impl FullAccessConsent for RecordingConsent {
-        fn approve(&self, host_label: String) -> BoxFuture<'_, bool> {
-            self.asked.lock().unwrap().push(host_label);
-            let allow = self.allow.load(Ordering::SeqCst);
-            Box::pin(async move { allow })
+    impl AgentConsent for RecordingConsent {
+        fn approve(&self, prompt: AgentConsentPrompt) -> BoxFuture<'_, bool> {
+            let (allow, change) = match prompt {
+                AgentConsentPrompt::FullAccess(label) => {
+                    self.asked.lock().unwrap().push(label);
+                    (self.allow.load(Ordering::SeqCst), None)
+                }
+                AgentConsentPrompt::Orchestration(message) => {
+                    self.reviews.lock().unwrap().push(message);
+                    (
+                        self.allow_orchestration.load(Ordering::SeqCst),
+                        self.during_review.lock().unwrap().take(),
+                    )
+                }
+            };
+            Box::pin(async move {
+                if let Some(change) = change {
+                    tauri::async_runtime::spawn_blocking(change).await.unwrap();
+                }
+                allow
+            })
         }
     }
 
@@ -6120,9 +6202,23 @@ pub(super) mod runtime {
         Arc<RecordingConsent>,
     ) {
         let consent = Arc::new(RecordingConsent::default());
-        let injected = Arc::clone(&consent) as Arc<dyn FullAccessConsent>;
+        let injected = Arc::clone(&consent) as Arc<dyn AgentConsent>;
         let (app, scratch, tmux, events) = app_with(name, |builder| builder.manage(injected));
         (app, scratch, tmux, events, consent)
+    }
+
+    fn app_with_approved_orchestration(
+        name: &str,
+    ) -> (
+        tauri::App<tauri::test::MockRuntime>,
+        crate::ipc_tests::Scratch,
+        Arc<Tmux>,
+        Events,
+        Arc<RecordingConsent>,
+    ) {
+        let app = app_with_consent(name);
+        app.4.allow_orchestration.store(true, Ordering::SeqCst);
+        app
     }
 
     #[test]
@@ -6378,6 +6474,639 @@ pub(super) mod runtime {
             )
             .unwrap_err()["code"],
             "invalid_argument"
+        );
+    }
+
+    #[test]
+    fn orchestration_consent_shows_backend_setup_and_starts_only_the_approved_parent() {
+        let (app, scratch, tmux, _, consent) = app_with_consent("native-orchestration-consent");
+        let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        let mut request = json!({"request": {
+            "hostId": null, "cli": "codex", "args": [], "projectId": project["id"],
+            "folder": null, "executable": null,
+        }});
+        let ordinary = call(&app, "agent_start", request.clone()).unwrap();
+        assert!(ordinary.get("orchestrationActive").is_none());
+        assert_eq!(
+            call(
+                &app,
+                "agent_orchestration_grant",
+                json!({"parentSession": ordinary})
+            )
+            .unwrap(),
+            json!(null)
+        );
+        assert!(consent.reviews.lock().unwrap().is_empty());
+        request["request"]["orchestration"] = json!({});
+        request["request"]["args"] = json!(["--model", "reviewed\nmodel"]);
+
+        let root = project["path"].as_str().unwrap();
+        let mut argv: Vec<String> =
+            serde_json::from_str(crate::ipc_tests::orchestration_test_setup()).unwrap();
+        argv.extend([
+            "one argument".into(),
+            "\"quoted\"".into(),
+            "hide\u{202e}$HOME".into(),
+        ]);
+        let configured = serde_json::to_string(&argv).unwrap();
+        let set_setup = |value: &str| {
+            crate::ipc_tests::run_test_git(
+                std::path::Path::new(root),
+                &["config", "--local", "tauminus.worktreeSetup", value],
+            )
+        };
+        set_setup(&configured);
+        assert_eq!(
+            call(&app, "agent_start", request.clone()).unwrap_err()["code"],
+            "cancelled"
+        );
+        assert_eq!(tmux.starts.lock().unwrap().len(), 1);
+        assert_eq!(app.state::<AgentsState>().sessions.rows().len(), 1);
+        {
+            let reviews = consent.reviews.lock().unwrap();
+            let [question] = reviews.as_slice() else {
+                panic!("one parent review")
+            };
+            for field in [
+                "Host: \"This computer\"".to_owned(),
+                format!(
+                    "Project: {:?} ({:?})",
+                    project["name"].as_str().unwrap(),
+                    project["id"].as_str().unwrap()
+                ),
+                format!("Checkout: {root:?}"),
+                r#"Executable: "/usr/bin/codex""#.to_owned(),
+                r#"Arguments: ["--model", "reviewed\nmodel"]"#.to_owned(),
+                "Launch mode: Supervised".to_owned(),
+                format!("{argv:?}"),
+            ] {
+                assert!(question.contains(&field), "{field} missing from {question}");
+            }
+            assert!(question.contains(r"\u{202e}"));
+            assert!(!question.contains('\u{202e}'));
+        }
+        consent.allow_orchestration.store(true, Ordering::SeqCst);
+        let parent = call(&app, "agent_start", request.clone()).unwrap();
+        let grant = call(
+            &app,
+            "agent_orchestration_grant",
+            json!({"parentSession": parent}),
+        )
+        .unwrap();
+        assert_eq!(grant["setupCommands"], json!([configured]));
+        argv.push("a".repeat(2500));
+        set_setup(&serde_json::to_string(&argv).unwrap());
+        assert_eq!(
+            call(&app, "agent_start", request).unwrap_err()["code"],
+            "limit_reached"
+        );
+        assert_eq!(consent.reviews.lock().unwrap().len(), 2);
+        assert_eq!(tmux.starts.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn orchestration_consent_refuses_unenforced_and_substituted_programs_before_asking() {
+        let (app, scratch, tmux, _, consent) = app_with_approved_orchestration("parent-program");
+        let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        for (cli, executable, args) in [
+            ("custom", Some("/usr/bin/true"), vec!["one"]),
+            ("custom", Some("/usr/bin/printf"), vec!["two"]),
+            ("opencode", None, Vec::new()),
+            ("codex", Some("/usr/bin/true"), Vec::new()),
+        ] {
+            let request = json!({"request": {
+                "hostId": null, "cli": cli, "args": args, "projectId": project["id"],
+                "folder": null, "executable": executable, "orchestration": {}
+            }});
+            assert_eq!(
+                call(&app, "agent_start", request).unwrap_err()["code"],
+                "not_allowed"
+            );
+        }
+        assert!(consent.reviews.lock().unwrap().is_empty());
+        assert!(tmux.starts.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn orchestration_consent_rechecks_policy_checkout_pins_and_mode_after_the_dialog() {
+        let (app, scratch, tmux, _, consent) =
+            app_with_approved_orchestration("native-orchestration-changed");
+        let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        let request = json!({"request": {
+            "hostId": null, "cli": "codex", "args": [], "projectId": project["id"],
+            "folder": null, "executable": null, "orchestration": {},
+        }});
+        let mut argv: Vec<String> =
+            serde_json::from_str(crate::ipc_tests::orchestration_test_setup()).unwrap();
+        argv.push("changed during review".into());
+        for (key, value) in [
+            (
+                "tauminus.worktreeSetup",
+                serde_json::to_string(&argv).unwrap(),
+            ),
+            (
+                "test.pins",
+                "changed config with identical setup commands".into(),
+            ),
+        ] {
+            let root = std::path::PathBuf::from(project["path"].as_str().unwrap());
+            *consent.during_review.lock().unwrap() = Some(Box::new(move || {
+                crate::ipc_tests::run_test_git(&root, &["config", "--local", key, &value]);
+            }));
+            let error = call(&app, "agent_start", request.clone()).unwrap_err();
+            assert!(
+                error["message"].as_str().unwrap().contains("changed"),
+                "{error}"
+            );
+            assert!(tmux.starts.lock().unwrap().is_empty());
+            assert_eq!(app.state::<AgentsState>().sessions.rows(), []);
+        }
+        let store = Arc::clone(
+            app.state::<crate::settings::StateDb>()
+                .store
+                .as_ref()
+                .unwrap(),
+        );
+        *consent.during_review.lock().unwrap() = Some(Box::new(move || {
+            tauri::async_runtime::block_on(store.put_setting(
+                AgentMode::host_setting_key(&HostRef::Local),
+                AgentMode::FullAccess.id().to_owned(),
+            ))
+            .unwrap();
+        }));
+        let error = call(&app, "agent_start", request).unwrap_err();
+        assert_eq!(error["code"], "not_allowed");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("launch mode changed")
+        );
+        assert!(tmux.starts.lock().unwrap().is_empty());
+        assert_eq!(app.state::<AgentsState>().sessions.rows(), []);
+        assert_eq!(consent.reviews.lock().unwrap().len(), 3);
+    }
+
+    fn start_orchestration_parents(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        project: &Value,
+        linked: &std::path::Path,
+    ) -> (Value, Value) {
+        let parent_request = json!({
+            "request": {
+                "hostId": null, "cli": "claude-code", "args": [],
+                "projectId": project["id"], "folder": project["path"], "executable": null,
+                "orchestration": {}
+            }
+        });
+        let mut overrides = parent_request.clone();
+        overrides["request"]["orchestration"] = json!({"setupCommands":["echo different"]});
+        assert!(call(app, "agent_start", overrides).is_err());
+        let mut plain = parent_request.clone();
+        plain["size"] = json!({"cols":80,"rows":24});
+        plain["onOutput"] = json!("__CHANNEL__:1");
+        plain["onExit"] = json!("__CHANNEL__:2");
+        assert_eq!(
+            call(app, "agent_open_plain", plain).unwrap_err()["code"],
+            "not_allowed"
+        );
+        let parent = call(app, "agent_start", parent_request.clone()).unwrap();
+        let mut linked_request = parent_request;
+        linked_request["request"]["folder"] = json!(linked);
+        let second_parent = call(app, "agent_start", linked_request).unwrap();
+        assert_ne!(parent, second_parent);
+
+        let grant = call(
+            app,
+            "agent_orchestration_grant",
+            json!({ "parentSession": parent }),
+        )
+        .unwrap();
+        assert_eq!(grant["projectId"], project["id"]);
+        assert_eq!(grant["parentMode"], "supervised");
+
+        assert_eq!(
+            grant["setupCommands"],
+            json!([crate::ipc_tests::orchestration_test_setup()])
+        );
+        let other_grant = call(
+            app,
+            "agent_orchestration_grant",
+            json!({"parentSession":second_parent}),
+        )
+        .unwrap();
+        assert_eq!(other_grant["projectId"], grant["projectId"]);
+        assert_eq!(other_grant["setupCommands"], grant["setupCommands"]);
+        (parent, second_parent)
+    }
+
+    #[test]
+    fn orchestration_grant_keeps_the_parents_root_when_its_project_moves_before_acknowledgement() {
+        let (app, scratch, tmux, _) = app("orchestration-root-move");
+        let saved = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        let root = std::path::Path::new(saved["path"].as_str().unwrap());
+        let replacement = root.with_file_name("replacement");
+        crate::ipc_tests::init_test_git(&replacement);
+        crate::ipc_tests::run_test_git(&replacement, &["commit", "--allow-empty", "-m", "fixture"]);
+        let projects = app.state::<crate::projects::ProjectsState>();
+        let projects = projects.projects().unwrap();
+        let id = ProjectId::parse(saved["id"].as_str().unwrap()).unwrap();
+        let view: AgentStartView = serde_json::from_value(json!({
+            "hostId":null, "cli":"codex", "args":[], "projectId":id.as_str(),
+            "folder":null, "executable":null, "orchestration":{}
+        }))
+        .unwrap();
+        let sessions = Arc::clone(&app.state::<AgentsState>().sessions);
+        let parent = tauri::async_runtime::block_on(async {
+            let mut request = StartRequest::try_from(view).unwrap();
+            let mut checkout = projects
+                .orchestration_checkout(&id, &HostRef::Local, None)
+                .await
+                .unwrap();
+            request.folder = Some(checkout.path.as_str().to_owned());
+            checkout.policy.reviewed_launch = Some(
+                consent::parent_launch(app.handle(), &request)
+                    .await
+                    .unwrap(),
+            );
+            request.orchestration = Some(std::mem::take(&mut checkout.policy));
+            let checked = checkout.take_checked_checkout();
+            let (queued_tx, queued) = tokio::sync::oneshot::channel();
+            let (ack, ack_rx) = tokio::sync::oneshot::channel();
+            *tmux.start_reply.lock().unwrap() = Some((queued_tx, ack_rx));
+            let starting = tauri::async_runtime::spawn(async move {
+                sessions
+                    .start_in_checkout(request, None, Some(checked))
+                    .await
+            });
+            tokio::time::timeout(std::time::Duration::from_secs(10), queued)
+                .await
+                .unwrap()
+                .unwrap();
+            projects
+                .set_path(&id, replacement.to_str().unwrap())
+                .await
+                .unwrap();
+            ack.send(()).unwrap();
+            starting.await.unwrap().unwrap()
+        });
+        let parent = AgentKeyView::from(&parent);
+        let worker = call(
+            &app,
+            "agent_orchestration_spawn_worker",
+            json!({"request":{
+                "parentSession":parent,"hostId":null,"projectId":id.as_str(),"cli":"codex",
+                "mode":null,"args":[],"folder":null,"executable":null
+            }}),
+        )
+        .unwrap_err();
+        assert_eq!(worker["code"], "not_allowed");
+        assert_eq!(tmux.starts.lock().unwrap().len(), 1);
+        let checkout = call(
+            &app,
+            "project_orchestrated_create_worktree",
+            json!({
+                "parentSession":parent,"id":id.as_str(),"expectedPath":replacement,
+                "name":"refused","runSetupCommands":false
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(checkout["code"], "not_allowed");
+        assert_eq!(
+            crate::ipc_tests::run_test_git(&replacement, &["branch", "--list", "task/refused"]),
+            b""
+        );
+        assert!(
+            !replacement
+                .with_file_name("replacement-task-refused")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_webview_cannot_act_as_another_run_with_its_parent_session_key() {
+        let (app, scratch, tmux, _, _) =
+            app_with_approved_orchestration("orchestration-untrusted-caller");
+        let saved = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        let project = saved["id"].as_str().unwrap();
+        let root = std::path::Path::new(saved["path"].as_str().unwrap());
+        crate::ipc_tests::run_test_git(root, &["commit", "--allow-empty", "-m", "fixture"]);
+        let request = |grant| {
+            json!({"request":{
+                "hostId":null,"cli":"codex","args":[],"projectId":project,"folder":null,
+                "executable":null,"orchestration":grant
+            }})
+        };
+        let parent = call(&app, "agent_start", request(Some(json!({})))).unwrap();
+        let _ungranted = call(&app, "agent_start", request(None)).unwrap();
+        let count = tmux.starts.lock().unwrap().len();
+        let worker = call(
+            &app,
+            "agent_orchestration_spawn_worker",
+            json!({"request":{
+                "parentSession":parent,"hostId":null,"projectId":project,
+                "cli":"codex","mode":null,"args":[],"folder":null,"executable":null
+            }}),
+        )
+        .unwrap_err();
+        assert_eq!(worker["code"], "not_allowed");
+        let checkout = call(
+            &app,
+            "project_orchestrated_create_worktree",
+            json!({
+                "parentSession":parent,"id":project,"expectedPath":root,"name":"untrusted",
+                "runSetupCommands":true
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(checkout["code"], "not_allowed");
+        assert_eq!(tmux.starts.lock().unwrap().len(), count);
+        assert_eq!(
+            crate::ipc_tests::run_test_git(root, &["branch", "--list", "task/untrusted"]),
+            b""
+        );
+        assert!(!root.with_file_name("project-task-untrusted").exists());
+    }
+
+    #[test]
+    fn a_legacy_worker_count_does_not_change_the_parent_grant() {
+        let (app, scratch, _, _, _) = app_with_approved_orchestration("agent-legacy-worker-count");
+        let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        let parent = call(&app, "agent_start", json!({"request":{
+            "hostId": null, "cli": "codex", "args": [], "projectId": project["id"],
+            "folder": project["path"], "executable": null, "orchestration": {"maxWorkers": u32::MAX}
+        }})).unwrap();
+        let grant = call(
+            &app,
+            "agent_orchestration_grant",
+            json!({"parentSession":parent}),
+        )
+        .unwrap();
+        assert_eq!(grant["projectId"], project["id"]);
+        assert!(grant.get("maxWorkers").is_none());
+    }
+
+    fn assert_worker_overrides_are_denied(
+        app: &tauri::App<tauri::test::MockRuntime>,
+        parent: &Value,
+        project_id: &Value,
+        other: &std::path::Path,
+    ) {
+        for bad_req in [
+            json!({ "parentSession": parent, "hostId": null, "projectId": project_id, "cli": "codex", "mode": "fullAccess", "args": [] }),
+            json!({ "parentSession": parent, "hostId": "web", "projectId": project_id, "cli": "codex", "args": [] }),
+            json!({ "parentSession": parent, "hostId": null, "projectId": "other", "cli": "codex", "args": [] }),
+            json!({ "parentSession": parent, "hostId": null, "projectId": project_id, "cli": "codex", "folder": other }),
+            json!({ "parentSession": parent, "hostId": null, "projectId": project_id, "cli": "codex", "args": ["--version"] }),
+        ] {
+            let err = call(
+                app,
+                "agent_orchestration_spawn_worker",
+                json!({ "request": bad_req }),
+            )
+            .unwrap_err();
+            assert_eq!(err["code"], "not_allowed");
+        }
+    }
+
+    #[test]
+    fn orchestration_ipc_commands_enforce_scope_rights_and_revocation() {
+        use crate::ipc_tests::{init_test_git, run_test_git};
+        let (app, scratch, tmux, _events, _consent) =
+            app_with_approved_orchestration("agent-orchestration-ipc-scope");
+        let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        let root = std::path::Path::new(project["path"].as_str().unwrap());
+        let linked = root.with_file_name("review checkout");
+        let other = root.with_file_name("another repository");
+        init_test_git(&other);
+        run_test_git(root, &["commit", "--allow-empty", "-m", "initial"]);
+        run_test_git(
+            root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "review",
+                "--",
+                linked.to_str().unwrap(),
+            ],
+        );
+        run_test_git(root, &["config", "extensions.worktreeConfig", "true"]);
+        run_test_git(
+            &linked,
+            &["config", "--worktree", "tauminus.worktreeSetup", "[]"],
+        );
+        let (parent, second_parent) = start_orchestration_parents(&app, &project, &linked);
+        assert_worker_overrides_are_denied(&app, &parent, &project["id"], &other);
+        assert_eq!(tmux.starts.lock().unwrap().len(), 2);
+
+        let worker = |parent: &Value| {
+            test_run_operation(
+                &app,
+                parent,
+                tauminus_app::agents::run_requests::RunOperation::StartWorker {
+                    cli: AgentCli::Codex,
+                    requested_mode: None,
+                },
+            )
+        };
+        run_test_git(root, &["config", "--local", "tauminus.maxWorkers", "1"]);
+        let mut workers = Vec::new();
+        for owning_parent in [&parent, &second_parent, &parent, &parent, &parent] {
+            let key = worker(owning_parent).unwrap();
+            assert!(!workers.contains(&key));
+            workers.push(key);
+        }
+        let sessions = app.state::<AgentsState>();
+        for worker in &workers {
+            let key: SessionKey = serde_json::from_value::<AgentKeyView>(worker.clone())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            assert!(sessions.sessions.row(&key).is_some());
+            assert!(sessions.sessions.orchestration_grant(&key).is_none());
+        }
+        {
+            let starts = tmux.starts.lock().unwrap();
+            assert_eq!(starts.len(), 7);
+            let started_in =
+                |index: usize| std::path::Path::new(starts[index].1.folder.as_deref().unwrap());
+            assert_eq!(started_in(2), root);
+            assert_eq!(started_in(3), linked);
+            assert_eq!(started_in(6), root);
+        }
+        let active = || {
+            call(
+                &app,
+                "agent_orchestration_active",
+                json!({ "parentSession": parent }),
+            )
+            .unwrap()
+        };
+        // The fake tmux has no original host receiver. Stored approval alone grants no CLI access.
+        assert_eq!(active(), json!(false));
+        assert_eq!(
+            call(
+                &app,
+                "agent_orchestration_revoke",
+                json!({ "parentSession": parent })
+            )
+            .unwrap(),
+            json!(true)
+        );
+        assert_eq!(
+            call(
+                &app,
+                "agent_orchestration_grant",
+                json!({ "parentSession": parent })
+            )
+            .unwrap(),
+            json!(null)
+        );
+        assert_eq!(active(), json!(false));
+        assert_eq!(worker(&parent).unwrap_err()["code"], "not_allowed");
+    }
+
+    #[test]
+    fn orchestration_ipc_returns_the_original_key_without_access_after_interrupted_registration() {
+        let (app, scratch, tmux, _, consent) =
+            app_with_approved_orchestration("orchestration-interrupted-registration");
+        let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        let request = json!({"request":{
+            "hostId":null,"cli":"codex","args":[],"projectId":project["id"],
+            "folder":project["path"],"executable":null,"orchestration":{}
+        }});
+        tmux.lose_replies.store(true, Ordering::Relaxed);
+        assert_eq!(
+            call(&app, "agent_start", request.clone()).unwrap_err()["code"],
+            "unconfirmed"
+        );
+        let key = SessionKey::new(
+            HostRef::Local,
+            RuntimeInstance::tmux(4242, 1_700_000_000),
+            RuntimeId::parse("$1").unwrap(),
+        );
+        tmux.lose_replies.store(false, Ordering::Relaxed);
+        *tmux.recovered_process.lock().unwrap() = Some(AgentTmuxCreated {
+            key: key.clone(),
+            witness: 1_700_000_100,
+            created_millis: 0,
+            pane: Some(launch_pane(10)),
+        });
+        let found = call(&app, "agent_start", request.clone()).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AgentKeyView>(found.clone()).unwrap(),
+            AgentKeyView::from(&key)
+        );
+        assert_eq!(found["orchestrationActive"], false);
+        assert_eq!(tmux.starts.lock().unwrap().len(), 1);
+        let state = app.state::<AgentsState>();
+        let sessions = &state.sessions;
+        assert_eq!(sessions.rows().len(), 1);
+        assert_eq!(sessions.orchestration_grant(&key), None);
+        assert!(!sessions.orchestration_active(&key));
+
+        consent.allow_orchestration.store(false, Ordering::SeqCst);
+        assert_eq!(
+            call(&app, "agent_start", request.clone()).unwrap_err()["code"],
+            "cancelled"
+        );
+        assert_eq!(tmux.starts.lock().unwrap().len(), 1);
+        consent.allow_orchestration.store(true, Ordering::SeqCst);
+        let fresh = call(&app, "agent_start", request).unwrap();
+        assert_eq!(fresh["runtimeId"], "$2");
+        assert_eq!(tmux.starts.lock().unwrap().len(), 2);
+        assert!(!sessions.orchestration_active(&key));
+    }
+
+    #[test]
+    fn orchestration_parent_requires_a_confirmed_process_before_receiving_a_grant() {
+        let (app, scratch, tmux, _, _) =
+            app_with_approved_orchestration("orchestration-confirm-parent");
+        let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+        tmux.no_pane.store(true, Ordering::Relaxed);
+        let result = call(
+            &app,
+            "agent_start",
+            json!({"request":{
+                "hostId":null,"cli":"codex","args":[],"projectId":project["id"],
+                "folder":project["path"],"executable":null,"orchestration":{}
+            }}),
+        );
+        assert!(result.is_err());
+        let starts = tmux.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        assert!(starts[0].1.checked_checkout.is_some());
+        assert_eq!(app.state::<AgentsState>().sessions.rows(), []);
+    }
+
+    #[test]
+    fn orchestration_ipc_full_access_parent_and_end_run_lifecycle() {
+        let (app, scratch, _tmux, _events, consent) =
+            app_with_approved_orchestration("agent-orchestration-ipc-full");
+        let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
+
+        consent.allow.store(true, Ordering::SeqCst);
+        call(
+            &app,
+            "agent_set_host_mode",
+            json!({ "hostId": null, "mode": "fullAccess" }),
+        )
+        .unwrap();
+        let full_parent = call(
+            &app,
+            "agent_start",
+            json!({
+                "request": {
+                    "hostId": null, "cli": "claude-code", "args": [],
+                    "projectId": project["id"], "folder": project["path"], "executable": null,
+                    "orchestration": {}
+                }
+            }),
+        )
+        .unwrap();
+        let full_grant = call(
+            &app,
+            "agent_orchestration_grant",
+            json!({ "parentSession": full_parent }),
+        )
+        .unwrap();
+        assert_eq!(full_grant["parentMode"], "fullAccess");
+        assert!(consent.reviews.lock().unwrap()[0].contains("Launch mode: Full access"));
+
+        let full_worker = test_run_operation(
+            &app,
+            &full_parent,
+            tauminus_app::agents::run_requests::RunOperation::StartWorker {
+                cli: AgentCli::Codex,
+                requested_mode: Some(AgentMode::FullAccess),
+            },
+        )
+        .unwrap();
+        let sessions = tauri::Manager::state::<AgentsState>(&app);
+        let full_worker_key: SessionKey = serde_json::from_value::<AgentKeyView>(full_worker)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_eq!(
+            sessions.sessions.row(&full_worker_key).unwrap().launch_mode,
+            Some(AgentMode::FullAccess)
+        );
+
+        call(
+            &app,
+            "agent_orchestration_end_run",
+            json!({ "key": full_parent }),
+        )
+        .unwrap();
+        assert_eq!(
+            call(
+                &app,
+                "agent_orchestration_grant",
+                json!({ "parentSession": full_parent })
+            )
+            .unwrap(),
+            json!(null)
         );
     }
 }

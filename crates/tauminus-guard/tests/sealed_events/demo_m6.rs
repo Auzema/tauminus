@@ -233,6 +233,7 @@ async fn demo(binary: &Path) {
     let live = wait_live(&broker, &host).await;
     let launch = LaunchGuard::new(broker.clone(), fixture.clone(), |_| true);
     let started = AgentStarted {
+        recovered: false,
         mode: None,
         session: None,
         key: SessionKey::new(

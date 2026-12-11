@@ -376,12 +376,8 @@ async fn hook_for(
         .unwrap()
 }
 
-#[tokio::test]
-async fn a_real_hook_waits_for_the_locked_vault_writer_and_denies_when_the_write_fails() {
-    let root = Path::new("/tmp").join(format!("tg-sealed-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
-    let remote = Arc::new(LocalHelper(root.clone()));
-    let vault = Vault::new(
+fn fixture_vault(root: &Path) -> Arc<Vault> {
+    Vault::new(
         Arc::new(
             FileVaultBackend::new(
                 VaultFile::new(root.join("vault.json")),
@@ -394,7 +390,15 @@ async fn a_real_hook_waits_for_the_locked_vault_writer_and_denies_when_the_write
             }),
         ),
         DEFAULT_IDLE,
-    );
+    )
+}
+
+#[tokio::test]
+async fn a_real_hook_waits_for_the_locked_vault_writer_and_denies_when_the_write_fails() {
+    let root = Path::new("/tmp").join(format!("tg-sealed-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let remote = Arc::new(LocalHelper(root.clone()));
+    let vault = fixture_vault(&root);
     let password = || Secret::new("local fixture password".to_owned());
     vault.create(password()).await.unwrap();
     vault.recording_public_key().await.unwrap();
@@ -610,24 +614,8 @@ async fn an_offline_call_replays_into_its_project_before_reregistration() {
     let root = Path::new("/tmp").join(format!("tg-offline-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let remote = Arc::new(LocalHelper(root.clone()));
-    let open_vault = || {
-        Vault::new(
-            Arc::new(
-                FileVaultBackend::new(
-                    VaultFile::new(root.join("vault.json")),
-                    Arc::new(OsKeychain::new()),
-                )
-                .with_kdf(Kdf {
-                    memory_kib: 19 * 1024,
-                    iterations: 2,
-                    parallelism: 1,
-                }),
-            ),
-            DEFAULT_IDLE,
-        )
-    };
     let password = || Secret::new("offline fixture".to_owned());
-    let vault = open_vault();
+    let vault = fixture_vault(&root);
     vault.create(password()).await.unwrap();
     vault.recording_public_key().await.unwrap();
     vault.lock().await;
@@ -641,6 +629,7 @@ async fn an_offline_call_replays_into_its_project_before_reregistration() {
         let broker = start(vault, Arc::new(FileGuardEventStore::new(store_dir.clone())));
         let launch = LaunchGuard::new(Arc::clone(&broker), Arc::new(Link), |_| true);
         let started = AgentStarted {
+            recovered: false,
             mode: None,
             session: None,
             key: SessionKey::new(
@@ -683,7 +672,7 @@ async fn an_offline_call_replays_into_its_project_before_reregistration() {
             .unwrap()
             .contains("no-broker")
     );
-    let vault = open_vault();
+    let vault = fixture_vault(&root);
     let store = Arc::new(FileGuardEventStore::new(store_dir));
     let fresh = start(Arc::clone(&vault), Arc::clone(&store));
     fresh.start(&host, 2);

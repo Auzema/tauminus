@@ -994,6 +994,16 @@ impl Inventory {
         (user, port.unwrap_or(22))
     }
 
+    /// The nearest host or group that sets an SSH path, including an explicit direct route.
+    pub fn path_settings_for<'a>(&'a self, host: &'a Host) -> Option<&'a Settings> {
+        std::iter::once(&host.settings)
+            .chain(
+                self.ancestry(host.group.as_ref())
+                    .map(|group| &group.settings),
+            )
+            .find(|settings| settings.jumps.is_some() || settings.route.is_some())
+    }
+
     pub fn resolve<'a>(
         &self,
         id: &HostId,
@@ -1052,9 +1062,7 @@ impl Inventory {
             host: host.address.clone(),
             port,
         };
-        let path = chain
-            .iter()
-            .find(|s| s.jumps.is_some() || s.route.is_some());
+        let path = self.path_settings_for(host);
         let jumps = path
             .and_then(|s| s.jumps.as_deref())
             .unwrap_or_default()
@@ -1125,10 +1133,10 @@ impl Inventory {
     /// by jump hosts or a route. When none does, the Connections default
     /// jump host applies. O(d).
     pub fn sets_path(&self, id: &HostId) -> Result<bool, HostsError> {
-        Ok(self
-            .chain(id)?
-            .iter()
-            .any(|s| s.jumps.is_some() || s.route.is_some()))
+        let host = self
+            .host(id)
+            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
+        Ok(self.path_settings_for(host).is_some())
     }
 
     /// The vault identity a host logs in with: its own, or the nearest

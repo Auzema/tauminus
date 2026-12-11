@@ -5,7 +5,7 @@
 name = "tauminus-guard"
 description = "The guard helper that runs on a guarded host: the broker and the check of agent tool calls (ADR 0045)"
 # A different helper release installs alongside earlier helper binaries.
-version = "0.0.3"
+version = "0.0.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -23,7 +23,12 @@ tauminus-domain.workspace = true
 # Peer credentials, flock and umask through safe wrappers, so the crate keeps
 # `unsafe_code` denied. 0.31 is already in the tree through russh-cryptovec.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["fs", "signal", "socket", "user"] }
+nix = { version = "0.31.3", default-features = false, features = ["fs", "poll", "signal", "socket", "uio", "user"] }
+
+# Safe, owned descriptors for Linux pidfds and accepted sockets.
+# The workspace already locks this maintained Apache-2.0/MIT dependency.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "net", "process"] }
 
 [dev-dependencies]
 # The launcher supplies the real argv and environment for the hook integration test.

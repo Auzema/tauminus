@@ -309,7 +309,7 @@ describe("HostsStore", () => {
     await store.load();
     const importing =
       source === "file"
-        ? store.importFrom("putty", true)
+        ? store.importFrom("puttyExport", true)
         : store
             .cloudPreview({ provider: "digitalOcean", scope: null, address: "public" })
             .then((preview) => store.cloudImport(preview.previewId, "DigitalOcean", true));
@@ -370,7 +370,7 @@ describe("HostsStore", () => {
           ? store.saveHost({ label: "earlier", address: "earlier.test" })
           : store.deleteHost(existing.id);
       await written;
-      if (source === "file") await store.importFrom("putty", true);
+      if (source === "file") await store.importFrom("puttyExport", true);
       else {
         const preview = await store.cloudPreview({
           provider: "digitalOcean",
@@ -561,10 +561,10 @@ describe("HostsStore", () => {
     const client = fakeHosts();
     const store = new HostsStore(client);
     await store.load();
-    expect(await store.importFrom("putty")).toMatchObject({ added: 1, skippedCount: 1 });
+    expect(await store.importFrom("puttyExport")).toMatchObject({ added: 1, skippedCount: 1 });
     const state = store.getSnapshot();
     expect(state.notice).toBe(
-      "Imported 1 host from PuTTY; skipped 1: desk (a RDP session, not SSH)",
+      "Imported 1 host from a PuTTY .reg export; skipped 1: desk (a RDP session, not SSH)",
     );
     const group = state.view.groups.find((g) => g.name === "PuTTY");
     expect(state.view.hosts.find((h) => h.label === "moba-web")?.group).toBe(group?.id);

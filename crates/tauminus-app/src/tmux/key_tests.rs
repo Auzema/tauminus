@@ -310,7 +310,7 @@ impl Server {
             ["display-message", ..] => self.probe(&args),
             ["new-session", ..] => self.new_session(&args),
             ["list-sessions", "-F", _] => self.list(),
-            ["list-panes", "-a", "-F", _] => self.list_all_panes(),
+            ["list-panes", "-a", "-F", format] => self.list_all_panes(format),
             ["if-shell", "-F", "-t", target, guard, then, otherwise] => {
                 self.guarded(target, guard, then, otherwise)
             }
@@ -364,16 +364,21 @@ impl Server {
     }
 
     /// `list-panes -a`: every pane of every session, in the process format.
-    fn list_all_panes(&self) -> Outcome {
+    fn list_all_panes(&self, format: &str) -> Outcome {
         if !self.running || self.sessions.is_empty() {
             return Outcome::exit(1, NO_SERVER.to_owned());
         }
         let mut out = String::new();
         for s in &self.sessions {
             for pane in &s.pane_ids {
+                assert_eq!(format, crate::host_access::FORMAT_PROCESS);
+                let status = s
+                    .dead
+                    .filter(|(id, _)| id == pane)
+                    .map_or_else(|| "-".to_owned(), |(_, code)| format!("x{code}:"));
                 writeln!(
                     out,
-                    "Q {} {} ${} %{pane} {} -",
+                    "Q {} {} ${} %{pane} {} {status}",
                     self.pid,
                     self.start,
                     s.id,
@@ -383,6 +388,22 @@ impl Server {
             }
         }
         Outcome::exit(0, out)
+    }
+
+    fn launch_wrapper_paths(command: &[String]) -> (usize, &str) {
+        if command[2] == crate::host_access::LAUNCH_WRAPPER {
+            (4, &command[5])
+        } else {
+            // Checked launches enter the pinned folder before the same tagging wrapper.
+            assert!(command[2].ends_with(crate::host_access::LAUNCH_WRAPPER));
+            (
+                command
+                    .iter()
+                    .position(|word| word == "/usr/bin/tmux")
+                    .unwrap(),
+                &command[4],
+            )
+        }
     }
 
     fn new_session(&mut self, args: &[&str]) -> Outcome {
@@ -437,15 +458,14 @@ impl Server {
             && command.get(1).map(String::as_str) == Some("-c")
             && command.get(3).map(String::as_str) == Some("tauminus-launch")
         {
-            assert_eq!(command[2], crate::host_access::LAUNCH_WRAPPER);
-            assert_eq!(command[4], "/usr/bin/tmux", "the host's absolute tmux");
-            let folder = &command[5];
-            if !folder.is_empty() && self.missing_folders.contains(folder) {
+            let (tmux, folder) = Self::launch_wrapper_paths(&command);
+            assert_eq!(command[tmux], "/usr/bin/tmux", "the host's absolute tmux");
+            if !folder.is_empty() && self.missing_folders.iter().any(|missing| missing == folder) {
                 wrapper_exit = Some(97);
             } else {
-                tag = Some(command[6].clone());
+                tag = Some(command[tmux + 2].clone());
             }
-            command[7..].to_vec()
+            command[tmux + 3..].to_vec()
         } else {
             command
         };
@@ -3734,6 +3754,8 @@ mod agent {
 
     pub(super) fn start_of(argv: &[&str]) -> AgentTmuxStart {
         AgentTmuxStart {
+            worker_dispatch: None,
+            checked_checkout: None,
             name: SessionName::parse("tauminus-agent-01234567").unwrap(),
             folder: Some("/srv/web".into()),
             session: LaunchToken::parse(SESSION).unwrap(),
@@ -3965,6 +3987,7 @@ mod agent {
         fn reconcile_one<'a>(
             &'a self,
             _: &'a HostRef,
+            _binding: Option<&'a str>,
         ) -> BoxFuture<'a, Result<Option<crate::ports::Reconciled>, AgentRuntimeError>> {
             Box::pin(async { Ok(None) })
         }
@@ -4598,6 +4621,7 @@ mod agent {
             &rig.access,
             &HostRef::Local,
             None,
+            None,
             &start_of(&["/usr/bin/codex"]),
         )
         .await;
@@ -4611,8 +4635,14 @@ mod agent {
     async fn a_host_that_is_not_connected_is_unavailable_and_nothing_is_sent() {
         let rig = rig(Server::new("3.4"));
         let host = HostRef::Saved(rig.login.host.clone());
-        let started =
-            AgentTmux::start(&rig.access, &host, None, &start_of(&["/usr/bin/codex"])).await;
+        let started = AgentTmux::start(
+            &rig.access,
+            &host,
+            None,
+            Some("offline"),
+            &start_of(&["/usr/bin/codex"]),
+        )
+        .await;
         assert!(
             matches!(started, Err(AgentRuntimeError::Unavailable(_))),
             "{started:?}"
@@ -5167,6 +5197,65 @@ mod agent {
             assert!(rig.server().sessions.is_empty());
             assert_eq!(*lock(&rig.admission.log), ["edit published"]);
         }
+    }
+
+    async fn granted_worker(
+        rig: &Rig,
+        link: &crate::host_access::AgentLink,
+    ) -> (
+        Arc<crate::agents::AgentSessions>,
+        SessionKey,
+        AgentTmuxStart,
+    ) {
+        use crate::agents::{OrchestrationStart, StartRequest, WorkerDispatch};
+        use tauminus_domain::agent_launch::{AgentCli, AgentMode};
+        let host = HostRef::Saved(link.host.clone());
+        let id = tauminus_domain::ProjectId::parse("project").unwrap();
+        let sessions = crate::agents::test_sessions();
+        let parent = sessions
+            .start(StartRequest {
+                host: host.clone(),
+                cli: AgentCli::Codex,
+                mode: AgentMode::Supervised,
+                args: Vec::new(),
+                project: Some(id.clone()),
+                folder: Some("/srv/web".into()),
+                executable: None,
+                orchestration: Some(OrchestrationStart::default()),
+            })
+            .await
+            .unwrap();
+        let permit = sessions.test_worker_permit(&parent);
+        let endpoint = LiveKey::of(&rig.login);
+        let binding =
+            crate::preflight::target_binding(&endpoint.target, endpoint.identity.as_ref());
+        let mut start = start_of(&["/usr/bin/claude"]);
+        start.checked_checkout = Some(
+            crate::ports::CheckedAgentCheckout::for_test_directory("/srv/web")
+                .for_test_connection(Arc::clone(&link.connection), &binding),
+        );
+        start.worker_dispatch = Some(WorkerDispatch {
+            permit,
+            host_binding: Some(binding),
+        });
+        (sessions, parent, start)
+    }
+
+    #[tokio::test]
+    async fn revoking_the_parent_before_ssh_enqueue_starts_no_worker() {
+        let rig = rig(Server::new("3.4"));
+        let link = rig.agent_link().await;
+        let (sessions, parent, start) = granted_worker(&rig, &link).await;
+        rig.host.state().before_enqueue = Some(Box::new(move || {
+            assert!(sessions.revoke_orchestration(&parent));
+        }));
+        let result = rig.access.start_on(&link, &start).await;
+        assert!(
+            matches!(result, Err(TmuxError::CheckFailed(_))),
+            "{result:?}"
+        );
+        assert!(!rig.host.created_any());
+        assert!(rig.server().sessions.is_empty());
     }
 
     /// The other order: a change that comes while the create is being queued

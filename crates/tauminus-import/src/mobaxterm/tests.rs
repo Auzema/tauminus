@@ -98,6 +98,33 @@ fn a_deep_folder_is_cut_and_a_bad_port_reported() {
 }
 
 #[test]
+fn moba_jump_ports_preserve_defaults_and_reject_invalid_values() {
+    let read = |ports: &str| {
+        let text = format!(
+            "[Bookmarks]\napp=#109#0%app.example%22%operator%%%%%edge.example__PIPE__relay.example%{ports}\n"
+        );
+        bookmarks(&text, Path::new(".")).remove(0)
+    };
+    for (ports, route) in [
+        ("", "edge.example,relay.example"),
+        ("22", "edge.example,relay.example"),
+        ("1__PIPE__65535", "edge.example:1,relay.example:65535"),
+    ] {
+        let row = read(ports);
+        assert_eq!(row.problem, None, "{ports}");
+        assert_eq!(row.proxy_jump.as_deref(), Some(route), "{ports}");
+    }
+    for port in ["0", "65536", "-1", "ssh"] {
+        let row = read(&format!("22__PIPE__{port}"));
+        assert_eq!(
+            row.problem.as_deref(),
+            Some("the port for jump host 2 must be between 1 and 65535"),
+            "{port}"
+        );
+    }
+}
+
+#[test]
 fn counts_only_sessions_beyond_the_preview_limit() {
     let mut text = String::from("[Bookmarks]\n");
     text.push_str(&"web=#109#0%host.test%22%user\n".repeat(MAX_SESSIONS));

@@ -2311,6 +2311,138 @@ async fn a_config_import_skips_an_alias_at_an_address_saved_before() {
 }
 
 #[tokio::test]
+async fn file_import_jump_routes_resolve_the_nearest_path_including_the_default() {
+    struct DefaultJumps;
+    impl LinkSettingsSource for DefaultJumps {
+        fn link_settings(&self, _: Option<&HostId>) -> LinkSettings {
+            LinkSettings {
+                jumps: vec![Hop::parse("fallback.example").unwrap()],
+                ..LinkSettings::default()
+            }
+        }
+    }
+
+    let (_, book) = book().await;
+    assert!(book.set_link_settings(Arc::new(DefaultJumps)));
+    let from_file = entry("db", "db.example");
+    let projected = |rows: &[FileImportRow]| {
+        rows.iter()
+            .map(|row| {
+                row.jumps()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let fallback = book
+        .file_import_rows("PuTTY", std::slice::from_ref(&from_file))
+        .await
+        .unwrap();
+    assert_eq!(projected(&fallback), [vec!["fallback.example"]]);
+    assert!(fallback[0].transport_label().is_none());
+
+    let root = Group {
+        id: book.new_group_id().unwrap(),
+        name: Label::parse("PuTTY").unwrap(),
+        parent: None,
+        settings: Settings {
+            jumps: Some(Hop::parse_list("ops@[2001:db8::1]:2222,relay.example").unwrap()),
+            route: Some(Route::HttpConnect {
+                host: HostName::parse("2001:db8::2").unwrap(),
+                port: 3128,
+            }),
+            ..Settings::default()
+        },
+    };
+    let child = Group {
+        id: book.new_group_id().unwrap(),
+        name: Label::parse("Direct").unwrap(),
+        parent: Some(root.id.clone()),
+        settings: Settings {
+            route: Some(Route::Direct),
+            ..Settings::default()
+        },
+    };
+    book.edit(|inventory| {
+        inventory.put_group(root)?;
+        inventory.put_group(child)
+    })
+    .await
+    .unwrap();
+    let nested = |folder: &str| ConfigHost {
+        folder: vec![folder.into(), "new".into()],
+        ..from_file.clone()
+    };
+    let own = ConfigHost {
+        proxy_jump: Some("none".into()),
+        ..from_file.clone()
+    };
+    let rows = book
+        .file_import_rows("PuTTY", &[nested("new"), nested("Direct"), own])
+        .await
+        .unwrap();
+    assert_eq!(
+        projected(&rows),
+        [
+            vec!["ops@[2001:db8::1]:2222", "relay.example"],
+            vec![],
+            vec![],
+        ]
+    );
+    assert_eq!(
+        rows[0].transport_label().as_deref(),
+        Some("HTTP CONNECT [2001:db8::2]:3128")
+    );
+    assert!(rows[1..].iter().all(|row| row.transport_label().is_none()));
+}
+
+#[tokio::test]
+async fn file_import_jump_routes_recheck_under_the_writer_before_saving_any_selected_host() {
+    let (store, book) = book().await;
+    let mut root = Group {
+        id: book.new_group_id().unwrap(),
+        name: Label::parse("PuTTY").unwrap(),
+        parent: None,
+        settings: Settings {
+            jumps: Some(vec![Hop::parse("before.example").unwrap()]),
+            ..Settings::default()
+        },
+    };
+    book.edit(|inv| inv.put_group(root.clone())).await.unwrap();
+    let pinned = ConfigHost {
+        proxy_jump: Some("fixed.example".into()),
+        ..entry("one", "one.example")
+    };
+    let inherited = entry("two", "two.example");
+    let entries = [pinned, inherited];
+    let mut rows = book.file_import_rows("PuTTY", &entries).await.unwrap();
+    for row in &mut rows {
+        row.require_reviewed_path();
+    }
+
+    root.settings.jumps = Some(vec![Hop::parse("after.example").unwrap()]);
+    book.edit(|inv| inv.put_group(root)).await.unwrap();
+    let before = store.saved.lock().unwrap().clone();
+    let error = book
+        .import_file_rows_by(
+            "PuTTY",
+            entries.into_iter().zip(rows).collect(),
+            None,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("SSH jump route changed since preview")
+    );
+    assert_eq!(*store.saved.lock().unwrap(), before);
+    assert_eq!(book.snapshot().await.hosts().count(), 0);
+}
+
+#[tokio::test]
 async fn another_clients_import_skips_only_a_name_saved_before() {
     let (_, book) = book().await;
     let db = saved(&book, "db", "db.internal", "vinh", None);

@@ -17,7 +17,7 @@ use tauminus_store::{JsonHostStore, JsonProjectStore};
 use tauri::Manager;
 use tokio::sync::{Notify, watch};
 
-use super::{app, call, init_test_git, run_test_git};
+use super::{app, call, init_test_git, orchestration_test_setup, run_test_git};
 
 #[test]
 fn project_task_worktree_removal_preserves_late_files_and_the_independent_index() {
@@ -405,6 +405,7 @@ enum PauseAt {
     DestinationCheck,
     GitDispatch,
     RemovalDispatch,
+    OrchestrationDispatch,
 }
 
 struct Gate {
@@ -474,6 +475,17 @@ impl BoundHostExec for PausedCheckout {
         Box::pin(async move {
             self.gate.pause(PauseAt::DestinationCheck).await;
             self.inner.path_absent(path).await
+        })
+    }
+
+    fn run_orchestrated(
+        &self,
+        request: ExecRequest,
+        permit: tauminus_app::agents::OrchestrationPermit,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            self.gate.pause(PauseAt::OrchestrationDispatch).await;
+            self.inner.run_orchestrated(request, permit).await
         })
     }
 
@@ -840,4 +852,402 @@ fn saved_project_ownership_orders_task_checkout_against_other_windows() {
         assert!(run_test_git(&replacement, &["branch", "--list", "task/review"]).is_empty());
         assert!(!physical.join("replacement-task-review").exists());
     }
+}
+
+#[test]
+fn orchestration_checkout_allows_another_window_to_save_while_host_verification_is_paused() {
+    let (app, scratch) = app("orchestration-concurrent-save");
+    let root = scratch.0.join("selected");
+    let other = scratch.0.join("other");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let id = ProjectId::parse(&super::git_test_project(&app, &root)).unwrap();
+    let other_id = ProjectId::parse(&super::git_test_project(&app, &other)).unwrap();
+    let gate = Arc::new(Gate {
+        at: PauseAt::DestinationCheck,
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    let local = Arc::new(LocalHost::new());
+    let state = app.state::<crate::projects::ProjectsState>();
+    tauri::async_runtime::block_on(async {
+        let actor = window(
+            &scratch.0.join("config"),
+            Arc::clone(&local),
+            Arc::new(PausedGit {
+                local,
+                gate: Arc::clone(&gate),
+            }),
+        )
+        .await;
+        let verifying = tauri::async_runtime::spawn(async move {
+            actor
+                .orchestration_checkout(&id, &HostRef::Local, None)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
+            .await
+            .unwrap();
+        let saved = state.projects().unwrap().rename(&other_id, "Renamed").await;
+        gate.release.notify_one();
+        let verified = verifying.await.unwrap().unwrap();
+        assert_eq!(Path::new(verified.path.as_str()), root);
+        saved.unwrap();
+    });
+}
+
+#[test]
+fn orchestration_checkout_pins_the_registered_worktree_and_project_policy() {
+    let (app, scratch) = app("orchestration-pinned-checkout");
+    let root = scratch.0.join("project");
+    let linked = scratch.0.join("detached checkout");
+    init_test_git(&root);
+    run_test_git(&root, &["commit", "--allow-empty", "-m", "fixture"]);
+    run_test_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            "--",
+            linked.to_str().unwrap(),
+        ],
+    );
+    run_test_git(
+        &root,
+        &[
+            "config",
+            "--local",
+            "tauminus.worktreeSetup",
+            orchestration_test_setup(),
+        ],
+    );
+    let id = ProjectId::parse(&super::git_test_project(&app, &root)).unwrap();
+    let state = app.state::<crate::projects::ProjectsState>();
+    let projects = state.projects().unwrap();
+    let check = || {
+        tauri::async_runtime::block_on(projects.orchestration_checkout(
+            &id,
+            &HostRef::Local,
+            linked.to_str(),
+        ))
+    };
+    let checked = check().unwrap();
+    assert_eq!(checked.policy.setup_commands, [orchestration_test_setup()]);
+    assert_eq!(Path::new(checked.path.as_str()), linked);
+    let dispatch = || {
+        let mut request = ExecRequest::new(vec!["git".into(), "--version".into()]);
+        request.dispatch_pins.clone_from(&checked.pins);
+        tauri::async_runtime::block_on(LocalHost::new().run(&HostRef::Local, request))
+    };
+    assert_eq!(dispatch().unwrap().code, Some(0));
+    run_test_git(
+        &root,
+        &["config", "--local", "--unset-all", "tauminus.worktreeSetup"],
+    );
+    assert!(matches!(dispatch(), Err(ExecError::ScopeChanged(_))));
+    drop(checked);
+    let checked = check().unwrap();
+    assert_eq!(checked.policy.setup_commands, Vec::<String>::new());
+    drop(checked);
+    run_test_git(
+        &root,
+        &["config", "--local", "tauminus.worktreeSetup", "invalid"],
+    );
+    assert!(matches!(
+        check(),
+        Err(tauminus_app::TaskWorktreeError::OrchestrationPolicy)
+    ));
+}
+
+#[test]
+fn orchestration_setup_policy_checks_command_argument_and_byte_limits() {
+    let (app, scratch) = app("orchestration-setup-bounds");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    let id = ProjectId::parse(&super::git_test_project(&app, &root)).unwrap();
+    let state = app.state::<crate::projects::ProjectsState>();
+    let projects = state.projects().unwrap();
+    let program: Vec<String> = serde_json::from_str(orchestration_test_setup()).unwrap();
+    for (commands, argc, bytes, allowed) in [
+        (8, 32, 3, true),
+        (9, 2, 3, false),
+        (1, 33, 3, false),
+        (1, 2, 4096, true),
+        (1, 2, 4097, false),
+    ] {
+        let mut argv = vec!["x".repeat(bytes); argc];
+        argv[0].clone_from(&program[0]);
+        let entry = serde_json::to_string(&argv).unwrap();
+        for n in 0..commands {
+            run_test_git(
+                &root,
+                &[
+                    "config",
+                    if n == 0 { "--replace-all" } else { "--add" },
+                    "tauminus.worktreeSetup",
+                    &entry,
+                ],
+            );
+        }
+        let result = tauri::async_runtime::block_on(projects.orchestration_checkout(
+            &id,
+            &HostRef::Local,
+            None,
+        ));
+        if allowed {
+            assert_eq!(result.unwrap().policy.setup_commands.len(), commands);
+        } else {
+            assert!(matches!(
+                result,
+                Err(tauminus_app::TaskWorktreeError::OrchestrationPolicy)
+            ));
+        }
+    }
+}
+
+#[test]
+fn orchestration_rejects_a_saved_folder_pointing_at_another_primary_git_directory() {
+    let (app, scratch) = app("orchestration-primary-ownership");
+    let repo = scratch.0.join("repo");
+    let folder = scratch.0.join("saved");
+    init_test_git(&repo);
+    run_test_git(&repo, &["commit", "--allow-empty", "-m", "fixture"]);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(
+        folder.join(".git"),
+        format!("gitdir: {}\n", repo.join(".git").display()),
+    )
+    .unwrap();
+    let id = ProjectId::parse(&super::git_test_project(&app, &folder)).unwrap();
+    let state = app.state::<crate::projects::ProjectsState>();
+    let result = tauri::async_runtime::block_on(state.projects().unwrap().orchestration_checkout(
+        &id,
+        &HostRef::Local,
+        None,
+    ));
+    assert!(matches!(
+        result,
+        Err(tauminus_app::TaskWorktreeError::Selection)
+    ));
+}
+
+#[test]
+fn a_saved_plain_folder_cannot_create_worktrees_of_its_enclosing_repository() {
+    let (app, scratch) = crate::agents::app_with_test_agents("orchestration-plain-project");
+    let outer = scratch.0.join("outer");
+    let folder = outer.join("notes");
+    init_test_git(&outer);
+    run_test_git(&outer, &["commit", "--allow-empty", "-m", "fixture"]);
+    run_test_git(
+        &outer,
+        &[
+            "config",
+            "tauminus.worktreeSetup",
+            orchestration_test_setup(),
+        ],
+    );
+    let id = super::git_test_project(&app, &folder);
+    let parent = call(
+        &app,
+        "agent_start",
+        json!({"request":{
+            "hostId":null, "cli":"codex", "args":[], "projectId":id,
+            "folder":null, "executable":null, "orchestration":{}
+        }}),
+    )
+    .unwrap();
+    let grant = call(
+        &app,
+        "agent_orchestration_grant",
+        json!({"parentSession":parent}),
+    )
+    .unwrap();
+    assert_eq!(grant["setupCommands"], json!([]));
+    call(&app, "project_orchestrated_create_worktree", json!({
+        "parentSession":parent, "id":id, "expectedPath":folder, "name":"new", "runSetupCommands":false
+    })).unwrap_err();
+    assert_eq!(run_test_git(&outer, &["branch", "--list", "task/new"]), b"");
+    assert!(!outer.join("notes-task-new").exists());
+}
+
+#[test]
+fn revoking_a_parent_while_git_dispatch_is_paused_creates_no_checkout_or_branch() {
+    let (app, scratch) = crate::agents::app_with_test_agents("revoke-before-git-spawn");
+    let project = super::orchestration_test_project(&app, &scratch);
+    let id = ProjectId::parse(project["id"].as_str().unwrap()).unwrap();
+    let expected = project["path"].as_str().unwrap().to_owned();
+    let root = std::path::PathBuf::from(&expected);
+    run_test_git(&root, &["commit", "--allow-empty", "-m", "fixture"]);
+    let parent = call(
+        &app,
+        "agent_start",
+        json!({"request":{
+            "hostId":null, "cli":"codex", "args":[], "projectId":id.as_str(),
+            "folder":null, "executable":null, "orchestration":{}
+        }}),
+    )
+    .unwrap();
+    let parent: tauminus_domain::SessionKey =
+        serde_json::from_value::<crate::agents::AgentKeyView>(parent)
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let sessions = Arc::clone(&app.state::<crate::agents::AgentsState>().sessions);
+    let gate = Arc::new(Gate {
+        at: PauseAt::OrchestrationDispatch,
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    tauri::async_runtime::block_on(async {
+        let local = Arc::new(LocalHost::new());
+        let projects = window(
+            &scratch.0.join("config"),
+            Arc::clone(&local),
+            Arc::new(PausedGit {
+                local,
+                gate: Arc::clone(&gate),
+            }),
+        )
+        .await;
+        let running = Arc::clone(&sessions);
+        let key = parent.clone();
+        let create = tauri::async_runtime::spawn(async move {
+            projects
+                .create_orchestrated_task_worktree(&running, &key, &id, &expected, "paused", false)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
+            .await
+            .unwrap();
+        assert!(sessions.revoke_orchestration(&parent));
+        gate.release.notify_one();
+        let error = create.await.unwrap().unwrap_err();
+        assert!(matches!(
+            &error,
+            tauminus_app::TaskWorktreeError::Execution(ExecError::ScopeChanged(_))
+        ));
+        assert_eq!(
+            tauminus_app::agents::run_requests::RunOutcome::from(&error),
+            tauminus_app::agents::run_requests::RunOutcome::Refused
+        );
+    });
+    assert_eq!(
+        run_test_git(&root, &["branch", "--list", "task/paused"]),
+        b""
+    );
+    let sibling = format!(
+        "{}-task-paused",
+        root.file_name().unwrap().to_str().unwrap()
+    );
+    assert!(!root.with_file_name(sibling).exists());
+}
+
+#[test]
+fn orchestrated_worktree_creation_verifies_grant_scope_and_revocation() {
+    let (app, scratch) = crate::agents::app_with_test_agents("orchestrated-worktree");
+    let project = super::orchestration_test_project(&app, &scratch);
+    let root = Path::new(project["path"].as_str().unwrap());
+    std::fs::write(root.join("README.md"), b"hello\n").unwrap();
+    run_test_git(root, &["add", "README.md"]);
+    run_test_git(root, &["commit", "-m", "init"]);
+    let other_root = scratch.0.join("other");
+    init_test_git(&other_root);
+    std::fs::write(other_root.join("README.md"), b"other\n").unwrap();
+    run_test_git(&other_root, &["add", "README.md"]);
+    run_test_git(&other_root, &["commit", "-m", "init"]);
+    let other_project =
+        call(&app, "project_add", json!({"input":{"path":other_root}})).unwrap()["added"].clone();
+
+    let parent = call(
+        &app,
+        "agent_start",
+        json!({
+            "request": {
+                "hostId": null,
+                "cli": "claude-code",
+                "args": [],
+                "projectId": project["id"],
+                "folder": project["path"],
+                "executable": null,
+                "orchestration": {}
+            }
+        }),
+    )
+    .unwrap();
+
+    // Authorized parent creates worktree and receives configured setup commands.
+    let create = |name: &str| {
+        crate::agents::test_run_operation(
+            &app,
+            &parent,
+            tauminus_app::agents::run_requests::RunOperation::CreateWorktree {
+                name: name.into(),
+                run_setup: true,
+            },
+        )
+    };
+    let created = create("worker-1").unwrap();
+    assert_eq!(created["worktree"]["branch"], "task/worker-1");
+    assert_eq!(
+        created["authorizedSetupCommands"],
+        json!([orchestration_test_setup()])
+    );
+
+    let mut revised: Vec<String> = serde_json::from_str(orchestration_test_setup()).unwrap();
+    revised.push("updated".into());
+    run_test_git(
+        root,
+        &[
+            "config",
+            "--local",
+            "tauminus.worktreeSetup",
+            &serde_json::to_string(&revised).unwrap(),
+        ],
+    );
+    let after_edit = create("worker-after-edit").unwrap();
+    assert_eq!(after_edit["authorizedSetupCommands"], json!([]));
+
+    // Cross-project worktree request is denied before creating anything.
+    let cross_project = call(
+        &app,
+        "project_orchestrated_create_worktree",
+        json!({
+            "parentSession": parent,
+            "id": other_project["id"],
+            "expectedPath": other_project["path"],
+            "name": "worker-other",
+            "runSetupCommands": true
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(cross_project["code"], "not_allowed");
+    assert_eq!(
+        run_test_git(&other_root, &["branch", "--list", "task/worker-other"]).as_slice(),
+        b""
+    );
+
+    // Revoking the grant blocks subsequent orchestrated worktree creation.
+    assert_eq!(
+        call(
+            &app,
+            "agent_orchestration_revoke",
+            json!({ "parentSession": parent })
+        )
+        .unwrap(),
+        json!(true)
+    );
+    let after_revoke = call(
+        &app,
+        "project_orchestrated_create_worktree",
+        json!({
+            "parentSession": parent,
+            "id": project["id"],
+            "expectedPath": project["path"],
+            "name": "worker-2",
+            "runSetupCommands": true
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(after_revoke["code"], "not_allowed");
 }

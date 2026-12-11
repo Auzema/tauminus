@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauminus_app::ports::ConfigHost;
 use tauminus_app::{HostBook, HostBookError};
 use tauminus_import::securecrt::File as CrtFile;
 use tauminus_import::{Parsed, csv, decode, mobaxterm, putty, securecrt};
@@ -51,10 +52,7 @@ const MAX_DEPTH: usize = 16;
 /// after its preview is accepted, takes the same limit.
 pub(crate) const IMPORT_LIMIT: Duration = Duration::from_secs(30);
 
-/// Imports hosts from `kind`: from the file or folder the user picks, or
-/// for [`ImportKind::Putty`] from PuTTY's own store. `None` when the user
-/// picked nothing. The read and the save after the pick take at most
-/// [`IMPORT_LIMIT`] (see [`import_read`]).
+/// Imports a picked PuTTY registry export or SecureCRT folder.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn hosts_import_from<R: tauri::Runtime>(
@@ -76,18 +74,15 @@ pub(crate) async fn hosts_import_from<R: tauri::Runtime>(
             "preview the MobaXterm file and choose sessions before importing",
         ));
     }
+    if kind == ImportKind::Putty {
+        return Err(local_putty_requires_preview());
+    }
+    let Some(path) = pick(app, &choosing, kind).await? else {
+        return Ok(None);
+    };
     let home = home.0.clone().unwrap_or_default();
-    let reading: Box<dyn FnOnce() -> Result<Parsed, CommandError> + Send> =
-        if kind == ImportKind::Putty {
-            Box::new(move || putty_here(&home))
-        } else {
-            let Some(path) = pick(app, &choosing, kind).await? else {
-                return Ok(None);
-            };
-            Box::new(move || read(kind, &path, &home))
-        };
     let deadline = tokio::time::Instant::now() + IMPORT_LIMIT;
-    import_read(hosts.book()?, reading, deadline)
+    import_read(hosts.book()?, move || read(kind, &path, &home), deadline)
         .await
         .map(Some)
 }
@@ -164,7 +159,8 @@ async fn pick<R: tauri::Runtime>(
                 .set_title("Import MobaXterm sessions")
                 .add_filter("MobaXterm", &["ini", "mxtsessions"])
                 .blocking_pick_file(),
-            ImportKind::SecureCrt | ImportKind::Putty => dialog
+            ImportKind::Putty => None,
+            ImportKind::SecureCrt => dialog
                 .set_title("Choose SecureCRT's Config or Sessions folder")
                 .blocking_pick_folder(),
         }
@@ -197,56 +193,64 @@ fn read(kind: ImportKind, path: &Path, home: &Path) -> Result<Parsed, CommandErr
             let (config, files) = session_tree(path)?;
             Parsed::new("SecureCRT", name, securecrt::sessions(files, &config))
         }
-        ImportKind::Putty => putty_here(home)?,
+        ImportKind::Putty => return Err(local_putty_requires_preview()),
     })
 }
 
-/// PuTTY's and KiTTY's sessions in the registry.
-#[cfg(windows)]
-fn putty_here(_home: &Path) -> Result<Parsed, CommandError> {
-    let failed = |e: std::io::Error| CommandError::new(ErrorCode::Internal, e.to_string());
-    let mut hosts = putty::read_registry(putty::PUTTY).map_err(failed)?;
-    hosts.extend(putty::read_registry(putty::KITTY).map_err(failed)?);
-    Ok(Parsed::new("PuTTY", "PuTTY's sessions".into(), hosts))
+fn local_putty_requires_preview() -> CommandError {
+    CommandError::new(
+        ErrorCode::InvalidArgument,
+        "preview the local PuTTY sessions and choose hosts before importing",
+    )
 }
 
-/// PuTTY's session files, from the first folder PuTTY would use that
-/// exists.
+#[cfg(windows)]
+fn putty_here(_home: &Path) -> Result<(Vec<ConfigHost>, usize), CommandError> {
+    putty::read_registries(&[putty::PUTTY, putty::KITTY], MAX_FILES)
+        .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))
+}
+
+/// The first existing session directory in PuTTY's search order.
 #[cfg(not(windows))]
-fn putty_here(home: &Path) -> Result<Parsed, CommandError> {
+fn putty_here(home: &Path) -> Result<(Vec<ConfigHost>, usize), CommandError> {
     let dirs = putty::session_dirs(home, |name| std::env::var(name).ok());
-    let Some(dir) = dirs.into_iter().find(|d| d.is_dir()) else {
-        return Err(CommandError::new(
+    let dir = dirs.into_iter().find(|d| d.is_dir()).ok_or_else(|| {
+        CommandError::new(
             ErrorCode::NotFound,
             "PuTTY has no saved sessions here (~/.putty/sessions)",
-        ));
-    };
-    let mut files = Vec::new();
+        )
+    })?;
+    putty_entries(std::fs::read_dir(dir).map_err(|e| io(&e))?, MAX_FILES)
+}
+
+#[cfg(any(not(windows), test))]
+fn putty_entries(
+    mut entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
+    limit: usize,
+) -> Result<(Vec<ConfigHost>, usize), CommandError> {
+    let mut hosts = Vec::new();
     let mut total = 0;
-    for entry in std::fs::read_dir(&dir)
-        .map_err(|e| io(&e))?
-        .flatten()
-        .take(MAX_FILES)
-    {
-        let path = entry.path();
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+    for entry in entries.by_ref().take(limit) {
+        let entry = entry.map_err(|e| io(&e))?;
+        if !entry.file_type().map_err(|e| io(&e))?.is_file() {
             continue;
         }
-        let bytes = read_capped(&path, MAX_FILE)?;
+        let name = putty::unescape(&entry.file_name().to_string_lossy());
+        if name == "Default Settings" {
+            continue;
+        }
+        let bytes = read_capped(&entry.path(), MAX_FILE)?;
         total += bytes.len() as u64;
         if total > MAX_TREE {
             return Err(too_big());
         }
-        files.push((
-            entry.file_name().to_string_lossy().into_owned(),
-            decode(&bytes),
-        ));
+        if let Some(host) = putty::session_file(&name, &decode(&bytes)) {
+            hosts.push(host);
+        }
     }
-    Ok(Parsed::new(
-        "PuTTY",
-        dir.display().to_string(),
-        putty::session_files(files.iter().map(|(n, t)| (n.as_str(), t.as_str()))),
-    ))
+    // One unread entry witnesses truncation without scanning the rest of the directory.
+    let more = entries.next().transpose().map_err(|e| io(&e))?.is_some();
+    Ok((hosts, usize::from(more)))
 }
 
 fn io(error: &std::io::Error) -> CommandError {

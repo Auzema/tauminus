@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 
-# Several §3.11 paths (including icons, styles and the layout specs) were
+# Several §3.11 paths (including styles and the layout specs) were
 # rewritten in place. Only entries whose removal has landed belong here.
 REMOVED = {
     "crates/tauminus-ai",
@@ -26,6 +26,7 @@ REMOVED = {
     "apps/desktop/src/ipc/fake-ai.ts",
     "apps/desktop/e2e/ai.spec.ts",
     "apps/desktop/src/app/App.tsx",
+    "apps/desktop/src/app/icons.tsx",
     "apps/desktop/src/app/LegacyDialogs.tsx",
     "apps/desktop/src/app/legacy-bridge.ts",
     "apps/desktop/src/app/shell.ts",

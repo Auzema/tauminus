@@ -1342,6 +1342,15 @@ another way, the code's way is recorded here.
   writes them. A build with none says so and offers no install. The release
   bundle does not carry them yet.
 
+## Public command for agent runs
+
+Starting with helper 0.0.4, the reviewed install publishes the bundled
+helper as `~/.local/share/tauminus/guard/<version>/tauminus`. Existing
+installations of earlier versions keep their version directories. The
+authenticated run wrapper prepends its installed directory to the agent's
+`PATH` so its children can run `tauminus worker` and `tauminus worktree`.
+The desktop still opens the helper by its verified absolute path.
+
 ## Still open
 
 - The three items of "What keeps Claude Code unavailable" (`M6-06`).

@@ -648,6 +648,31 @@ impl From<tauminus_app::TaskWorktree> for TaskWorktreeView {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrchestratedTaskWorktreeView {
+    worktree: TaskWorktreeView,
+    authorized_setup_commands: Vec<String>,
+}
+
+impl From<tauminus_app::OrchestratedTaskWorktree> for OrchestratedTaskWorktreeView {
+    fn from(created: tauminus_app::OrchestratedTaskWorktree) -> Self {
+        Self {
+            worktree: created.worktree.into(),
+            authorized_setup_commands: created.authorized_setup_commands,
+        }
+    }
+}
+
+pub(crate) fn worktree_error(error: tauminus_app::TaskWorktreeError) -> CommandError {
+    match error {
+        tauminus_app::TaskWorktreeError::Orchestration(err) => {
+            tauminus_app::agents::AgentError::Orchestration(err).into()
+        }
+        other => invalid(other),
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn project_task_worktrees(
@@ -676,6 +701,23 @@ pub(crate) async fn project_create_worktree(
         .await
         .map(Into::into)
         .map_err(invalid)
+}
+
+/// Only the authenticated run receiver may request a grant-backed checkout.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn project_orchestrated_create_worktree(
+    parent_session: crate::agents::AgentKeyView,
+    id: String,
+    expected_path: String,
+    name: String,
+    run_setup_commands: bool,
+) -> Result<OrchestratedTaskWorktreeView, CommandError> {
+    drop((parent_session, id, expected_path, name, run_setup_commands));
+    Err(tauminus_app::agents::AgentError::Orchestration(
+        tauminus_domain::OrchestrationError::NotAuthorized,
+    )
+    .into())
 }
 
 #[tauri::command]

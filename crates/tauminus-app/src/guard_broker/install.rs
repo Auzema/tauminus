@@ -127,7 +127,7 @@ const fn sweep_argv(path: &str) -> [&str; 4] {
 
 /// The name of a partial file with these 16 hex digits.
 fn partial_name(digits: &str) -> String {
-    format!("{HELPER_FILE}.partial-{digits}")
+    format!("tauminus-guard.partial-{digits}")
 }
 
 /// A new partial file's name: [`partial_name`] of [`PARTIAL_DIGITS`] random

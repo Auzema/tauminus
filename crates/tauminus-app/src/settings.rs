@@ -161,6 +161,7 @@ struct Core {
     device: Result<Arc<dyn StateStore>, String>,
     changes: tokio::sync::watch::Sender<u64>,
     default_identity: tokio::sync::watch::Sender<u64>,
+    default_jumps: tokio::sync::watch::Sender<u64>,
     inner: RwLock<Inner>,
     writer: Arc<Mutex<()>>,
     timeout: Duration,
@@ -283,6 +284,7 @@ impl Core {
             device: state,
             changes: tokio::sync::watch::Sender::new(0),
             default_identity: tokio::sync::watch::Sender::new(0),
+            default_jumps: tokio::sync::watch::Sender::new(0),
             inner: RwLock::new(Inner {
                 doc: SettingsDoc::default(),
                 device: HashMap::new(),
@@ -419,10 +421,13 @@ impl Core {
     fn publish_doc(&self, doc: SettingsDoc) {
         let mut inner = self.write_inner();
         if inner.doc != doc {
-            let key = tauminus_domain::link::IDENTITY;
-            if inner.doc.app.get(key) != doc.app.get(key) {
-                self.default_identity
-                    .send_modify(|revision| *revision = revision.wrapping_add(2));
+            for (key, signal) in [
+                (tauminus_domain::link::IDENTITY, &self.default_identity),
+                (tauminus_domain::link::JUMP, &self.default_jumps),
+            ] {
+                if inner.doc.app.get(key) != doc.app.get(key) {
+                    signal.send_modify(|revision| *revision = revision.wrapping_add(2));
+                }
             }
             inner.doc = doc;
             self.changes
@@ -438,10 +443,11 @@ impl Core {
             return Ok(());
         }
         // An import using the default must see a settings write already in flight.
-        let key = tauminus_domain::link::IDENTITY;
-        let changing_identity = self.read_inner().doc.app.get(key) != next.app.get(key);
-        let _identity = changing_identity
+        let changing = |key| self.read_inner().doc.app.get(key) != next.app.get(key);
+        let _identity = changing(tauminus_domain::link::IDENTITY)
             .then(|| crate::host_links::AuthorizationEdit::begin(&self.default_identity));
+        let _jumps = changing(tauminus_domain::link::JUMP)
+            .then(|| crate::host_links::AuthorizationEdit::begin(&self.default_jumps));
         match self.shared.save(&next).await {
             Ok(()) => {
                 self.publish_doc(next);
@@ -880,6 +886,10 @@ impl SettingsBook {
 
     pub(crate) fn identity_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.core.default_identity.subscribe()
+    }
+
+    pub(crate) fn jump_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.core.default_jumps.subscribe()
     }
 
     /// Refresh the shared file under the book writer before merging other devices.

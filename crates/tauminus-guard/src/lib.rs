@@ -17,8 +17,11 @@
 //! - `journal [--generation <n> --offset <n>]`: started by the desktop over
 //!   SSH, streams the journal from the stored position and follows it.
 //! - `version`: prints the helper version and the protocol number.
+//! - `worker-processes PID...`: observes up to 64 Linux worker PIDs for quota recovery.
+//! - An authorized Linux agent uses the installed `tauminus worker <agent> [mode]`
+//!   and `tauminus worktree <name> <setup|skip-setup>` commands.
 //!
-//! No mode prints a command, a working directory or a frame.
+//! No mode prints a caller's command, working directory or frame.
 
 #[cfg(unix)]
 mod broker;
@@ -38,6 +41,8 @@ mod journal;
     )
 )]
 mod reason;
+#[cfg(target_os = "linux")]
+mod run_receiver;
 #[cfg(unix)]
 mod spool;
 #[cfg(unix)]
@@ -84,6 +89,16 @@ enum Mode {
         executable: PathBuf,
         args: Vec<OsString>,
     },
+    #[cfg(target_os = "linux")]
+    RunParent {
+        commitment: String,
+        executable: PathBuf,
+        args: Vec<OsString>,
+    },
+    #[cfg(target_os = "linux")]
+    RunReceiver,
+    #[cfg(target_os = "linux")]
+    RunRequest(Vec<u8>),
     Status,
     /// `from` is the reader's stored position, `None` to read from the start.
     Journal {
@@ -97,6 +112,40 @@ enum Mode {
 fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Mode> {
     let mut args = args.into_iter();
     let mode = args.next()?;
+    #[cfg(target_os = "linux")]
+    match mode.to_str()? {
+        "run-parent" => {
+            let commitment = args.next()?.into_string().ok()?;
+            if args.next()? != "--" {
+                return None;
+            }
+            let executable = PathBuf::from(args.next()?);
+            return Some(Mode::RunParent {
+                commitment,
+                executable,
+                args: args.collect(),
+            });
+        }
+        "run-receiver" => return args.next().is_none().then_some(Mode::RunReceiver),
+        "worker" | "worktree" => {
+            let mut packet = mode.into_string().ok()?;
+            for word in args {
+                let word = word.to_str()?;
+                if word.is_empty()
+                    || word.bytes().any(|b| b.is_ascii_whitespace())
+                    || packet.len().saturating_add(word.len())
+                        >= tauminus_domain::agent_orchestration::request::MAX_RUN_REQUEST
+                {
+                    return None;
+                }
+                packet.push(' ');
+                packet.push_str(word);
+            }
+            tauminus_domain::agent_orchestration::request::RunOperation::parse(packet.as_bytes())?;
+            return Some(Mode::RunRequest(packet.into_bytes()));
+        }
+        _ => {}
+    }
     let mut socket = None;
     let mut spool = None;
     let mut executable = None;
@@ -219,9 +268,28 @@ fn codex_exit(result: Result<ExitCode, reason::Reason>) -> ExitCode {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn run_exit(success: bool) -> ExitCode {
+    if success {
+        ExitCode::SUCCESS
+    } else {
+        say(
+            io::stderr(),
+            format_args!("The run channel is unavailable or the request was refused."),
+        );
+        ExitCode::from(DENY)
+    }
+}
+
 #[cfg(unix)]
 fn run(mode: Mode) -> ExitCode {
     match mode {
+        #[cfg(target_os = "linux")]
+        Mode::RunParent { commitment, executable, args } => run_exit(run_receiver::parent(&commitment, &executable, &args).is_ok()),
+        #[cfg(target_os = "linux")]
+        Mode::RunReceiver => run_exit(run_receiver::receiver().is_ok()),
+        #[cfg(target_os = "linux")]
+        Mode::RunRequest(packet) => run_receiver::request_exit(&packet),
         Mode::Version => {
             say(
                 io::stdout(),

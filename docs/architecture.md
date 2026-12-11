@@ -25,6 +25,7 @@ crates/
   tauminus-forge/          adapter: GitHub project avatars and their local cache
   tauminus-guard/          executable: the host guard helper and approval broker
   tauminus-import/         adapter: hosts from CSV, PuTTY, MobaXterm and SecureCRT files
+  tauminus-managed/        executable: manages EC2 worktree machines through tauminus-cloud
   tauminus-mosh/           adapter: the upstream mosh-client on a PTY
   tauminus-presence/       adapter: Touch ID, Windows Hello, polkit before the keychain unlocks
   tauminus-pty/            adapter: local shells over portable-pty

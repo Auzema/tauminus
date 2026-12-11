@@ -124,7 +124,7 @@ impl GitSnapshotDir {
                 .map_err(setup_failed)?;
             }
         }
-        if policy.blob_comparison.is_none() && !policy.untracked_comparison {
+        if policy.copies_source_index(argv) {
             copy_index_snapshot(source, &git, remaining).map_err(setup_failed)?;
         }
         git.to_str()

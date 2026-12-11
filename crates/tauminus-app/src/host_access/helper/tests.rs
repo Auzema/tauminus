@@ -20,11 +20,12 @@ fn reference(hosts: &HelperHosts) -> HostRef {
 }
 
 fn version_runs(hosts: &HelperHosts) -> usize {
+    let path = hosts.host.helper_path();
     hosts.host.record(|state| {
         state
             .execs
             .iter()
-            .filter(|command| command.contains("tauminus-guard") && command.contains("version"))
+            .filter(|command| command.contains(&path) && command.contains("'version'"))
             .count()
     })
 }
@@ -626,7 +627,7 @@ async fn the_journal_is_streamed_from_the_verified_helper_with_the_stored_positi
         .into_iter()
         .chain(commands)
     {
-        if command.contains("tauminus-guard") {
+        if command.contains("'version'") || command.contains("'journal'") {
             assert!(command.contains(&path), "{command}");
         }
     }

@@ -405,6 +405,16 @@ impl ControlChannel for FakeChannel {
     }
 }
 
+#[test]
+fn worker_checkout_rejects_another_connection_for_the_same_saved_host() {
+    let original: Arc<dyn SshConnection> = Arc::new(FakeConn::default());
+    let replacement: Arc<dyn SshConnection> = Arc::new(FakeConn::default());
+    let checked = crate::ports::CheckedAgentCheckout::for_test_directory("/repo")
+        .for_test_connection(Arc::clone(&original), "original");
+    assert!(checked.uses_connection(&original));
+    assert!(!checked.uses_connection(&replacement));
+}
+
 impl SshConnection for FakeConn {
     fn open_shell<'a>(
         &'a self,
@@ -1262,6 +1272,8 @@ async fn pinned_ssh_exec_preserves_exit_and_rechecks_with_other_exec_slots_occup
         let _other_first = channels.admit(OpenClass::Regular).unwrap();
         let _other_second = channels.admit(OpenClass::Regular).unwrap();
         let remote = SshBoundExec {
+            project: None,
+            binding: None,
             connection: Arc::clone(&conn) as Arc<dyn SshConnection>,
             channels: channels.clone(),
             pending: Mutex::default(),
@@ -1939,22 +1951,125 @@ impl HostStore for MemoryHosts {
 }
 
 #[derive(Default)]
-struct MemoryProjects(AtomicUsize);
+struct MemoryProjects {
+    next: AtomicUsize,
+    list: Arc<tokio::sync::Mutex<ProjectList>>,
+}
 
 impl ProjectStore for MemoryProjects {
+    fn hold_project<'a>(
+        &'a self,
+        id: &'a tauminus_domain::ProjectId,
+    ) -> BoxFuture<
+        'a,
+        Result<(crate::ports::StoreLock, Option<tauminus_domain::Project>), StoreError>,
+    > {
+        Box::pin(async move {
+            let guard = Arc::clone(&self.list).lock_owned().await;
+            let project = guard.get(id).cloned();
+            Ok((Box::new(guard) as crate::ports::StoreLock, project))
+        })
+    }
+
     fn read_committed(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
         self.load()
     }
 
     fn load(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
-        Box::pin(async { Ok(ProjectList::default()) })
+        Box::pin(async { Ok(self.list.lock().await.clone()) })
     }
-    fn save<'a>(&'a self, _p: &'a ProjectList) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(async { Ok(()) })
+    fn save<'a>(&'a self, list: &'a ProjectList) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async {
+            self.list.lock().await.clone_from(list);
+            Ok(())
+        })
     }
     fn new_id(&self) -> String {
-        format!("p{}", self.0.fetch_add(1, Ordering::SeqCst))
+        format!("p{}", self.next.fetch_add(1, Ordering::SeqCst))
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn orchestration_project_can_change_while_ssh_is_waiting_and_is_rechecked_at_dispatch() {
+    let r = connected().await;
+    let host = r.web.clone();
+    let store = Arc::new(MemoryProjects::default());
+    let id = tauminus_domain::ProjectId::parse("first").unwrap();
+    let other = tauminus_domain::ProjectId::parse("second").unwrap();
+    let mut list = ProjectList::default();
+    for (id, folder) in [(&id, "/first"), (&other, "/second")] {
+        list.add(
+            id.clone(),
+            host.clone(),
+            path(OsFamily::Posix, folder),
+            Label::parse(id.as_str()).unwrap(),
+            ProjectOrigin::Manual,
+        )
+        .unwrap();
+    }
+    store.save(&list).await.unwrap();
+    let project = crate::projects::SavedProjectBinding::new(store.clone(), list.get(&id).unwrap());
+    let revisions = watch::Sender::new(0);
+    let fence = crate::ports::AdmissionFence::new(revisions.subscribe(), Arc::default());
+    let channels = ExecChannels::new(watch::channel(0).1);
+    let connection = r.dyn_conn();
+    let sent = AtomicBool::new(false);
+    let receipt = || ExecReceipt {
+        pending: None,
+        sent: Some(&sent),
+        admission: Some(&fence),
+        project: Some(&project),
+    };
+    let request = ExecRequest::new(Vec::new()).limited(128, Duration::from_secs(30));
+    r.reply("first start", Reply::Hang);
+    let mut first = std::pin::pin!(run_admitted_exec(
+        &channels.opens,
+        channels.admit(OpenClass::Regular).unwrap(),
+        &connection,
+        "first start",
+        &request,
+        None,
+        receipt(),
+    ));
+    tokio::select! {
+        result = &mut first => panic!("confirmation must still be pending: {result:?}"),
+        () = async { while !sent.load(Ordering::SeqCst) { tokio::task::yield_now().await; } } => {}
+    }
+    tokio::time::advance(Duration::from_secs(3)).await;
+    list.rename(&other, Label::parse("Renamed").unwrap())
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), store.save(&list))
+        .await
+        .unwrap()
+        .unwrap();
+
+    r.conn.set_mode(OpenMode::Late(Duration::from_secs(4)));
+    let opens = r.conn.sessions.load(Ordering::SeqCst);
+    let mut second = std::pin::pin!(run_admitted_exec(
+        &channels.opens,
+        channels.admit(OpenClass::Regular).unwrap(),
+        &connection,
+        "second start",
+        &request,
+        None,
+        receipt(),
+    ));
+    tokio::select! {
+        result = &mut second => panic!("channel open must still be pending: {result:?}"),
+        () = async {
+            while r.conn.sessions.load(Ordering::SeqCst) == opens {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    list.set_path(&id, path(OsFamily::Posix, "/replacement"))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), store.save(&list))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(second.await, Err(ExecError::ScopeChanged(_))));
+    assert_eq!(r.conn.commands.lock().unwrap().as_slice(), ["first start"]);
 }
 
 #[tokio::test]
@@ -2409,6 +2524,12 @@ async fn a_live_only_lookup_finds_an_identity_login_while_the_vault_is_locked() 
         .await
         .unwrap();
     r.vault.lock().await;
+    assert_eq!(
+        crate::ports::AgentTmux::login_binding(&r.hosts, &id)
+            .await
+            .unwrap(),
+        crate::preflight::login_binding(&login),
+    );
     let out = r.hosts.run(&r.web, live_only("remote")).await.unwrap();
     assert_eq!(out.stdout, b"git@github.com:o/r.git\n");
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
@@ -3759,6 +3880,558 @@ impl Drop for SavedGitFixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(self.root.parent().unwrap());
     }
+}
+
+#[cfg(unix)]
+async fn saved_orchestration_project(
+    ssh: &Arc<SshHosts>,
+    host: &HostRef,
+    root: &HostPath,
+) -> (Projects, tauminus_domain::ProjectId) {
+    let store = Arc::new(MemoryProjects::default());
+    let project = tauminus_domain::ProjectId::parse("remote").unwrap();
+    let mut list = ProjectList::default();
+    list.add(
+        project.clone(),
+        host.clone(),
+        root.clone(),
+        Label::parse("Remote").unwrap(),
+        ProjectOrigin::Manual,
+    )
+    .unwrap();
+    store.save(&list).await.unwrap();
+    let hosts = Arc::new(
+        HostBook::open(Arc::new(MemoryHosts::default()))
+            .await
+            .unwrap(),
+    );
+    let projects = Projects::open(store, ssh.clone(), ssh.clone(), hosts, None)
+        .await
+        .unwrap();
+    (projects, project)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn replacement_connection_for_the_same_login_receives_no_worker_checkout_reads() {
+    use crate::agents::{
+        StartRequest,
+        run_requests::{RunOperation, VerifiedRunCaller},
+        test_sessions,
+    };
+    use tauminus_domain::agent_launch::{AgentCli, AgentMode};
+
+    let repo = SavedGitFixture::new("worker-reconnect").await;
+    repo.git(&["commit", "--allow-empty", "-qm", "initial"])
+        .await;
+    let root = &repo.scope.root;
+    let rig = connected().await;
+    *rig.conn.shell_home.lock().unwrap() = Some(repo.home.clone());
+    let host = rig.web.clone();
+    let HostRef::Saved(id) = &host else {
+        unreachable!()
+    };
+    let original = rig.dyn_conn();
+    let ssh = Arc::new(rig.hosts);
+    let (projects, project) = saved_orchestration_project(&ssh, &host, root).await;
+    let mut checkout = projects
+        .orchestration_checkout(&project, &host, None)
+        .await
+        .unwrap();
+    let login = checkout.policy.host_binding.clone().unwrap();
+    let sessions = test_sessions();
+    let parent = sessions
+        .start_in_checkout(
+            StartRequest {
+                host: host.clone(),
+                cli: AgentCli::ClaudeCode,
+                mode: AgentMode::Supervised,
+                args: vec![],
+                project: Some(project),
+                folder: Some(root.to_string()),
+                executable: None,
+                orchestration: Some(std::mem::take(&mut checkout.policy)),
+            },
+            None,
+            Some(checkout.take_checked_checkout()),
+        )
+        .await
+        .unwrap();
+    let launch = sessions.row(&parent).unwrap().agent.unwrap();
+    let (_registration, state) = watch::channel(());
+    let caller = VerifiedRunCaller::from_test_receiver(&sessions, parent, launch, state)
+        .with_test_connection(original);
+    let request = sessions
+        .test_receive_run_operation(
+            caller,
+            RunOperation::StartWorker {
+                cli: AgentCli::Codex,
+                requested_mode: None,
+            },
+        )
+        .unwrap();
+    let mut reviewed = projects
+        .received_worker_checkout(&sessions, &request)
+        .await
+        .unwrap();
+
+    ssh.connections.retire_host(id);
+    let replacement = Arc::new(FakeConn::default());
+    *replacement.shell_home.lock().unwrap() = Some(repo.home.clone());
+    *replacement.sftp.home.lock().unwrap() = "/home/ops".to_owned();
+    *rig.connector.conn.lock().unwrap() = Arc::clone(&replacement);
+    ssh.connect(&host, Arc::new(NoPrompts)).await.unwrap();
+    let live = ssh.agent_link(&host).await.unwrap();
+    assert_eq!(live.binding(), Some(login));
+    assert!(Arc::ptr_eq(
+        &live.connection,
+        &(replacement.clone() as Arc<dyn SshConnection>)
+    ));
+    assert!(request.caller().grant(&sessions).is_ok());
+
+    assert!(matches!(
+        projects.recheck_reviewed_checkout(&mut reviewed).await,
+        Err(crate::TaskWorktreeError::Orchestration(
+            tauminus_domain::OrchestrationError::CrossHostDenied
+        ))
+    ));
+    let result = projects.received_worker_checkout(&sessions, &request).await;
+    assert!(matches!(
+        result,
+        Err(crate::TaskWorktreeError::Orchestration(
+            tauminus_domain::OrchestrationError::CrossHostDenied
+        ))
+    ));
+    assert!(replacement.commands.lock().unwrap().is_empty());
+    assert!(replacement.sftp.stat_calls.lock().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+async fn register_worktree_test_parent(
+    projects: &Projects,
+    sessions: &crate::agents::AgentSessions,
+    project: &tauminus_domain::ProjectId,
+    host: &HostRef,
+    connection: Arc<dyn SshConnection>,
+) -> (
+    tauminus_domain::SessionKey,
+    watch::Sender<()>,
+    crate::agents::run_requests::VerifiedRunCaller,
+) {
+    use crate::agents::{StartRequest, run_requests::VerifiedRunCaller};
+    use tauminus_domain::agent_launch::{AgentCli, AgentMode};
+    let mut checkout = projects
+        .orchestration_checkout(project, host, None)
+        .await
+        .unwrap();
+    let parent = sessions
+        .start_in_checkout(
+            StartRequest {
+                host: host.clone(),
+                cli: AgentCli::ClaudeCode,
+                mode: AgentMode::Supervised,
+                args: vec![],
+                project: Some(project.clone()),
+                folder: Some(checkout.path.to_string()),
+                executable: None,
+                orchestration: Some(checkout.policy.clone()),
+            },
+            None,
+            Some(checkout.take_checked_checkout()),
+        )
+        .await
+        .unwrap();
+    let launch = sessions.row(&parent).unwrap().agent.unwrap();
+    let (registration, state) = watch::channel(());
+    let receiver = VerifiedRunCaller::from_test_receiver(sessions, parent.clone(), launch, state)
+        .with_test_connection(connection);
+    (parent, registration, receiver)
+}
+
+#[cfg(unix)]
+fn install_checkout_race_fixture(home: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let bin = home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let wrapper = bin.join("git");
+    // A harmless EOL change lasts for Git's whole checkout, between both live pin checks.
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+PATH=${PATH#*:}
+export PATH
+case " $* " in
+    *" worktree add "*"task/collision "*)
+        git "$@"
+        printf 'independent file\n' > "$HOME/../checkout-task-collision/tracked.txt"
+        ;;
+    *" read-tree -m -u "*)
+        config=$HOME/../checkout/.git/config
+        cp "$config" "$HOME/config-before"
+        sed 's/eol = lf/eol = crlf/' "$HOME/config-before" > "$config"
+        grep -q 'eol = crlf' "$config"
+        result=0
+        git "$@" || result=$?
+        cat "$HOME/config-before" > "$config"
+        : > "$HOME/observed-population"
+        exit "$result"
+        ;;
+    *) exec git "$@" ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn orchestrated_worktree_uses_frozen_config_and_preserves_a_late_file() {
+    use crate::agents::{run_requests::RunOperation, test_sessions};
+
+    let repo = SavedGitFixture::new("frozen-worktree").await;
+    repo.git(&["config", "--local", "branch.autoSetupMerge", "always"])
+        .await;
+    repo.git(&["config", "--local", "core.autocrlf", "false"])
+        .await;
+    repo.git(&["config", "--local", "core.eol", "lf"]).await;
+    let setup = r#"["/bin/sh","-c",": > prepared"]"#;
+    repo.git(&["config", "--local", "tauminus.worktreeSetup", setup])
+        .await;
+    std::fs::write(repo.root.join(".gitattributes"), b"*.txt text\n").unwrap();
+    std::fs::write(repo.root.join("tracked.txt"), b"committed\n").unwrap();
+    repo.git(&["add", "--", ".gitattributes", "tracked.txt"])
+        .await;
+    repo.git(&["commit", "-qm", "initial"]).await;
+    let rig = connected().await;
+    *rig.conn.shell_home.lock().unwrap() = Some(repo.home.clone());
+    rig.hosts
+        .set_agent_admission(Arc::new(AdmitAll(watch::Sender::new(0), Arc::default())));
+    let host = rig.web.clone();
+    let connection = rig.dyn_conn();
+    let ssh = Arc::new(rig.hosts);
+    let (projects, project) = saved_orchestration_project(&ssh, &host, &repo.scope.root).await;
+    let sessions = test_sessions();
+    let (_parent, _registration, caller) =
+        register_worktree_test_parent(&projects, &sessions, &project, &host, connection).await;
+    let create = |name: &str| {
+        let request = sessions
+            .test_receive_run_operation(
+                caller.clone(),
+                RunOperation::CreateWorktree {
+                    name: name.to_owned(),
+                    run_setup: true,
+                },
+            )
+            .unwrap();
+        let projects = &projects;
+        let sessions = &sessions;
+        async move { projects.create_received_worktree(sessions, &request).await }
+    };
+    install_checkout_race_fixture(&repo.home);
+
+    let created = create("frozen").await.unwrap();
+    let folder = std::path::Path::new(created.worktree.path.as_str());
+    assert_eq!(
+        test_git(
+            folder,
+            &["rev-parse", "--symbolic-full-name", "@{upstream}"]
+        )
+        .await,
+        repo.git(&["symbolic-ref", "HEAD"]).await
+    );
+    assert!(repo.home.join("observed-population").is_file());
+    assert_eq!(
+        std::fs::read(folder.join("tracked.txt")).unwrap(),
+        b"committed\n"
+    );
+    assert_eq!(
+        test_git(folder, &["symbolic-ref", "--short", "HEAD"]).await,
+        b"task/frozen\n"
+    );
+    assert_eq!(
+        test_git(folder, &["status", "--porcelain"]).await,
+        b"?? prepared\n"
+    );
+    assert_eq!(
+        test_git(folder, &["rev-parse", "HEAD"]).await,
+        repo.git(&["rev-parse", "HEAD"]).await
+    );
+
+    let result = create("collision").await;
+    assert!(
+        matches!(result, Err(crate::TaskWorktreeError::CheckoutIncomplete { ref branch, .. }) if branch == "task/collision"),
+        "{result:?}"
+    );
+    let partial = repo.root.with_file_name("checkout-task-collision");
+    assert_eq!(
+        std::fs::read(partial.join("tracked.txt")).unwrap(),
+        b"independent file\n"
+    );
+    assert!(!partial.join("prepared").exists());
+    assert_eq!(
+        test_git(&partial, &["symbolic-ref", "--short", "HEAD"]).await,
+        b"task/collision\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_remote_worktree_uses_the_parents_checkout_and_reviewed_setup_until_revocation() {
+    use crate::agents::{
+        run_requests::{RunOperation, VerifiedRunCaller},
+        test_sessions,
+    };
+    use tauminus_domain::WorktreeCreateRequest;
+
+    let repo = SavedGitFixture::new("orchestrated-add").await;
+    repo.git(&["commit", "--allow-empty", "-qm", "initial"])
+        .await;
+    let setup = r#"["/bin/sh","-c",": > prepared"]"#;
+    repo.git(&["config", "--local", "tauminus.worktreeSetup", setup])
+        .await;
+    let rig = connected().await;
+    *rig.conn.shell_home.lock().unwrap() = Some(repo.home.clone());
+    rig.hosts
+        .set_agent_admission(Arc::new(AdmitAll(watch::Sender::new(0), Arc::default())));
+    let host = rig.web.clone();
+    let connection = rig.dyn_conn();
+    let ssh = Arc::new(rig.hosts);
+    let (projects, project) = saved_orchestration_project(&ssh, &host, &repo.scope.root).await;
+    let root = repo.scope.root.as_str();
+    let sessions = test_sessions();
+    let (parent, registration, receiver) = register_worktree_test_parent(
+        &projects,
+        &sessions,
+        &project,
+        &host,
+        Arc::clone(&connection),
+    )
+    .await;
+    let request = |caller: &VerifiedRunCaller, name: &str, run_setup| {
+        sessions
+            .test_receive_run_operation(
+                caller.clone(),
+                RunOperation::CreateWorktree {
+                    name: name.to_owned(),
+                    run_setup,
+                },
+            )
+            .unwrap()
+    };
+    let create = |name: &'static str, setup| {
+        let operation = request(&receiver, name, setup);
+        let projects = &projects;
+        let sessions = &sessions;
+        async move {
+            projects
+                .create_received_worktree(sessions, &operation)
+                .await
+        }
+    };
+    let different = receiver
+        .clone()
+        .with_test_connection(Arc::new(FakeConn::default()));
+    assert!(matches!(
+        projects
+            .create_received_worktree(&sessions, &request(&different, "other-login", false))
+            .await,
+        Err(crate::TaskWorktreeError::Orchestration(
+            tauminus_domain::OrchestrationError::CrossHostDenied
+        ))
+    ));
+    assert_eq!(
+        repo.git(&["branch", "--list", "task/other-login"]).await,
+        Vec::<u8>::new()
+    );
+    for key in [
+        "filter.identity.clean",
+        "filter.identity.smudge",
+        "filter.identity.process",
+        "includeIf.onbranch:task/*.path",
+    ] {
+        repo.git(&["config", "--local", key, "/dev/null"]).await;
+        assert!(
+            matches!(
+                create("unreviewed-config", false).await,
+                Err(crate::TaskWorktreeError::CheckoutConfig)
+            ),
+            "checkout must reject {key} before creating the branch"
+        );
+        assert_eq!(
+            repo.git(&["branch", "--list", "task/unreviewed-config"])
+                .await,
+            Vec::<u8>::new()
+        );
+        assert!(
+            !repo
+                .root
+                .with_file_name("checkout-task-unreviewed-config")
+                .exists()
+        );
+        repo.git(&["config", "--local", "--unset-all", key]).await;
+    }
+    let created = create("with-setup", true).await.unwrap();
+    assert_eq!(created.authorized_setup_commands, [setup]);
+    assert!(
+        std::path::Path::new(created.worktree.path.as_str())
+            .join("prepared")
+            .is_file()
+    );
+    let skipped = create("without-setup", false).await.unwrap();
+    assert_eq!(skipped.authorized_setup_commands, Vec::<String>::new());
+    assert!(
+        !std::path::Path::new(skipped.worktree.path.as_str())
+            .join("prepared")
+            .exists()
+    );
+
+    repo.git(&[
+        "config",
+        "--local",
+        "tauminus.worktreeSetup",
+        r#"["/bin/sh","-c",": > changed"]"#,
+    ])
+    .await;
+    assert!(matches!(
+        create("changed-setup", true).await,
+        Err(crate::TaskWorktreeError::SetupChanged)
+    ));
+    assert_eq!(
+        repo.git(&["branch", "--list", "task/changed-setup"]).await,
+        Vec::<u8>::new()
+    );
+
+    let original = repo.root.with_file_name("original");
+    let replacement = repo.root.with_file_name("replacement");
+    std::fs::rename(&repo.root, &original).unwrap();
+    std::fs::create_dir(&repo.root).unwrap();
+    repo.git(&["init", "-q"]).await;
+    assert!(matches!(
+        create("replaced-root", false).await,
+        Err(crate::TaskWorktreeError::Orchestration(
+            tauminus_domain::OrchestrationError::CrossProjectDenied
+        ))
+    ));
+    assert_eq!(
+        repo.git(&["branch", "--list", "task/replaced-root"]).await,
+        Vec::<u8>::new()
+    );
+    std::fs::rename(&repo.root, replacement).unwrap();
+    std::fs::rename(original, &repo.root).unwrap();
+
+    let mut checkout = projects
+        .orchestration_checkout(&project, &host, None)
+        .await
+        .unwrap();
+    let checked = checkout.take_checked_checkout();
+    let permit = || {
+        sessions
+            .worktree_dispatch(&WorktreeCreateRequest {
+                parent_session: parent.clone(),
+                host_id: host.clone(),
+                project_id: project.clone(),
+                run_setup_commands: false,
+            })
+            .unwrap()
+            .1
+    };
+    assert!(
+        ssh.bind_orchestrated(&host, &checked, permit())
+            .await
+            .is_err()
+    );
+    let mut registered = permit();
+    registered.bind_caller(&receiver).unwrap();
+    let admitted = ssh
+        .bind_orchestrated(&host, &checked, registered)
+        .await
+        .unwrap();
+    let late = repo.root.join("late");
+    let pending = ExecRequest::new(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        r#": > "$1""#.into(),
+        "sh".into(),
+        late.to_str().unwrap().into(),
+    ]);
+    let (survivor, registration_state) = watch::channel(());
+    let other = VerifiedRunCaller::from_test_receiver(
+        &sessions,
+        parent.clone(),
+        sessions.row(&parent).unwrap().agent.unwrap(),
+        registration_state,
+    )
+    .with_test_connection(Arc::clone(&connection));
+    let mut registered = permit();
+    registered.bind_caller(&other).unwrap();
+    let before_revoke = ssh
+        .bind_orchestrated(&host, &checked, registered)
+        .await
+        .unwrap();
+    let directory = before_revoke.dir_identity(root).await.unwrap().unwrap();
+    // The account can define its own true. The post-exit pin probe uses the system tools.
+    let tools = repo.home.join("bin");
+    std::fs::create_dir_all(&tools).unwrap();
+    let account_true = tools.join("true");
+    std::os::unix::fs::symlink("/bin/false", &account_true).unwrap();
+    let marker = repo.root.join("post-setup");
+    let mut verified = ExecRequest::new(vec!["/bin/sh".into(), "-c".into(), ":".into()]);
+    verified.pins.push(PathPin::Absent {
+        path: marker.to_str().unwrap().into(),
+    });
+    let output = before_revoke
+        .run_worktree_setup(verified.clone(), root.to_owned(), directory)
+        .await
+        .unwrap();
+    assert_eq!(output.code, Some(0));
+    assert!(output.post_pin_error.is_none());
+    verified.argv[2] = ": > post-setup".into();
+    let changed = before_revoke
+        .run_worktree_setup(verified, root.to_owned(), directory)
+        .await
+        .unwrap();
+    assert_eq!(changed.code, Some(0));
+    assert!(matches!(
+        changed.post_pin_error,
+        Some(ExecError::ScopeChanged(_))
+    ));
+    std::fs::remove_file(account_true).unwrap();
+    let operation = request(&receiver, "disconnected", false);
+    drop(registration);
+    assert!(matches!(
+        admitted.run(pending.clone()).await,
+        Err(ExecError::ScopeChanged(_))
+    ));
+    assert!(!late.exists());
+    assert!(
+        projects
+            .create_received_worktree(&sessions, &operation)
+            .await
+            .is_err()
+    );
+    let revoked = request(&other, "revoked", false);
+    assert!(sessions.revoke_orchestration(&parent));
+    assert!(matches!(
+        before_revoke
+            .run_worktree_setup(pending, root.to_owned(), directory)
+            .await,
+        Err(ExecError::ScopeChanged(_))
+    ));
+    assert!(
+        projects
+            .create_received_worktree(&sessions, &revoked)
+            .await
+            .is_err()
+    );
+    drop(survivor);
+    assert!(!late.exists());
+    assert_eq!(
+        repo.git(&["branch", "--list", "task/disconnected"]).await,
+        Vec::<u8>::new()
+    );
 }
 
 #[cfg(unix)]
@@ -6638,6 +7311,14 @@ async fn bound_saved_host_keeps_its_connection_after_the_route_changes() {
         .await
         .unwrap();
     let bound = r.hosts.bind(&r.web, true).await.unwrap();
+    let original_binding = crate::preflight::login_binding(&login);
+    assert_eq!(bound.ssh_binding(), Some(original_binding.as_str()));
+    assert_eq!(
+        crate::ports::AgentTmux::login_binding(&r.hosts, &id)
+            .await
+            .unwrap(),
+        original_binding
+    );
     r.conn.reply_with("probe", Reply::Out("original", 0));
     r.book
         .edit(|inventory| {
@@ -6653,6 +7334,55 @@ async fn bound_saved_host_keeps_its_connection_after_the_route_changes() {
         b"original"
     );
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 1);
+
+    let changed = Login::resolve_transport(&r.book, &r.vault, &id, &user)
+        .await
+        .unwrap();
+    let _replacement = r
+        .hosts
+        .connections
+        .acquire_background(&changed)
+        .await
+        .unwrap();
+    let verified = r.hosts.bind(&r.web, true).await.unwrap();
+    assert_ne!(verified.ssh_binding(), bound.ssh_binding());
+    let token = tauminus_domain::agent_launch::LaunchToken::from_bytes([9; 16]);
+    let before = r.conn.commands.lock().unwrap().len();
+    let current_binding = crate::ports::AgentTmux::login_binding(&r.hosts, &id)
+        .await
+        .unwrap();
+    assert_eq!(verified.ssh_binding(), Some(current_binding.as_str()));
+    let start = crate::ports::AgentTmuxStart {
+        name: tauminus_domain::SessionName::parse("test").unwrap(),
+        folder: None,
+        session: token.clone(),
+        agent: token.clone(),
+        cli: tauminus_domain::agent_launch::AgentCli::Codex,
+        argv: vec!["/usr/bin/codex".into()],
+        checked_checkout: None,
+        worker_dispatch: None,
+    };
+    let refused =
+        crate::ports::AgentTmux::start(&r.hosts, &r.web, None, bound.ssh_binding(), &start).await;
+    assert!(
+        matches!(refused, Err(crate::ports::AgentRuntimeError::Unavailable(why)) if why.contains("another SSH login"))
+    );
+    for checked_exec in [false, true] {
+        let found = crate::ports::AgentTmux::find(
+            &r.hosts,
+            &r.web,
+            None,
+            bound.ssh_binding(),
+            checked_exec,
+            &token,
+            &token,
+        )
+        .await;
+        assert!(
+            matches!(found, Err(crate::ports::AgentRuntimeError::Unavailable(why)) if why.contains("another SSH login"))
+        );
+    }
+    assert_eq!(r.conn.commands.lock().unwrap().len(), before);
 }
 
 #[tokio::test(start_paused = true)]
@@ -6691,7 +7421,7 @@ async fn remote_write_dispatch_timeout_retains_its_slot_until_transport_ends() {
 /// them through `PATH` and has no `/usr/bin/env` is served as before. The install path asks for
 /// the absolute ones, and on such a host its read fails closed (see the install tests).
 #[test]
-fn only_the_install_path_gets_the_absolute_launchers() {
+fn install_uses_system_launchers_and_ordinary_commands_use_the_account_path() {
     let main_wrapper = "sh -c 'exec \"$@\" 2>/dev/null' sh 'env' ";
     // A git command.
     let mut git = ExecRequest::new(
@@ -6732,6 +7462,57 @@ fn only_the_install_path_gets_the_absolute_launchers() {
         !command.contains(" 'env' ") && !command.contains(" sh 'sh'"),
         "{command}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reviewed_remote_setup_validates_pins_before_restoring_the_account_path() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let root = std::env::temp_dir().join(format!("tauminus-setup-path-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let policy = root.join("policy");
+    std::fs::write(&policy, b"reviewed").unwrap();
+    let identity = |path: &std::path::Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        DirIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        }
+    };
+    let cwd = Some((root.to_str().unwrap(), identity(&root)));
+    let mut request = ExecRequest::new(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        r#"test -z "${GIT_CONFIG_COUNT+x}" && printf '%s' "$PATH""#.into(),
+    ]);
+    request.env_remove.push("GIT_CONFIG*".into());
+    request.pins.push(PathPin::FileSnapshot {
+        path: policy.to_str().unwrap().into(),
+        id: identity(&policy),
+        sha256: crate::ports::sha256_hex(b"reviewed"),
+    });
+    let command = remote_command_at(&request, cwd).unwrap();
+    let account_path = ".:tools with spaces:\\012:*:\n";
+    let run = || async {
+        tokio::process::Command::new("/bin/sh")
+            .args(["-c", &command])
+            .current_dir(&root)
+            .env("PATH", account_path)
+            .env("GIT_CONFIG_COUNT", "0")
+            .output()
+            .await
+            .unwrap()
+    };
+    let accepted = run().await;
+    assert!(accepted.status.success());
+    assert_eq!(accepted.stdout, account_path.as_bytes());
+    std::fs::write(&policy, b"changed").unwrap();
+    let refused = run().await;
+    assert_eq!(refused.status.code(), Some(124));
+    assert_eq!(refused.stdout, PIN_FAILURE.as_bytes());
+    assert!(remote_command_at(&ExecRequest::new(vec!["true".into()]), cwd).is_err());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(unix)]

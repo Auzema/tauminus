@@ -114,10 +114,11 @@ fn putty_s_unix_sessions_read_from_its_folder() {
         && std::env::var_os("PUTTYSESSIONS").is_none()
         && std::env::var_os("XDG_CONFIG_HOME").is_none()
     {
-        let parsed = putty_here(&home).unwrap();
-        assert_eq!(parsed.hosts_read().len(), 1);
-        assert_eq!(parsed.hosts_read()[0].alias, "web one");
-        assert_eq!(parsed.hosts_read()[0].port, Some(2200));
+        let (hosts, omitted) = putty_here(&home).unwrap();
+        assert_eq!(omitted, 0);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].alias, "web one");
+        assert_eq!(hosts[0].port, Some(2200));
     }
     let empty = scratch("putty-none");
     if std::env::var_os("PUTTYDIR").is_none() && std::env::var_os("PUTTYSESSIONS").is_none() {

@@ -10,6 +10,9 @@
 mod agent_fill;
 #[path = "../../tauminus-ssh/tests/support/cut.rs"]
 mod cut;
+#[cfg(target_os = "linux")]
+#[path = "demo_m5/run_workers.rs"]
+mod run_workers;
 #[path = "../../tauminus-ssh/tests/support/mod.rs"]
 mod support;
 
@@ -23,8 +26,8 @@ use cut::CuttableProxy;
 use support::*;
 use tauminus_agents::journal::{JournalReader, Watched};
 use tauminus_app::ports::{
-    AdmissionFence, AgentAdmission, AgentRuntimeError, AgentTmux, AgentTmuxStart, Answer,
-    BoxFuture, Credentials, JournalItem, SshConnection,
+    AdmissionFence, AgentAdmission, AgentRuntimeError, AgentTmux, AgentTmuxCreated, AgentTmuxStart,
+    Answer, BoxFuture, Credentials, JournalItem, SshConnection,
 };
 use tauminus_app::{Connections, Login, LoginSource, SavedLiveKey, SshHosts};
 use tauminus_domain::agent_journal::{HELPER_FILE, HELPER_FOLDER, HELPER_VERSION};
@@ -85,6 +88,28 @@ async fn connect(
         .unwrap();
     let connection = pool.live(&host.login).unwrap();
     (access, connection)
+}
+
+async fn assert_fixture_socket(connection: &dyn SshConnection) {
+    let mut control = connection
+        .open_stdout_control(r#"test "$SSH_AUTH_SOCK" = "$HOME/fixture-agent.sock""#)
+        .await
+        .unwrap();
+    assert_eq!(collect(&mut control).await.1, Some(0));
+}
+
+async fn start_fixture_agent(
+    access: &SshHosts,
+    host_id: &HostId,
+    start: &AgentTmuxStart,
+) -> (AgentTmuxCreated, String) {
+    let host = HostRef::Saved(host_id.clone());
+    let binding = access.login_binding(host_id).await.unwrap();
+    let created = access
+        .start(&host, None, Some(&binding), start)
+        .await
+        .unwrap();
+    (created, binding)
 }
 
 async fn read_until_caught_up(access: &SshHosts, reader: &mut JournalReader) -> Vec<JournalItem> {
@@ -197,6 +222,8 @@ async fn private_host() -> Option<Fixture> {
     fs::write(&executable, include_str!("fixtures/m5-agent.sh")).unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
     let start = AgentTmuxStart {
+        worker_dispatch: None,
+        checked_checkout: None,
         name: SessionName::parse("m5-demo").unwrap(),
         folder: Some(home.0.to_str().unwrap().to_owned()),
         session: LaunchToken::parse("fedcba9876543210fedcba9876543210").unwrap(),
@@ -234,12 +261,8 @@ async fn m5_agent_keeps_its_key_and_replays_the_events_written_during_a_thirty_s
     let (access, first) = connect(&source, &connector).await;
     // The login carries a socket marker. The new agent must lose it even when
     // the saved login requests forwarding. No live agent socket or keys are used.
-    let mut check = first
-        .open_stdout_control("test \"$SSH_AUTH_SOCK\" = \"$HOME/fixture-agent.sock\"")
-        .await
-        .unwrap();
-    assert_eq!(collect(&mut check).await.1, Some(0));
-    let created = access.start(&host, None, &start).await.unwrap();
+    assert_fixture_socket(first.as_ref()).await;
+    let (created, binding) = start_fixture_agent(&access, &source.login.host, &start).await;
     wait_for(&home.path("working")).await;
     assert_eq!(fs::read(home.path("environment")).unwrap(), b"clean\n");
     let watched = Watched::default();
@@ -289,7 +312,14 @@ async fn m5_agent_keeps_its_key_and_replays_the_events_written_during_a_thirty_s
     proxy.set_cut(false);
     let (access, _reconnected) = connect(&source, &connector).await;
     let found = access
-        .find(&host, None, &start.session, &start.agent)
+        .find(
+            &host,
+            None,
+            Some(&binding),
+            false,
+            &start.session,
+            &start.agent,
+        )
         .await
         .unwrap()
         .unwrap();

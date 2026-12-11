@@ -1845,6 +1845,7 @@ impl crate::ports::AgentRuntime for Sessions {
         let n = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         Box::pin(async move {
             Ok(crate::ports::AgentStarted {
+                recovered: false,
                 mode: None,
                 session: None,
                 key: SessionKey::new(
@@ -1885,6 +1886,7 @@ impl crate::ports::AgentRuntime for Sessions {
     fn reconcile_one<'a>(
         &'a self,
         _host: &'a HostRef,
+        _binding: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<crate::ports::Reconciled>, crate::ports::AgentRuntimeError>>
     {
         Box::pin(async { Ok(None) })
@@ -1922,6 +1924,7 @@ async fn a_monitored_link_that_drops_keeps_the_agent_rows_and_marks_them_stale()
             project: None,
             folder: None,
             executable: None,
+            orchestration: None,
         })
         .await
         .unwrap();

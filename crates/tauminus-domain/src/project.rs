@@ -226,16 +226,14 @@ impl ProjectList {
         projects.sort_by(|a, b| (&a.host, a.order, &a.id).cmp(&(&b.host, b.order, &b.id)));
         let mut list = Self { projects };
         list.renumber();
-        for host in list.hosts() {
-            if list.on_host(&host).count() > MAX_PROJECTS_PER_HOST {
-                return Err(ProjectError::TooManyOnHost);
-            }
+        if list
+            .projects
+            .chunk_by(|a, b| a.host == b.host)
+            .any(|group| group.len() > MAX_PROJECTS_PER_HOST)
+        {
+            return Err(ProjectError::TooManyOnHost);
         }
         Ok(list)
-    }
-
-    fn hosts(&self) -> BTreeSet<HostRef> {
-        self.projects.iter().map(|p| p.host.clone()).collect()
     }
 
     fn renumber(&mut self) {

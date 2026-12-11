@@ -215,9 +215,15 @@ pub(crate) async fn agent_open_plain(
     on_exit: Channel<SessionExit>,
 ) -> Result<PlainAgentOpened, CommandError> {
     let mut request: StartRequest = request.try_into()?;
-    let size = TerminalSize::try_from(size)?;
+    if request.orchestration.is_some() {
+        return Err(CommandError::new(
+            ErrorCode::NotAllowed,
+            "Orchestration requires a tmux session that can confirm the parent process and checkout.",
+        ));
+    }
     let host = request.host.clone();
     let link = super::launch_link(&hosts, &links, &host).await?;
+    let size = TerminalSize::try_from(size)?;
     check_plain_host(&agents, &hosts, &host, request.cli).await?;
     request.mode = super::resolved_host_mode(agents.state_store.as_ref(), &host).await;
     let (preflight_book, folders) = preflight

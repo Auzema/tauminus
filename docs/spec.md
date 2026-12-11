@@ -1446,12 +1446,32 @@ actions**; there is no "Update all".
   with a view that compares their results and diffs.
 - **The `tauminus` command:** an agent can create worktrees and start workers
   through it. A worker stays on its parent's host and project, never gets more
-  rights than its parent (never full access unless the parent has it), and at
-  most a set number run at once per project (4 by default).
+  rights than its parent (never full access unless the parent has it). Each
+  new worker receives its own session and inherits no orchestration grant.
 - Starting a run with orchestration enabled authorizes it for that run and
   project, including the project's configured setup commands. The backend
   verifies each request against the authorized parent session. The grant ends
   when the run ends or the user revokes it.
+  The desktop currently supports worker launches from tmux parents on Linux SSH
+  hosts where it can confirm the launched process through procfs. Foreground
+  PTY agents can run without orchestration. An authenticated parent can create a
+  task worktree on its original SSH login. Inside the authorized agent,
+  `tauminus worker <agent> [mode]` starts a worker and
+  `tauminus worktree <name> <setup|skip-setup>` creates a task worktree.
+  Both commands exit 0 on success and 2 on refusal. If Git registered the
+  worktree and checkout or setup stopped, the command exits 3 and identifies
+  the branch. Use `git worktree list` to find its path. Exit 4 means the
+  result is unconfirmed. For a worktree, run `git branch --list task/<name>`
+  and `git worktree list` before retrying. A failed registration can leave only
+  the branch. For a worker, check the project's agent sessions.
+  The project launcher offers orchestration for a new tmux run on a supported
+  SSH host. The user reviews the host, checkout, agent executable, preset arguments,
+  launch mode and setup commands before starting the parent. The launcher must
+  enforce the approved mode. Session info lets the user revoke that run's grant.
+  Setup uses the commands approved for that project. Agent-created worktrees
+  ignore system and user Git configuration. A project that declares a
+  checkout filter or includes another Git config file requires manual
+  worktree creation.
 - Review loop: the diff of a worktree (section 12), line notes sent back to
   the agent, a drafted commit message and pull request from the diff, failing
   checks and review comments sent back to the agent (section 29).

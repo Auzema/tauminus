@@ -34,6 +34,7 @@ import {
   ClockCounterClockwise as PhClockCounterClockwise,
   Columns as PhColumns,
   Wrench as PhWrench,
+  Command as PhCommand,
   Copy as PhCopy,
   Play as PhPlay,
   Stop as PhStop,
@@ -136,6 +137,7 @@ export const ChevronDown = adapt(PhCaretDown);
 export const ChevronRight = adapt(PhCaretRight);
 export const Check = adapt(PhCheck);
 export const CheckCircle = adapt(PhCheckCircle);
+export const CommandKey = adapt(PhCommand);
 export const Copy = adapt(PhCopy);
 export const Play = adapt(PhPlay);
 export const Stop = adapt(PhStop);

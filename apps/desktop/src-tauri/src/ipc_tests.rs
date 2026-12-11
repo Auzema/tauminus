@@ -4766,7 +4766,7 @@ fn git_test_review(root: &std::path::Path) -> Value {
     json!(crate::git::GitBranchView::from(status.branch))
 }
 
-fn run_test_git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
+pub(crate) fn run_test_git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
     let result = tauri::async_runtime::block_on(async {
         tokio::process::Command::new("git")
             .arg("-C")
@@ -4918,7 +4918,7 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
     assert!(!error.to_string().contains(PRIVATE_PARENT));
 }
 
-fn init_test_git(root: &std::path::Path) {
+pub(crate) fn init_test_git(root: &std::path::Path) {
     std::fs::create_dir_all(root).unwrap();
     for args in [
         &["init", "--quiet", "-b", "main"][..],
@@ -4927,6 +4927,33 @@ fn init_test_git(root: &std::path::Path) {
         &["config", "commit.gpgSign", "false"],
     ] {
         run_test_git(root, args);
+    }
+}
+
+pub(crate) fn orchestration_test_project(
+    app: &App<tauri::test::MockRuntime>,
+    scratch: &Scratch,
+) -> Value {
+    let root = scratch.0.join("project");
+    init_test_git(&root);
+    run_test_git(
+        &root,
+        &[
+            "config",
+            "--local",
+            "--add",
+            "tauminus.worktreeSetup",
+            orchestration_test_setup(),
+        ],
+    );
+    call(app, "project_add", json!({"input":{"path":root}})).unwrap()["added"].clone()
+}
+
+pub(crate) const fn orchestration_test_setup() -> &'static str {
+    if cfg!(windows) {
+        r#"["C:/Windows/System32/where.exe","git"]"#
+    } else {
+        r#"["/bin/echo","ready"]"#
     }
 }
 
