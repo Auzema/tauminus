@@ -216,6 +216,7 @@ export function HostToolsDialog({
   initialSnippet,
   tunnelProject,
   onClose,
+  onShowWorkspace,
 }: {
   shell: Workbench;
   initialHost: string | null;
@@ -229,6 +230,7 @@ export function HostToolsDialog({
   /** Opens the group form: a group's id, or `null` for a new group. */
   initialGroup?: string | null | undefined;
   onClose: () => void;
+  onShowWorkspace?: () => void;
   backToMore?: boolean;
 }) {
   const { view, status, error, pendingDeletes } = useSyncExternalStore(
@@ -429,6 +431,10 @@ export function HostToolsDialog({
         identities={vault.identities}
         inHostTools
         onClose={finishEditing}
+        onOpened={() => {
+          onClose();
+          onShowWorkspace?.();
+        }}
         onSaved={(id) => {
           setTag("");
           setOnlyFavourites(false);

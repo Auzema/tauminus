@@ -134,6 +134,8 @@ interface AddHostDialogProps {
   onVerified?: () => void;
   /** Return to the picker with the new saved host selected. */
   onSaved?: (id: string) => void;
+  /** Reveal the new terminal after the wizard closes. */
+  onOpened?: () => void;
   inHostTools?: boolean;
   phone?: boolean;
   /** The mode a new host's dialog opens in; Create connection when absent. */
@@ -150,6 +152,7 @@ export function AddHostDialog({
   mode: opening = "create",
   onClose,
   onSaved,
+  onOpened,
   inHostTools = false,
   phone = false,
 }: AddHostDialogProps) {
@@ -219,7 +222,10 @@ export function AddHostDialog({
       setFailure(undefined);
       setStep("connection");
     },
-    onDone: () => (added && onSaved ? onSaved(added.id) : onClose()),
+    onDone: () => {
+      onClose();
+      onOpened?.();
+    },
   });
   const [advanced, setAdvanced] = useState(
     () => form.jump !== "" || form.options !== "" || importedCommand(host) !== undefined,
@@ -311,7 +317,7 @@ export function AddHostDialog({
   };
 
   const ask =
-    (mine: number): PromptHandler =>
+    (mine: number, from: "connection" | "ready"): PromptHandler =>
     (prompt, withdrawn) =>
       new Promise<AnswerSpec>((resolve) => {
         if (mine !== attempt.current) {
@@ -325,7 +331,7 @@ export function AddHostDialog({
         };
         open.current = respond;
         withdrawn?.addEventListener("abort", () => respond(CANCEL), { once: true });
-        if (prompt.kind === "unknownHostKey") {
+        if (from === "connection" && prompt.kind === "unknownHostKey") {
           setBusy(undefined);
           setVerify({ kind: "new", prompt, answer: respond });
           setStep("verify");
@@ -372,7 +378,7 @@ export function AddHostDialog({
     if (continuing && id !== undefined && mine === attempt.current) {
       setSavedId(id);
       setVerify(undefined);
-      setAdded({ id, label: name, target: checkAs });
+      setAdded({ id, label: name, target: checkAs, onPrompt: ask(mine, "ready") });
       return;
     }
     if (mine === attempt.current) {
@@ -409,7 +415,7 @@ export function AddHostDialog({
     sending(replace !== null);
     try {
       const result = await shell.hosts
-        .test(hostInput, limitsOf(form), replace, ask(mine))
+        .test(hostInput, limitsOf(form), replace, ask(mine, "connection"))
         .finally(() => sending(false));
       if (mine !== attempt.current) return;
       if (result.kind === "hostKeyChanged") {

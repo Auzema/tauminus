@@ -136,6 +136,8 @@ interface HostsPanelProps {
   onConnect: (host: HostView) => void;
   /** Runs after the tree opened or showed a tab, so a sheet can put itself away. */
   onDone?: () => void;
+  /** Shows the terminal opened by the Add host wizard. */
+  onHostOpened?: () => void;
   onOpenVault?: () => void;
   onOpenSync?: () => void;
   /** Opens a host's files; without it the host menu has no Files. */
@@ -160,6 +162,7 @@ export function HostsPanel({
   shell,
   onConnect,
   onDone = noop,
+  onHostOpened = onDone,
   onOpenVault,
   onOpenSync,
   onFiles,
@@ -1258,6 +1261,7 @@ export function HostsPanel({
           identities={identities}
           mode={adding}
           onClose={closeAdd}
+          onOpened={onHostOpened}
         />
       )}
       {checking && (
@@ -1266,6 +1270,7 @@ export function HostsPanel({
           identities={identities}
           host={checking}
           onClose={() => setChecking(undefined)}
+          onOpened={onHostOpened}
         />
       )}
       {verifying && (
@@ -1281,6 +1286,7 @@ export function HostsPanel({
             hostReconnect.reconnect(verifying.id).catch(() => {});
           }}
           onClose={() => setVerifying(undefined)}
+          onOpened={onHostOpened}
         />
       )}
     </aside>

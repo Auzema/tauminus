@@ -124,6 +124,7 @@ class ScriptedPreflight implements PreflightClient {
 
 interface Setup {
   app: Workbench;
+  projects: ReturnType<typeof fakeProjects>;
   toasts: string[];
   closed: string[];
 }
@@ -181,7 +182,7 @@ async function setup(
   }
   const toasts: string[] = [];
   app.onToast((message) => toasts.push(message));
-  return { app, toasts, closed: [] };
+  return { app, projects, toasts, closed: [] };
 }
 
 function open(made: Setup, saved?: boolean) {
@@ -348,6 +349,13 @@ describe("Add host steps 3 to 5", () => {
     await expect.element(survives).toHaveTextContent("Sessions end when the connection drops.");
     await button("Continue").click();
     await expect.element(page.getByText("Plain SSH, no persistence")).toBeVisible();
+    made.projects.removeFolder(HOST_ID, HOME);
+    await button("Open lab").click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Could not open lab: path: the folder does not exist");
+    expect(made.closed).toEqual([]);
+    made.projects.setFolder({ host: HOST_ID, path: HOME });
     await button("Open lab").click();
     await expect.poll(() => made.closed).toEqual(["closed"]);
     expect(made.app.workspace.focusedSpec()).toMatchObject({
@@ -355,6 +363,39 @@ describe("Add host steps 3 to 5", () => {
       hostId: HOST_ID,
       project: made.app.workspace.activeTab?.project,
     });
+  });
+
+  it("connects before the first Home browse and retries a cancelled login from Ready (#837)", async () => {
+    const preflight = new ScriptedPreflight(BARE);
+    const made = await setup(preflight);
+    await open(made);
+    await connect();
+    await page.getByRole("button", { name: "Default shell" }).click();
+    await page.getByRole("option", { name: /zsh/ }).click();
+    await page.getByRole("radio", { name: /Continue without persistence/ }).click();
+    await button("Continue").click();
+
+    // The preflight connection has ended. Browsing needs its own live login.
+    made.projects.requirePassword(HOST_ID);
+    const password = page.getByRole("dialog", { name: `Password for ops@${HOST_ID}` });
+    await button("Open lab").click();
+    await password.getByRole("button", { name: "Cancel" }).click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Could not open lab: the login was cancelled");
+    await expect.element(current("Ready")).toHaveAttribute("aria-current", "step");
+    expect(made.app.hosts.getSnapshot().view.hosts.map((h) => h.id)).toEqual([HOST_ID]);
+
+    await button("Open lab").click();
+    await expect.element(password).toBeVisible();
+    await userEvent.keyboard(`${FAKE_PASSWORD}{Enter}`);
+    await expect.poll(() => made.closed).toEqual(["closed"]);
+    const projects = made.app.projects.getSnapshot().projects.filter((p) => p.host === HOST_ID);
+    expect(projects.map((p) => p.path)).toEqual([HOME]);
+    const tabs = made.app.workspace.getSnapshot().tabs.filter((t) => t.host === HOST_ID);
+    expect(tabs.map((t) => t.project)).toEqual([projects[0]?.id]);
+    expect(made.app.workspace.focusedSpec()).toMatchObject({ kind: "host", hostId: HOST_ID });
+    expect(preflight.savedShells).toEqual([ZSH.path]);
   });
 
   it("installs only from its button, re-checks, and says the version was re-checked", async () => {

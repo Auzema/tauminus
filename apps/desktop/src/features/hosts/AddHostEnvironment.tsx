@@ -17,7 +17,7 @@ import { Field } from "@/design/Field.tsx";
 import { CheckCircle, Minus, Warning, WarningCircle } from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
 import { InstallDialog } from "@/features/settings-dialog/InstallDialog.tsx";
-import type { InstallRuntime, InventoryView } from "@/ipc/index.ts";
+import type { InstallRuntime, InventoryView, PromptHandler } from "@/ipc/index.ts";
 
 import {
   type Fact,
@@ -55,6 +55,8 @@ export interface AddedHost {
   label: string;
   /** `user@host:port` as it signed in. */
   target: string;
+  /** SSH questions when opening the saved host, cancelled when this wizard try ends. */
+  onPrompt: PromptHandler;
 }
 
 interface Options {
@@ -275,7 +277,11 @@ export function useEnvironmentSteps({
     try {
       let project = hostProject(shell.projects.getSnapshot().projects, host.id);
       if (!project) {
+        // Preflight released its connection. Browsing and adding a remote folder need a live one.
+        await shell.projects.connect(host.id, host.onPrompt);
+        if (!alive.current) return;
         const home = await shell.projects.browse(host.id, null);
+        if (!alive.current) return;
         project = (
           await shell.projects.add({
             host: host.id,
