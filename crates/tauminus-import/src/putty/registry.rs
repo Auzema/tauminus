@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use tauminus_app::ports::ConfigHost;
-use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
     RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
@@ -50,7 +50,7 @@ fn open(parent: HKEY, path: &str) -> std::io::Result<Option<Key>> {
     let status = unsafe { RegOpenKeyExW(parent, path.as_ptr(), 0, KEY_READ, &raw mut key) };
     match status {
         ERROR_SUCCESS => Ok(Some(Key(key))),
-        2 => Ok(None), // ERROR_FILE_NOT_FOUND: no such key, so no sessions.
+        ERROR_FILE_NOT_FOUND => Ok(None),
         status => Err(std::io::Error::from_raw_os_error(status.cast_signed())),
     }
 }
@@ -164,12 +164,18 @@ fn read_value(key: &Key, field: &str) -> Option<Value> {
             &raw mut len,
         )
     };
-    if status != ERROR_SUCCESS {
-        return None;
+    match status {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND => return None,
+        // ERROR_MORE_DATA leaves the buffer undefined. An unreadable setting still
+        // counts as a supplied port and must reach the session's validation.
+        _ => return Some(Value::Unreadable),
     }
     let data = &data[..len as usize];
-    match kind {
-        REG_DWORD => Some(Value::Number(u32::from_le_bytes(data.try_into().ok()?))),
+    Some(match kind {
+        REG_DWORD => data.try_into().map_or(Value::Unreadable, |bytes| {
+            Value::Number(u32::from_le_bytes(bytes))
+        }),
         REG_SZ | REG_EXPAND_SZ => {
             let units: Vec<_> = data
                 .as_chunks::<2>()
@@ -178,10 +184,10 @@ fn read_value(key: &Key, field: &str) -> Option<Value> {
                 .map(|bytes| u16::from_le_bytes(*bytes))
                 .take_while(|&unit| unit != 0)
                 .collect();
-            Some(Value::Text(String::from_utf16_lossy(&units)))
+            Value::Text(String::from_utf16_lossy(&units))
         }
-        _ => None,
-    }
+        _ => Value::Unreadable,
+    })
 }
 
 #[cfg(test)]
@@ -288,19 +294,58 @@ mod tests {
             &[("PortNumber", 2222), ("ProxyMethod", 6), ("ProxyPort", 22)],
         );
         write(&path, "Default%20Settings", &[("HostName", "x")], &[]);
+        let oversized = "x".repeat(4096);
+        for field in ["PortNumber", "ProxyPort"] {
+            write(
+                &path,
+                field,
+                &[
+                    ("HostName", "db.example"),
+                    ("ProxyHost", "bastion"),
+                    (field, &oversized),
+                ],
+                &[("ProxyMethod", 6)],
+            );
+        }
+        write(
+            &path,
+            "defaults",
+            &[("HostName", "db.example"), ("ProxyHost", "bastion")],
+            &[("ProxyMethod", 6)],
+        );
+        write(
+            &path,
+            "direct",
+            &[("HostName", "db.example"), ("ProxyPort", &oversized)],
+            &[],
+        );
         let hosts = read_registry(&path).unwrap();
         let limited = read_registries(&[&path], 0).unwrap();
         let parent = wide(&path[..path.rfind('\\').unwrap()]);
         // SAFETY: deletes this test's own key tree.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, parent.as_ptr()) };
-        assert_eq!(hosts.len(), 1, "{hosts:?}");
+        assert_eq!(hosts.len(), 5, "{hosts:?}");
         assert!(limited.0.is_empty());
         assert_eq!(limited.1, 1, "at least one source entry was left unread");
-        assert_eq!(hosts[0].alias, "prod db");
-        assert_eq!(hosts[0].hostname, "10.0.0.5");
-        assert_eq!(hosts[0].port, Some(2222));
-        assert_eq!(hosts[0].user.as_deref(), Some("deploy"));
-        assert_eq!(hosts[0].proxy_jump.as_deref(), Some("bastion"));
+        let row = |alias: &str| hosts.iter().find(|host| host.alias == alias).unwrap();
+        let prod = row("prod db");
+        assert_eq!(prod.problem, None);
+        assert_eq!(prod.hostname, "10.0.0.5");
+        assert_eq!(prod.port, Some(2222));
+        assert_eq!(prod.user.as_deref(), Some("deploy"));
+        assert_eq!(prod.proxy_jump.as_deref(), Some("bastion"));
+        let defaults = row("defaults");
+        assert_eq!(defaults.problem, None);
+        assert_eq!(defaults.port, None);
+        assert_eq!(defaults.proxy_jump.as_deref(), Some("bastion"));
+        assert_eq!(row("direct").problem, None);
+        assert_eq!(row("direct").proxy_jump, None);
+        for field in ["PortNumber", "ProxyPort"] {
+            assert_eq!(
+                row(field).problem,
+                Some(format!("{field} is not a valid port"))
+            );
+        }
         assert_eq!(
             read_registry(r"Software\Tauminus-test-none\Sessions").unwrap(),
             Vec::<ConfigHost>::new()
