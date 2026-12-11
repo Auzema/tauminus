@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { familyOfText } from "@/features/hosts/project-dialog.ts";
 
 import { AgentIcon, BrandMark, ShellIcon } from "@/design/BrandMark.tsx";
 import { osMark } from "@/design/brand.ts";
@@ -283,7 +284,23 @@ export function EnvironmentPanel({
     shells && (shells.status === "found" || shells.status === "failed") ? shells.data : [];
   const usable = shells?.status === "found";
   const login = choices.find((s) => s.login);
-  const current = inventory?.defaultShell ?? login?.path;
+  const localWindows =
+    host === null &&
+    ((inventory?.defaultShell && familyOfText(inventory.defaultShell) === "windows") ||
+      choices.some((shell) => familyOfText(shell.path) === "windows"));
+  const current = inventory?.defaultShell ?? (localWindows ? "" : login?.path);
+  const shellOptions = choices.map((shell) => {
+    const short =
+      `${shellLabel(shell.name)} ${shortVersion(shell.name, shell.version) ?? ""}`.trim();
+    // Two shells of one name (Git Bash and WSL bash) are told apart by their path.
+    const twin = choices.some((other) => other !== shell && other.name === shell.name);
+    return {
+      value: shell.path,
+      label: twin ? `${short} (${shell.path})` : short,
+      disabled: !usable,
+    };
+  });
+  if (localWindows) shellOptions.unshift({ value: "", label: "System default", disabled: false });
 
   const probes = inventory?.probes ?? [];
   // Agents a check read and did not find fold into one quiet line, as the launcher does.
@@ -301,7 +318,11 @@ export function EnvironmentPanel({
           </span>
           <p className="tm-set-desc">Shell for new terminals on {label}.</p>
           <p className="tm-set-meta">
-            <span>{inventory?.defaultShell ? "Chosen" : "Login shell"}</span>
+            {inventory?.defaultShell ? (
+              <span>Chosen</span>
+            ) : (
+              login && !localWindows && <span>Login shell</span>
+            )}
             <span>This device only</span>
             {usable && current ? (
               <EnvironmentHelp className="tm-env-path" text={current}>
@@ -317,21 +338,17 @@ export function EnvironmentPanel({
           </p>
         </div>
         <div className="tm-set-ctl">
-          {usable ? (
+          {usable || (localWindows && inventory?.defaultShell) ? (
             <Select
               aria-labelledby="tm-env-shell"
               value={current}
-              options={choices.map((s) => {
-                const short =
-                  `${shellLabel(s.name)} ${shortVersion(s.name, s.version) ?? ""}`.trim();
-                // Two shells of one name (Git Bash and WSL bash) are told apart by their path.
-                const twin = choices.some((o) => o !== s && o.name === s.name);
-                return { value: s.path, label: twin ? `${short} (${s.path})` : short };
-              })}
+              options={shellOptions}
               onChange={(path) => {
-                const chosen = shellName(choices.find((s) => s.path === path)?.name);
-                void take(client.setDefaultShell(host, path), "Not saved.", () =>
-                  notify?.(`New terminals on ${label} use ${chosen}. Existing tabs are unchanged.`),
+                const name = path
+                  ? shellName(choices.find((s) => s.path === path)?.name)
+                  : "the system default";
+                void take(client.setDefaultShell(host, path || null), "Not saved.", () =>
+                  notify?.(`New terminals on ${label} use ${name}. Existing tabs are unchanged.`),
                 );
               }}
             />

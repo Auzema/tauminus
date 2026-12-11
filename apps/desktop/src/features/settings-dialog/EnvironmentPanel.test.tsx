@@ -133,6 +133,50 @@ describe("Terminal group environment", () => {
     expect(client.now).toBe(1_700_000_001_000);
   });
 
+  it("can choose cmd when Windows uses its system default and only cmd was inventoried", async () => {
+    const cmd = String.raw`C:\Windows\System32\cmd.exe`;
+    const checked = await new FakeInventory().run(null);
+    const shells = checked.probes.find((probe) => probe.group === "shells")!;
+    let inventory: InventoryView = {
+      ...checked,
+      defaultShell: null,
+      probes: [
+        {
+          ...shells,
+          data: [{ ...shells.data[0]!, name: "cmd.exe", path: cmd, login: true, version: null }],
+        },
+      ],
+    };
+    const client: PreflightClient = {
+      get: async () => inventory,
+      run: async () => inventory,
+      setDefaultShell: async (host, path) => {
+        expect(host).toBeNull();
+        inventory = { ...inventory, defaultShell: path };
+        return inventory;
+      },
+    };
+    await render(
+      <SettingsDialog
+        client={fakeSettings()}
+        hosts={HOSTS}
+        group="terminal"
+        preflight={client}
+        onClose={() => undefined}
+      />,
+    );
+    const picker = page.getByRole("button", { name: "Default shell", exact: true });
+    await expect.element(picker).toHaveTextContent("System default");
+    await picker.click();
+    await page.getByRole("option", { name: "cmd", exact: true }).click();
+    await expect.poll(() => inventory.defaultShell).toBe(cmd);
+    await expect.element(picker).toHaveTextContent("cmd");
+    await picker.click();
+    await page.getByRole("option", { name: "System default", exact: true }).click();
+    await expect.poll(() => inventory.defaultShell).toBeNull();
+    await expect.element(picker).toHaveTextContent("System default");
+  });
+
   it("reads the stored inventory without checking, then shows what a check found", async () => {
     await open();
     await expect.element(page.getByText("Not checked yet.")).toBeVisible();

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use specta::Type;
 use tauminus_app::{LocalShells, ProjectsError, SessionManager, UnknownShell};
-use tauminus_domain::{LocalShell, ProjectError, ProjectId, TerminalSize};
+use tauminus_domain::{LocalShell, OsFamily, ProjectError, ProjectId, TerminalSize};
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -18,6 +18,12 @@ use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
 };
 use crate::projects::{ProjectsState, invalid};
+
+const LOCAL_FAMILY: OsFamily = if cfg!(windows) {
+    OsFamily::Windows
+} else {
+    OsFamily::Posix
+};
 
 /// Opens a local shell in the folder of `project`, a project of This
 /// computer (`home` for Home). A folder that is gone refuses the shell; it
@@ -35,7 +41,8 @@ use crate::projects::{ProjectsState, invalid};
 )]
 pub(crate) async fn session_open(
     shells: State<'_, LocalShells>,
-    preflight: State<'_, crate::preflight::PreflightState>,
+    windows: State<'_, crate::windows_shells::WindowsShells>,
+    cache: State<'_, crate::preflight::InventoryCache>,
     projects: State<'_, ProjectsState>,
     project: String,
     size: GridSize,
@@ -56,7 +63,30 @@ pub(crate) async fn session_open(
     #[cfg(feature = "bench-mixed-profile")]
     apply_bench_pty_path(&mut base);
     let mut shell = shell;
-    if let Some(inventory) = preflight.local_for_launch().await {
+    if cfg!(windows) {
+        let profiles = windows
+            .profiles(
+                &cache,
+                crate::windows_shells::Request::Launch(shell.as_deref()),
+            )
+            .await?;
+        let selected = match shell.as_deref() {
+            Some(path) => profiles
+                .into_iter()
+                .find(|s| s.path.eq_ignore_ascii_case(path))
+                .ok_or_else(|| UnknownShell(path.to_owned()))?,
+            None => profiles.into_iter().find(|s| s.default).ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    "No local shell could be verified. Check the environment and try again.",
+                )
+            })?,
+        };
+        // Supplying the resolved executable also keeps the PTY launcher off PATH.
+        base.program = Some(selected.path);
+        base.args = selected.args;
+        shell = None;
+    } else if let Some(inventory) = cache.local_for_launch().await {
         match crate::preflight::local_choice(&inventory, shell.as_deref()) {
             crate::preflight::LocalChoice::Shell(selected) => {
                 base.program = Some(selected.path.clone());
@@ -150,25 +180,31 @@ pub(crate) fn inventory_shell_views(
     views
 }
 
-/// The shells a new terminal on This computer may start, the default
-/// first: the known shells found on `PATH` until the inventory lists them
-/// (spec 7.2-R2). Nothing is run to find them.
+/// The shells a new terminal on This computer may start, the default first
+/// (spec 7.2-R2). Windows also offers native shells absent from preflight.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn local_shells(
     shells: State<'_, LocalShells>,
-    preflight: State<'_, crate::preflight::PreflightState>,
+    windows: State<'_, crate::windows_shells::WindowsShells>,
+    cache: State<'_, crate::preflight::InventoryCache>,
 ) -> Result<Vec<LocalShellView>, CommandError> {
-    if let Some(inventory) = preflight.local_for_launch().await {
-        let views = inventory_shell_views(&inventory);
-        if !views.is_empty() {
-            return Ok(views);
+    let found = if cfg!(windows) {
+        windows
+            .profiles(&cache, crate::windows_shells::Request::List)
+            .await?
+    } else {
+        if let Some(inventory) = cache.local_for_launch().await {
+            let views = inventory_shell_views(&inventory);
+            if !views.is_empty() {
+                return Ok(views);
+            }
         }
-    }
-    let shells = shells.inner().clone();
-    let found = tauri::async_runtime::spawn_blocking(move || shells.shells())
-        .await
-        .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?;
+        let shells = shells.inner().clone();
+        tauri::async_runtime::spawn_blocking(move || shells.shells())
+            .await
+            .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?
+    };
     Ok(found
         .into_iter()
         .map(|shell| LocalShellView {
@@ -188,13 +224,7 @@ impl From<UnknownShell> for CommandError {
 /// Restores an explicitly saved local directory, including for a Home tab.
 /// The PTY also receives that directory, so a removal after this check fails the spawn.
 async fn restored_local_shell(folder: &str) -> Result<LocalShell, CommandError> {
-    use tauminus_domain::{HostPath, OsFamily};
-    let family = if cfg!(windows) {
-        OsFamily::Windows
-    } else {
-        OsFamily::Posix
-    };
-    let path = HostPath::parse(family, folder)
+    let path = tauminus_domain::HostPath::parse(LOCAL_FAMILY, folder)
         .map_err(|e| CommandError::new(ErrorCode::FolderUnavailable, e.to_string()))?;
     if path.is_network() {
         return Err(CommandError::new(

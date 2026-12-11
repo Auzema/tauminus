@@ -20,6 +20,7 @@ import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
 import {
   agentKeyId,
+  SessionCommandError,
   type AgentStartView,
   type LocalShellView,
   type ProjectView,
@@ -803,6 +804,69 @@ describe("TabStrip", () => {
     expect(app.getState().maximized).toBeUndefined();
     expect(paneIds(app.workspace.activeTab!.root)).toHaveLength(3);
   });
+
+  it.each([
+    { action: "Split Right", picked: false },
+    { action: "Split Down", picked: true },
+  ])(
+    "retries $action in the failed local pane with its shell and project",
+    async ({ action, picked }) => {
+      const { app, projectsClient } = await setup();
+      const project = (await projectsClient.add({ path: "/home/me/notes" })).added;
+      await app.projects.load();
+      const cmd = String.raw`C:\Windows\System32\cmd.exe`;
+      const backend = fakeSessionsOver(projectsClient);
+      const launch = vi
+        .spyOn(app.tabs.sessionClient, "open")
+        .mockImplementation((spec, size, events) =>
+          backend.open(
+            spec.kind === "local" ? { ...spec, shell: spec.shell ?? cmd } : spec,
+            size,
+            events,
+          ),
+        );
+      expect(app.tabs.newTerminalIn(project, picked ? cmd : undefined).ok).toBe(true);
+      await show(app, WIDE);
+      const tab = app.workspace.activeTab!;
+      await running(app, tab.id);
+      const original = app.workspace.terminal(tab.focused)!;
+      const originalSession = original.sessionId;
+
+      launch.mockRejectedValueOnce(
+        new SessionCommandError({
+          code: "unavailable",
+          message: "The local shell preference could not be read. Try again.",
+        }),
+      );
+      await page.getByRole("button", { name: "Pane layout", exact: true }).click();
+      await page.getByRole("menuitem", { name: action }).click();
+      const siblingId = app.workspace.activeTab!.focused;
+      const sibling = app.workspace.terminal(siblingId)!;
+      await expect.poll(() => sibling.status.kind).toBe("failed");
+      expect(sibling.sessionId).toBeUndefined();
+      const pane = page.elementLocator(
+        document.querySelector<HTMLElement>(`[data-pane-id="${siblingId}"]`)!,
+      );
+      await pane.getByRole("button", { name: "Retry" }).click();
+
+      await expect.poll(() => sibling.status.kind).toBe("running");
+      expect(app.workspace.activeTab!.focused).toBe(siblingId);
+      expect(paneIds(app.workspace.activeTab!.root)).toEqual([tab.focused, siblingId]);
+      expect(app.workspace.terminal(tab.focused)?.sessionId).toBe(originalSession);
+      expect(original.status.kind).toBe("running");
+      expect(sibling.sessionId).not.toBe(originalSession);
+      expect(launch.mock.calls.map(([spec]) => spec)).toEqual(Array(3).fill(original.spec));
+      expect(sibling.spec).toMatchObject({ kind: "local", project: project.id });
+      await expect
+        .poll(() => {
+          const screen = sibling.terminal.buffer.active;
+          return Array.from({ length: screen.length }, (_, index) =>
+            screen.getLine(index)?.translateToString(true),
+          ).join("\n");
+        })
+        .toContain(`Started ${cmd}`);
+    },
+  );
 
   it("splits a single pane with Ctrl+Shift+\\, then steps through the layouts", async () => {
     const { app, home } = await setup();
@@ -1985,31 +2049,44 @@ describe("New tab launcher", () => {
     expect(app.settings.controller.request).toEqual({ group: "terminal" });
   });
 
-  it("opens the picked shell for the new tab only, in the project's folder", async () => {
-    const { app, home } = await setup();
-    open(app, home, 1);
-    await show(app);
+  it("keeps the launcher's shell and project in both split directions", async () => {
+    const { app } = await setup();
+    const { added: project } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    open(app, project, 1);
+    await show(app, WIDE);
     await openLauncher();
     await page.getByRole("menuitem", { name: "zsh", exact: true }).click();
     await expect.poll(() => app.workspace.getSnapshot().tabs).toHaveLength(2);
     await expect.poll(launcher).toBeNull();
     const picked = app.workspace.activeTab!;
-    expect(app.tabs.tabPlace(picked)).toEqual({ host: null, project: "home" });
+    expect(app.tabs.tabPlace(picked)).toEqual({ host: null, project: project.id });
     expect(focusedOf(app, picked.id).spec).toEqual({
       kind: "local",
-      project: "home",
+      project: project.id,
       shell: "/bin/zsh",
     });
-    await running(app, picked.id);
 
-    // The default row starts the default shell, as before: nothing picked.
+    async function checkSplit(tabId: string, command: "pane.splitRight" | "pane.splitDown") {
+      await running(app, tabId);
+      const original = focusedOf(app, tabId);
+      const session = original.sessionId;
+      app.commands.run(command);
+      await running(app, tabId);
+      const sibling = focusedOf(app, tabId);
+      expect(sibling.sessionId).not.toBe(session);
+      expect(sibling.spec).toEqual(original.spec);
+      expect(original.sessionId).toBe(session);
+    }
+    await checkSplit(picked.id, "pane.splitRight");
+    await checkSplit(picked.id, "pane.splitDown");
+
     await openLauncher();
     await page.getByRole("menuitem", { name: "bash", exact: true }).click();
     await expect.poll(() => app.workspace.getSnapshot().tabs).toHaveLength(3);
-    expect(focusedOf(app, app.workspace.activeTab!.id).spec).toEqual({
-      kind: "local",
-      project: "home",
-    });
+    const defaultTab = app.workspace.activeTab!.id;
+    expect(focusedOf(app, defaultTab).spec).toEqual({ kind: "local", project: project.id });
+    await checkSplit(defaultTab, "pane.splitDown");
+    await checkSplit(defaultTab, "pane.splitRight");
   });
 
   it("marks the default shell with the word default, also on a saved host", async () => {

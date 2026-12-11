@@ -614,6 +614,11 @@ pub struct FoundShell {
 pub trait ShellFinder: Send + Sync + 'static {
     /// The default shell first, then the others, each once.
     fn shells(&self) -> Vec<FoundShell>;
+
+    /// Reports each verified shell as it becomes available, the default first.
+    fn visit_shells(&self, found: &mut dyn FnMut(FoundShell)) {
+        self.shells().into_iter().for_each(found);
+    }
 }
 
 /// The view closed its end of the output stream.

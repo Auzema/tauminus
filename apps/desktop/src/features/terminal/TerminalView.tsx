@@ -291,7 +291,8 @@ export function TerminalView({
         ) : (
           <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-error">
             Could not start the shell: {status.message}
-            {controller.restoredLocal && (
+            {(controller.restoredLocal ||
+              (controller.spec.kind === "local" && status.code === "unavailable")) && (
               <button type="button" className="tm-btn ml-2" onClick={() => controller.retry()}>
                 Retry
               </button>

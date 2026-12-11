@@ -30,10 +30,12 @@ describe("preflight IPC", () => {
     expect(calls).toEqual([["get", ["web"]]]);
     await client.run("web");
     await client.setDefaultShell("web", "/bin/fish");
+    await client.setDefaultShell(null, null);
     expect(calls).toEqual([
       ["get", ["web"]],
       ["run", ["web"]],
       ["shell", ["web", "/bin/fish"]],
+      ["shell", [null, null]],
     ]);
   });
   it("surfaces backend failure without trying a fresh check", async () => {

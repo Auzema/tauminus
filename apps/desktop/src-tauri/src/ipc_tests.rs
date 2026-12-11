@@ -1849,6 +1849,244 @@ fn a_local_terminal_starts_only_a_shell_this_computer_lists() {
     );
 }
 
+#[cfg(windows)]
+#[test]
+fn a_blocked_windows_path_scan_is_shared_and_leaves_the_validated_profile_usable() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    use tauminus_app::ports::{FoundShell, ShellFinder};
+    use tauminus_app::state::InventoryCacheRecord;
+
+    struct Blocked {
+        calls: AtomicUsize,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl ShellFinder for Blocked {
+        fn shells(&self) -> Vec<FoundShell> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ = self.release.lock().unwrap().recv();
+            Vec::new()
+        }
+    }
+
+    let (release, wait) = std::sync::mpsc::channel();
+    let finder = Arc::new(Blocked {
+        calls: AtomicUsize::new(0),
+        release: std::sync::Mutex::new(wait),
+    });
+    let builder = mock_builder().manage(crate::windows_shells::WindowsShells::new(finder.clone()));
+    let (app, _dir) = app_with_builder("blocked-windows-shell-discovery", |_| {}, builder);
+    let cmd = std::env::var("ComSpec").unwrap();
+    let stored = json!({"version":1,"default_shell":null,"probes":[{
+        "group":"shells","status":"found","reason":null,"checked_ms":1,"data":[{
+            "name":"cmd.exe","path":cmd,"version":null,"signed_in":"unknown","login":true,"args":[]
+        }]
+    }]});
+    let state = app.state::<crate::settings::StateDb>();
+    tauri::async_runtime::block_on(state.store.as_ref().unwrap().put_inventory(
+        "local".into(),
+        InventoryCacheRecord {
+            payload: stored.to_string(),
+            fetched_ms: 1,
+        },
+    ))
+    .unwrap();
+    for _ in 0..2 {
+        let started = Instant::now();
+        let offered = call(&app, "local_shells", json!({})).unwrap();
+        // Allow for the scheduler and mock IPC around the 500 ms discovery deadline.
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "list took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(offered[0]["path"], cmd);
+        assert_eq!(offered[0]["default"], true);
+    }
+    let started = Instant::now();
+    let id = call(
+        &app,
+        "session_open",
+        json!({
+            "project":"home","shell":null,"size":{"cols":80,"rows":24},
+            "onOutput":"__CHANNEL__:11","onExit":"__CHANNEL__:12"
+        }),
+    )
+    .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "open took {:?}",
+        started.elapsed()
+    );
+    call(&app, "session_write", json!({"id":id,"data":"\u{1b}[1;1R"})).unwrap();
+    call(&app, "session_close", json!({"id":id})).unwrap();
+    assert_eq!(finder.calls.load(Ordering::SeqCst), 1);
+    drop(release);
+}
+
+#[cfg(windows)]
+#[test]
+fn local_siblings_start_the_same_windows_shell_in_the_project_after_preflight() {
+    use tauminus_app::ports::{FoundShell, ShellFinder};
+    use tauminus_app::state::InventoryCacheRecord;
+    use tauminus_pty::NativeShellFinder;
+
+    struct DelayedOptional {
+        native_path: std::sync::OnceLock<String>,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl ShellFinder for DelayedOptional {
+        fn shells(&self) -> Vec<FoundShell> {
+            let mut result = Vec::new();
+            self.visit_shells(&mut |shell| result.push(shell));
+            result
+        }
+        fn visit_shells(&self, found: &mut dyn FnMut(FoundShell)) {
+            NativeShellFinder.visit_shells(&mut |shell| {
+                let first = shell.default;
+                if first {
+                    self.native_path.get_or_init(|| shell.path.clone());
+                }
+                found(shell);
+                if first {
+                    // The native default was verified. Keep optional PATH enumeration open.
+                    let _ = self
+                        .release
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(45));
+                }
+            });
+        }
+    }
+    let (release, wait) = std::sync::mpsc::channel();
+    let finder = Arc::new(DelayedOptional {
+        native_path: std::sync::OnceLock::new(),
+        release: std::sync::Mutex::new(wait),
+    });
+    let builder = mock_builder().manage(crate::windows_shells::WindowsShells::new(finder.clone()));
+    let (app, dir) = app_with_builder("windows-split-shell", |_| {}, builder);
+    let project = dir.0.join("local project");
+    std::fs::create_dir(&project).unwrap();
+    let added = call(&app, "project_add", json!({"input": {"path": project}})).unwrap();
+    let project_id = &added["added"]["id"];
+    let list = || call(&app, "local_shells", json!({})).unwrap();
+    let open = |shell: Option<&str>, folder: Option<&std::path::Path>| {
+        let id = call(
+            &app,
+            "session_open",
+            json!({
+                "project": project_id, "folder": folder, "size": {"cols": 100, "rows": 30}, "shell": shell,
+                "onOutput": "__CHANNEL__:1", "onExit": "__CHANNEL__:2"
+            }),
+        )
+        .unwrap();
+        // ConPTY waits for the cursor report that xterm.js sends on startup.
+        call(&app, "session_write", json!({"id":id,"data":"\u{1b}[1;1R"})).unwrap();
+        id
+    };
+    let original = open(None, None);
+    let native = finder
+        .native_path
+        .get()
+        .expect("the native default was published")
+        .clone();
+    let name = std::path::Path::new(&native)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+
+    let cmd = std::env::var("ComSpec").unwrap();
+    let stored = json!({"version":1,"default_shell":null,"probes":[{
+        "group":"shells","status":"found","reason":null,"checked_ms":1,"data":[{
+            "name":"cmd.exe","path":cmd,"version":null,"signed_in":"unknown","login":true,"args":[]
+        }]
+    }]});
+    let state = app.state::<crate::settings::StateDb>();
+    tauri::async_runtime::block_on(state.store.as_ref().unwrap().put_inventory(
+        "local".into(),
+        InventoryCacheRecord {
+            payload: stored.to_string(),
+            fetched_ms: 1,
+        },
+    ))
+    .unwrap();
+    let inventory = call(&app, "inventory_get", json!({"hostId": null})).unwrap();
+    assert_eq!(inventory["probes"][0]["data"][0]["login"], true);
+    let offered = list();
+    assert!(
+        offered[0]["path"]
+            .as_str()
+            .unwrap()
+            .eq_ignore_ascii_case(&native)
+    );
+    assert_eq!(offered[0]["default"], true);
+
+    let right = open(None, None);
+    let down = open(None, None);
+    let restored = open(None, Some(&project));
+    let saved = call(
+        &app,
+        "host_default_shell_set",
+        json!({"hostId":null,"path":cmd}),
+    )
+    .unwrap();
+    assert_eq!(saved["defaultShell"], cmd);
+    let configured = open(None, None);
+    let selected = open(Some(&native), None);
+    let cleared = call(
+        &app,
+        "host_default_shell_set",
+        json!({"hostId":null,"path":null}),
+    )
+    .unwrap();
+    assert!(cleared["defaultShell"].is_null());
+    let automatic = open(None, None);
+    for (id, marker, expected) in [
+        (&original, "original", name.as_str()),
+        (&right, "right", name.as_str()),
+        (&down, "down", name.as_str()),
+        (&restored, "restored", name.as_str()),
+        (&selected, "selected", name.as_str()),
+        (&configured, "configured", "cmd"),
+        (&automatic, "automatic", name.as_str()),
+    ] {
+        let command = if expected == "cmd" {
+            format!("echo %COMSPEC%>{marker}\r")
+        } else {
+            format!(
+                "'{{0}} {{1}}' -f (Get-Process -Id $PID).ProcessName,$PSVersionTable.PSVersion | Set-Content -Encoding ascii {marker}\r"
+            )
+        };
+        call(&app, "session_write", json!({"id":id,"data":command})).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let path = project.join(marker);
+        let actual = loop {
+            if let Ok(actual) = std::fs::read_to_string(&path)
+                && !actual.trim().is_empty()
+            {
+                break actual;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{expected} did not write {path:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let actual = actual.trim();
+        eprintln!("{marker} in {} reported {actual}", project.display());
+        if expected == "cmd" {
+            assert!(actual.eq_ignore_ascii_case(&cmd), "{actual}");
+        } else {
+            let (process, _version) = actual.split_once(' ').unwrap();
+            assert!(process.eq_ignore_ascii_case(expected), "{actual}");
+        }
+        call(&app, "session_close", json!({"id": id})).unwrap();
+    }
+    drop(release);
+}
+
 #[test]
 fn an_unreadable_inventory_never_blocks_a_local_terminal_launch() {
     use tauminus_app::state::InventoryCacheRecord;
@@ -1867,7 +2105,14 @@ fn an_unreadable_inventory_never_blocks_a_local_terminal_launch() {
             },
         ))
         .unwrap();
-        // Only the inventory command reports the damaged document.
+        // Clearing a preference must not overwrite a document this build cannot read.
+        let clear = call(
+            &app,
+            "host_default_shell_set",
+            json!({"hostId":null,"path":null}),
+        )
+        .unwrap_err();
+        assert_eq!(clear["code"], "store_failed");
         let inventory = call(&app, "inventory_get", json!({"hostId": null})).unwrap_err();
         assert_eq!(inventory["code"], "store_failed", "{name}: {inventory}");
         // The launcher still lists shells, from the native discovery.
@@ -2049,6 +2294,90 @@ fn host_test_refuses_what_it_cannot_try_before_connecting_and_saves_nothing() {
     assert_eq!(
         call(&app, "hosts_list", json!({})),
         Ok(json!({"groups": [], "hosts": [], "order": [], "revision": 0}))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn home_opens_its_saved_local_shell_when_the_host_file_is_unreadable() {
+    use tauminus_app::state::{InventoryCacheRecord, StateStore};
+
+    let cmd = std::env::var("ComSpec").unwrap();
+    let payload = json!({"version":1,"default_shell":cmd,"probes":[{
+        "group":"shells","status":"found","reason":null,"checked_ms":1,"data":[{
+            "name":"cmd","path":cmd,"version":null,"signed_in":"unknown","login":false,"args":[]
+        }]
+    }]})
+    .to_string();
+    let (app, scratch) = app_with_config("home-shell-broken-hosts", |config| {
+        std::fs::create_dir_all(config).unwrap();
+        std::fs::write(config.join("hosts.json"), b"{ not json").unwrap();
+        let db = tauminus_store::state::SqliteStateStore::open(config)
+            .unwrap()
+            .store;
+        tauri::async_runtime::block_on(db.put_inventory(
+            "local".into(),
+            InventoryCacheRecord {
+                payload: payload.clone(),
+                fetched_ms: 1,
+            },
+        ))
+        .unwrap();
+    });
+    assert_eq!(
+        call(&app, "hosts_list", json!({})).unwrap_err()["code"],
+        "store_failed"
+    );
+    let listed = call(&app, "local_shells", json!({})).unwrap();
+    assert_eq!(listed[0]["path"], cmd);
+    assert_eq!(listed[0]["default"], true);
+    let id = call(
+        &app,
+        "session_open",
+        json!({
+            "project":"home","shell":null,"size":{"cols":80,"rows":24},
+            "onOutput":"__CHANNEL__:1","onExit":"__CHANNEL__:2"
+        }),
+    )
+    .unwrap();
+    call(
+        &app,
+        "session_write",
+        json!({"id":id, "data":"\u{1b}[1;1R"}),
+    )
+    .unwrap();
+    let marker = scratch.0.join("home-shell.txt");
+    call(
+        &app,
+        "session_write",
+        json!({"id":id, "data":format!("echo %COMSPEC%>\"{}\"\r",marker.display())}),
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if let Ok(actual) = std::fs::read_to_string(&marker)
+            && actual.trim().eq_ignore_ascii_case(&cmd)
+        {
+            eprintln!("Home with unreadable hosts.json reported {}", actual.trim());
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Home CMD did not write {marker:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    call(&app, "session_close", json!({"id":id})).unwrap();
+    let state = app.state::<crate::settings::StateDb>();
+    let retained =
+        tauri::async_runtime::block_on(state.store.as_ref().unwrap().inventory("local".into()))
+            .unwrap()
+            .unwrap();
+    assert_eq!(retained.payload, payload);
+    assert_eq!(retained.fetched_ms, 1);
+    assert_eq!(
+        std::fs::read(scratch.0.join("config/hosts.json")).unwrap(),
+        b"{ not json"
     );
 }
 

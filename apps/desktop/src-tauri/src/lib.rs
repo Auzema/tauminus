@@ -54,6 +54,7 @@ mod telnet;
 mod triggers;
 mod update;
 mod vault;
+mod windows_shells;
 mod workspaces;
 mod zmodem;
 
@@ -564,6 +565,12 @@ fn manage_settings<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::pat
     ));
     let registry = tauminus_domain::settings::Registry::builtin();
     let device = store.clone();
+    let inventories = store.as_ref().ok().map(|state| {
+        Arc::new(tauminus_store::preflight::StateInventory::new(Arc::clone(
+            state,
+        ))) as Arc<dyn tauminus_app::preflight::InventoryStore>
+    });
+    app.manage(preflight::InventoryCache(inventories));
     app.manage(settings::StateDb { store, notice });
     let opened = tauri::async_runtime::block_on(async {
         match device {
@@ -915,13 +922,12 @@ fn manage_host_discovery<R: tauri::Runtime>(
 ) {
     let state_db = app.state::<settings::StateDb>();
     let state_store = state_db.store.as_ref().ok();
-    let preflight = state_store.map(|state| {
+    let cache = app.state::<preflight::InventoryCache>();
+    let preflight = cache.0.as_ref().map(|inventory| {
         (
             Arc::new(tauminus_app::preflight::Preflight::new(
                 Arc::clone(access) as Arc<dyn tauminus_app::ports::HostExec>,
-                Arc::new(tauminus_store::preflight::StateInventory::new(Arc::clone(
-                    state,
-                ))),
+                Arc::clone(inventory),
                 Arc::clone(saved) as Arc<dyn tauminus_app::preflight::HostBindings>,
             )),
             Arc::clone(access) as Arc<dyn tauminus_app::ports::HostFolders>,
@@ -1179,6 +1185,9 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
             .unwrap_or_else(|| config_dir.join("received"))
             .join("Tauminus"),
     ));
+    app.manage(windows_shells::WindowsShells::new(Arc::new(
+        NativeShellFinder,
+    )));
     app.manage(
         LocalShells::new(Arc::new(NativePtyLauncher), Arc::clone(&sessions))
             .with_finder(Arc::new(NativeShellFinder)),

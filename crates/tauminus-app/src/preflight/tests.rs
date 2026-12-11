@@ -209,6 +209,38 @@ async fn linux_macos_windows_fixtures_preserve_paths_versions_login_and_readines
     }
 }
 #[tokio::test]
+async fn system_default_clears_only_the_local_preference() {
+    let (preflight, _) = setup(round("found\tfish\t/bin/fish\tfish 4\tunknown\tyes\n"));
+    preflight
+        .preflight_run(&HostRef::Local, OsFamily::Posix, 1)
+        .await
+        .unwrap();
+    preflight
+        .set_default_shell(&HostRef::Local, Some("/bin/fish"), 2)
+        .await
+        .unwrap();
+    let cleared = preflight
+        .set_default_shell(&HostRef::Local, None, 3)
+        .await
+        .unwrap();
+    assert!(cleared.default_shell.is_none());
+    assert!(
+        preflight
+            .inventory_get(&HostRef::Local)
+            .await
+            .unwrap()
+            .default_shell
+            .is_none()
+    );
+    assert!(
+        preflight
+            .set_default_shell(&saved(), None, 4)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn failure_keeps_last_known_facts_and_default_shell_but_refuses_new_choice() {
     let fixture = "found\tfish\t/bin/fish\tfish 4\tunknown\tyes\n";
     let mut responses = round(fixture);
@@ -221,7 +253,7 @@ async fn failure_keeps_last_known_facts_and_default_shell_but_refuses_new_choice
         .await
         .unwrap();
     let selected = preflight
-        .set_default_shell(&HostRef::Local, "/bin/fish", 2)
+        .set_default_shell(&HostRef::Local, Some("/bin/fish"), 2)
         .await
         .unwrap();
     let result = preflight
@@ -241,7 +273,7 @@ async fn failure_keeps_last_known_facts_and_default_shell_but_refuses_new_choice
     assert_eq!(result.default_shell.as_deref(), Some("/bin/fish"));
     assert!(
         preflight
-            .set_default_shell(&HostRef::Local, "/bin/fish", 4)
+            .set_default_shell(&HostRef::Local, Some("/bin/fish"), 4)
             .await
             .is_err()
     );
@@ -697,7 +729,7 @@ async fn rebinding_an_inventory_clears_previous_account_shell_preference() {
         .await
         .unwrap();
     preflight
-        .set_default_shell(&HostRef::Local, "/bin/fish", 2)
+        .set_default_shell(&HostRef::Local, Some("/bin/fish"), 2)
         .await
         .unwrap();
     bind.set("account-b");
@@ -721,7 +753,7 @@ async fn transport_failure_is_persisted_without_erasing_last_success_or_preferen
         .await
         .unwrap();
     preflight
-        .set_default_shell(&HostRef::Local, "/bin/fish", 11)
+        .set_default_shell(&HostRef::Local, Some("/bin/fish"), 11)
         .await
         .unwrap();
     let failed = preflight
@@ -852,7 +884,7 @@ async fn a_repointed_host_returns_no_facts_from_its_previous_endpoint() {
     bind.set("endpoint-a");
     checked_under(&preflight, "endpoint-a", 1).await;
     preflight
-        .set_default_shell(&saved(), "/bin/fish", 2)
+        .set_default_shell(&saved(), Some("/bin/fish"), 2)
         .await
         .unwrap();
     assert_eq!(
@@ -874,7 +906,7 @@ async fn a_repointed_host_returns_no_facts_from_its_previous_endpoint() {
     assert!(cached.default_shell.is_none());
     assert!(
         preflight
-            .set_default_shell(&saved(), "/bin/fish", 3)
+            .set_default_shell(&saved(), Some("/bin/fish"), 3)
             .await
             .is_err(),
         "a shell from endpoint A cannot be chosen for endpoint B"
@@ -923,7 +955,7 @@ async fn a_lease_that_finishes_after_the_endpoint_was_edited_writes_nothing() {
     bind.set("endpoint-b");
     checked_under(&preflight, "endpoint-b", 2).await;
     let chosen = preflight
-        .set_default_shell(&saved(), "/bin/zsh", 3)
+        .set_default_shell(&saved(), Some("/bin/zsh"), 3)
         .await
         .unwrap();
     let late = preflight
@@ -1096,7 +1128,7 @@ async fn a_failure_for_a_superseded_endpoint_leaves_the_new_inventory_intact() {
     bind.set("endpoint-b");
     checked_under(&preflight, "endpoint-b", 2).await;
     let chosen = preflight
-        .set_default_shell(&saved(), "/bin/fish", 3)
+        .set_default_shell(&saved(), Some("/bin/fish"), 3)
         .await
         .unwrap();
     // A's connection then fails.
@@ -1110,7 +1142,7 @@ async fn a_failure_for_a_superseded_endpoint_leaves_the_new_inventory_intact() {
     assert_eq!(now.probe("shells").unwrap().observed_ms, Some(2));
     // A new default is still allowed without a recheck.
     preflight
-        .set_default_shell(&saved(), "/bin/fish", 10)
+        .set_default_shell(&saved(), Some("/bin/fish"), 10)
         .await
         .unwrap();
 }
@@ -1121,7 +1153,7 @@ async fn a_failure_for_b_after_an_a_to_b_to_a_edit_leaves_a_intact() {
     bind.set("endpoint-a");
     checked_under(&preflight, "endpoint-a", 1).await;
     let chosen = preflight
-        .set_default_shell(&saved(), "/bin/fish", 2)
+        .set_default_shell(&saved(), Some("/bin/fish"), 2)
         .await
         .unwrap();
     // The acquisition resolved endpoint B and failed; the host is back at A when the
@@ -1139,7 +1171,7 @@ async fn a_failure_for_b_after_an_a_to_b_to_a_edit_leaves_a_intact() {
     assert_eq!(now, chosen);
     assert!(now.probes.iter().all(|p| p.status != CheckStatus::Failed));
     preflight
-        .set_default_shell(&saved(), "/bin/fish", 10)
+        .set_default_shell(&saved(), Some("/bin/fish"), 10)
         .await
         .unwrap();
 }
@@ -1815,7 +1847,7 @@ async fn a_non_interactive_entry_cannot_be_saved_as_the_default_shell() {
         .unwrap();
     for path in ["/bin/false", "/usr/sbin/nologin"] {
         let error = preflight
-            .set_default_shell(&HostRef::Local, path, 3)
+            .set_default_shell(&HostRef::Local, Some(path), 3)
             .await
             .unwrap_err();
         assert!(
@@ -1833,7 +1865,7 @@ async fn a_non_interactive_entry_cannot_be_saved_as_the_default_shell() {
     );
     assert!(
         preflight
-            .set_default_shell(&HostRef::Local, "/bin/bash", 4)
+            .set_default_shell(&HostRef::Local, Some("/bin/bash"), 4)
             .await
             .is_ok()
     );
@@ -2300,7 +2332,7 @@ async fn two_rounds(second: &str) -> (HostInventory, HostInventory, Arc<Fake>) {
         .await
         .unwrap();
     let before = preflight
-        .set_default_shell(&HostRef::Local, "/opt/x/zsh", 2)
+        .set_default_shell(&HostRef::Local, Some("/opt/x/zsh"), 2)
         .await
         .unwrap();
     let after = preflight
@@ -2596,7 +2628,7 @@ async fn an_unreadable_row_is_reported_by_reads_only_and_a_refresh_replaces_it()
     // A default change on an unreadable row finds no previous inventory and refuses cleanly.
     assert!(
         preflight
-            .set_default_shell(&HostRef::Local, "/bin/bash", 1)
+            .set_default_shell(&HostRef::Local, Some("/bin/bash"), 1)
             .await
             .is_err()
     );
@@ -2611,7 +2643,7 @@ async fn an_unreadable_row_is_reported_by_reads_only_and_a_refresh_replaces_it()
         refreshed
     );
     preflight
-        .set_default_shell(&HostRef::Local, "/bin/bash", 3)
+        .set_default_shell(&HostRef::Local, Some("/bin/bash"), 3)
         .await
         .unwrap();
 }
@@ -2651,7 +2683,7 @@ async fn a_transient_read_failure_writes_nothing_and_a_repairable_row_is_replace
             .preflight_run(&HostRef::Local, OsFamily::Posix, 1)
             .await
             .unwrap();
-        p.set_default_shell(&HostRef::Local, "/opt/x/zsh", 2)
+        p.set_default_shell(&HostRef::Local, Some("/opt/x/zsh"), 2)
             .await
             .unwrap();
         let _ = first;
@@ -2690,7 +2722,7 @@ async fn a_transient_read_failure_writes_nothing_and_a_repairable_row_is_replace
         );
         assert!(
             preflight
-                .set_default_shell(&HostRef::Local, "/bin/bash", 7)
+                .set_default_shell(&HostRef::Local, Some("/bin/bash"), 7)
                 .await
                 .is_err()
         );

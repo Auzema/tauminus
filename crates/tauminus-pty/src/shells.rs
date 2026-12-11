@@ -29,11 +29,18 @@ pub struct NativeShellFinder;
 impl ShellFinder for NativeShellFinder {
     /// O(k * d) file checks for k known shells and d `PATH` folders.
     fn shells(&self) -> Vec<FoundShell> {
-        shells_in(
+        let mut result = Vec::new();
+        self.visit_shells(&mut |shell| result.push(shell));
+        result
+    }
+
+    fn visit_shells(&self, found: &mut dyn FnMut(FoundShell)) {
+        visit_shells_in(
             std::env::var_os("PATH").as_deref(),
             &default_program(),
             is_program,
-        )
+            found,
+        );
     }
 }
 
@@ -88,12 +95,17 @@ fn powershell_in(
 
 /// The default shell, then each known shell found in a folder of `path`,
 /// first folder first. A shell with the default's name is the default.
-fn shells_in(
+fn visit_shells_in(
     path: Option<&OsStr>,
     default: &Path,
     runs: impl Fn(&Path) -> bool,
-) -> Vec<FoundShell> {
-    let mut found: Vec<FoundShell> = shell(default, true).into_iter().collect();
+    found: &mut dyn FnMut(FoundShell),
+) {
+    let default_name = shell(default, true).map(|profile| {
+        let name = profile.name.clone();
+        found(profile);
+        name
+    });
     let folders: Vec<PathBuf> = path
         .map(|path| {
             std::env::split_paths(path)
@@ -103,7 +115,7 @@ fn shells_in(
         .unwrap_or_default();
     for known in KNOWN {
         let name = name_of(Path::new(known));
-        if found.iter().any(|shell| shell.name == name) {
+        if default_name.as_deref() == Some(name.as_str()) {
             continue;
         }
         let at = folders
@@ -111,10 +123,9 @@ fn shells_in(
             .map(|folder| folder.join(known))
             .find(|at| runs(at));
         if let Some(listed) = at.as_deref().and_then(|at| shell(at, false)) {
-            found.push(listed);
+            found(listed);
         }
     }
-    found
 }
 
 /// A shell at `path`, or `None` for a path the view cannot carry (not
@@ -163,12 +174,51 @@ fn is_program(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
+#[cfg(windows)]
+#[test]
+fn the_windows_default_is_reported_before_searching_for_nu() {
+    let directory = std::env::temp_dir();
+    let default = directory.join("pwsh.exe");
+    let offered = std::cell::Cell::new(false);
+    let checked_nu = std::cell::Cell::new(false);
+    visit_shells_in(
+        Some(directory.as_os_str()),
+        &default,
+        |path| {
+            if path.ends_with("nu.exe") {
+                assert!(
+                    offered.get(),
+                    "the verified PowerShell must already be available"
+                );
+                checked_nu.set(true);
+            }
+            false
+        },
+        &mut |shell| {
+            assert_eq!(Path::new(&shell.path), default);
+            assert!(shell.default);
+            offered.set(true);
+        },
+    );
+    assert!(checked_nu.get());
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::collections::BTreeSet;
     use std::ffi::OsString;
 
     use super::*;
+
+    fn shells_in(
+        path: Option<&OsStr>,
+        default: &Path,
+        runs: impl Fn(&Path) -> bool,
+    ) -> Vec<FoundShell> {
+        let mut result = Vec::new();
+        visit_shells_in(path, default, runs, &mut |shell| result.push(shell));
+        result
+    }
 
     /// `PATH` of `folders`, where `programs` are the files that run.
     fn find(folders: &[&str], programs: &[&str], default: &str) -> Vec<(String, bool)> {

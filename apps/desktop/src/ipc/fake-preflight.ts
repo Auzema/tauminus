@@ -148,9 +148,13 @@ export class FakeInventory implements PreflightClient {
     return Promise.resolve(this.#view(host));
   }
 
-  setDefaultShell(host: string | null, path: string): Promise<InventoryView> {
+  setDefaultShell(host: string | null, path: string | null): Promise<InventoryView> {
     const stored = this.#hosts.get(host);
     const shells = stored?.probes.find((p) => p.group === "shells");
+    if (host === null && path === null) {
+      if (stored) stored.defaultShell = null;
+      return Promise.resolve(this.#view(host));
+    }
     if (!stored || shells?.status !== "found" || !shells.data.some((d) => d.path === path)) {
       return Promise.reject(
         new SessionCommandError({

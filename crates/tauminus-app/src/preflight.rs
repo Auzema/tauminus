@@ -301,30 +301,37 @@ impl Preflight {
     pub async fn set_default_shell(
         &self,
         host: &HostRef,
-        path: &str,
+        path: Option<&str>,
         checked_ms: i64,
     ) -> Result<HostInventory, StateError> {
-        if !tauminus_domain::preflight::can_host_terminal(path) {
+        if path.is_none() && host != &HostRef::Local {
+            return Err(StateError::Invalid {
+                what: "default shell",
+                why: "only This computer can return to its system default",
+            });
+        }
+        if path.is_some_and(|path| !tauminus_domain::preflight::can_host_terminal(path)) {
             return Err(StateError::Invalid {
                 what: "default shell",
                 why: "this program exits at once and cannot host a terminal",
             });
         }
         let _guard = self.writer.lock().await;
-        let mut inventory = Self::repairable(self.store.get(host).await)?;
+        let mut inventory = self.store.get(host).await?;
         self.still_current(host, inventory.host_binding.as_deref())
             .await?;
-        if inventory
-            .probe("shells")
-            .is_none_or(|p| p.status != CheckStatus::Found)
-            || inventory.shell(path).is_none()
+        if let Some(path) = path
+            && (inventory
+                .probe("shells")
+                .is_none_or(|p| p.status != CheckStatus::Found)
+                || inventory.shell(path).is_none())
         {
             return Err(StateError::Invalid {
                 what: "default shell",
                 why: "not a valid discovered shell",
             });
         }
-        inventory.default_shell = Some(path.to_owned());
+        inventory.default_shell = path.map(str::to_owned);
         self.store.put(host, &inventory, checked_ms).await?;
         Ok(inventory)
     }
