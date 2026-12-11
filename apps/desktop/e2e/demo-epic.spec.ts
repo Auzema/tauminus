@@ -34,6 +34,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
 
   const host = "dev-box";
   const readme = "# Demo\n";
+  const sessionNote = "Checked the project session.";
   const repository = await demoRepository(page, info.outputPath("repository"), readme);
   repository.finishSave();
   const seed: Seed = {
@@ -102,9 +103,8 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     await expect(editor).toHaveText("# Demo");
     await expectWorkspace();
     await editor.press("ControlOrMeta+End");
-    const line = "Checked the project session.";
-    await page.keyboard.insertText(line + "\n");
-    await expect.poll(repository.contents).toBe(readme + line + "\n");
+    await page.keyboard.insertText(sessionNote + "\n");
+    await expect.poll(repository.contents).toBe(readme + sessionNote + "\n");
     await inspector.getByRole("tab", { name: "Changes" }).click();
     // With nothing staged, every tracked change starts included in the commit.
     await expect(
@@ -115,7 +115,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
       .fill("Record session check");
     await inspector.getByRole("button", { name: "Commit", exact: true }).click();
     await expect(inspector.getByText("Working tree clean")).toBeVisible();
-    expect(await repository.git("show", "HEAD:README.md")).toBe(readme + line + "\n");
+    expect(await repository.git("show", "HEAD:README.md")).toBe(readme + sessionNote + "\n");
     expect(await repository.git("log", "-1", "--format=%s")).toBe("Record session check\n");
     await expectWorkspace();
     await expect.poll(attached).toEqual(expected);
@@ -226,7 +226,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     await expect(location.getByText(host, { exact: true })).toBeVisible();
     await expect(location.getByText("demo", { exact: true })).toBeVisible();
     const editor = page.getByRole("textbox", { name: "Edit README.md" });
-    await expect(editor).toContainText("Checked the project session.");
+    await expect(editor).toContainText(sessionNote);
     await editor.press("ControlOrMeta+End");
     await page.keyboard.insertText("Reviewed from the phone.\n");
     await expect.poll(repository.contents).toBe(phoneText);
@@ -422,6 +422,6 @@ test("the project keeps its tmux session through a commit, transfer, preview and
       window.tauminusFakeRuntime?.commands().filter((cmd) => cmd.startsWith("attach ")),
     ),
   ).toEqual(["attach $0"]);
-  await expectCleanBrowserStorage(page, commandMarker);
+  await expectCleanBrowserStorage(page, sessionNote);
   expect(external).toEqual([]);
 });
