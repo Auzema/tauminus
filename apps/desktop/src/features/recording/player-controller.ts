@@ -29,7 +29,7 @@ type PlayerStatus =
   | { kind: "loading" }
   | { kind: "locked" }
   | { kind: "failed"; text: string }
-  | { kind: "ready"; duration: number };
+  | { kind: "ready"; duration: number; markerCount: number };
 
 interface PlayerState {
   readonly status: PlayerStatus;
@@ -146,7 +146,9 @@ export class PlayerController {
       const loaded = await engine.load(bytes, saved ?? undefined, complete);
       if (this.#engine !== engine || this.#disposed) return;
       this.#loaded = loaded;
-      this.#set({ status: { kind: "ready", duration: loaded.duration } });
+      this.#set({
+        status: { kind: "ready", duration: loaded.duration, markerCount: loaded.markerCount },
+      });
       this.#openTerminal();
     } catch (failure) {
       if (this.#engine !== engine || this.#disposed) return;
@@ -188,6 +190,11 @@ export class PlayerController {
     this.#term = term;
     this.#position = { event: 0, time: 0 };
     void this.seek(0);
+  }
+
+  async timeline(offset: number) {
+    if (!this.#engine) throw new Error("Recording is not open");
+    return this.#engine.timeline(offset);
   }
 
   /** Shows the screen at `seconds`, from a checkpoint the worker restores. */

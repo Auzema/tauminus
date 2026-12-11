@@ -20,6 +20,12 @@ import {
   type ProjectForge,
   type ProjectOriginView,
   type ProjectView,
+  type TaskCheckoutSelection,
+  type GitCommittedComparisonView,
+  type GitCommittedFileView,
+  type GitDiffView,
+  type GitDiffScopeSpec,
+  type GitStatusView,
   type TaskWorktreeView,
   commands,
 } from "./bindings.ts";
@@ -29,6 +35,8 @@ export type {
   AddedProjectView,
   ForgeView,
   BrowseView,
+  GitCommittedComparisonView,
+  GitCommittedFileView,
   CheckFor,
   FamilyView,
   FolderView,
@@ -43,6 +51,7 @@ export type {
   ProjectForge,
   ProjectOriginView,
   ProjectView,
+  TaskCheckoutSelection,
   TaskWorktreeView,
 };
 
@@ -65,7 +74,60 @@ export interface ProjectsClient {
   /** Committed local project IDs for placing a new terminal after a move or removal. */
   localTerminalProjectIds(): Promise<string[]>;
   taskWorktrees(id: string): Promise<TaskWorktreeView[]>;
-  createWorktree(id: string, expectedPath: string, name: string): Promise<TaskWorktreeView>;
+  /**
+   * Lists the committed changes against `base` from one Git listing, up to 1000 files, with
+   * their counts. A file whose name cannot be previewed carries an `unavailable` reason.
+   */
+  taskCommittedDiff(
+    selection: TaskCheckoutSelection,
+    base: string,
+  ): Promise<GitCommittedComparisonView>;
+  /**
+   * Reads one committed file against `base`. A patch over 2 MiB is `tooLarge`; a protected
+   * name or private-key content is `unavailable`, without content.
+   */
+  taskCommittedFile(
+    selection: TaskCheckoutSelection,
+    base: string,
+    path: string,
+  ): Promise<GitCommittedFileView>;
+  taskBranchAction(
+    selection: TaskCheckoutSelection,
+    destination: string | null,
+    approved: string | null,
+  ): Promise<string>;
+  taskConflictResolution(
+    selection: TaskCheckoutSelection,
+    path: string,
+    approved: string | null,
+  ): Promise<string>;
+  taskPullRequestText(selection: TaskCheckoutSelection, base: string): Promise<string>;
+  taskPortInUse(selection: TaskCheckoutSelection, port: number): Promise<boolean>;
+  taskStatus(selection: TaskCheckoutSelection): Promise<GitStatusView>;
+  taskDiff(
+    selection: TaskCheckoutSelection,
+    path: string,
+    scope: GitDiffScopeSpec,
+  ): Promise<GitDiffView>;
+  worktreeSetup(
+    id: string,
+    expectedPath: string,
+    expectedHost?: string,
+  ): Promise<[string, string[][] | null]>;
+  createWorktreeWithSetup(
+    id: string,
+    expectedPath: string,
+    name: string,
+    reviewed: [string, string[][]],
+    expectedHost?: string,
+  ): Promise<[TaskWorktreeView, string | null]>;
+  createWorktree(
+    id: string,
+    expectedPath: string,
+    name: string,
+    reviewedOrigin?: string,
+    expectedHost?: string,
+  ): Promise<TaskWorktreeView>;
   /** Moves the checkout to a private folder and detaches its HEAD. */
   removeWorktree(id: string, expectedPath: string, branch: string, path: string): Promise<string>;
   /** Checks that the folder exists and can be listed, then reads its Git root. */
@@ -131,8 +193,41 @@ export const tauriProjects: ProjectsClient = {
   list: ({ refresh = false } = {}) => unwrap(commands.projectsList(refresh)),
   localTerminalProjectIds: () => unwrap(commands.localTerminalProjectIds()),
   taskWorktrees: (id) => unwrap(commands.projectTaskWorktrees(id)),
-  createWorktree: (id, expectedPath, name) =>
-    unwrap(commands.projectCreateWorktree(id, expectedPath, name)),
+  taskCommittedDiff: (selection, base) =>
+    unwrap(commands.projectTaskCommittedDiff(selection, base)),
+  taskCommittedFile: (selection, base, path) =>
+    unwrap(commands.projectTaskCommittedFile(selection, base, path)),
+  taskBranchAction: (selection, destination, approved) =>
+    unwrap(commands.projectTaskBranchAction(selection, destination, approved)),
+  taskConflictResolution: (selection, path, approved) =>
+    unwrap(commands.projectTaskConflictResolution(selection, path, approved)),
+  taskPullRequestText: (selection, base) =>
+    unwrap(commands.projectTaskPullRequestText(selection, base)),
+  taskPortInUse: (selection, port) => unwrap(commands.projectTaskPortInUse(selection, port)),
+  taskStatus: (selection) => unwrap(commands.projectTaskStatus(selection)),
+  taskDiff: (selection, path, scope) => unwrap(commands.projectTaskDiff(selection, path, scope)),
+  worktreeSetup: (id, expectedPath, expectedHost) =>
+    unwrap(commands.projectWorktreeSetup(id, expectedPath, expectedHost ?? null)),
+  createWorktreeWithSetup: (id, expectedPath, name, reviewed, expectedHost) =>
+    unwrap(
+      commands.projectCreateWorktreeWithSetup(
+        id,
+        expectedPath,
+        name,
+        reviewed,
+        expectedHost ?? null,
+      ),
+    ),
+  createWorktree: (id, expectedPath, name, reviewedOrigin, expectedHost) =>
+    unwrap(
+      commands.projectCreateWorktree(
+        id,
+        expectedPath,
+        name,
+        reviewedOrigin ?? null,
+        expectedHost ?? null,
+      ),
+    ),
   removeWorktree: (id, expectedPath, branch, path) =>
     unwrap(commands.projectRemoveWorktree(id, expectedPath, branch, path)),
   add: (input) => unwrap(commands.projectAdd(input)),

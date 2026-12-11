@@ -1415,6 +1415,7 @@ impl Book {
 
 /// The agent sessions on every host and the send gate. See the module.
 pub struct AgentSessions {
+    recordings: Weak<crate::recording::Recordings>,
     book: Arc<Mutex<Book>>,
     changes: broadcast::Sender<AgentChange>,
     runtime: Arc<dyn AgentRuntime>,
@@ -1441,6 +1442,7 @@ impl AgentSessions {
         clock: impl Fn() -> HostTime + Send + Sync + 'static,
     ) -> Self {
         Self {
+            recordings: Weak::new(),
             book: Arc::default(),
             changes: broadcast::channel(CHANGES).0,
             runtime,
@@ -1448,6 +1450,13 @@ impl AgentSessions {
             clock: Arc::new(clock),
             process_seq: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Only the current host journal and current native attachment may annotate its recording.
+    #[must_use]
+    pub fn with_recordings(mut self, recordings: &Arc<crate::recording::Recordings>) -> Self {
+        self.recordings = Arc::downgrade(recordings);
+        self
     }
 
     fn book(&self) -> std::sync::MutexGuard<'_, Book> {
@@ -2447,6 +2456,22 @@ impl AgentSessions {
         item: JournalItem,
     ) {
         match item {
+            JournalItem::ToolCall {
+                agent,
+                name,
+                observed,
+                restart,
+            } => {
+                if let Some(recordings) = self.recordings.upgrade()
+                    && let Some(key) = book.by_agent.get(&agent).filter(|key| &key.host == host)
+                    && let Some(record) = book.records.get(key)
+                    && let Some(stream) = record.attached
+                    && book.current_stream_key(stream).as_ref() == Some(key)
+                    && restart >= record.applied_restart
+                {
+                    recordings.tool_observed(stream, host, &agent, observed, &name);
+                }
+            }
             JournalItem::Evidence {
                 agent,
                 evidence,
@@ -3951,6 +3976,30 @@ impl AgentSessions {
     /// a session flags it, so no password or agent forwarding goes to it.
     pub fn is_agent(&self, key: &SessionKey) -> bool {
         self.book().records.contains_key(key)
+    }
+
+    /// The stream currently attached to this launch on this host.
+    #[must_use]
+    pub fn recording_stream(&self, host: &HostRef, launch: &LaunchToken) -> Option<SessionId> {
+        let book = self.book();
+        let key = book.by_agent.get(launch).filter(|key| &key.host == host)?;
+        let stream = book.records.get(key)?.attached?;
+        (book.current_stream_key(stream).as_ref() == Some(key)).then_some(stream)
+    }
+
+    /// The observed launch attached to this exact terminal stream.
+    #[must_use]
+    pub fn recording_agent(
+        &self,
+        stream: SessionId,
+    ) -> Option<crate::recording::timeline::RecordingAgent> {
+        let book = self.book();
+        let key = book.current_stream_key(stream)?;
+        let launch = book.records.get(&key)?.agent.clone()?;
+        Some(crate::recording::timeline::RecordingAgent {
+            host: key.host,
+            launch,
+        })
     }
 
     /// Current row for one exact identity, including whether its result has been seen.

@@ -290,6 +290,73 @@ pub(super) fn directory_identity(path: &Path) -> io::Result<DirIdentity> {
     Ok(id)
 }
 
+// Keep the canonical directory and its ancestors from being replaced until the
+// suspended process has inherited its working directory.
+fn setup_directory(
+    path: &Path,
+    identity: DirIdentity,
+) -> io::Result<(Vec<u16>, Vec<std::fs::File>)> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let path = std::fs::canonicalize(path)?;
+    let mut guards = Vec::new();
+    for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let guard = std::fs::OpenOptions::new()
+            .access_mode(0x80)
+            .share_mode(1)
+            .custom_flags(0x0200_0000 | 0x0020_0000)
+            .open(ancestor)?;
+        let (info, id) = file_identity(guard.as_raw_handle())?;
+        if info.attributes & 0x410 != 0x10 || (ancestor == path && id != identity) {
+            return Err(io::Error::other("The selected worktree directory changed."));
+        }
+        guards.push(guard);
+    }
+    Ok((terminated(path.as_os_str())?, guards))
+}
+
+/// Hold the inherited cwd, its Git registration and symbolic HEAD across native PTY spawn.
+pub fn hold_task_agent_directory(
+    path: &Path,
+    pin: &tauminus_app::ports::TaskAgentPin,
+) -> io::Result<(std::path::PathBuf, Vec<std::fs::File>)> {
+    use std::io::Read as _;
+    use std::os::windows::ffi::OsStringExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use tauminus_app::ports::{MAX_PINNED_FILE_BYTES, PathPin, sha256_hex};
+    let changed = || io::Error::other("The selected Git worktree or branch changed.");
+    let (wide, mut guards) = setup_directory(path, pin.directory)?;
+    for item in &pin.registration {
+        match item {
+            PathPin::Dir { path, id } => {
+                let (_, held) = setup_directory(Path::new(path), *id)?;
+                guards.extend(held);
+            }
+            PathPin::FileSnapshot { path, id, sha256 } => {
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(1)
+                    .custom_flags(0x0020_0000)
+                    .open(path)?;
+                let (info, actual) = file_identity(file.as_raw_handle())?;
+                if info.attributes & 0x410 != 0 || actual != *id {
+                    return Err(changed());
+                }
+                let mut bytes = Vec::new();
+                (&file)
+                    .take(MAX_PINNED_FILE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() > MAX_PINNED_FILE_BYTES || sha256_hex(&bytes) != *sha256 {
+                    return Err(changed());
+                }
+                guards.push(file);
+            }
+            PathPin::Absent { .. } | PathPin::RemoteGitConfig { .. } => return Err(changed()),
+        }
+    }
+    let path = std::ffi::OsString::from_wide(&wide[..wide.len() - 1]);
+    Ok((path.into(), guards))
+}
+
 pub(super) fn open_pinned_file(
     path: &Path,
     update: bool,
@@ -554,13 +621,14 @@ fn wait_process(process: &OwnedHandle) -> io::Result<i32> {
 
 pub(super) fn spawn(
     request: &ExecRequest,
+    directory: Option<(&str, DirIdentity)>,
     permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<Spawned, ExecError> {
     let program = request
         .argv
         .first()
         .ok_or_else(|| ExecError::Spawn("no command".into()))?;
-    launch(request, program, permit).map_err(|error| match error {
+    launch(request, program, directory, permit).map_err(|error| match error {
         LaunchError::Io(error) => ExecError::Spawn(format!("{program}: {error}")),
         LaunchError::Pin(error) => error,
     })
@@ -580,8 +648,12 @@ impl From<io::Error> for LaunchError {
 fn launch(
     request: &ExecRequest,
     program: &str,
+    directory: Option<(&str, DirIdentity)>,
     permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<Spawned, LaunchError> {
+    let cwd = directory
+        .map(|(path, identity)| setup_directory(Path::new(path), identity))
+        .transpose()?;
     // Serialize the brief period during which this adapter owns inheritable handles.
     static INHERITANCE: Mutex<()> = Mutex::new(());
     let (env, path) = environment(request)?;
@@ -643,7 +715,7 @@ fn launch(
             1,
             0x0800_0000 | 0x4 | 0x400 | 0x0008_0000, // NO_WINDOW, SUSPENDED, UNICODE_ENVIRONMENT, STARTUPINFOEX
             env.as_ptr().cast(),
-            null(),
+            cwd.as_ref().map_or(null(), |(path, _)| path.as_ptr()),
             &raw const startup.startup,
             &raw mut process,
         )

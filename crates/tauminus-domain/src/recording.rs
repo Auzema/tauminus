@@ -66,6 +66,14 @@ pub fn cast_output(at_us: u64, text: &str) -> String {
     line
 }
 
+/// A display-only asciicast marker. It never enters the replay terminal.
+pub fn cast_marker(at_us: u64, label: &str) -> String {
+    let mut line = event_start(at_us, 'm');
+    push_json_string(&mut line, label);
+    line.push_str("]\n");
+    line
+}
+
 /// A resize event line.
 pub fn cast_resize(at_us: u64, size: TerminalSize) -> String {
     let mut line = event_start(at_us, 'r');

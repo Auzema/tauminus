@@ -24,6 +24,7 @@ interface SendNotesDialogProps {
   ) => Promise<UserSendOutcome>;
   onSent: (cleanupError?: string) => void;
   onClose: () => void;
+  canCancelPending?: boolean;
 }
 
 export function SendNotesDialog({
@@ -36,6 +37,7 @@ export function SendNotesDialog({
   onSend,
   onSent,
   onClose,
+  canCancelPending = false,
 }: SendNotesDialogProps) {
   const [chosenPaneId, setChosenPaneId] = useState<string | undefined>(targets[0]?.paneId);
   const [sending, setSending] = useState(false);
@@ -91,11 +93,11 @@ export function SendNotesDialog({
           ? "Sends the notes as one message in the selected agent chat."
           : `Pastes the ${title ? "context" : "notes"} into the selected agent session without pressing Enter.`
       }
-      dismissBlocked={sending ? actionLabel : undefined}
+      dismissBlocked={sending && !canCancelPending ? actionLabel : undefined}
       onClose={onClose}
       footer={
         <>
-          <Button disabled={sending} onClick={onClose}>
+          <Button disabled={sending && !canCancelPending} onClick={onClose}>
             Cancel
           </Button>
           <Button

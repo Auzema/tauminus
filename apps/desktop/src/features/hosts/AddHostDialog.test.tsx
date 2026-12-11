@@ -42,6 +42,7 @@ const WORK: IdentityView = {
   certificateValidity: null,
   publicKey: "ssh-ed25519 AAAA",
   sync: false,
+  deviceOnly: false,
   references: {},
 };
 

@@ -2015,19 +2015,20 @@ async fn orchestration_project_can_change_while_ssh_is_waiting_and_is_rechecked_
     let connection = r.dyn_conn();
     let sent = AtomicBool::new(false);
     let receipt = || ExecReceipt {
-        pending: None,
         sent: Some(&sent),
         admission: Some(&fence),
         project: Some(&project),
+        ..ExecReceipt::default()
     };
-    let request = ExecRequest::new(Vec::new()).limited(128, Duration::from_secs(30));
+    let request = || ExecRequest::new(Vec::new()).limited(128, Duration::from_secs(30));
+    let (mut first_request, mut second_request) = (request(), request());
     r.reply("first start", Reply::Hang);
     let mut first = std::pin::pin!(run_admitted_exec(
         &channels.opens,
         channels.admit(OpenClass::Regular).unwrap(),
         &connection,
         "first start",
-        &request,
+        &mut first_request,
         None,
         receipt(),
     ));
@@ -2050,7 +2051,7 @@ async fn orchestration_project_can_change_while_ssh_is_waiting_and_is_rechecked_
         channels.admit(OpenClass::Regular).unwrap(),
         &connection,
         "second start",
-        &request,
+        &mut second_request,
         None,
         receipt(),
     ));
@@ -3510,6 +3511,8 @@ async fn every_probe_group_of_both_families_passes_every_layer_to_the_wire() {
 }
 
 mod install;
+#[cfg(unix)]
+mod task_actions;
 
 /// The tmux scan script of `tauminus-runtime`, the file the adapter compiles in.
 const TMUX_SCAN_SCRIPT: &str = include_str!("../../../tauminus-runtime/src/tmux/scan.sh");
@@ -4639,6 +4642,14 @@ async fn saved_git_unstage_publishes_an_index_for_unborn_and_linked_split_checko
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one repository, previewed and then applied through the same script"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a synchronous test runs the remote script under the local shell"
+)]
 fn remote_reviewed_index_previews_and_applies_the_same_tree() {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
@@ -4687,6 +4698,7 @@ fn remote_reviewed_index_previews_and_applies_the_same_tree() {
         request.atomic_stdin = true;
         request.env_remove.push("GIT_INDEX_FILE".into());
         request.git_index_transaction = Some(crate::ports::GitIndexTransaction {
+            reviewed_index: None,
             git_dir: ".git".into(),
             common_dir: ".git".into(),
             symbolic_ref: Some("refs/heads/main".into()),
@@ -4708,7 +4720,7 @@ fn remote_reviewed_index_previews_and_applies_the_same_tree() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut payload = remote_stdin(&request).unwrap();
+        let mut payload = remote_stdin(&mut request).unwrap();
         payload.push(b'1'); // the SSH sender's complete-input marker
         child.stdin.take().unwrap().write_all(&payload).unwrap();
         child.wait_with_output().unwrap()
@@ -4796,6 +4808,7 @@ async fn remote_index_transaction_rechecks_the_ref_after_git_exits() {
         .with_stderr(4096);
     request.atomic_stdin = true;
     request.git_index_transaction = Some(crate::ports::GitIndexTransaction {
+        reviewed_index: None,
         git_dir: dir.to_str().unwrap().to_owned(),
         common_dir: repo.root.join(".git").to_str().unwrap().to_owned(),
         symbolic_ref: Some("refs/heads/linked".into()),
@@ -7199,7 +7212,7 @@ async fn remote_exec_keeps_permits_until_a_delayed_peer_close() {
     let connection: Arc<dyn SshConnection> = r.conn.clone();
     let channels = ExecChannels::new(watch::channel(0).1);
     let pending = Mutex::default();
-    let request = ExecRequest::new(vec!["hold-write".into()])
+    let mut request = ExecRequest::new(vec!["hold-write".into()])
         .with_stderr(128)
         .drain_stdout()
         .limited(128, Duration::from_millis(50));
@@ -7208,7 +7221,7 @@ async fn remote_exec_keeps_permits_until_a_delayed_peer_close() {
         OpenClass::Regular,
         &connection,
         "hold-write",
-        &request,
+        &mut request,
         None,
         Some(&pending),
     )
@@ -7227,7 +7240,7 @@ async fn stalled_open_releases_permits_only_when_the_connection_ends() {
     r.conn.set_mode(OpenMode::Stall);
     let connection: Arc<dyn SshConnection> = r.conn.clone();
     let channels = ExecChannels::new(watch::channel(0).1);
-    let request =
+    let mut request =
         ExecRequest::new(vec!["hold-open".into()]).limited(128, Duration::from_millis(50));
     assert_eq!(
         run_exec_command(
@@ -7235,7 +7248,7 @@ async fn stalled_open_releases_permits_only_when_the_connection_ends() {
             OpenClass::Regular,
             &connection,
             "hold-open",
-            &request,
+            &mut request,
             None,
             None
         )
@@ -7392,7 +7405,7 @@ async fn remote_write_dispatch_timeout_retains_its_slot_until_transport_ends() {
     let connection: Arc<dyn SshConnection> = r.conn.clone();
     let channels = ExecChannels::new(watch::channel(0).1);
     let pending = Mutex::default();
-    let request = ExecRequest::new(vec!["write".into()])
+    let mut request = ExecRequest::new(vec!["write".into()])
         .drain_stdout()
         .limited(128, Duration::from_millis(50));
     let result = run_exec_command(
@@ -7400,7 +7413,7 @@ async fn remote_write_dispatch_timeout_retains_its_slot_until_transport_ends() {
         OpenClass::Regular,
         &connection,
         "write",
-        &request,
+        &mut request,
         None,
         Some(&pending),
     )
@@ -7603,4 +7616,36 @@ async fn a_plain_agent_gets_its_complete_data_before_its_pty() {
         )
     );
     assert_eq!(r.conn.agent_ptys.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_secret_variable_is_never_put_on_a_remote_command_line() {
+    const SECRET: &str = "fixture-remote-secret-5";
+    for name in [
+        "GH_TOKEN",
+        "LINEAR_API_KEY",
+        "GITHUB_TOKEN",
+        "OPENAI_API_KEY",
+        "AWS_SECRET",
+    ] {
+        for extended in [false, true] {
+            let mut request = ExecRequest::new(vec!["gh".into(), "api".into()]);
+            if extended {
+                request = request.with_stdin(b"input".to_vec());
+            }
+            request.env.push((name.into(), SECRET.into()));
+            let refused = remote_command(&request).unwrap_err();
+            assert!(
+                matches!(&refused, ExecError::Spawn(why) if why.contains(name)),
+                "{name}: {refused:?}"
+            );
+            assert!(!refused.to_string().contains(SECRET));
+        }
+    }
+    // Other variables still travel as before.
+    let mut request = ExecRequest::new(vec!["gh".into()]);
+    request.env.push(("GH_PROMPT_DISABLED".into(), "1".into()));
+    request.env.push(("TOKEN_FILE".into(), "path".into()));
+    let command = remote_command(&request).unwrap();
+    assert!(command.contains("'GH_PROMPT_DISABLED=1'"), "{command}");
 }

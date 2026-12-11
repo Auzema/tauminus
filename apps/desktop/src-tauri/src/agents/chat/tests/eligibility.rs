@@ -80,6 +80,7 @@ fn assert_raw_only(name: &str, mode: &str, args: &[&str], permission: &str) {
                 path: program.to_str().unwrap().into(),
                 version: Some("2.1.286".into()),
                 signed_in: SignIn::Unknown,
+                distro_id: None,
                 login: false,
                 args: vec![],
                 observed_ms: Some(1),

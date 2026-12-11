@@ -33,6 +33,19 @@ impl ProjectStore for MemoryProjects {
         Box::pin(async { Ok(self.saved.lock().unwrap().clone().unwrap_or_default()) })
     }
 
+    fn hold_project<'a>(
+        &'a self,
+        id: &'a ProjectId,
+    ) -> BoxFuture<'a, Result<(crate::ports::StoreLock, Option<Project>), StoreError>> {
+        let project = self
+            .saved
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|saved| saved.get(id).cloned());
+        Box::pin(async move { Ok((Box::new(()) as _, project)) })
+    }
+
     fn hold_membership<'a>(
         &'a self,
         id: &'a ProjectId,
@@ -242,7 +255,12 @@ impl HostExec for FakeExec {
         let sub = request
             .argv
             .iter()
-            .find(|a| *a == "rev-parse" || *a == "symbolic-ref" || *a == "get-url")
+            .find(|a| {
+                matches!(
+                    a.as_str(),
+                    "rev-parse" | "symbolic-ref" | "get-url" | "api" | "config"
+                )
+            })
             .cloned()
             .unwrap_or_default();
         self.calls.lock().unwrap().push((host.clone(), request));

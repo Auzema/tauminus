@@ -21,12 +21,21 @@ pub(super) async fn create(
     tree: &TaskWorktree,
     checked: Option<(&WorktreeRepository, &mut Vec<PathPin>)>,
     permit: Option<&OrchestrationPermit>,
+    origin: &[PathPin],
 ) -> Result<(), TaskWorktreeError> {
     let Some((repo, pins)) = checked else {
-        return register(bound, root, tree, None, None).await;
+        return register(bound, root, tree, None, None, origin).await;
     };
     let (before, signature) = review_config(bound, root, repo, pins, &tree.branch).await?;
-    register(bound, root, tree, Some((pins, &before.config)), permit).await?;
+    register(
+        bound,
+        root,
+        tree,
+        Some((pins, &before.config)),
+        permit,
+        origin,
+    )
+    .await?;
     let finish = async {
         let current = optional_file_pin(bound, &git_path(&repo.common_dir, "config")?).await?;
         if current != before.config {
@@ -125,6 +134,7 @@ async fn register(
     tree: &TaskWorktree,
     pins: Option<(&[PathPin], &PathPin)>,
     permit: Option<&OrchestrationPermit>,
+    origin: &[PathPin],
 ) -> Result<(), TaskWorktreeError> {
     let mut args = vec!["worktree", "add"];
     if pins.is_some() {
@@ -155,6 +165,8 @@ async fn register(
             .extend(pins.iter().filter(|pin| *pin != config).cloned());
         request.dispatch_pins.push(config.clone());
     }
+    // Setup review pins on the source checkout hold through the registration.
+    request.pins.extend_from_slice(origin);
     request.dispatch_pins.push(PathPin::Absent {
         path: tree.path.to_string(),
     });
@@ -439,8 +451,9 @@ mod tests {
         let tree = TaskWorktree {
             branch: "task/review".into(),
             path: HostPath::parse(OsFamily::Posix, "/project-task-review").unwrap(),
+            identity: None,
         };
-        let error = register(&bound, &root, &tree, None, None)
+        let error = register(&bound, &root, &tree, None, None, &[])
             .await
             .unwrap_err();
         assert!(bound.0.into_inner().unwrap().is_empty());

@@ -3,6 +3,7 @@
 
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
+import { userEvent } from "vitest/browser";
 
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
@@ -210,6 +211,62 @@ it.each([
     const active = shell.workspace.activeTab;
     expect(active && shell.workspace.terminal(active.focused)?.getStatus().kind).toBe("running");
   });
+});
+
+it("starts only the selected installed agent in the chosen task folder", async () => {
+  const { shell, hostId, view } = await launcherOn(() => {}, []);
+  await view.unmount();
+  const project = {
+    id: "saved-project",
+    name: "Work",
+    path: "/work",
+    host: hostId,
+    home: false,
+    hostKnown: true,
+    order: 0,
+    origin: { kind: "manual" as const },
+  };
+  const selection = {
+    projectId: project.id,
+    projectPath: project.path,
+    branch: "task/one",
+    path: "/work-task-one",
+    identity: "reviewed-checkout",
+  };
+  const request = vi.spyOn(shell.tabs, "openPlainAgent");
+  const showPicker = () =>
+    render(
+      <Launcher
+        shell={shell}
+        launcher={{
+          at: { x: 0, y: 0, opener: document.body },
+          menuId: undefined,
+          fromStrip: false,
+          target: { kind: "project", project },
+          taskCheckout: selection,
+        }}
+      />,
+    );
+  const first = await showPicker();
+  await expect
+    .element(first.getByRole("menuitem", { name: "OpenCode", exact: true }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(request).not.toHaveBeenCalled();
+  await first.unmount();
+  const reopened = await showPicker();
+  await reopened.getByRole("menuitem", { name: "OpenCode", exact: true }).dblClick();
+  await vi.waitFor(() =>
+    expect(request.mock.calls.map(([launch]) => launch)).toEqual([
+      expect.objectContaining({
+        hostId,
+        projectId: project.id,
+        folder: selection.path,
+        cli: "opencode",
+        taskCheckout: selection,
+      }),
+    ]),
+  );
 });
 
 it("keeps agents unavailable after a failed capability read and retries on reopening", async () => {

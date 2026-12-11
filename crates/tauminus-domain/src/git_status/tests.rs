@@ -333,3 +333,43 @@ fn reject_overlapping_hunk_coordinates_on_either_side() {
         );
     }
 }
+
+#[test]
+fn tree_changes_name_each_file_the_commit_changes() {
+    let out = b"M\0b.txt\0A\0new.txt\0D\0gone.txt\0R100\0old.txt\0moved.txt\0T\0link\0C075\0src.txt\0copy.txt\0";
+    let entries = parse_tree_changes(out, false).unwrap();
+    let shown: Vec<_> = entries
+        .iter()
+        .map(|e| (e.path.as_str(), e.orig_path.as_deref(), e.state, e.staged))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("b.txt", None, GitFileState::Modified, true),
+            ("new.txt", None, GitFileState::Added, true),
+            ("gone.txt", None, GitFileState::Deleted, true),
+            ("moved.txt", Some("old.txt"), GitFileState::Renamed, true),
+            ("link", None, GitFileState::Modified, true),
+            ("copy.txt", None, GitFileState::Added, true),
+        ]
+    );
+    assert!(entries.iter().all(|e| e.exact_path && e.stats.is_none()));
+    assert_eq!(parse_tree_changes(b"", false).unwrap(), Vec::new());
+    let lossy = parse_tree_changes(b"M\0caf\xe9.txt\0", false).unwrap();
+    assert!(!lossy[0].exact_path);
+}
+
+#[test]
+fn tree_changes_reject_partial_or_malformed_output() {
+    for (out, truncated) in [
+        (b"M\0a.txt\0".as_slice(), true),
+        (b"M\0a.txt", false),
+        (b"M\0", false),
+        (b"R100\0old.txt\0", false),
+        (b"Rx\0old.txt\0new.txt\0", false),
+        (b"X\0a.txt\0", false),
+        (b"M\0\0", false),
+    ] {
+        assert!(parse_tree_changes(out, truncated).is_err(), "{out:?}");
+    }
+}

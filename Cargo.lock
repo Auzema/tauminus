@@ -5929,6 +5929,7 @@ dependencies = [
  "rand",
  "russh",
  "russh-sftp",
+ "serde_json",
  "sha1",
  "sha2",
  "signature",

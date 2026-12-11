@@ -44,7 +44,7 @@ type ProjectScreen = "Files" | "Changes";
 interface Actions {
   shell: Workbench;
   worktrees: ProjectWorktrees;
-  onOpenWorktree: (task: TaskWorktreeView) => void;
+  onOpenWorktree: (project: ProjectView, task: TaskWorktreeView) => void;
   onHostMenu: (host: HostNode, link?: LinkView) => MenuEntry[];
   onAddProject: (host: HostNode) => void;
   onReconnect: (host: HostView) => void;
@@ -316,7 +316,7 @@ function PhoneHostCard({
                       key={task.path}
                       type="button"
                       className="tm-phone-host-tab"
-                      onClick={() => actions.onOpenWorktree(task)}
+                      onClick={() => actions.onOpenWorktree(project, task)}
                     >
                       <Folder /> {task.branch}
                     </button>

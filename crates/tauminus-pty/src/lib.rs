@@ -64,6 +64,8 @@ pub use local_fs::{
     publish_local_replacement, publish_new_local_file, publish_recorded_local_replacement,
     transfer_recovery,
 };
+#[cfg(windows)]
+pub use local_host::hold_task_agent_directory;
 pub use local_host::{
     LocalHost, open_pinned_file, open_regular_transfer_file, open_single_link_file_for_update,
 };

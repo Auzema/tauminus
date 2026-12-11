@@ -99,6 +99,7 @@ impl BoundHostExec for ScriptedGit {
                     .transpose()?
             };
             Ok(bytes.map(|bytes| PinnedFile {
+                generation: None,
                 id: crate::ports::DirIdentity {
                     device: 1,
                     inode: 1,
@@ -1624,6 +1625,7 @@ async fn index_commands_send_one_literal_nul_selection_and_never_enable_hooks() 
     assert_eq!(
         unstage.git_index_transaction.as_ref(),
         Some(&GitIndexTransaction {
+            reviewed_index: None,
             git_dir: "/repo/.git".into(),
             common_dir: "/repo/.git".into(),
             symbolic_ref: Some("refs/heads/main".into()),

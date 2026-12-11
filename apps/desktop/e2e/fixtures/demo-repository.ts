@@ -16,11 +16,13 @@ declare global {
     m7Stage: Repository["stage"];
     m7Unstage: Repository["unstage"];
     m7SelectCommitTree: Repository["selectCommitTree"];
+    m7CommitTreeChanges: Repository["commitTreeChanges"];
     m7Commit: Repository["commit"];
     m7Push: Repository["push"];
     m7Rollback: Repository["rollback"];
     m7HeadMessage: Repository["headMessage"];
     m7Ignored: Repository["ignored"];
+    m7PullRequestText: Repository["pullRequestText"];
     m7Saved: Repository["saved"];
   }
 }
@@ -155,6 +157,11 @@ export async function demoRepository(page: Page, root: string, original: string)
         },
       };
     },
+    pullRequestText: async (project, base) => {
+      verify(project);
+      if (base !== "main") throw Error("Base branch not found in this checkout");
+      throw Error("This branch has no committed changes relative to the base");
+    },
     stage: async (project, paths, review) => {
       await verifyReview(review);
       verify(project, paths);
@@ -187,6 +194,15 @@ export async function demoRepository(page: Page, root: string, original: string)
       } finally {
         await rm(scratch, { recursive: true, force: true });
       }
+    },
+    commitTreeChanges: async (project, tree, parent) => {
+      verify(project);
+      if (!parent || parent !== (await branch()).oid) throw changedIndex();
+      // The demo starts with one committed README and only edits that file.
+      const status = (await git("diff", "--name-status", parent, tree, "--", path)).trimEnd();
+      if (!status) return [];
+      if (status !== `M\t${path}`) throw Error("Unexpected demo tree change: " + status);
+      return [{ path, origPath: null, staged: true, exactPath: true, state: "modified" }];
     },
     commit: async (project, message, amend, review, expectedTree) => {
       await verifyReview(review);
@@ -229,11 +245,13 @@ export async function demoRepository(page: Page, root: string, original: string)
     page.exposeFunction("m7Stage", repo.stage),
     page.exposeFunction("m7Unstage", repo.unstage),
     page.exposeFunction("m7SelectCommitTree", repo.selectCommitTree),
+    page.exposeFunction("m7CommitTreeChanges", repo.commitTreeChanges),
     page.exposeFunction("m7Commit", repo.commit),
     page.exposeFunction("m7Push", repo.push),
     page.exposeFunction("m7Rollback", repo.rollback),
     page.exposeFunction("m7HeadMessage", repo.headMessage),
     page.exposeFunction("m7Ignored", repo.ignored),
+    page.exposeFunction("m7PullRequestText", repo.pullRequestText),
     page.exposeFunction("m7Saved", repo.saved),
   ]);
   await page.addInitScript(() => {
@@ -243,11 +261,13 @@ export async function demoRepository(page: Page, root: string, original: string)
       stage: (...args) => window.m7Stage(...args),
       unstage: (...args) => window.m7Unstage(...args),
       selectCommitTree: (...args) => window.m7SelectCommitTree(...args),
+      commitTreeChanges: (...args) => window.m7CommitTreeChanges(...args),
       commit: (...args) => window.m7Commit(...args),
       push: (...args) => window.m7Push(...args),
       rollback: (...args) => window.m7Rollback(...args),
       headMessage: (...args) => window.m7HeadMessage(...args),
       ignored: (...args) => window.m7Ignored(...args),
+      pullRequestText: (...args) => window.m7PullRequestText(...args),
       saved: (...args) => window.m7Saved(...args),
     };
   });

@@ -223,7 +223,7 @@ async fn exercise_workers() {
         || HostTime(0),
     ));
     let (_link_owner, lifetime) = watch::channel(());
-    let link = AgentLink(lifetime);
+    let link = AgentLink(lifetime, None);
     let mut checkout = projects
         .orchestration_checkout(&project, &host, None)
         .await

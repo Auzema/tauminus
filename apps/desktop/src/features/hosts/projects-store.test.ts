@@ -16,6 +16,39 @@ function listing(list: ProjectsClient["list"]): ProjectsClient {
 const named = (name: string): ProjectView[] => [{ ...HOME_ONLY[0]!, name }];
 
 describe("ProjectsStore", () => {
+  it("verifies the checkout captured for a command and discards its result after replacement", async () => {
+    const project = {
+      ...HOME_ONLY[0]!,
+      id: "notes",
+      name: "Notes",
+      home: false,
+      path: "/home/notes",
+    };
+    const task = { branch: "task/web", path: "/home/notes-task-web", identity: "original" };
+    let finish!: (busy: boolean) => void;
+    const calls: unknown[][] = [];
+    const store = new ProjectsStore({
+      ...listing(async () => [project]),
+      taskPortInUse: (selection, port) => {
+        calls.push([selection, port]);
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    await store.load();
+    store.publishTaskWorktrees(project, [task]);
+    expect(store.taskPortChecker(project.id, task.path + "2")).toBeUndefined();
+    expect(store.taskPortChecker(project.id, project.path)).toBeUndefined();
+    const check = store.taskPortChecker(project.id, task.path + "/src");
+    expect(check?.branch).toBe("task/web");
+    const result = check!.verify(4000);
+    expect(calls).toEqual([[{ projectId: project.id, projectPath: project.path, ...task }, 4000]]);
+    store.publishTaskWorktrees(project, [{ ...task, identity: "replacement" }]);
+    finish(true);
+    expect(await result).toBe(false);
+  });
+
   it("shows Home without a client", () => {
     const store = new ProjectsStore();
     expect(store.getSnapshot()).toEqual({ status: "ready", projects: HOME_ONLY });

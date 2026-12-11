@@ -361,9 +361,11 @@ export interface FakeProjects extends ProjectsClient {
   readonly requirePassword: (host: string) => void;
 }
 
+const worktreeKey = (p: Pick<ProjectView, "host" | "path">) => JSON.stringify([p.host, p.path]);
+
 export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   const folders = [...(options.folders ?? [])];
-  const worktrees = new Map<string, { branch: string; path: string }[]>();
+  const worktrees = new Map<string, { branch: string; path: string; identity: string }[]>();
   const taskBranches = new Map<string, Set<string>>();
   const restored = readStoredProjects(options.storage);
   let stored: Stored[] = restored?.projects ?? [];
@@ -697,22 +699,90 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       if (problem !== null) fail("invalid_argument", `path: ${problemMessage(problem)}`);
       return project.path;
     },
-    taskWorktrees: async (id) => worktrees.get(find(id).path) ?? [],
-    createWorktree: async (id, expectedPath, name) => {
+    taskWorktrees: async (id) => worktrees.get(worktreeKey(find(id))) ?? [],
+    worktreeSetup: async (id, expectedPath, expectedHost) => {
       const project = find(id);
-      if (project.path !== expectedPath)
+      if (project.path !== expectedPath || project.host !== (expectedHost ?? null))
         return fail(
           "invalid_argument",
           "The project folder changed. Reopen Task worktrees to review the new location.",
         );
-      const existing = worktrees.get(project.path) ?? [];
+      return [project.host === null ? "" : worktreeKey(project), []];
+    },
+    createWorktreeWithSetup: async () =>
+      fail("unavailable", "Local worktree setup is unavailable in this build."),
+    taskPortInUse: async () => fail("unavailable", "Local ports are unavailable in this build."),
+    taskStatus: async (selection) => {
+      const project = find(selection.projectId);
+      if (
+        project.path !== selection.projectPath ||
+        !worktrees
+          .get(worktreeKey(project))
+          ?.some(
+            (tree) =>
+              tree.path === selection.path &&
+              tree.branch === selection.branch &&
+              tree.identity === selection.identity,
+          )
+      )
+        return fail("invalid_argument", "The selected task worktree changed.");
+      return {
+        reviewId: "fixture",
+        repoRoot: selection.path,
+        branch: {
+          name: selection.branch,
+          oid: null,
+          detached: false,
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+        },
+        entries: [],
+        stale: false,
+        truncated: false,
+      };
+    },
+    taskCommittedDiff: async () => ({
+      mergeBase: "base",
+      head: "head",
+      files: [],
+      totalFiles: 0,
+      totalKnown: true,
+      truncated: false,
+    }),
+    taskCommittedFile: async () => fail("invalid_argument", "This file has no committed change."),
+    taskBranchAction: async () => {
+      throw new Error("No Git repository");
+    },
+    taskConflictResolution: async () => {
+      throw new Error("No conflicted task file");
+    },
+    taskPullRequestText: async () =>
+      fail("invalid_argument", "This task has no committed changes relative to the base."),
+    taskDiff: async () => fail("git_file_absent", "The Git file is no longer present."),
+    createWorktree: async (id, expectedPath, name, origin, expectedHost) => {
+      const project = find(id);
+      if (
+        project.path !== expectedPath ||
+        project.host !== (expectedHost ?? null) ||
+        (project.host !== null && origin !== worktreeKey(project))
+      )
+        return fail(
+          "invalid_argument",
+          "The project folder changed. Reopen Task worktrees to review the new location.",
+        );
+      const existing = worktrees.get(worktreeKey(project)) ?? [];
       const branch = `task/${name}`;
-      const branches = taskBranches.get(project.path) ?? new Set<string>();
+      const branches = taskBranches.get(worktreeKey(project)) ?? new Set<string>();
       if (branches.has(branch)) return fail("invalid_argument", "The task branch already exists");
-      const created = { branch, path: `${project.path}-task-${name}` };
+      const created = {
+        branch,
+        identity: crypto.randomUUID(),
+        path: `${project.path}-task-${name}`,
+      };
       branches.add(branch);
-      taskBranches.set(project.path, branches);
-      worktrees.set(project.path, [...existing, created]);
+      taskBranches.set(worktreeKey(project), branches);
+      worktrees.set(worktreeKey(project), [...existing, created]);
       return created;
     },
     removeWorktree: async (id, expectedPath, branch, path) => {
@@ -722,7 +792,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
           "invalid_argument",
           "The project folder changed. Reopen Task worktrees to review the new location.",
         );
-      const existing = worktrees.get(project.path) ?? [];
+      const existing = worktrees.get(worktreeKey(project)) ?? [];
       const selected = existing.find((entry) => entry.branch === branch && entry.path === path);
       if (!selected)
         fail(
@@ -730,7 +800,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
           "The selected task worktree changed. Reopen Task worktrees and select it again.",
         );
       worktrees.set(
-        project.path,
+        worktreeKey(project),
         existing.filter((entry) => entry !== selected),
       );
       return `${path}-recovery`;

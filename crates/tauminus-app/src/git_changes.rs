@@ -15,7 +15,7 @@ use tauminus_domain::git_status::{
     GitStatus, GitStatusEntry, MAX_COMMIT_MESSAGE_BYTES, MAX_DIFF_BYTES, MAX_STATUS_BYTES,
     MAX_STATUS_ENTRIES, MAX_STDERR_BYTES, REFRESH_DEBOUNCE_MS, RefreshDirective, RefreshSchedule,
     RefreshTrigger, cap_stderr, is_not_a_repository, parse_diff_with_numstat, parse_status,
-    validate_commit_message, validate_repo_path,
+    parse_tree_changes, validate_commit_message, validate_repo_path,
 };
 use tauminus_domain::{HostPath, HostRef, OsFamily, ProjectId};
 use thiserror::Error;
@@ -28,6 +28,12 @@ use crate::ports::{
     sha256_hex,
 };
 use crate::project_files::ProjectScope;
+mod pull_request;
+pub use pull_request::{
+    CommittedComparison, CommittedEntry, CommittedFile, CommittedPreview, MAX_COMMITTED_FILES,
+};
+mod task_conflict;
+pub(crate) use task_conflict::ProjectAtDispatch;
 
 const SMALL_OUTPUT: usize = 16 * 1024;
 /// A push talks to the network, so it gets longer than a local Git command.
@@ -112,6 +118,9 @@ impl From<ExecError> for GitError {
     fn from(error: ExecError) -> Self {
         match error {
             ExecError::TimedOut => Self::TimedOut,
+            ExecError::Unreachable(_) if error.is_busy() => {
+                Self::Unreachable("The host is running too many commands. Try again.".into())
+            }
             ExecError::Unreachable(message) => Self::Unreachable(message),
             ExecError::Spawn(message) | ExecError::Unresolved(message) => {
                 Self::Unavailable(message)
@@ -434,6 +443,42 @@ impl GitChanges {
         }
     }
 
+    pub(crate) async fn task_status(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        pins: &[PathPin],
+    ) -> Result<CachedGitStatus, GitError> {
+        let state = self.project(id, scope)?;
+        let git = GitHost::inspect_pinned(self.exec.as_ref(), &state, true, pins).await?;
+        let (mut status, review_id) = git.read_status().await.map_err(public_error)?;
+        git.populate_counts(&mut status)
+            .await
+            .map_err(public_error)?;
+        Ok(CachedGitStatus {
+            status: Arc::new(status),
+            review_id,
+            stale: false,
+        })
+    }
+
+    pub(crate) async fn task_diff(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        pins: &[PathPin],
+        path: &str,
+        comparison: DiffScope,
+    ) -> Result<FileDiff, GitError> {
+        let path = operand(scope.root.family(), path)?;
+        let state = self.project(id, scope)?;
+        GitHost::inspect_pinned(self.exec.as_ref(), &state, true, pins)
+            .await?
+            .diff(&path, comparison)
+            .await
+            .map_err(public_error)
+    }
+
     /// Bind subsequent mutations to the branch snapshot shown by the Changes panel.
     #[must_use]
     pub fn reviewed(&self, branch: GitBranch) -> Self {
@@ -458,8 +503,7 @@ impl GitChanges {
         pins: &[PathPin],
     ) -> Result<bool, GitError> {
         let state = self.project(id, scope)?;
-        let mut git = GitHost::inspect(self.exec.as_ref(), &state, true).await?;
-        git.runner.pins.extend_from_slice(pins);
+        let git = GitHost::inspect_pinned(self.exec.as_ref(), &state, true, pins).await?;
         // The complete index and attributes must be safe before asking for
         // status. Neither this check nor the sealed read runs clean helpers.
         git.check_status_clean_filters(&GitStatus::default())
@@ -692,6 +736,39 @@ impl GitChanges {
         result.map_err(public_error)
     }
 
+    /// The files a commit of `tree` changes against `parent`, the HEAD of
+    /// the reviewed status (`None` on an unborn branch, compared with the
+    /// empty tree), renames found. `tree` comes from
+    /// [`Self::select_commit_tree`], so this names exactly what the Changes
+    /// panel's commit would record. Read only: the index is not touched.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid object id, a HEAD that moved away
+    /// from `parent`, more than [`MAX_STATUS_ENTRIES`] files, or when Git
+    /// cannot answer.
+    pub async fn commit_tree_changes(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        tree: &str,
+        parent: Option<&str>,
+    ) -> Result<Vec<GitStatusEntry>, GitError> {
+        let state = self.project(id, scope)?;
+        let _operation = state.operation.lock().await;
+        state.check_scope()?;
+        let result = async {
+            GitHost::inspect(&*self.exec, &state, false)
+                .await?
+                .tree_changes(tree, parent)
+                .await
+        }
+        .await;
+        if let Err(error) = &result {
+            state.observe_error(error);
+        }
+        result.map_err(public_error)
+    }
+
     /// Which of `paths` (repository-relative, as status reports them) Git
     /// ignores, so the Files tree can dim them. Asked for the entries of
     /// one listed folder at a time, at most 2,000; tracked
@@ -783,6 +860,10 @@ impl GitChanges {
     ///
     /// # Errors
     /// Returns an error when the reviewed status, branch, index or selected content changed.
+    #[expect(
+        clippy::similar_names,
+        reason = "the paths to stage and the project state are different things"
+    )]
     pub async fn select_commit_tree(
         &self,
         id: &ProjectId,
@@ -1047,6 +1128,12 @@ fn operand(family: OsFamily, path: &str) -> Result<String, GitPathError> {
     })
 }
 
+/// Git reports normalized repository-relative paths, while the classifier expects a basename.
+fn protected_git_filename(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    tauminus_domain::project_files::is_private_key(name, &[])
+}
+
 fn index_operands(family: OsFamily, paths: &[String]) -> Result<Vec<String>, GitError> {
     let mut paths = paths
         .iter()
@@ -1272,6 +1359,10 @@ enum CommitTarget {
 struct GitWriteDispatch {
     pins: Vec<PathPin>,
     index_transaction: Option<GitIndexTransaction>,
+    /// A worktree file the transaction stages, as (checkout root, relative path).
+    contained_file: Option<(String, String)>,
+    /// Takes the selected project when the write is queued, for a caller that does not hold it.
+    project: Option<crate::ports::LocalSetupDispatch>,
     /// Replaces the local command timeout, for a command that uses the network.
     timeout: Option<Duration>,
     /// Added to the command's environment.
@@ -1404,6 +1495,15 @@ impl<'a> GitHost<'a> {
         project: &'a ProjectGitState,
         passive: bool,
     ) -> Result<Self, GitError> {
+        Self::inspect_pinned(exec, project, passive, &[]).await
+    }
+
+    async fn inspect_pinned(
+        exec: &dyn HostExec,
+        project: &'a ProjectGitState,
+        passive: bool,
+        pins: &[PathPin],
+    ) -> Result<Self, GitError> {
         project.check_scope()?;
         let scope = &project.scope;
         if scope.host == HostRef::Local && scope.root.is_network() {
@@ -1423,7 +1523,7 @@ impl<'a> GitHost<'a> {
             project,
             repo: None,
             passive,
-            pins: Vec::new(),
+            pins: pins.to_vec(),
         };
         runner.pin_dir(&scope.root).await?;
         let discovery = check(
@@ -2131,11 +2231,7 @@ impl<'a> GitHost<'a> {
         use tauminus_domain::project_files::is_private_key;
         let protected = || GitError::Unavailable("This file cannot be previewed.".into());
         let names = [Some(diff.path.as_str()), diff.orig_path.as_deref()];
-        if names
-            .into_iter()
-            .flatten()
-            .any(|p| is_private_key(p.rsplit('/').next().unwrap_or(p), &[]))
-        {
+        if names.into_iter().flatten().any(protected_git_filename) {
             return Err(protected());
         }
         if !matches!(&diff.content, DiffContent::Patch { hunks, .. } if !hunks.is_empty()) {
@@ -2825,6 +2921,7 @@ impl<'a> GitHost<'a> {
             }
         };
         let index_transaction = Some(GitIndexTransaction {
+            reviewed_index: None,
             git_dir: identity.git_dir.as_str().to_owned(),
             common_dir: identity.common_dir.as_str().to_owned(),
             symbolic_ref,
@@ -2993,6 +3090,10 @@ impl<'a> GitHost<'a> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one reviewed commit or amend, from its checks to its receipt"
+    )]
     async fn commit(
         &self,
         message: &str,
@@ -3523,6 +3624,50 @@ impl<'a> GitHost<'a> {
         args.extend(paths.iter().map(String::as_str));
         let out = check(self.runner.read(&args, MAX_STATUS_BYTES).await?, true)?;
         Ok(parse_ignored(&out.stdout))
+    }
+
+    async fn tree_changes(
+        &self,
+        tree: &str,
+        parent: Option<&str>,
+    ) -> Result<Vec<GitStatusEntry>, GitError> {
+        let empty = self.repo().empty_tree;
+        if !valid_oid(tree, empty.len()) || parent.is_some_and(|oid| !valid_oid(oid, empty.len())) {
+            return Err(GitError::InvalidSelection);
+        }
+        // The tree was built on the reviewed HEAD; a newer parent would
+        // count another commit's changes as this one's.
+        if self.head().await?.as_deref() != parent {
+            return Err(GitError::Unavailable(
+                "The branch moved. Refresh and draft again.".into(),
+            ));
+        }
+        let out = check(
+            self.runner
+                .read(
+                    &[
+                        "diff-tree",
+                        "-r",
+                        "-z",
+                        "--name-status",
+                        "--find-renames",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        parent.unwrap_or(empty),
+                        tree,
+                        "--",
+                    ],
+                    MAX_STATUS_BYTES,
+                )
+                .await?,
+            false,
+        )?;
+        if out.truncated {
+            return Err(GitError::Unavailable(
+                "The proposed commit changes too many files to list".into(),
+            ));
+        }
+        Ok(parse_tree_changes(&out.stdout, false)?)
     }
 
     /// HEAD's full message, without its final newline; `None` before the first commit.
@@ -5616,6 +5761,7 @@ impl GitRunner<'_> {
         request.stdin = input;
         request.dispatch_pins = dispatch.pins;
         request.git_index_transaction = dispatch.index_transaction;
+        request.contained_file = dispatch.contained_file;
         if let Some(timeout) = dispatch.timeout {
             request.timeout = timeout;
         }
@@ -5625,7 +5771,14 @@ impl GitRunner<'_> {
                 .argv
                 .splice(1..1, ["-c".to_owned(), "core.splitIndex=false".to_owned()]);
         }
-        self.exec.run_cancellable(request, Some(cancel)).await
+        match dispatch.project {
+            Some(project) => {
+                self.exec
+                    .run_cancellable_guarded(request, Some(cancel), project)
+                    .await
+            }
+            None => self.exec.run_cancellable(request, Some(cancel)).await,
+        }
     }
 
     fn request(

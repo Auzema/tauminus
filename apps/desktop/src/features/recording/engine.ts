@@ -3,13 +3,14 @@
 
 /** The page's side of the player worker: requests as promises. */
 
-import type { CastHeader } from "./cast.ts";
+import type { AgentMarker, CastHeader } from "./cast.ts";
 import type { Frame, SearchResult, PlayEvent } from "./player-core.ts";
 import type { Reply, Request } from "./player-protocol.ts";
 
 export interface Loaded {
   readonly header: CastHeader;
   readonly count: number;
+  readonly markerCount: number;
   readonly duration: number;
   readonly times: Float64Array;
 }
@@ -91,6 +92,12 @@ export class PlayerEngine {
     );
     if (reply.type !== "loaded") throw new Error("the player did not load");
     return reply;
+  }
+
+  async timeline(offset: number): Promise<AgentMarker[]> {
+    const reply = await this.#ask({ type: "timeline", id: this.#id(), offset });
+    if (reply.type !== "timeline") throw new Error("the player did not load the agent timeline");
+    return reply.markers;
   }
 
   async seek(event: number): Promise<Frame> {

@@ -85,6 +85,7 @@ export type SessionSpec =
       folder?: string;
       /** One native handoff, passed only to open and never saved in a workspace. */
       fromChat?: ChatReceiver;
+      taskCheckout?: NonNullable<AgentStartView["taskCheckout"]>;
       hasRequest?: () => boolean;
       takeRequest?: () => AgentStartView | undefined;
       key?: AgentKeyView;

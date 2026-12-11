@@ -125,6 +125,10 @@ export function createWorkspace(
             list: options.listCompletionDirectory,
           },
         }),
+        ...(spec?.kind === "local" &&
+          spec.project && {
+            taskPortChecker: (folder: string) => app.projects.taskPortChecker(spec.project, folder),
+          }),
         onCommandEnded: () => {
           const owner = app.workspace
             .getSnapshot()

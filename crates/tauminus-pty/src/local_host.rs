@@ -50,6 +50,9 @@ const DRAIN: Duration = Duration::from_millis(200);
 #[derive(Debug, Clone)]
 pub struct LocalHost {
     slots: Arc<Semaphore>,
+    // Setup waits for project ownership immediately before spawn. Its slot must never
+    // be one of the slots needed by Git inspections already holding that ownership.
+    setup_slot: Arc<Semaphore>,
     stop_grace: Duration,
 }
 
@@ -64,6 +67,7 @@ impl LocalHost {
     pub fn new() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(CONCURRENT)),
+            setup_slot: Arc::new(Semaphore::new(1)),
             stop_grace: Duration::from_secs(30),
         }
     }
@@ -175,7 +179,10 @@ impl HostExec for LocalHost {
             if *host != HostRef::Local {
                 return Err(ExecError::Unreachable(REMOTE.to_owned()));
             }
-            let bound: Arc<dyn BoundHostExec> = Arc::new(LocalBoundExec(Arc::clone(&self.slots)));
+            let bound: Arc<dyn BoundHostExec> = Arc::new(LocalBoundExec {
+                slots: Arc::clone(&self.slots),
+                setup_slot: Arc::clone(&self.setup_slot),
+            });
             Ok(bound)
         })
     }
@@ -185,9 +192,29 @@ impl HostExec for LocalHost {
     }
 }
 
-struct LocalBoundExec(Arc<Semaphore>);
+struct LocalBoundExec {
+    slots: Arc<Semaphore>,
+    setup_slot: Arc<Semaphore>,
+}
 
 impl BoundHostExec for LocalBoundExec {
+    fn run_worktree_setup_guarded(
+        &self,
+        request: ExecRequest,
+        directory: String,
+        identity: DirIdentity,
+        dispatch: tauminus_app::ports::LocalSetupDispatch,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        local_run_at(
+            &self.setup_slot,
+            request,
+            None,
+            Some((directory, identity, dispatch)),
+            None,
+            None,
+        )
+    }
+
     fn default_git_ignore(&self) -> BoxFuture<'_, Result<Option<String>, ExecError>> {
         Box::pin(async {
             let xdg = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty());
@@ -216,6 +243,18 @@ impl BoundHostExec for LocalBoundExec {
         Box::pin(async move { directory_pin(Path::new(path)).map(Some) })
     }
 
+    fn fingerprint_git_index<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<tauminus_app::ports::GitIndexFingerprint, ExecError>> {
+        let path = PathBuf::from(path);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || fingerprint_git_index(&path))
+                .await
+                .map_err(|e| ExecError::ScopeChanged(e.to_string()))?
+        })
+    }
+
     fn inspect_file<'a>(
         &'a self,
         path: &'a str,
@@ -240,7 +279,7 @@ impl BoundHostExec for LocalBoundExec {
         request: ExecRequest,
         cancel: Option<watch::Receiver<bool>>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.0, request, cancel, None, None)
+        local_run(&self.slots, request, cancel, None, None)
     }
 
     fn run_orchestrated(
@@ -248,7 +287,47 @@ impl BoundHostExec for LocalBoundExec {
         request: ExecRequest,
         permit: tauminus_app::agents::OrchestrationPermit,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.0, request, None, None, Some(permit))
+        local_run(&self.slots, request, None, None, Some(permit))
+    }
+
+    fn run_git_branch_merge(
+        &self,
+        request: ExecRequest,
+        common: String,
+        destination: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        git_reservation::merge(Arc::clone(&self.slots), request, common, destination)
+    }
+
+    fn run_git_transport(
+        &self,
+        mut request: ExecRequest,
+        common: String,
+        sha256: bool,
+        dispatch: Option<tauminus_app::ports::LocalSetupDispatch>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            let isolated = GitSnapshotDir::transport(Path::new(&common), sha256)?;
+            let path = isolated
+                .path()
+                .to_str()
+                .ok_or_else(|| ExecError::Spawn("Invalid temporary Git directory".into()))?;
+            request.argv.splice(
+                1..1,
+                [
+                    "--git-dir".to_owned(),
+                    path.to_owned(),
+                    "-C".to_owned(),
+                    path.to_owned(),
+                ],
+            );
+            if let Some(dispatch) = dispatch {
+                let dir = (path.to_owned(), directory_pin(isolated.path())?, dispatch);
+                local_run_at(&self.slots, request, None, Some(dir), None, None).await
+            } else {
+                local_run(&self.slots, request, None, None, None).await
+            }
+        })
     }
 
     fn run_worktree_move(
@@ -256,7 +335,7 @@ impl BoundHostExec for LocalBoundExec {
         request: ExecRequest,
         git_dir: String,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.0, request, None, Some(git_dir), None)
+        local_run(&self.slots, request, None, Some(git_dir), None)
     }
 }
 
@@ -373,6 +452,8 @@ fn inspect_file(path: &str) -> Result<Option<PinnedFile>, ExecError> {
         }
         Err(_) => return Err(invalid()),
     };
+    let metadata = file.metadata().map_err(|_| invalid())?;
+    let generation = metadata.created().or_else(|_| metadata.modified()).ok();
     let mut bytes = Vec::new();
     file.take(MAX_PINNED_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -380,12 +461,63 @@ fn inspect_file(path: &str) -> Result<Option<PinnedFile>, ExecError> {
     if bytes.len() > MAX_PINNED_FILE_BYTES {
         return Err(invalid());
     }
-    Ok(Some(PinnedFile { id, bytes }))
+    Ok(Some(PinnedFile {
+        id,
+        generation,
+        bytes,
+    }))
+}
+
+fn fingerprint_git_index(
+    path: &Path,
+) -> Result<tauminus_app::ports::GitIndexFingerprint, ExecError> {
+    use sha2::{Digest as _, Sha256};
+    use std::io::Read as _;
+    let changed = || {
+        ExecError::ScopeChanged("The Git index changed or exceeds the index snapshot limit.".into())
+    };
+    let (file, id) = open_pinned_file(path).map_err(|_| changed())?;
+    let meta = file.metadata().map_err(|_| changed())?;
+    if meta.len() > MAX_GIT_INDEX_SNAPSHOT_BYTES {
+        return Err(changed());
+    }
+    let mut input = (&file).take(meta.len() + 1);
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 16384];
+    let mut size = 0;
+    loop {
+        let n = input.read(&mut buffer).map_err(|_| changed())?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        size += n as u64;
+    }
+    let current = file.metadata().map_err(|_| changed())?;
+    if size != meta.len()
+        || current.len() != size
+        || current.modified().map_err(|_| changed())? != meta.modified().map_err(|_| changed())?
+        || open_pinned_file(path).map_err(|_| changed())?.1 != id
+    {
+        return Err(changed());
+    }
+    Ok(tauminus_app::ports::GitIndexFingerprint {
+        id,
+        sha256: hash
+            .finalize()
+            .iter()
+            .fold(String::with_capacity(64), |mut out, byte| {
+                use std::fmt::Write as _;
+                write!(out, "{byte:02x}").expect("writing a String");
+                out
+            }),
+    })
 }
 
 fn verify_pins(pins: &[PathPin]) -> Result<(), ExecError> {
     for pin in pins {
         let matched = match pin {
+            PathPin::RemoteGitConfig { .. } => false,
             PathPin::Dir { path, id } => {
                 dir_identity_sync(Path::new(path)).is_ok_and(|actual| actual == *id)
             }
@@ -419,6 +551,17 @@ fn local_run(
     slots: &Arc<Semaphore>,
     request: ExecRequest,
     cancel: Option<watch::Receiver<bool>>,
+    move_git_dir: Option<String>,
+    permit: Option<tauminus_app::agents::OrchestrationPermit>,
+) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+    local_run_at(slots, request, cancel, None, move_git_dir, permit)
+}
+
+fn local_run_at(
+    slots: &Arc<Semaphore>,
+    request: ExecRequest,
+    cancel: Option<watch::Receiver<bool>>,
+    directory: Option<(String, DirIdentity, tauminus_app::ports::LocalSetupDispatch)>,
     move_git_dir: Option<String>,
     permit: Option<tauminus_app::agents::OrchestrationPermit>,
 ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
@@ -456,7 +599,22 @@ fn local_run(
                     Ok::<_, ExecError>(locks)
                 })
                 .transpose()?;
-            Box::pin(run_local(request, deadline, cancellation, permit.as_ref())).await
+            tokio::pin!(cancellation);
+            let directory = if let Some((path, identity, dispatch)) = directory {
+                let guard = tokio::select! {
+                    biased;
+                    () = &mut cancellation => return Err(ExecError::Cancelled),
+                    result = tokio::time::timeout_at(deadline, dispatch()) => result.map_err(|_| ExecError::TimedOut)??,
+                };
+                Some((path, identity, guard))
+            } else {
+                None
+            };
+            if let Some((path, identity, guard)) = directory {
+                run_process_at(request, deadline, cancellation, None, Some((&path, identity, guard)), permit.as_ref()).await
+            } else {
+                Box::pin(run_local(request, deadline, cancellation, permit.as_ref())).await
+            }
         })
         .await
         .map_err(|e| ExecError::Spawn(e.to_string()))?
@@ -720,14 +878,52 @@ async fn guard_index_restores(
 }
 
 async fn run_local_process(
-    mut request: ExecRequest,
+    request: ExecRequest,
     deadline: tokio::time::Instant,
     cancellation: impl Future<Output = ()>,
     transaction: Option<&IndexTransaction>,
     permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
+    run_process_at(request, deadline, cancellation, transaction, None, permit).await
+}
+
+async fn run_process_at(
+    request: ExecRequest,
+    deadline: tokio::time::Instant,
+    cancellation: impl Future<Output = ()>,
+    transaction: Option<&IndexTransaction>,
+    directory: Option<(&str, DirIdentity, tauminus_app::ports::StoreLock)>,
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
+) -> Result<ExecOutput, ExecError> {
+    // Keep the subprocess future off the caller's stack.
+    Box::pin(run_child_at(
+        request,
+        deadline,
+        cancellation,
+        transaction,
+        directory,
+        permit,
+    ))
+    .await
+}
+
+// The native spawn still checks filesystem pins.
+async fn run_child_at(
+    mut request: ExecRequest,
+    deadline: tokio::time::Instant,
+    cancellation: impl Future<Output = ()>,
+    transaction: Option<&IndexTransaction>,
+    directory: Option<(&str, DirIdentity, tauminus_app::ports::StoreLock)>,
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
+) -> Result<ExecOutput, ExecError> {
     tokio::pin!(cancellation);
-    let (mut child, mut stdin, stdout, stderr, group) = spawn_process(&request, permit)?;
+    let setup = directory.is_some();
+    let (mut child, mut stdin, stdout, stderr, group) = spawn_process_at(
+        &request,
+        directory.as_ref().map(|(path, id, _)| (*path, *id)),
+        permit,
+    )?;
+    drop(directory); // The child now owns its cwd. Project edits may proceed while setup runs.
     let input = request.stdin.take();
     let write_input = async {
         if let (Some(pipe), Some(bytes)) = (stdin.as_mut(), input) {
@@ -759,6 +955,7 @@ async fn run_local_process(
         () = &mut cancellation => ExecError::Cancelled,
         result = tokio::time::timeout_at(deadline, work) => match result {
             Ok(Ok(mut output)) => {
+                if setup { group.stop(&mut child); }
                 if let Some(transaction) = transaction
                     && output.code == Some(0)
                 {
@@ -804,14 +1001,18 @@ fn dispatch_for_run<T>(
 }
 
 #[cfg(unix)]
-fn spawn_process(
+fn spawn_process_at(
     request: &ExecRequest,
+    directory: Option<(&str, DirIdentity)>,
     permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<Spawned, ExecError> {
     let Some((program, arguments)) = request.argv.split_first() else {
         return Err(ExecError::Spawn("no command".to_owned()));
     };
     let mut command = Command::new(program);
+    if let Some((path, identity)) = directory {
+        setup_directory(&mut command, path, identity)?;
+    }
     command
         .args(arguments)
         .stdin(if request.stdin.is_some() {
@@ -848,14 +1049,53 @@ fn spawn_process(
     Ok((child, stdin, stdout, stderr, group))
 }
 
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "std has no fchdir for a child; see the SAFETY note on pre_exec"
+)]
+fn setup_directory(
+    command: &mut Command,
+    path: &str,
+    identity: DirIdentity,
+) -> Result<(), ExecError> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    let changed = || ExecError::ScopeChanged("The selected worktree directory changed.".into());
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_DIRECTORY | nix::libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| changed())?;
+    let meta = directory.metadata().map_err(|_| changed())?;
+    if meta.dev() != identity.device || meta.ino() != identity.inode {
+        return Err(changed());
+    }
+    // SAFETY: the closure owns the open directory and only calls async-signal-safe fchdir
+    // between fork and exec. A rename cannot substitute another directory.
+    unsafe {
+        command.pre_exec(move || {
+            nix::unistd::fchdir(directory.as_raw_fd()).map_err(std::io::Error::from)
+        });
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
-use process_job::spawn as spawn_process;
+pub use process_job::hold_task_agent_directory;
+
+#[cfg(windows)]
+use process_job::spawn as spawn_process_at;
+
+#[path = "local_host/git_reservation.rs"]
+mod git_reservation;
 
 #[path = "local_host/git_snapshot.rs"]
 mod git_snapshot;
 use git_snapshot::{CopyMode, GitSnapshotDir, copy_metadata_file};
 
 struct IndexTransaction {
+    reviewed_index: Option<tauminus_app::ports::GitIndexFingerprint>,
     index: PathBuf,
     temporary: GitSnapshotDir,
     _common_locks: Option<crate::local_fs::GitLocks>,
@@ -901,12 +1141,14 @@ impl IndexTransaction {
         let temporary =
             GitSnapshotDir::create_at(git_dir, "tm-index").map_err(index_transaction_error)?;
         let mut transaction = Self {
+            reviewed_index: metadata.reviewed_index.clone(),
             index: git_dir.join("index"),
             temporary,
             _common_locks: common,
             worktree_locks: worktree,
             had_index: false,
         };
+        transaction.verify_reviewed_index()?;
         copy_metadata_file(
             &transaction.index,
             &transaction.temporary_index(),
@@ -928,6 +1170,17 @@ impl IndexTransaction {
         Ok(transaction)
     }
 
+    fn verify_reviewed_index(&self) -> Result<(), ExecError> {
+        if let Some(expected) = &self.reviewed_index
+            && fingerprint_git_index(&self.index)? != *expected
+        {
+            return Err(ExecError::ScopeChanged(
+                "The reviewed Git index changed.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn temporary_index(&self) -> PathBuf {
         self.temporary.path().join("index")
     }
@@ -944,6 +1197,7 @@ impl IndexTransaction {
         }
         verify_pins(pins)?;
         verify_pins(baseline)?;
+        self.verify_reviewed_index()?;
         let absent = |path: &Path| {
             std::fs::symlink_metadata(path)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -1638,6 +1892,116 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn setup_waiting_for_project_ownership_leaves_the_last_git_slot_available() {
+        let host = LocalHost::new();
+        let reserved = Arc::clone(&host.slots)
+            .acquire_many_owned(u32::try_from(CONCURRENT - 1).unwrap())
+            .await
+            .unwrap();
+        let lease = host.bind(&HostRef::Local, false).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_str().unwrap().to_owned();
+        let identity = lease.dir_identity(&path).await.unwrap().unwrap();
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let proceed = Arc::new(tokio::sync::Notify::new());
+        let signal = Arc::clone(&reached);
+        let wait = Arc::clone(&proceed);
+        let setup = tokio::spawn(async move {
+            lease
+                .run_worktree_setup_guarded(
+                    run(&["/bin/sh", "-c", "exit 0"]),
+                    path,
+                    identity,
+                    Box::new(move || {
+                        Box::pin(async move {
+                            signal.notify_one();
+                            wait.notified().await;
+                            Ok(Box::new(()) as tauminus_app::ports::StoreLock)
+                        })
+                    }),
+                )
+                .await
+        });
+        reached.notified().await;
+        let check = host
+            .run(
+                &HostRef::Local,
+                run(&["/bin/sh", "-c", "exit 0"]).limited(64, Duration::from_secs(2)),
+            )
+            .await;
+        proceed.notify_one();
+        drop(reserved);
+        assert_eq!(setup.await.unwrap().unwrap().code, Some(0));
+        assert_eq!(check.unwrap().code, Some(0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn setup_releases_dispatch_guard_and_stops_the_process_group_on_either_status() {
+        struct Released(PathBuf);
+        impl Drop for Released {
+            fn drop(&mut self) {
+                std::fs::write(&self.0, b"released").unwrap();
+            }
+        }
+        let host = LocalHost::new();
+        let lease = host.bind(&HostRef::Local, false).await.unwrap();
+        for code in [0, 7] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().to_str().unwrap().to_owned();
+            let identity = lease.dir_identity(&path).await.unwrap().unwrap();
+            let marker = dir.path().join("released");
+            let guard: tauminus_app::ports::LocalSetupDispatch = Box::new(move || {
+                Box::pin(
+                    async move { Ok(Box::new(Released(marker)) as tauminus_app::ports::StoreLock) },
+                )
+            });
+            let command = "while test ! -f released; do sleep 0.01; done; sleep 30 </dev/null >/dev/null 2>&1 & echo $! > child.pid; exit \"$1\"";
+            let output = lease
+                .run_worktree_setup_guarded(
+                    ExecRequest::new(vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        command.into(),
+                        "setup".into(),
+                        code.to_string(),
+                    ])
+                    .limited(4096, Duration::from_secs(5)),
+                    path,
+                    identity,
+                    guard,
+                )
+                .await
+                .unwrap();
+            assert_eq!(output.code, Some(code));
+            let child: u32 = std::fs::read_to_string(dir.path().join("child.pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let stat = PathBuf::from(format!("/proc/{child}/stat"));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    match std::fs::read_to_string(&stat) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                        Ok(s)
+                            if s.rsplit_once(") ")
+                                .is_some_and(|(_, state)| state.starts_with('Z')) =>
+                        {
+                            break;
+                        }
+                        Ok(_) => tokio::task::yield_now().await,
+                        Err(e) => panic!("reading the fixture child: {e}"),
+                    }
+                }
+            })
+            .await
+            .expect("setup descendant must stop when the direct child exits");
+        }
+    }
 
     fn run(argv: &[&str]) -> ExecRequest {
         ExecRequest::new(argv.iter().map(|a| (*a).to_owned()).collect())
@@ -2805,6 +3169,156 @@ mod cancellation_tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn reviewed_task_large_index_refuses_stale_approval_and_preserves_other_entries() {
+        let repo = GitTestRepo::new("large-reviewed-index").await;
+        std::fs::write(repo.0.join("keep"), b"untouched").unwrap();
+        repo.git(&["add", "keep"]).await;
+        repo.git(&["commit", "-m", "base"]).await;
+        let filler = "a".repeat(220);
+        for n in 0..400 {
+            std::fs::write(repo.0.join(format!("{n}-{filler}")), []).unwrap();
+        }
+        repo.git(&["add", "--all"]).await;
+        let dir = repo.0.join(".git");
+        let index = dir.join("index");
+        assert!(std::fs::metadata(&index).unwrap().len() > 65536);
+        let stale = fingerprint_git_index(&index).unwrap();
+        std::fs::write(repo.0.join("another"), b"concurrent").unwrap();
+        repo.git(&["add", "another"]).await;
+        let fresh = fingerprint_git_index(&index).unwrap();
+        assert_ne!(fresh.sha256, stale.sha256);
+        let mut metadata = GitIndexTransaction {
+            git_dir: dir.to_str().unwrap().into(),
+            common_dir: dir.to_str().unwrap().into(),
+            symbolic_ref: None,
+            reviewed_index: Some(stale),
+            selection: None,
+        };
+        assert!(IndexTransaction::begin(&metadata, &[], &[]).is_err());
+        metadata.reviewed_index = Some(fresh);
+        let tx = IndexTransaction::begin(&metadata, &[], &[]).unwrap();
+        tx.publish(&[], &[]).unwrap();
+        assert_eq!(repo.git(&["show", ":another"]).await, b"concurrent");
+        assert_eq!(repo.git(&["show", ":keep"]).await, b"untouched");
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one selected checkout, observed before and after its branch moves"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "fixture setup runs before and between the awaited calls under test"
+    )]
+    async fn selected_task_agent_receives_only_its_registered_branch() {
+        use tauminus_app::ports::TaskAgentPin;
+        let repo = GitTestRepo::new("task-agent-selected-head").await;
+        repo.git(&["commit", "--allow-empty", "-m", "base"]).await;
+        let checkout = repo.0.join("task");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-b",
+            "task/selected",
+            checkout.to_str().unwrap(),
+        ])
+        .await;
+        let admin = repo
+            .git(&[
+                "-C",
+                checkout.to_str().unwrap(),
+                "rev-parse",
+                "--absolute-git-dir",
+            ])
+            .await;
+        let admin = PathBuf::from(String::from_utf8(admin).unwrap().trim());
+        let mut registration = Vec::new();
+        for dir in [&repo.0, &checkout, &admin] {
+            registration.push(PathPin::Dir {
+                path: dir.to_str().unwrap().into(),
+                id: directory_pin(dir).unwrap(),
+            });
+        }
+        for path in [
+            checkout.join(".git"),
+            admin.join("gitdir"),
+            admin.join("commondir"),
+            admin.join("HEAD"),
+        ] {
+            let pin = inspect_file(path.to_str().unwrap()).unwrap().unwrap();
+            registration.push(PathPin::FileSnapshot {
+                path: path.to_str().unwrap().into(),
+                id: pin.id,
+                sha256: sha256_hex(&pin.bytes),
+            });
+        }
+        let pin = TaskAgentPin {
+            posix_git: Some("/usr/bin/git".into()),
+            symbolic_head: "refs/heads/task/selected".into(),
+            directory: directory_pin(&checkout).unwrap(),
+            git_link: inspect_file(checkout.join(".git").to_str().unwrap())
+                .unwrap()
+                .unwrap()
+                .id,
+            git_dir: directory_pin(&admin).unwrap(),
+            common_dir: directory_pin(&repo.0.join(".git")).unwrap(),
+            connection: None,
+            registration,
+        };
+        let observe = |args: &[&str]| -> Option<String> {
+            #[cfg(windows)]
+            let (cwd, _guards) = hold_task_agent_directory(&checkout, &pin).ok()?;
+            #[cfg(not(windows))]
+            let cwd = checkout.clone();
+            #[cfg(windows)]
+            let mut command = std::process::Command::new("git");
+            #[cfg(windows)]
+            command.args(args);
+            #[cfg(not(windows))]
+            let mut command = {
+                let mut words = vec!["git".to_string()];
+                words.extend(args.iter().map(|s| (*s).to_owned()));
+                let words = pin.posix_argv(&words);
+                let mut cmd = std::process::Command::new(&words[0]);
+                cmd.args(&words[1..]);
+                cmd
+            };
+            let output = command.current_dir(cwd).output().unwrap();
+            output.status.success().then(|| {
+                String::from_utf8(output.stdout)
+                    .unwrap()
+                    .trim_end()
+                    .to_string()
+            })
+        };
+        let entered = PathBuf::from(observe(&["rev-parse", "--show-toplevel"]).unwrap());
+        assert_eq!(
+            entered.canonicalize().unwrap(),
+            checkout.canonicalize().unwrap()
+        );
+        assert_eq!(
+            observe(&["symbolic-ref", "HEAD"]).as_deref(),
+            Some("refs/heads/task/selected")
+        );
+        repo.git(&["-C", checkout.to_str().unwrap(), "switch", "-c", "other"])
+            .await;
+        let before = repo.git(&["rev-parse", "other"]).await;
+        assert!(observe(&["symbolic-ref", "HEAD"]).is_none());
+        assert_eq!(repo.git(&["rev-parse", "other"]).await, before);
+        assert_eq!(
+            repo.git(&["-C", checkout.to_str().unwrap(), "symbolic-ref", "HEAD"])
+                .await,
+            b"refs/heads/other\n"
+        );
+        assert_eq!(
+            repo.git(&["-C", checkout.to_str().unwrap(), "status", "--porcelain"])
+                .await,
+            b""
+        );
     }
 
     #[tokio::test]
@@ -5268,6 +5782,7 @@ exec git "$@"
 
         let transaction = IndexTransaction::begin(
             &GitIndexTransaction {
+                reviewed_index: None,
                 git_dir: git_dir.to_str().unwrap().into(),
                 common_dir: git_dir.to_str().unwrap().into(),
                 symbolic_ref: Some("refs/heads/main".into()),
@@ -5294,6 +5809,7 @@ exec git "$@"
         let path = git_dir.to_str().unwrap();
         IndexTransaction::begin(
             &GitIndexTransaction {
+                reviewed_index: None,
                 git_dir: path.into(),
                 common_dir: path.into(),
                 symbolic_ref: None,
@@ -5505,7 +6021,7 @@ exec git "$@"
             config: PathPin::FileSnapshot {
                 path: config_path.into(),
                 id: baseline.id,
-                sha256: sha256_hex(&baseline.bytes),
+                sha256: tauminus_app::ports::sha256_hex(&baseline.bytes),
             },
             worktree_config: PathPin::Absent {
                 path: git_dir.join("config.worktree").to_str().unwrap().into(),

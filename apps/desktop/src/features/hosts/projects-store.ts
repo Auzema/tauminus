@@ -16,7 +16,8 @@ import type {
   ProjectView,
   ProjectsClient,
 } from "@/ipc/index.ts";
-import type { TaskWorktreeView } from "@/ipc/projects.ts";
+import type { GitDiffScopeSpec } from "@/ipc/git.ts";
+import type { TaskCheckoutSelection, TaskWorktreeView } from "@/ipc/projects.ts";
 import type { PromptHandler } from "@/ipc/sessions.ts";
 import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 
@@ -47,6 +48,10 @@ export const HOME_ONLY: readonly ProjectView[] = [
 export class ProjectsStore {
   readonly #client: ProjectsClient | undefined;
   readonly #listeners = new Set<() => void>();
+  readonly #knownTasks = new Map<
+    string,
+    { path: string; host: string | null; entries: readonly TaskWorktreeView[] }
+  >();
   readonly #worktreesListeners = new Set<WorktreesListener>();
   #snapshot: ProjectsSnapshot;
   #loads = 0;
@@ -107,7 +112,8 @@ export class ProjectsStore {
   /** Share the dialog's Git results with an already expanded project tree. */
   publishTaskWorktrees(project: ProjectView, entries: readonly TaskWorktreeView[]): boolean {
     const current = this.#snapshot.projects.find((p) => p.id === project.id);
-    if (current?.path !== project.path || current.host !== null) return false;
+    if (current?.path !== project.path || current.host !== project.host) return false;
+    this.#knownTasks.set(project.id, { path: project.path, host: project.host, entries });
     for (const listener of this.#worktreesListeners) listener(project, entries);
     return true;
   }
@@ -116,7 +122,150 @@ export class ProjectsStore {
     return this.#needClient().taskWorktrees(id);
   }
 
-  createWorktree(id: string, expectedPath: string, name: string) {
+  /** Rebind an agent's original checkout to the saved host's current SSH connection. */
+  async refreshAgentCheckout(hostId: string, original: TaskCheckoutSelection) {
+    const sameProject = () =>
+      this.#snapshot.projects.some(
+        (project) =>
+          project.id === original.projectId &&
+          project.host === hostId &&
+          project.hostKnown &&
+          project.path === original.projectPath,
+      );
+    if (!sameProject()) return undefined;
+    const entries = await this.taskWorktrees(original.projectId);
+    if (!sameProject()) return undefined;
+    const signature = /^\d+:(.+)$/u.exec(original.identity)?.[1];
+    const entry = entries.find(
+      (item) => item.path === original.path && item.branch === original.branch,
+    );
+    if (!entry?.identity || !signature || /^\d+:(.+)$/u.exec(entry.identity)?.[1] !== signature)
+      return undefined;
+    return { ...original, identity: entry.identity };
+  }
+
+  /** Capture the registered checkout at command start, before reading any diagnostic. */
+  taskPortChecker(id: string, directory: string) {
+    const project = this.#snapshot.projects.find((p) => p.id === id && p.host === null);
+    const known = this.#knownTasks.get(id);
+    if (!project || !known || known.host !== project.host || known.path !== project.path)
+      return undefined;
+    const windows = /^[a-z]:[\\/]/iu.test(project.path);
+    const normalize = (path: string) =>
+      windows
+        ? path
+            .replace(/^\/(?=[a-z]:)/iu, "")
+            .replaceAll("\\", "/")
+            .replace(/^[A-Z]:/u, (drive) => drive.toLowerCase())
+        : path;
+    const cwd = normalize(directory);
+    const task = known.entries.find((entry) => {
+      const root = normalize(entry.path);
+      return cwd === root || cwd.startsWith(root + "/");
+    });
+    if (!task?.identity) return undefined;
+    const selection = {
+      projectId: id,
+      projectPath: project.path,
+      branch: task.branch,
+      path: task.path,
+      identity: task.identity,
+    };
+    return {
+      branch: task.branch,
+      identity: task.identity,
+      verify: async (port: number) => {
+        const occupied = await this.taskPortInUse(selection, port);
+        const current = this.#knownTasks.get(id);
+        return (
+          occupied &&
+          current?.path === project.path &&
+          current.entries.some(
+            (entry) =>
+              entry.identity === selection.identity &&
+              entry.path === selection.path &&
+              entry.branch === selection.branch,
+          )
+        );
+      },
+    };
+  }
+
+  taskCommittedDiff(selection: TaskCheckoutSelection, base: string) {
+    return this.#needClient().taskCommittedDiff(selection, base);
+  }
+
+  taskCommittedFile(selection: TaskCheckoutSelection, base: string, path: string) {
+    return this.#needClient().taskCommittedFile(selection, base, path);
+  }
+
+  taskBranchAction(
+    selection: TaskCheckoutSelection,
+    destination: string | null,
+    approved: string | null,
+  ) {
+    return this.#needClient().taskBranchAction(selection, destination, approved);
+  }
+
+  taskConflictResolution(selection: TaskCheckoutSelection, path: string, approved: string | null) {
+    return this.#needClient().taskConflictResolution(selection, path, approved);
+  }
+
+  taskPullRequestText(selection: TaskCheckoutSelection, base: string) {
+    return this.#needClient().taskPullRequestText(selection, base);
+  }
+
+  taskPortInUse(selection: TaskCheckoutSelection, port: number) {
+    return this.#needClient().taskPortInUse(selection, port);
+  }
+
+  taskStatus(selection: TaskCheckoutSelection) {
+    return this.#needClient().taskStatus(selection);
+  }
+
+  taskDiff(selection: TaskCheckoutSelection, path: string, scope: GitDiffScopeSpec) {
+    return this.#needClient().taskDiff(selection, path, scope);
+  }
+
+  worktreeSetup(id: string, expectedPath: string, expectedHost?: string) {
+    if (expectedHost !== undefined)
+      return this.#needClient().worktreeSetup(id, expectedPath, expectedHost);
+    return this.#needClient().worktreeSetup(id, expectedPath);
+  }
+
+  createWorktreeWithSetup(
+    id: string,
+    expectedPath: string,
+    name: string,
+    reviewed: [string, string[][]],
+    expectedHost?: string,
+  ) {
+    return this.#needClient().createWorktreeWithSetup(
+      id,
+      expectedPath,
+      name,
+      reviewed,
+      ...(expectedHost === undefined ? [] : [expectedHost]),
+    );
+  }
+
+  createWorktree(
+    id: string,
+    expectedPath: string,
+    name: string,
+    reviewedOrigin?: string,
+    expectedHost?: string,
+  ) {
+    if (expectedHost !== undefined)
+      return this.#needClient().createWorktree(
+        id,
+        expectedPath,
+        name,
+        reviewedOrigin,
+        expectedHost,
+      );
+    if (reviewedOrigin !== undefined)
+      return this.#needClient().createWorktree(id, expectedPath, name, reviewedOrigin);
     return this.#needClient().createWorktree(id, expectedPath, name);
   }
 
@@ -261,6 +410,14 @@ export class ProjectsStore {
   }
 
   #set(snapshot: ProjectsSnapshot): void {
+    if (this.#knownTasks.size) {
+      const local = new Map(
+        snapshot.projects.filter((p) => p.host === null).map((p) => [p.id, p.path]),
+      );
+      for (const [id, known] of this.#knownTasks) {
+        if (local.get(id) !== known.path) this.#knownTasks.delete(id);
+      }
+    }
     this.#snapshot = snapshot;
     for (const listener of this.#listeners) listener();
   }

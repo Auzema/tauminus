@@ -141,6 +141,252 @@ it("mirrors a staged index, a partly staged file showing as mixed", async () => 
   await expect.element(view.getByText("2 files included")).toBeVisible();
 });
 
+/** The fake with its conflict resolved; the index holds the staged rename. */
+async function renameStaged() {
+  const git = new FakeGitClient();
+  await git.stage("p", ["conflict.txt"]);
+  await git.unstage("p", ["conflict.txt"]);
+  return git;
+}
+const messageField = () => page.getByRole("textbox", { name: /^Commit message for /u });
+const draftButton = () => page.getByRole("button", { name: "Draft commit message" });
+
+it("drafts the message from the included files and commits only on Commit", async () => {
+  const git = await renameStaged();
+  const commit = vi.spyOn(git, "commit");
+  await setup(git);
+  // The index holds the rename, so the boxes mirror it.
+  await expect.element(box("new name.txt")).toBeChecked();
+  await expect.element(box("README.md")).not.toBeChecked();
+  await draftButton().click();
+  await expect
+    .element(messageField())
+    .toHaveValue(
+      "Rename old name.txt to new name.txt\n\n- Rename old name.txt to new name.txt (+1, -0)",
+    );
+  expect(commit).not.toHaveBeenCalled();
+  await messageField().fill("Keep the rename history");
+  await expect.element(draftButton()).toBeDisabled();
+  await page.getByRole("button", { name: "Commit", exact: true }).click();
+  await vi.waitFor(() => expect(commit).toHaveBeenCalledOnce());
+  expect(commit.mock.calls[0]?.[1]).toBe("Keep the rename history");
+});
+
+it("drafts from the boxes the person changed", async () => {
+  const git = await renameStaged();
+  await setup(git);
+  await box("README.md").click();
+  await expect.element(box("README.md")).toBeChecked();
+  await draftButton().click();
+  await expect
+    .element(messageField())
+    .toHaveValue(
+      "Update 2 files\n\n- Update README.md (+1, -0)\n- Rename old name.txt to new name.txt (+1, -0)",
+    );
+});
+
+it("drafts from the index Git reports when Draft is pressed", async () => {
+  const git = await renameStaged();
+  await setup(git);
+  await expect.element(draftButton()).toBeEnabled();
+  await git.unstage("p", ["new name.txt"]);
+  await git.stage("p", ["new notes.txt"]);
+  await draftButton().click();
+  await expect
+    .element(messageField())
+    .toHaveValue("Add new notes.txt\n\n- Add new notes.txt (+1, -0)");
+});
+
+it.each(["Preserve this wording", ""])(
+  "keeps what is typed while the status is read: %j",
+  async (text) => {
+    const git = await renameStaged();
+    await setup(git);
+    await expect.element(draftButton()).toBeEnabled();
+    const next = await git.status("p", "manual", true);
+    let finish!: (value: typeof next) => void;
+    const status = vi.spyOn(git, "status").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await draftButton().click();
+    await messageField().fill("Editing");
+    await messageField().fill(text);
+    finish(next);
+    await expect.element(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    expect(status).toHaveBeenCalledExactlyOnceWith("p", "manual", true);
+    await expect.element(messageField()).toHaveValue(text);
+  },
+);
+
+it("lets the message Amend fills in win over a draft still reading the status", async () => {
+  const git = await renameStaged();
+  const status = await git.status("p", "manual", true);
+  // Without an upstream the last commit can be amended.
+  const unpushed = { ...status, branch: { ...status.branch, upstream: null } };
+  const read = vi.spyOn(git, "status").mockResolvedValue(unpushed);
+  await setup(git);
+  await expect.element(draftButton()).toBeEnabled();
+  let finish!: (value: typeof unpushed) => void;
+  read.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await draftButton().click();
+  await page.getByRole("checkbox", { name: "Amend" }).click();
+  await expect.element(messageField()).toHaveValue("Initial commit");
+  finish(unpushed);
+  await expect.element(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  await expect.element(messageField()).toHaveValue("Initial commit");
+});
+
+it("drafts only the files the proposed commit tree changes", async () => {
+  // a.txt and b.txt are staged; a.txt's working copy is back at HEAD.
+  const git = new FakeGitClient();
+  const status = await git.status("p", "manual", true);
+  const base = { origPath: null, exactPath: true, state: "modified" as const };
+  status.entries = [
+    { ...base, path: "a.txt", staged: true },
+    { ...base, path: "a.txt", staged: false },
+    { ...base, path: "b.txt", staged: true },
+  ];
+  vi.spyOn(git, "status").mockResolvedValue(status);
+  const trees = { before: "index", after: "proposed" };
+  const select = vi.spyOn(git, "selectCommitTree").mockResolvedValue(trees);
+  // The backend's list: staging a.txt's working copy leaves it as in HEAD.
+  const changes = vi
+    .spyOn(git, "commitTreeChanges")
+    .mockResolvedValue([{ ...base, path: "b.txt", staged: true }]);
+  await setup(git);
+  await box("a.txt").click();
+  await expect.element(box("a.txt")).toBeChecked();
+  await draftButton().click();
+  await expect.element(messageField()).toHaveValue("Update b.txt\n\n- Update b.txt");
+  expect(select).toHaveBeenCalledExactlyOnceWith(
+    "p",
+    ["a.txt"],
+    [],
+    status.reviewId,
+    expect.objectContaining({ name: "main" }),
+    null,
+  );
+  expect(changes).toHaveBeenCalledExactlyOnceWith("p", "proposed", status.branch.oid);
+});
+
+it("says why when the proposed commit tree changes nothing", async () => {
+  // a.txt alone: staged, then its working copy restored to HEAD.
+  const git = new FakeGitClient();
+  const status = await git.status("p", "manual", true);
+  const base = { origPath: null, exactPath: true, state: "modified" as const };
+  status.entries = [
+    { ...base, path: "a.txt", staged: true },
+    { ...base, path: "a.txt", staged: false },
+  ];
+  vi.spyOn(git, "status").mockResolvedValue(status);
+  vi.spyOn(git, "selectCommitTree").mockResolvedValue({ before: "index", after: "head" });
+  vi.spyOn(git, "commitTreeChanges").mockResolvedValue([]);
+  await setup(git);
+  await box("a.txt").click();
+  await expect.element(box("a.txt")).toBeChecked();
+  await draftButton().click();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("The included files match the last commit. There is nothing to draft.");
+  await expect.element(messageField()).toHaveValue("");
+});
+
+it("asks for a refresh when the branch moved after the preview", async () => {
+  const git = await renameStaged();
+  await setup(git);
+  await expect.element(draftButton()).toBeEnabled();
+  vi.spyOn(git, "commitTreeChanges").mockRejectedValueOnce(
+    new SessionCommandError({
+      code: "unavailable",
+      message: "The branch moved. Refresh and draft again.",
+    }),
+  );
+  await draftButton().click();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("The branch moved. Refresh and draft again.");
+  await expect.element(messageField()).toHaveValue("");
+});
+
+it("drops a draft whose tree arrives after the message was edited", async () => {
+  const git = await renameStaged();
+  await setup(git);
+  await expect.element(draftButton()).toBeEnabled();
+  let finish!: (value: Awaited<ReturnType<typeof git.commitTreeChanges>>) => void;
+  vi.spyOn(git, "commitTreeChanges").mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await draftButton().click();
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  await messageField().fill("Typed");
+  finish([]);
+  await expect.element(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  await expect.element(messageField()).toHaveValue("Typed");
+  expect(page.getByRole("alert").elements()).toHaveLength(0);
+});
+
+it("refuses to draft from a fresh status with new conflicts", async () => {
+  const git = new FakeGitClient();
+  const conflicted = await git.status("p", "manual", true);
+  await git.stage("p", ["conflict.txt"]);
+  await setup(git);
+  await expect.element(draftButton()).toBeEnabled();
+  vi.spyOn(git, "status").mockResolvedValueOnce(conflicted);
+  await draftButton().click();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent(
+      "A complete set of included files without conflicts is required to draft a commit message.",
+    );
+  await expect.element(messageField()).toHaveValue("");
+  await expect.element(draftButton()).toBeDisabled();
+});
+
+it("prepares an editable pull request description from a base on a clean checkout", async () => {
+  const git = new FakeGitClient();
+  const status = await git.status("p", "manual");
+  vi.spyOn(git, "status").mockResolvedValue({ ...status, entries: [] });
+  const read = vi
+    .spyOn(git, "pullRequestText")
+    .mockRejectedValueOnce(new Error("Base branch not found in this checkout"))
+    .mockResolvedValueOnce("## Summary\n\nOnly committed changes.");
+  const commit = vi.spyOn(git, "commit");
+  const { view } = await setup(git);
+  await expect.element(view.getByText("Working tree clean")).toBeVisible();
+  await view.getByRole("button", { name: "Draft pull request" }).click();
+  const base = view.getByRole("textbox", { name: "Base branch" });
+  await base.fill("missing");
+  const generate = view.getByRole("button", { name: "Generate from committed changes" });
+  await generate.click();
+  await expect
+    .element(view.getByRole("alert"))
+    .toHaveTextContent("Base branch not found in this checkout");
+  await base.fill("refs/remotes/origin/main");
+  await generate.click();
+  const draft = view.getByRole("textbox", { name: "Pull request description" });
+  await expect.element(draft).toHaveValue("## Summary\n\nOnly committed changes.");
+  await draft.fill("Edited description");
+  await view.getByRole("button", { name: "Draft pull request" }).click();
+  await view.getByRole("button", { name: "Draft pull request" }).click();
+  await expect.element(draft).toHaveValue("Edited description");
+  expect(read.mock.calls).toEqual([
+    ["p", "missing"],
+    ["p", "refs/remotes/origin/main"],
+  ]);
+  expect(commit).not.toHaveBeenCalled();
+});
+
 it("refreshes for a successful project file save and project command end", async () => {
   const { git } = await setup();
   await expect.element(item("Merge Conflicts")).toBeVisible();

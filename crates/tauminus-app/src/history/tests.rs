@@ -236,6 +236,29 @@ async fn empty_commands_are_not_kept_and_queries_are_checked() {
     ));
 }
 
+/// After `settle`, the open the unlock started and its prune are done: nothing
+/// of the history runs on a blocking thread when a test process exits.
+#[tokio::test]
+async fn settle_waits_for_the_unlock_open_and_its_prune() {
+    let retention = Retention {
+        max_bytes: 20,
+        max_days: 0,
+    };
+    let (memory, vault, history) = history(retention).await;
+    vault.create(secret("correct horse")).await.unwrap();
+    history.settle().await;
+    assert_eq!(*memory.opened.lock().unwrap(), 1);
+    vault.lock().await;
+    for n in 0..4 {
+        history.record(entry(&format!("cmd{n}"))).await.unwrap();
+    }
+    vault.unlock(secret("correct horse")).await.unwrap();
+    history.settle().await;
+    assert_eq!(*memory.opened.lock().unwrap(), 2);
+    assert!(!history.pruning.lock().unwrap().running);
+    assert!(memory.rows.lock().unwrap().len() <= 2);
+}
+
 #[tokio::test]
 async fn opening_applies_the_size_cap() {
     let retention = Retention {

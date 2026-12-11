@@ -49,6 +49,7 @@ function identity(id: string, publicKey: string | null = "ssh-ed25519 AAAA"): Id
     certificateValidity: null,
     publicKey,
     sync: false,
+    deviceOnly: false,
     references: {},
   };
 }

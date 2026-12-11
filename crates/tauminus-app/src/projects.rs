@@ -4,7 +4,7 @@
 mod worktrees;
 pub(crate) use worktrees::SavedProjectBinding;
 pub use worktrees::{
-    OrchestratedTaskWorktree, OrchestrationCheckout, TaskWorktree, TaskWorktreeError,
+    OrchestratedTaskWorktree, OrchestrationCheckout, TaskCheckout, TaskWorktree, TaskWorktreeError,
 };
 
 use std::collections::HashMap;

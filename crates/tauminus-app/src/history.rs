@@ -402,12 +402,36 @@ impl History {
                 }
                 let mut state = pruning.lock().unwrap_or_else(PoisonError::into_inner);
                 let Some(next) = state.next.take() else {
+                    // Its connection closes before the prune says it is done.
+                    drop(db);
                     state.running = false;
                     return;
                 };
                 db = next;
             }
         });
+    }
+
+    /// Waits until no open, import or prune of the database runs on a blocking
+    /// thread, opening it first when the vault is open. For a test process about
+    /// to exit: SQLCipher frees its state in an exit handler, under any thread
+    /// still inside it. Polls the prune every 5 ms.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn settle(&self) {
+        {
+            let mut state = self.state.lock().await;
+            if let Err(e) = self.open_locked(&mut state).await {
+                tracing::warn!(error = %e, "history did not open");
+            }
+        }
+        while self
+            .pruning
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .running
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     async fn close(&self) {

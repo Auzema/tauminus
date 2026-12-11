@@ -85,3 +85,51 @@ it("keeps a new identity draft on compact Back until the user discards it", asyn
     await page.viewport(1280, 900);
   }
 });
+
+it("keeps a record that held a copied agent token off sync in the editor", async () => {
+  const vault = fakeVault();
+  await vault.create("fixture passphrase");
+  const id = await vault.saveIdentity({
+    name: "Codex key",
+    password: "sk-fixtureAgentToken0123456789",
+    sync: false,
+  });
+  const review = await vault.reviewAgentToken(null, "codex", id);
+  await vault.copyAgentToken(review.review, null, "codex");
+  // The record is marked before sharing can be asked for.
+  await expect(vault.saveIdentity({ id, name: "Codex key", sync: true })).rejects.toThrow(
+    "Agent tokens never sync",
+  );
+  const shell = new Workbench({
+    hosts: fakeHosts(),
+    sessions: fakeSessions,
+    vault,
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  try {
+    await render(<KeysPage shell={shell} host={undefined} />);
+    const row = page.getByRole("button", { name: /Codex key/u });
+    await expect.poll(() => row.query()?.textContent).toContain("agent token, this device only");
+    await row.click();
+    await page.getByRole("button", { name: "Rename or edit" }).click();
+    const share = page.getByRole("checkbox", { name: "Share through sync" });
+    await expect.element(share).toBeDisabled();
+    await expect.element(share).not.toBeChecked();
+    // The reason sits in the sharing tooltip, as every other sharing note does.
+    await expect
+      .element(page.getByRole("button", { name: "Sharing details" }))
+      .toHaveAccessibleDescription(
+        "It held an agent token copied to a host. Agent tokens never sync, so it stays on this device.",
+      );
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Codex token");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .poll(async () => (await vault.identities()).map((i) => [i.name, i.sync, i.deviceOnly]))
+      .toEqual([["Codex token", false, true]]);
+  } finally {
+    shell.dispose();
+  }
+});

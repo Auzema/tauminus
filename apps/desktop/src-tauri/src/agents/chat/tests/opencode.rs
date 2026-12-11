@@ -79,6 +79,7 @@ fn start_raw(
                 path: exe.to_str().unwrap().into(),
                 version: Some("1.19.6".into()),
                 signed_in: SignIn::Unknown,
+                distro_id: None,
                 login: false,
                 args: vec![],
                 observed_ms: Some(1),

@@ -16,6 +16,8 @@ use tauri::{App, Manager as _};
 use super::{Scratch, SecretFlowCanaries, app_with_builder, attach_terminal, call};
 
 #[cfg(unix)]
+mod agent_timeline;
+#[cfg(unix)]
 mod snippet;
 
 const PRIVATE: &str = "fixture-228-private-playback-input";

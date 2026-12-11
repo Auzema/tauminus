@@ -12,6 +12,7 @@ pub mod agent_journal;
 pub mod agent_launch;
 pub mod agent_orchestration;
 pub mod agent_status;
+pub mod agent_token;
 pub mod clipboard;
 pub mod diff_notes;
 mod flow;
@@ -109,8 +110,8 @@ pub use project::{
     family_of_login_dir, from_sftp_path, to_sftp_path,
 };
 pub use recording::{
-    Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_output,
-    cast_resize,
+    Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_marker,
+    cast_output, cast_resize,
 };
 pub use runtime::{
     AgentRef, MAX_AGENT_REF, RuntimeError, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey,

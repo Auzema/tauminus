@@ -7,6 +7,7 @@ import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { Select } from "@/design/Select.tsx";
 import type { BookmarkSpec, RecordingView, RecordingsClient } from "@/ipc/index.ts";
 
+import { type AgentMarker, TIMELINE_PAGE } from "./cast.ts";
 import type { SearchResult } from "./player-core.ts";
 import { PlayerController } from "./player-controller.ts";
 import type { PlayerEngine } from "./engine.ts";
@@ -131,6 +132,9 @@ export function Player({ recording, client, onUnlock, onBack, engine }: PlayerPr
           Skip idle
         </label>
       </div>
+      {status.markerCount > 0 && (
+        <AgentTimeline controller={controller} count={status.markerCount} />
+      )}
       <div className="grid max-h-56 min-h-0 grid-cols-2 gap-3">
         <Search controller={controller} />
         <Bookmarks recording={recording} client={client} controller={controller} />
@@ -138,6 +142,74 @@ export function Player({ recording, client, onUnlock, onBack, engine }: PlayerPr
     </div>
   );
 }
+
+const AgentTimeline = memo(function AgentTimeline({
+  controller,
+  count,
+}: {
+  controller: PlayerController;
+  count: number;
+}) {
+  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState<{ offset: number; rows: AgentMarker[]; error?: string }>();
+  useEffect(() => {
+    let current = true;
+    void controller.timeline(offset).then(
+      (rows) => {
+        if (current) setPage({ offset, rows });
+      },
+      (reason: unknown) => {
+        if (current) setPage({ offset, rows: [], error: messageOf(reason) });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [controller, offset]);
+  return (
+    <section className="max-h-36 overflow-auto">
+      <h3 className="text-xs font-medium">Agent timeline</h3>
+      {page?.offset === offset && page.error && <p role="alert">{page.error}</p>}
+      <ul aria-label="Agent timeline" className="text-xs">
+        {page?.offset === offset &&
+          page.rows.map((marker) => (
+            <li key={marker.event}>
+              <button
+                type="button"
+                className={BUTTON}
+                onClick={() => void controller.seek(marker.time)}
+              >
+                {clock(marker.time)} {marker.label}
+              </button>
+            </li>
+          ))}
+      </ul>
+      {count > TIMELINE_PAGE && (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className={BUTTON}
+            disabled={offset === 0}
+            onClick={() => setOffset(offset - TIMELINE_PAGE)}
+          >
+            Previous events
+          </button>
+          <span className="text-xs">
+            {offset + 1}?{Math.min(count, offset + TIMELINE_PAGE)} of {count}
+          </span>
+          <button
+            type="button"
+            className={BUTTON}
+            disabled={offset + TIMELINE_PAGE >= count}
+            onClick={() => setOffset(offset + TIMELINE_PAGE)}
+          >
+            Next events
+          </button>
+        </div>
+      )}
+    </section>
+  );
+});
 
 /** Re-rendered by its own input only, not by the clock. */
 const Search = memo(function Search({ controller }: { controller: PlayerController }) {

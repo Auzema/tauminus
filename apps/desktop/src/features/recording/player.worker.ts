@@ -52,6 +52,7 @@ async function handle(request: Request): Promise<void> {
         id: request.id,
         header: loaded.cast.header,
         count: loaded.cast.count,
+        markerCount: loaded.cast.markerIndices.length,
         duration: loaded.cast.duration,
         times: loaded.cast.times.slice(),
       });
@@ -68,6 +69,11 @@ async function handle(request: Request): Promise<void> {
           }
         });
       }
+      return;
+    }
+    case "timeline": {
+      if (!core) return;
+      post({ type: "timeline", id: request.id, markers: core.cast.timeline(request.offset) });
       return;
     }
     case "seek": {

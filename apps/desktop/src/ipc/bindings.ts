@@ -307,11 +307,22 @@ export const commands = {
 	projectMoveRelative: (id: string, target: ProjectMoveTargetSpec) => typedError<ProjectMoveResult, CommandError>(__TAURI_INVOKE("project_move_relative", { id, target })),
 	/**  Whether the project's folder works now, and its Git root and branch. */
 	projectCheck: (id: string) => typedError<ProjectCheck, CommandError>(__TAURI_INVOKE("project_check", { id })),
-	projectTaskWorktrees: (id: string) => typedError<TaskWorktreeView[], CommandError>(__TAURI_INVOKE("project_task_worktrees", { id })),
-	projectCreateWorktree: (id: string, expectedPath: string, name: string) => typedError<TaskWorktreeView, CommandError>(__TAURI_INVOKE("project_create_worktree", { id, expectedPath, name })),
+	projectTaskWorktrees: (id: string) => typedError<TaskWorktreeView_Serialize[], CommandError>(__TAURI_INVOKE("project_task_worktrees", { id })),
+	projectCreateWorktree: (id: string, expectedPath: string, name: string, reviewedOrigin: string | null, expectedHost: string | null) => typedError<TaskWorktreeView_Serialize, CommandError>(__TAURI_INVOKE("project_create_worktree", { id, expectedPath, name, reviewedOrigin, expectedHost })),
+	projectWorktreeSetup: (id: string, expectedPath: string, expectedHost: string | null) => typedError<[string, string[][] | null], CommandError>(__TAURI_INVOKE("project_worktree_setup", { id, expectedPath, expectedHost })),
+	projectCreateWorktreeWithSetup: (id: string, expectedPath: string, name: string, reviewed: [string, string[][]], expectedHost: string | null) => typedError<[TaskWorktreeView_Serialize, string | null], CommandError>(__TAURI_INVOKE("project_create_worktree_with_setup", { id, expectedPath, name, reviewed, expectedHost })),
 	/**  Only the authenticated run receiver may request a grant-backed checkout. */
-	projectOrchestratedCreateWorktree: (parentSession: AgentKeyView, id: string, expectedPath: string, name: string, runSetupCommands: boolean) => typedError<OrchestratedTaskWorktreeView, CommandError>(__TAURI_INVOKE("project_orchestrated_create_worktree", { parentSession, id, expectedPath, name, runSetupCommands })),
+	projectOrchestratedCreateWorktree: (parentSession: AgentKeyView, id: string, expectedPath: string, name: string, runSetupCommands: boolean) => typedError<OrchestratedTaskWorktreeView_Serialize, CommandError>(__TAURI_INVOKE("project_orchestrated_create_worktree", { parentSession, id, expectedPath, name, runSetupCommands })),
 	projectRemoveWorktree: (id: string, expectedPath: string, branch: string, path: string) => typedError<string, CommandError>(__TAURI_INVOKE("project_remove_worktree", { id, expectedPath, branch, path })),
+	projectTaskStatus: (selection: TaskCheckoutSelection) => typedError<GitStatusView_Serialize, CommandError>(__TAURI_INVOKE("project_task_status", { selection })),
+	projectTaskPortInUse: (selection: TaskCheckoutSelection, port: number) => typedError<boolean, CommandError>(__TAURI_INVOKE("project_task_port_in_use", { selection, port })),
+	projectTaskDiff: (selection: TaskCheckoutSelection, path: string, scope: GitDiffScopeSpec) => typedError<GitDiffView_Serialize, CommandError>(__TAURI_INVOKE("project_task_diff", { selection, path, scope })),
+	projectTaskCommittedDiff: (selection: TaskCheckoutSelection, base: string) => typedError<GitCommittedComparisonView, CommandError>(__TAURI_INVOKE("project_task_committed_diff", { selection, base })),
+	/**  One committed file of the comparison, read on demand with the 2 MiB per-file limit. */
+	projectTaskCommittedFile: (selection: TaskCheckoutSelection, base: string, path: string) => typedError<GitCommittedFileView_Serialize, CommandError>(__TAURI_INVOKE("project_task_committed_file", { selection, base, path })),
+	projectTaskBranchAction: (selection: TaskCheckoutSelection, destination: string | null, approved: string | null) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_branch_action", { selection, destination, approved })),
+	projectTaskConflictResolution: (selection: TaskCheckoutSelection, path: string, approved: string | null) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_conflict_resolution", { selection, path, approved })),
+	projectTaskPullRequestText: (selection: TaskCheckoutSelection, base: string) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_pull_request_text", { selection, base })),
 	/**
 	 *  The forge of the project's `origin` remote, and the owner for GitHub.
 	 *  On a saved host it asks only over a connection already open. A GitHub
@@ -985,6 +996,15 @@ export const commands = {
 	 *  host, signing in as a connect to that host would, prompts included.
 	 */
 	identityInstall: (identity: string, host: string, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("identity_install", { identity, host, onPrompt })),
+	/**
+	 *  What copying the vault record's token to `host` (`null` for This
+	 *  computer) for `agent` would do. Writes nothing.
+	 */
+	agentTokenReview: (host: string | null, agent: string, credentialRecord: string) => typedError<AgentTokenReviewView, CommandError>(__TAURI_INVOKE("agent_token_review", { host, agent, credentialRecord })),
+	/**  Runs a reviewed copy once, after the person's yes in the system dialog. */
+	agentTokenCopy: (review: string, host: string | null, agent: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_token_copy", { review, host, agent })),
+	/**  Drops a review, writing nothing. `false` when no such review waits. */
+	agentTokenCancel: (review: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("agent_token_cancel", { review })),
 	/**  Keeps a command, unless its host has history turned off. */
 	historyRecord: (entry: HistoryRecordSpec) => typedError<RecordedSpec, CommandError>(__TAURI_INVOKE("history_record", { entry })),
 	/**  Commands only, newest first. Local shell history excludes ad hoc connections. */
@@ -1156,6 +1176,12 @@ export const commands = {
 	gitUnstage: (projectId: string, paths: string[], review: GitBranchView) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths, review })),
 	gitSelectCommitTree: (projectId: string, review: GitBranchView, selection: GitCommitSelection) => typedError<GitCommitTrees, CommandError>(__TAURI_INVOKE("git_select_commit_tree", { projectId, review, selection })),
 	gitCommit: (projectId: string, message: string, amend: boolean | null, review: GitBranchView, expectedTree: string | null) => typedError<GitCommitView, CommandError>(__TAURI_INVOKE("git_commit", { projectId, message, amend, review, expectedTree })),
+	/**
+	 *  The files a commit of `tree` (from `git_select_commit_tree`) changes
+	 *  against `parent`, the reviewed HEAD (`null` on an unborn branch), for the
+	 *  commit draft to name. Fails when HEAD moved since. Read only.
+	 */
+	gitCommitTreeChanges: (projectId: string, tree: string, parent: string | null) => typedError<GitStatusEntryView_Serialize[], CommandError>(__TAURI_INVOKE("git_commit_tree_changes", { projectId, tree, parent })),
 	/**  Pushes the current branch to its upstream, never forced. */
 	gitPush: (projectId: string, review: GitBranchView) => typedError<GitPushView, CommandError>(__TAURI_INVOKE("git_push", { projectId, review })),
 	/**  Returns tracked files to HEAD; their local changes are lost. */
@@ -1167,6 +1193,7 @@ export const commands = {
 	 *  dims them. The entries of one listed folder at a time.
 	 */
 	gitIgnored: (projectId: string, paths: string[]) => typedError<string[], CommandError>(__TAURI_INVOKE("git_ignored", { projectId, paths })),
+	gitPullRequestText: (projectId: string, base: string) => typedError<string, CommandError>(__TAURI_INVOKE("git_pull_request_text", { projectId, base })),
 	appLifecycleStatus: () => __TAURI_INVOKE<LifecycleStatus>("app_lifecycle_status"),
 	appLifecycleWatch: (events: Channel<LifecycleEvent>) => __TAURI_INVOKE<void>("app_lifecycle_watch", { events }),
 	appWindowMinimize: () => typedError<null, CommandError>(__TAURI_INVOKE("app_window_minimize")),
@@ -1460,6 +1487,7 @@ export type AgentStartResultView_Serialize = {
 
 /**  What to start. */
 export type AgentStartView = {
+	taskCheckout?: TaskCheckoutSelection | null,
 	/**  The saved host; `null` for this computer. */
 	hostId: string | null,
 	/**  `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`. */
@@ -1471,6 +1499,21 @@ export type AgentStartView = {
 	executable: string | null,
 	/**  Optional orchestration authorization for this run (spec 26-R5). */
 	orchestration?: OrchestrationStartView | null,
+};
+
+/**  A reviewed copy. Names the vault record; never holds its secret. */
+export type AgentTokenReviewView = {
+	review: string,
+	host: string | null,
+	hostLabel: string,
+	agent: string,
+	agentName: string,
+	/**  The vault record's name, never its id or secret. */
+	credentialRecordName: string,
+	destination: string,
+	otherUsers: OtherUsersView,
+	/**  The confirmation warns: other accounts or sessions, or none known. */
+	shared: boolean,
 };
 
 /**  The user's reply to a prompt. */
@@ -2476,6 +2519,56 @@ export type GitCommitView = {
 	fileCount: number | null,
 };
 
+/**  Committed task changes from one listing read. Previews load one file at a time. */
+export type GitCommittedComparisonView = {
+	mergeBase: string,
+	head: string,
+	files: GitCommittedEntryView[],
+	/**
+	 *  Changed files Git listed, including those omitted from `files`. A lower bound when
+	 *  `total_known` is false.
+	 */
+	totalFiles: number,
+	/**  False when the listing reached its byte limit: more changed files exist than counted. */
+	totalKnown: boolean,
+	/**  `files` omits changed files past the listing limit. */
+	truncated: boolean,
+};
+
+/**  One changed file of a committed comparison. The listing carries no file content. */
+export type GitCommittedEntryView = {
+	path: string,
+	stats: GitDiffStatsView,
+	/**  Why the file has no preview, such as a protected name or a name that is not UTF-8. */
+	unavailable: string | null,
+};
+
+/**  One committed file with the merge base and head it was read against. */
+export type GitCommittedFileView = GitCommittedFileView_Serialize | GitCommittedFileView_Deserialize;
+
+/**  One committed file with the merge base and head it was read against. */
+export type GitCommittedFileView_Deserialize = {
+	mergeBase: string,
+	head: string,
+	preview: GitCommittedPreviewView_Deserialize,
+};
+
+/**  One committed file with the merge base and head it was read against. */
+export type GitCommittedFileView_Serialize = {
+	mergeBase: string,
+	head: string,
+	preview: GitCommittedPreviewView_Serialize,
+};
+
+/**  The preview of one committed file. */
+export type GitCommittedPreviewView = GitCommittedPreviewView_Serialize | GitCommittedPreviewView_Deserialize;
+
+/**  The preview of one committed file. */
+export type GitCommittedPreviewView_Deserialize = ({ kind: "diff"; file: GitDiffView_Deserialize }) & { reason?: never } | ({ kind: "unavailable"; reason: string }) & { file?: never };
+
+/**  The preview of one committed file. */
+export type GitCommittedPreviewView_Serialize = ({ kind: "diff"; file: GitDiffView_Serialize }) & { reason?: never } | ({ kind: "unavailable"; reason: string }) & { file?: never };
+
 export type GitDiffContentView = { kind: "empty" } | { kind: "conflicted" } | { kind: "patch"; hunks: GitDiffHunkView[]; stats: GitDiffStatsView } | { kind: "binary"; stats: GitDiffStatsView } | { kind: "tooLarge"; limitBytes: number; stats: GitDiffStatsView | null };
 
 export type GitDiffHunkView = {
@@ -2968,6 +3061,11 @@ export type IdentityView = {
 	certificateValidity: [string, string] | null,
 	/**  This device shares it through sync. */
 	sync: boolean,
+	/**
+	 *  It held an agent token copied to a host: it stays on this device, and
+	 *  sharing through sync cannot be turned on.
+	 */
+	deviceOnly: boolean,
 	/**  Where a password manager holds a secret: names only. */
 	references: SecretRefsView,
 };
@@ -3471,8 +3569,15 @@ export type OpenBranchesSpec = {
 	flipped: TreeNodeSpec[],
 };
 
-export type OrchestratedTaskWorktreeView = {
-	worktree: TaskWorktreeView,
+export type OrchestratedTaskWorktreeView = OrchestratedTaskWorktreeView_Serialize | OrchestratedTaskWorktreeView_Deserialize;
+
+export type OrchestratedTaskWorktreeView_Deserialize = {
+	worktree: TaskWorktreeView_Deserialize,
+	authorizedSetupCommands: string[],
+};
+
+export type OrchestratedTaskWorktreeView_Serialize = {
+	worktree: TaskWorktreeView_Serialize,
 	authorizedSetupCommands: string[],
 };
 
@@ -3493,6 +3598,16 @@ export type Osc52ReadOutcomeSpec = { kind: "allowed"; payload: string } | { kind
 
 /**  Result of an OSC 52 write attempt from a session. */
 export type Osc52WriteOutcomeSpec = { kind: "allowed" } | { kind: "denied"; hostId: string | null };
+
+/**  The host's other login accounts, as the confirmation shows them. */
+export type OtherUsersView = 
+/**
+ *  `names` lists at most 20 of the `count` other accounts; `sessions`
+ *  counts the other logins of the copy's own account.
+ */
+{ kind: "known"; count: number; names: string[]; sessions: number } | 
+/**  The host did not say, or keeps accounts in a directory Tauminus cannot list. */
+{ kind: "unknown" };
 
 export type OutcomeView = {
 	/**  A fixed code: `succeeded`, `tooOld`, `checkFailed`, `failed`, `interrupted`, `rejected`. */
@@ -4620,9 +4735,26 @@ export type TargetInput = {
 
 export type TargetKind = "folder" | "git" | "s3";
 
-export type TaskWorktreeView = {
+export type TaskCheckoutSelection = {
+	projectId: string,
+	projectPath: string,
 	branch: string,
 	path: string,
+	identity: string,
+};
+
+export type TaskWorktreeView = TaskWorktreeView_Serialize | TaskWorktreeView_Deserialize;
+
+export type TaskWorktreeView_Deserialize = {
+	branch: string,
+	path: string,
+	identity: string | null,
+};
+
+export type TaskWorktreeView_Serialize = {
+	branch: string,
+	path: string,
+	identity?: string | null,
 };
 
 /**  What changes in a session attached through control mode. */

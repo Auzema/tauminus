@@ -4,6 +4,7 @@
 //! Composition root: builds the adapters, hands them to the use cases, and
 //! exposes the use cases to the webview as IPC commands.
 
+mod agent_tokens;
 mod agents;
 #[cfg(feature = "bench-terminal-trace")]
 mod bench_echo;
@@ -171,8 +172,18 @@ macro_rules! registered_commands {
             projects::project_check,
             projects::project_task_worktrees,
             projects::project_create_worktree,
+            projects::project_worktree_setup,
+            projects::project_create_worktree_with_setup,
             projects::project_orchestrated_create_worktree,
             projects::project_remove_worktree,
+            projects::project_task_status,
+            projects::project_task_port_in_use,
+            projects::project_task_diff,
+            projects::project_task_committed_diff,
+            projects::project_task_committed_file,
+            projects::project_task_branch_action,
+            projects::project_task_conflict_resolution::<tauri::Wry>,
+            projects::project_task_pull_request_text,
             projects::project_forge,
             projects::forge_avatar,
             projects::project_browse,
@@ -190,7 +201,7 @@ macro_rules! registered_commands {
             agents::agent_host_mode,
             agents::agent_set_host_mode,
             agents::agent_set_session_mode,
-            agents::plain::agent_open_plain,
+            agents::plain::agent_open_plain::<tauri::Wry>,
             agents::chat::agent_chat_state,
             agents::chat::agent_chat_open,
             agents::chat::agent_chat_send,
@@ -356,6 +367,9 @@ macro_rules! registered_commands {
             vault::identity_save,
             vault::identity_delete::<tauri::Wry>,
             ssh::identity_install,
+            agent_tokens::agent_token_review,
+            agent_tokens::agent_token_copy,
+            agent_tokens::agent_token_cancel,
             history::history_record,
             history::history_recent_commands,
             history::history_search,
@@ -420,10 +434,12 @@ macro_rules! registered_commands {
             git::git_unstage,
             git::git_select_commit_tree,
             git::git_commit,
+            git::git_commit_tree_changes,
             git::git_push,
             git::git_rollback,
             git::git_head_message,
             git::git_ignored,
+            git::git_pull_request_text,
             lifecycle::app_lifecycle_status::<tauri::Wry>,
             lifecycle::app_lifecycle_watch,
             lifecycle::app_window_minimize::<tauri::Wry>,
@@ -692,6 +708,7 @@ fn manage_projects_unavailable<R: tauri::Runtime>(app: &tauri::App<R>, reason: &
         assignments: None,
         access: None,
     });
+    app.manage(agent_tokens::AgentTokensState(None));
     app.manage(projects::ProjectsState::Unavailable(format!(
         "the saved hosts could not be read: {reason}"
     )));
@@ -793,11 +810,17 @@ fn manage_projects<R: tauri::Runtime>(
         &saved,
         &hosts,
         tauminus_store::SealedGuardAudit::new(
-            vault,
+            Arc::clone(&vault),
             Arc::new(tauminus_store::FileGuardEventStore::new(
                 config_dir.join("guard-events"),
             )),
         ),
+    );
+    manage_agent_tokens(
+        app,
+        vault,
+        Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>,
+        Arc::clone(&hosts),
     );
     let opened = tauri::async_runtime::block_on(tauminus_app::Projects::open(
         store,
@@ -809,6 +832,29 @@ fn manage_projects<R: tauri::Runtime>(
     app.manage(project_state(opened, &git));
     app.manage(git);
     Some(saved)
+}
+
+/// Agent tokens go to a host only through the reviewed copy and the system
+/// dialog (spec 27-R9). A consent a test managed before `install` stands.
+fn manage_agent_tokens<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    vault: Arc<Vault>,
+    exec: Arc<dyn tauminus_app::ports::HostExec>,
+    hosts: Arc<HostBook>,
+) {
+    app.manage::<agent_tokens::CopyConsentState>(Arc::new(agent_tokens::CopyDialog(
+        app.handle().clone(),
+    )));
+    let consent = Arc::clone(app.state::<agent_tokens::CopyConsentState>().inner());
+    app.manage(agent_tokens::AgentTokensState(Some(Arc::new(
+        tauminus_app::agent_tokens::AgentTokens::new(
+            vault,
+            exec,
+            hosts,
+            consent,
+            Arc::new(rand::random),
+        ),
+    ))));
 }
 
 fn project_state(
@@ -887,7 +933,11 @@ fn manage_guard<R: tauri::Runtime>(
             tauminus_app::guard_broker::GuardDeps {
                 transport: Arc::new(tauminus_app::SshBroker::new(Arc::clone(saved), &device)),
                 policy: Arc::new(guard::BookPolicy(Arc::clone(hosts))),
-                audit: Arc::new(audit),
+                audit: Arc::new(tauminus_app::recording::timeline::RecordedGuard::new(
+                    Arc::new(audit),
+                    app.state::<Arc<tauminus_app::recording::Recordings>>()
+                        .inner(),
+                )),
                 helper: Arc::clone(&helpers) as Arc<dyn tauminus_app::guard_broker::ExpectedHelper>,
                 jitter: Arc::new(guard::jitter),
                 stable: tauminus_app::guard_broker::STABLE_RUN,
@@ -1133,11 +1183,18 @@ fn manage_agents<R: tauri::Runtime>(
         tauminus_agents::rules::RuleBook::built_in(),
         tauri::async_runtime::handle().inner().clone(),
     ));
-    let agent_sessions = Arc::new(tauminus_app::agents::AgentSessions::new(
-        runtime,
-        Arc::clone(sessions),
-        agents::now,
-    ));
+    let agent_sessions = Arc::new(
+        tauminus_app::agents::AgentSessions::new(runtime, Arc::clone(sessions), agents::now)
+            .with_recordings(
+                app.state::<Arc<tauminus_app::recording::Recordings>>()
+                    .inner(),
+            ),
+    );
+    let attached_agents = Arc::downgrade(&agent_sessions);
+    app.state::<Arc<tauminus_app::recording::Recordings>>()
+        .bind_guard_stream(move |host, launch| {
+            attached_agents.upgrade()?.recording_stream(host, launch)
+        });
     if let Some(guard) = &app.state::<guard::GuardState>().0 {
         tauri::async_runtime::spawn(guard.broker.follow_permissions(&agent_sessions));
     }

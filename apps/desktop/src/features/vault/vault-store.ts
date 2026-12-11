@@ -142,6 +142,19 @@ export class VaultStore {
     return this.#thenRefresh(this.#client.installKey(identity, host, onPrompt));
   }
 
+  /** Agent token copies (spec 27-R9): review, copy and cancel pass straight through. */
+  reviewAgentToken(host: string | null, agent: string, credentialRecord: string) {
+    return this.#client.reviewAgentToken(host, agent, credentialRecord);
+  }
+
+  copyAgentToken(review: string, host: string | null, agent: string): Promise<void> {
+    return this.#client.copyAgentToken(review, host, agent);
+  }
+
+  cancelAgentToken(review: string): Promise<boolean> {
+    return this.#client.cancelAgentToken(review);
+  }
+
   setKeychain(on: boolean, password?: string): Promise<void> {
     return this.#thenRefresh(this.#client.setKeychain(on, password));
   }

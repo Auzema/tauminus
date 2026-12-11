@@ -89,7 +89,7 @@ export function ProjectRowMenu({
           icon: <Plus />,
           run: () => shell.tabs.openTabLauncher(menu.opener, project, menu.id),
         },
-        ...(local && !project.home
+        ...(!project.home
           ? [{ label: "Task worktrees...", icon: <Folder />, run: onWorktree }]
           : []),
         "sep",
