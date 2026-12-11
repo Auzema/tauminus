@@ -25,11 +25,14 @@ import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import { Button } from "@/design/Button.tsx";
 import { type MenuEntry } from "@/design/Menu.tsx";
 import {
+  CommandKey,
   Power,
   Preferences,
+  Server,
   Settings,
   StartScreen,
   TerminalMark,
+  TerminalTab,
   Wrench,
 } from "@/design/icons.tsx";
 import { SIDEBAR_ROW } from "@/features/sidebar/sidebar-style.ts";
@@ -86,7 +89,6 @@ import type { PhoneTab } from "./PhoneFrame.tsx";
 import { ResponsiveFrame } from "./ResponsiveFrame.tsx";
 import { statusHostOf } from "./frame.ts";
 import { useBranch } from "./use-branch.ts";
-import { Icon } from "./icons.tsx";
 import { type Workbench } from "@/app/workbench.ts";
 import { paneProjectPath, sessionHost } from "@/features/workspace/session-place.ts";
 import { NeedsInputButton } from "@/features/agents/NeedsInput.tsx";
@@ -1126,19 +1128,19 @@ function EmptyState({
   const rows = [
     {
       label: "New local terminal",
-      icon: "terminal",
+      Icon: TerminalTab,
       hint: chord("tab.new"),
       run: "tab.new",
     },
     {
       label: "Add host",
-      icon: "server",
+      Icon: Server,
       hint: chord("hosts.add"),
       run: "hosts.add",
     },
     {
       label: "All commands",
-      icon: "command",
+      Icon: CommandKey,
       hint: chord("palette.open"),
       run: "palette.open",
     },
@@ -1163,7 +1165,7 @@ function EmptyState({
               onClick={() => shell.commands.run(row.run)}
               className="group flex h-11 items-center gap-3 rounded-lg border border-line bg-surface-1 px-3 text-left text-[13px] font-medium transition-colors hover:border-line-strong hover:bg-surface-2"
             >
-              <Icon name={row.icon} className="size-4 text-muted group-hover:text-accent" />
+              <row.Icon className="size-4 text-muted group-hover:text-accent" />
               <span className="flex-1">{row.label}</span>
               {row.hint && (
                 <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
