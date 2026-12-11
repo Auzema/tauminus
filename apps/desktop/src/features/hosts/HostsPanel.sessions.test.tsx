@@ -200,12 +200,17 @@ const proposedRows = () => rowNames("tmux session").filter((l) => l.includes(", 
 const waitingRows = () => rowNames("tmux session").filter((l) => l.includes(", waiting: "));
 const entry = (name: string) => page.getByRole("menuitem", { name });
 const item = (name: string | RegExp) => page.getByRole("treeitem", { name });
-const attach = (name: string) => page.getByRole("button", { name: `Attach tmux session ${name}` });
+const sessionRows = (session: string) =>
+  page.getByRole("treeitem", { name: `${session},`, exact: false });
+
+async function clickAttach(session: string, row = sessionRows(session)) {
+  await row.hover();
+  await row.getByRole("button", { name: `Attach ${session}`, exact: true }).click();
+}
+
 const receivedWrites = () => window.tauminusSentToHost ?? [];
 const tabs = (app: Workbench) => app.workspace.getSnapshot().tabs;
 const herdrCommands = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("herdr"));
-const herdrAttach = (name: string) =>
-  page.getByRole("button", { name: `Attach herdr session ${name}` });
 const labels = () =>
   page
     .getByRole("treeitem")
@@ -231,7 +236,7 @@ it("displays host text with control and direction marks without writing to the t
   await app.inventory!.scan(host.id);
   const row = item(`tmux session ${shownName}, 1 window, waiting: ${OUTSIDE}`);
   await expect.element(row.getByText(shownName, { exact: true })).toBeVisible();
-  await attach(shownName).click();
+  await clickAttach(`tmux session ${shownName}`, row);
   await expect.poll(() => fakeRuntimeControls.commands()).toContain("attach $1");
   await expect.poll(() => app.workspace.activeTab?.id).not.toBe(tab.id);
   const sessionTab = app.workspace.activeTab!;
@@ -332,7 +337,7 @@ it("bounds and escapes oversized questions, transfer paths, and status explanati
     { ...listed(host.id, "$1", { kind: "unassigned", reason: OUTSIDE }), name: sessionName },
   ];
   await app.inventory!.scan(host.id);
-  await attach(shownSession).click();
+  await clickAttach(`tmux session ${shownSession}`);
   await expect.poll(() => app.workspace.activeTab?.id).not.toBe(tab.id);
   const sessionTab = app.workspace.activeTab!;
   app.tabs.showTab(tab.id);
@@ -489,7 +494,7 @@ describe("a session a project takes", () => {
     await expect.element(row).toBeInTheDocument();
     await expect.element(row).toHaveAttribute("aria-level", "3");
     const before = tabs(app).length;
-    await attach("ops").click();
+    await clickAttach("tmux session ops", row);
     // A tab of the session, in the project, and no second client for it.
     await expect.poll(() => tabs(app).length).toBe(before + 1);
     const tab = app.workspace.activeTab;
@@ -505,10 +510,10 @@ describe("a session a project takes", () => {
     await show(app, host);
     await page.getByRole("button", { name: "Show tabs in ops" }).click();
     const before = tabs(app).length;
-    const button = attach("ops");
-    await button.click();
+    const row = sessionRows("tmux session ops");
+    await clickAttach("tmux session ops", row);
     // The row left with the open key: nothing is left to attach a second time.
-    await expect.element(button).not.toBeInTheDocument();
+    await expect.element(row).not.toBeInTheDocument();
     await expect.poll(() => tabs(app).length).toBe(before + 1);
     // The tab's key selects when it is attached again from elsewhere.
     app.tabs.attachRuntimeSession(
@@ -561,7 +566,7 @@ describe("the Unassigned list", () => {
     await show(app, host);
     const projectsBefore = app.projects.getSnapshot().projects.map((p) => p.id);
     const before = tabs(app).length;
-    await attach("logs").click();
+    await clickAttach("tmux session logs");
     await expect.poll(() => tabs(app).length).toBe(before + 1);
     const tab = app.workspace.activeTab;
     if (!tab) throw new Error("no tab");
@@ -600,7 +605,7 @@ describe("the Unassigned list", () => {
     await expect.element(item(/^Show \d+ more/u)).not.toBeInTheDocument();
     // Attach on the waiting row works.
     const before = tabs(app).length;
-    await attach("logs").click();
+    await clickAttach("tmux session logs", row);
     await expect.poll(() => tabs(app).length).toBe(before + 1);
     await expect
       .poll(() => fakeRuntimeControls.commands().filter((c) => c.startsWith("attach")))
@@ -626,7 +631,7 @@ describe("the Unassigned list", () => {
     await expect.poll(() => waitingRows().length).toBe(301);
     await expect.element(more).not.toBeInTheDocument();
     const before = tabs(app).length;
-    await attach("logs").click();
+    await clickAttach("tmux session logs");
     await expect.poll(() => tabs(app).length).toBe(before + 1);
     await expect
       .poll(() => fakeRuntimeControls.commands().filter((c) => c.startsWith("attach")))
@@ -706,6 +711,7 @@ async function openAssignment(currentDir = "/srv/other") {
   await show(app, host);
   const row = item(/tmux session build,.*waiting/u);
   const opener = row.getByRole("button", { name: "Assign", exact: true });
+  await row.hover();
   await opener.click();
   const dialog = page.getByRole("dialog", { name: "Assign session" });
   const picker = dialog.getByRole("button", { name: "Project", exact: true });
@@ -902,7 +908,7 @@ describe("a session that is stale or gone", () => {
     await show(app, host);
     // The row is still there; the host ended the session since the scan.
     fakeRuntimeControls.endSession(host.id, "$1");
-    await attach("logs").click();
+    await clickAttach("tmux session logs");
     await expect
       .poll(() => app.workspace.terminal(app.workspace.activeTab?.focused ?? "")?.getStatus())
       .toMatchObject({ kind: "failed", code: "session_gone" });
@@ -915,7 +921,7 @@ describe("a session that is stale or gone", () => {
   it("leaves the tree on a rescan, and an attached tab keeps its place, marked lost", async () => {
     const { app, host, inventory } = await setup();
     await show(app, host);
-    await attach("logs").click();
+    await clickAttach("tmux session logs");
     await expect.poll(() => app.workspace.activeTab).toBeDefined();
     const tab = app.workspace.activeTab;
     if (!tab) throw new Error("no tab");
@@ -934,7 +940,7 @@ describe("a session that is stale or gone", () => {
   it("keeps a tab marked lost through later scans that list more than a thousand other sessions", async () => {
     const { app, host, inventory } = await setup();
     await show(app, host);
-    await attach("logs").click();
+    await clickAttach("tmux session logs");
     await expect.poll(() => app.workspace.activeTab).toBeDefined();
     fakeRuntimeControls.endSession(host.id, "$1");
     inventory.sessions = inventory.sessions.filter((s) => s.id === "$2");
@@ -955,7 +961,7 @@ describe("a session that is stale or gone", () => {
   it("keeps the rows as they were while the last scan failed, and calls no tab lost", async () => {
     const { app, host, inventory } = await setup();
     await show(app, host);
-    await attach("logs").click();
+    await clickAttach("tmux session logs");
     await expect.poll(() => app.workspace.activeTab).toBeDefined();
     // The next scan fails: the sessions are the last known, with the cause beside them.
     inventory.failure = "The host did not answer within 15 s";
@@ -1037,9 +1043,10 @@ describe("a Herdr space", () => {
     );
     await page.getByRole("button", { name: "Show tabs in train" }).click();
     const before = tabs(app).length;
-    const buttons = herdrAttach(name);
-    await expect.poll(() => buttons.elements().length).toBe(2);
-    await buttons.nth(0).click();
+    const session = `herdr session ${name}`;
+    const rows = sessionRows(session);
+    await expect.poll(() => rows.elements().length).toBe(2);
+    await clickAttach(session, rows.nth(0));
     const dialog = page.getByRole("dialog", { name: `Attach Herdr terminal ${name}?` });
     await expect.element(dialog.getByText("t1 on dev, space s1.", { exact: true })).toBeVisible();
     await expect
@@ -1051,7 +1058,7 @@ describe("a Herdr space", () => {
     expect(tabs(app)).toHaveLength(before);
     expect(herdrCommands()).toEqual([]);
 
-    await buttons.nth(1).click();
+    await clickAttach(session, rows.nth(1));
     await expect.element(dialog.getByText("t2 on dev, space s1.", { exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: "Attach" }).click();
     await expect.poll(() => tabs(app).length).toBe(before + 1);
@@ -1111,9 +1118,9 @@ describe("a Herdr space", () => {
       .toMatchObject({ kind: "failed", waiting: true });
     const before = tabs(app).length;
     await page.getByRole("button", { name: "Show tabs in train" }).click();
-    const button = herdrAttach("t1");
-    await expect.element(button).toBeInTheDocument();
-    await button.click();
+    const row = sessionRows("herdr session t1");
+    await expect.element(row).toBeInTheDocument();
+    await clickAttach("herdr session t1", row);
     await page
       .getByRole("dialog", { name: "Attach Herdr terminal t1?" })
       .getByRole("button", { name: "Attach" })
@@ -1122,7 +1129,7 @@ describe("a Herdr space", () => {
     await expect.poll(() => app.workspace.terminal(pane)?.getStatus().kind).toBe("running");
     expect(tabs(app)).toHaveLength(before);
     expect(herdrCommands()).toEqual(["herdr attach t1"]);
-    await expect.element(button).not.toBeInTheDocument();
+    await expect.element(row).not.toBeInTheDocument();
   });
 
   it("attaches by hand only a terminal whose metadata could not be read", async () => {
@@ -1133,7 +1140,7 @@ describe("a Herdr space", () => {
     ];
     await show(made.app, made.host);
     await page.getByRole("button", { name: "Show tabs in train" }).click();
-    const button = herdrAttach("t1");
+    const button = page.getByRole("button", { name: "Attach herdr session t1", exact: true });
     await expect.element(button).toHaveAttribute("aria-disabled", "true");
     const row = item("herdr session t1, metadata unavailable, proposed for train");
     const before = tabs(made.app).length;
