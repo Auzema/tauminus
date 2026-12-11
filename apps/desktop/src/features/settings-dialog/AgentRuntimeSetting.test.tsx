@@ -91,6 +91,145 @@ describe("agent session runtime", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("updates tmux availability in both directions after a same-host rescan", async () => {
+    const client = fakeSettings();
+    await client.override(host.id, key, "plain");
+    const preflight = new FakeInventory();
+    const found = await preflight.run(host.id);
+    const missing = {
+      ...found,
+      probes: found.probes.map((probe) =>
+        probe.group === "runtimes" ? { ...probe, status: "notFound" as const, data: [] } : probe,
+      ),
+    };
+    const get = vi.spyOn(preflight, "get").mockResolvedValue(missing);
+    const run = vi
+      .spyOn(preflight, "run")
+      .mockResolvedValueOnce(found)
+      .mockResolvedValueOnce(missing);
+    const view = await render(
+      <SettingsDialog
+        client={client}
+        hosts={[host]}
+        host={host.id}
+        group="agents"
+        preflight={preflight}
+        onClose={() => {}}
+      />,
+    );
+    const toggle = view.getByRole("button", { name: picker });
+    const option = view.getByRole("option", { name: /^Persistent session \(tmux\)/u });
+    const rescan = view.getByRole("button", { name: "Rescan" });
+
+    const expectTmuxDisabled = async (disabled: boolean) => {
+      await toggle.click();
+      await expect
+        .poll(() => option.element().getAttribute("aria-disabled") === "true")
+        .toBe(disabled);
+      await userEvent.keyboard("{Escape}");
+    };
+    await expectTmuxDisabled(true);
+    await rescan.click();
+    await expectTmuxDisabled(false);
+    await rescan.click();
+    await expectTmuxDisabled(true);
+    expect(get).toHaveBeenCalledExactlyOnceWith(host.id);
+    expect(run.mock.calls).toEqual([[host.id], [host.id]]);
+    expect((await client.list(host.id)).find((row) => row.id === key)?.value).toEqual({
+      text: "plain",
+    });
+  });
+
+  it("ignores a completed rescan for a host the user has left", async () => {
+    const other = { id: "ssh-2", name: "Other", ssh: true };
+    const client = fakeSettings();
+    await client.override(host.id, key, "plain");
+    await client.override(other.id, key, "plain");
+    const preflight = new FakeInventory();
+    const found = await preflight.run(host.id);
+    const unchecked = await preflight.get(other.id);
+    vi.spyOn(preflight, "get").mockResolvedValue(unchecked);
+    let finish!: (value: typeof found) => void;
+    const slow = new Promise<typeof found>((resolve) => {
+      finish = resolve;
+    });
+    const run = vi.spyOn(preflight, "run").mockReturnValue(slow);
+    const view = await render(
+      <SettingsDialog
+        client={client}
+        hosts={[host, other]}
+        host={host.id}
+        group="agents"
+        preflight={preflight}
+        onClose={() => {}}
+      />,
+    );
+    await view.getByRole("button", { name: "Rescan" }).click();
+    await view.getByRole("button", { name: "Settings scope" }).click();
+    await view.getByRole("option", { name: "Host: Other" }).click();
+    await expect.element(view.getByText("Host scope: Other", { exact: true })).toBeVisible();
+    await expect.element(view.getByRole("button", { name: "Rescan" })).toBeEnabled();
+    finish(found);
+    await slow;
+    await view.getByRole("button", { name: picker }).click();
+    await expect
+      .element(view.getByRole("option", { name: /^Persistent session \(tmux\)/u }))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(run).toHaveBeenCalledExactlyOnceWith(host.id);
+  });
+
+  it.each(["request rejection", "failed runtime probe"] as const)(
+    "disables tmux after a failed rescan (%s) and preserves the saved choice through recovery",
+    async (failure) => {
+      const client = fakeSettings();
+      await client.override(host.id, key, "tmux");
+      const preflight = new FakeInventory();
+      await preflight.run(host.id);
+      const reason = "SSH connection lost";
+      if (failure === "request rejection") {
+        vi.spyOn(preflight, "run").mockRejectedValueOnce(new Error(reason));
+      } else {
+        preflight.failChecksWith = reason;
+      }
+      const view = await render(
+        <SettingsDialog
+          client={client}
+          hosts={[host]}
+          host={host.id}
+          group="agents"
+          preflight={preflight}
+          onClose={() => {}}
+        />,
+      );
+      const toggle = view.getByRole("button", { name: picker });
+      const option = view.getByRole("option", { name: /^Persistent session \(tmux\)/u });
+      const rescan = view.getByRole("button", { name: "Rescan" });
+      await toggle.click();
+      await expect
+        .poll(() => option.element().getAttribute("aria-disabled") === "true")
+        .toBe(false);
+      await userEvent.keyboard("{Escape}");
+
+      await rescan.click();
+      await toggle.click();
+      await expect.element(option).toHaveAttribute("aria-disabled", "true");
+      await expect.element(option.getByText(reason, { exact: true })).toBeVisible();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(toggle).toHaveTextContent(tmux);
+      expect((await client.list(host.id)).find((row) => row.id === key)?.value).toEqual({
+        text: "tmux",
+      });
+
+      preflight.failChecksWith = undefined;
+      await rescan.click();
+      await toggle.click();
+      await expect
+        .poll(() => option.element().getAttribute("aria-disabled") === "true")
+        .toBe(false);
+      await expect.element(toggle).toHaveTextContent(tmux);
+    },
+  );
+
   it("can override an inherited unavailable tmux preference without changing the app default", async () => {
     const client = fakeSettings();
     await client.set(key, "tmux");

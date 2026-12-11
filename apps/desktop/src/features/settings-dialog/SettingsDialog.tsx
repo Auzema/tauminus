@@ -64,6 +64,7 @@ import { AppUpdateSection } from "@/features/updates/AppUpdateSection.tsx";
 import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ConnectionActions } from "./ConnectionActions.tsx";
 import { AgentInventory } from "./AgentInventory.tsx";
+import { useAgentInventory } from "./use-agent-inventory.ts";
 import { LocalAgentDefault } from "./LocalAgentDefault.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
 import { SectionHead } from "./parts.tsx";
@@ -686,6 +687,15 @@ export function SettingsDialog({
   const matches = useMemo(() => searchEntries(catalog, query), [catalog, query]);
   const shownMatches = matches.filter(scopable);
   const hiddenMatches = matches.length - shownMatches.length;
+  const showsAgentInventory = searching
+    ? hostScope !== undefined &&
+      host?.ssh !== false &&
+      shownMatches.some((entry) => entry.id === "agents.defaultRuntime")
+    : group === "agents";
+  const agentInventory = useAgentInventory(
+    views && showsAgentInventory ? preflight : undefined,
+    hostId ?? null,
+  );
 
   const row = (entry: Entry) => {
     const key = pendKey(hostId, entry.id);
@@ -706,7 +716,7 @@ export function SettingsDialog({
           key={entry.id}
           {...props}
           ssh={host?.ssh}
-          preflight={preflight}
+          check={agentInventory}
           overridePlain={() => override(entry, "plain")}
         />
       );
@@ -908,10 +918,9 @@ export function SettingsDialog({
             </section>
             {preflight && (
               <AgentInventory
-                key={hostId ?? "local"}
-                client={preflight}
+                key={`inventory-${hostId ?? ""}`}
+                check={agentInventory}
                 agents={agents}
-                host={hostId ?? null}
                 online={host?.ssh !== false && host?.online !== false}
               />
             )}

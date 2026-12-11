@@ -1,17 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type ComponentProps, useEffect, useState } from "react";
+import type { ComponentProps } from "react";
 
 import { installedNow, readPreflight } from "@/features/hosts/add-host-environment.ts";
-import { type InventoryView, type PreflightClient, settingFromSpec } from "@/ipc/index.ts";
+import { type InventoryView, settingFromSpec } from "@/ipc/index.ts";
 
 import { SettingRow } from "./SettingRow.tsx";
+import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
 
 function tmuxUnavailable(inventory: InventoryView): string | undefined {
   const facts = readPreflight(inventory);
   if (facts.os && /windows/iu.test(facts.os))
     return "tmux agent sessions require a POSIX SSH host.";
+  const failed = inventory.probes.find(
+    (probe) => probe.group === "runtimes" && probe.status === "failed",
+  );
+  if (failed) return failed.reason || "The host runtime check failed.";
   const tmux = installedNow(facts, "tmux");
   if (tmux) {
     if (
@@ -32,33 +37,16 @@ function tmuxUnavailable(inventory: InventoryView): string | undefined {
 }
 
 export function AgentRuntimeSetting({
-  preflight,
+  check,
   ssh,
   overridePlain,
   ...row
 }: ComponentProps<typeof SettingRow> & {
-  preflight: PreflightClient | undefined;
+  check: AgentInventoryCheck;
   ssh: boolean | undefined;
   overridePlain: () => void;
 }) {
   const id = row.host?.id;
-  const [checked, setChecked] = useState<{ id: string; reason: string | undefined }>();
-  useEffect(() => {
-    if (id === undefined || ssh === false || !preflight) return undefined;
-    let active = true;
-    void preflight.get(id).then(
-      (inventory) => {
-        if (active) setChecked({ id, reason: tmuxUnavailable(inventory) });
-      },
-      () => {
-        if (active) setChecked({ id, reason: "The host check is unavailable." });
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [id, ssh, preflight]);
-
   if (id === undefined) {
     return (
       <>
@@ -80,9 +68,10 @@ export function AgentRuntimeSetting({
     return <p className="tm-set-note">Agent sessions on saved hosts require an SSH connection.</p>;
   }
   const reason =
-    checked?.id === id
-      ? checked.reason
-      : "Check this host in Host tools to see whether tmux is available.";
+    check.error ??
+    (check.inventory
+      ? tmuxUnavailable(check.inventory)
+      : "Check this host in Host tools to see whether tmux is available.");
   const entry = reason
     ? {
         ...row.entry,
