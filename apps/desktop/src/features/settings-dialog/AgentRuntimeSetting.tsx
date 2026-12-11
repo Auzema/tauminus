@@ -3,38 +3,10 @@
 
 import type { ComponentProps } from "react";
 
-import { installedNow, readPreflight } from "@/features/hosts/add-host-environment.ts";
-import { type InventoryView, settingFromSpec } from "@/ipc/index.ts";
+import { settingFromSpec } from "@/ipc/index.ts";
 
 import { SettingRow } from "./SettingRow.tsx";
-import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
-
-function tmuxUnavailable(inventory: InventoryView): string | undefined {
-  const facts = readPreflight(inventory);
-  if (facts.os && /windows/iu.test(facts.os))
-    return "tmux agent sessions require a POSIX SSH host.";
-  const failed = inventory.probes.find(
-    (probe) => probe.group === "runtimes" && probe.status === "failed",
-  );
-  if (failed) return failed.reason || "The host runtime check failed.";
-  const tmux = installedNow(facts, "tmux");
-  if (tmux) {
-    if (
-      !tmux.version?.trim() ||
-      inventory.tmuxControl.reason === "tmux version check is unavailable"
-    ) {
-      return "Check the tmux version in Host tools.";
-    }
-    return undefined;
-  }
-  return (
-    facts.tmuxUpdateReason ??
-    facts.tmuxCheckReason ??
-    (facts.runtimesUnchecked
-      ? "Check this host in Host tools to see whether tmux is available."
-      : "The host check found no tmux installation.")
-  );
-}
+import { type AgentInventoryCheck, tmuxUnavailable } from "./use-agent-inventory.ts";
 
 export function AgentRuntimeSetting({
   check,
@@ -67,11 +39,7 @@ export function AgentRuntimeSetting({
   if (ssh === false) {
     return <p className="tm-set-note">Agent sessions on saved hosts require an SSH connection.</p>;
   }
-  const reason =
-    check.error ??
-    (check.inventory
-      ? tmuxUnavailable(check.inventory)
-      : "Check this host in Host tools to see whether tmux is available.");
+  const reason = check.error ?? tmuxUnavailable(check.inventory);
   const entry = reason
     ? {
         ...row.entry,

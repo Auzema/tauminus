@@ -64,7 +64,7 @@ import { AppUpdateSection } from "@/features/updates/AppUpdateSection.tsx";
 import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ConnectionActions } from "./ConnectionActions.tsx";
 import { AgentInventory } from "./AgentInventory.tsx";
-import { useAgentInventory } from "./use-agent-inventory.ts";
+import { tmuxUnavailable, useAgentInventory } from "./use-agent-inventory.ts";
 import { LocalAgentDefault } from "./LocalAgentDefault.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
 import { SectionHead } from "./parts.tsx";
@@ -585,10 +585,17 @@ export function SettingsDialog({
     const results = await Promise.all(
       batch.map(async ([key, p]) => {
         try {
-          const list = await send(p.host, () => write(p.id, p.value, p.host));
+          const list = await send(p.host, async () => {
+            if (p.host !== undefined && p.id === "agents.defaultRuntime" && p.value === "tmux") {
+              const reason = tmuxUnavailable(await agentInventory.latestForHost(p.host));
+              if (reason) throw new Error(reason);
+            }
+            return write(p.id, p.value, p.host);
+          });
           if (stored(list, p.id) !== p.value) {
             throw new Error("the store was busy and did not take the change");
           }
+          clearError(key);
           const view = list.find((v) => v.id === p.id);
           if (view?.apply === "restart") notes.add("restart Tauminus");
           if (view?.apply === "reconnect") notes.add("reconnect");
@@ -693,8 +700,9 @@ export function SettingsDialog({
       shownMatches.some((entry) => entry.id === "agents.defaultRuntime")
     : group === "agents";
   const agentInventory = useAgentInventory(
-    views && showsAgentInventory ? preflight : undefined,
+    preflight,
     hostId ?? null,
+    Boolean(views && showsAgentInventory),
   );
 
   const row = (entry: Entry) => {

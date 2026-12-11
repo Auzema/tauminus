@@ -140,6 +140,58 @@ describe("agent session runtime", () => {
     });
   });
 
+  it.each(["same host", "another scope"] as const)(
+    "keeps the saved Plain PTY override when a rescan invalidates a pending tmux choice (%s)",
+    async (scope) => {
+      const other = { id: "ssh-2", name: "Other", ssh: true };
+      const client = fakeSettings();
+      await client.override(host.id, key, "plain");
+      const preflight = new FakeInventory();
+      const override = vi.spyOn(client, "override");
+      const missing = structuredClone(await preflight.run(host.id));
+      const runtimes = missing.probes.find((probe) => probe.group === "runtimes")!;
+      runtimes.status = "notFound";
+      runtimes.data = [];
+      await preflight.run(other.id);
+      vi.spyOn(preflight, "run").mockResolvedValueOnce(missing);
+      const view = await render(
+        <SettingsDialog
+          client={client}
+          hosts={[host, other]}
+          host={host.id}
+          group="agents"
+          preflight={preflight}
+          onClose={() => {}}
+        />,
+      );
+      const toggle = view.getByRole("button", { name: picker });
+      const option = view.getByRole("option", { name: /^Persistent session \(tmux\)/u });
+      await toggle.click();
+      await option.click();
+      await view.getByRole("button", { name: "Rescan" }).click();
+      await toggle.click();
+      await expect.element(option).toHaveAttribute("aria-disabled", "true");
+      await userEvent.keyboard("{Escape}");
+
+      if (scope === "another scope") {
+        await view.getByRole("button", { name: "Settings scope" }).click();
+        await view.getByRole("option", { name: "Host: Other" }).click();
+      }
+      const selectedHost = scope === "another scope" ? other : host;
+      await expect
+        .element(view.getByText("Host scope: " + selectedHost.name, { exact: true }))
+        .toBeVisible();
+      await view.getByRole("button", { name: "Apply", exact: true }).click();
+      await expect
+        .element(view.getByText("Applied 0 of 1 settings. 1 could not be saved."))
+        .toBeVisible();
+      expect(override).not.toHaveBeenCalled();
+      expect((await client.list(host.id)).find((row) => row.id === key)?.value).toEqual({
+        text: "plain",
+      });
+    },
+  );
+
   it("ignores a completed rescan for a host the user has left", async () => {
     const other = { id: "ssh-2", name: "Other", ssh: true };
     const client = fakeSettings();
