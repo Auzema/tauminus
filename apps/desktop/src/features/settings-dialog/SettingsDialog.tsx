@@ -73,6 +73,7 @@ import { CATALOG, catalogForTray, type Entry, GROUPS, type GroupId } from "./cat
 import { readKeymap } from "./readers.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
 import { SettingRow } from "./SettingRow.tsx";
+import { AgentRuntimeSetting } from "./AgentRuntimeSetting.tsx";
 import { type ShortcutsSetup, ShortcutsPage } from "./ShortcutsPage.tsx";
 import { isStale, runSettled } from "./write.ts";
 import { TAG_COLOR_SETTING, TAG_SETTING } from "@/features/hosts/host-tag.ts";
@@ -477,13 +478,15 @@ export function SettingsDialog({
     );
   };
 
-  const override = (entry: Entry) => {
+  const override = (entry: Entry, initial?: SettingValue) => {
     const view = byId.get(entry.id);
     if (!view || hostId === undefined) return;
     const key = pendKey(hostId, entry.id);
     clearError(key);
     const forHost = hostId;
-    send(forHost, () => client.override(forHost, entry.id, settingFromSpec(view.value))).then(
+    send(forHost, () =>
+      client.override(forHost, entry.id, initial ?? settingFromSpec(view.value)),
+    ).then(
       (list) => {
         if (list.find((v) => v.id === entry.id)?.source !== "host") {
           fail(key, new Error("the store was busy and did not take the change"));
@@ -686,20 +689,29 @@ export function SettingsDialog({
 
   const row = (entry: Entry) => {
     const key = pendKey(hostId, entry.id);
-    return (
-      <SettingRow
-        key={entry.id}
-        entry={entry}
-        view={byId.get(entry.id)}
-        host={hostScope}
-        pending={pending[key]?.value}
-        error={errors[key]}
-        fontAvailable={fontAvailable}
-        onChange={(v) => change(entry, v)}
-        onOverride={() => override(entry)}
-        onUseApp={() => clearHostOverride(entry)}
-      />
-    );
+    const props = {
+      entry,
+      view: byId.get(entry.id),
+      host: hostScope,
+      pending: pending[key]?.value,
+      error: errors[key],
+      fontAvailable,
+      onChange: (v: SettingValue) => change(entry, v),
+      onOverride: () => override(entry),
+      onUseApp: () => clearHostOverride(entry),
+    };
+    if (entry.id === "agents.defaultRuntime") {
+      return (
+        <AgentRuntimeSetting
+          key={entry.id}
+          {...props}
+          ssh={host?.ssh}
+          preflight={preflight}
+          overridePlain={() => override(entry, "plain")}
+        />
+      );
+    }
+    return <SettingRow key={entry.id} {...props} />;
   };
 
   const goto = (g: GroupId) => {

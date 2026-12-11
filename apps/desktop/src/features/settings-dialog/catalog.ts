@@ -143,9 +143,11 @@ export const CATALOG: readonly Entry[] = [
   {
     id: "agents.defaultRuntime",
     group: "agents",
-    label: "Default runtime",
-    description: "Choose how new agent sessions run on this host.",
-    optionLabels: { plain: "Plain PTY", tmux: "tmux" },
+    label: "SSH agent session runtime",
+    description:
+      "Choose how new agents run on saved SSH hosts. A tmux session can be reattached after disconnecting.",
+    keywords: "default runtime plain PTY tmux foreground terminal persistent",
+    optionLabels: { plain: "Foreground terminal (Plain PTY)", tmux: "Persistent session (tmux)" },
   },
   {
     id: "agents.customExecutable",
