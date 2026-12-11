@@ -78,7 +78,7 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
             folder_truncated = false;
             continue;
         }
-        if !in_bookmarks {
+        if !in_bookmarks || line.starts_with(';') {
             continue;
         }
         let Some((name, value)) = line.split_once('=') else {
@@ -95,13 +95,18 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
             }
             "ImgNum" => {}
             name => {
-                let Some(fields) = value.split('#').nth(2) else {
+                let mut parts = value.split('#');
+                let prefix = parts.next().unwrap_or_default();
+                let (Some(icon), Some(fields)) = (parts.next(), parts.next()) else {
                     continue;
                 };
-                let Some(kind) = fields.split('%').next().and_then(|s| s.trim().parse().ok())
-                else {
+                let kind = fields.split('%').next().and_then(|s| s.trim().parse().ok());
+                // Disabling the reconnection message puts ";  logout" before the icon.
+                if kind.is_none()
+                    && (!matches!(prefix.trim(), "" | ";  logout") || icon.parse::<u32>().is_err())
+                {
                     continue;
-                };
+                }
                 if hosts.len() == MAX_SESSIONS {
                     omitted += 1;
                     continue;
@@ -117,7 +122,14 @@ pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, us
 }
 
 /// The numbered fields of a recognized session line.
-fn session(name: &str, kind: usize, fields: &str, home: &Path) -> Session {
+fn session(name: &str, kind: Option<usize>, fields: &str, home: &Path) -> Session {
+    let Some(kind) = kind else {
+        return Session {
+            name: unescape(name),
+            problem: Some("the bookmark has an invalid session type".to_owned()),
+            ..Session::default()
+        };
+    };
     if kind != 0 {
         let what = TYPES.get(kind).copied().unwrap_or("another kind of");
         return Session {
