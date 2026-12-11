@@ -984,6 +984,7 @@ export function HostsPanel({
                     key={project.id}
                     shell={shell}
                     project={project}
+                    hostLabel={host.label}
                     menu={props}
                     onOpenTerminal={() => newTerminal(project)}
                     onRename={() => setProjectDialog({ kind: "rename", project })}

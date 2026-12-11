@@ -645,9 +645,7 @@ describe("HostsPanel", () => {
 
     await page.getByRole("button", { name: `More actions for ${api.name}` }).click();
     await expect.element(action).toBeDisabled();
-    await expect
-      .element(action)
-      .toHaveAccessibleDescription("The project folder is on another host");
+    await expect.element(action).toHaveAccessibleDescription("The project folder is on web");
     expect(open).toHaveBeenCalledTimes(2);
   });
 

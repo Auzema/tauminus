@@ -29,6 +29,7 @@ const HOME_STAYS = "Home holds This computer's shells";
 export function ProjectRowMenu({
   shell,
   project,
+  hostLabel,
   menu,
   onOpenTerminal,
   onRename,
@@ -39,6 +40,7 @@ export function ProjectRowMenu({
 }: {
   shell: Workbench;
   project: ProjectView;
+  hostLabel: string;
   menu: MenuPresentation;
   onOpenTerminal: () => void;
   onRename: () => void;
@@ -118,7 +120,7 @@ export function ProjectRowMenu({
           label: "Open in file manager",
           icon: <FolderOpen />,
           ...(!local
-            ? { reason: "The project folder is on another host" }
+            ? { reason: `The project folder is on ${hostLabel}` }
             : project.path
               ? {
                   run: () =>
