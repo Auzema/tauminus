@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Screen rules recorded on Claude Code 2.1.334 in tmux at 200 x 50 and
-# the 2.1.345 trust dialogs on Windows ConPTY at 14 to 100 columns. See
+# the 2.1.345 and 2.1.346 Windows ConPTY trust dialogs at 14 to 100 columns. See
 # tests/fixtures/claude-code for the captures. Patterns run in multi-line mode.
 
 format = 1
 agent = "claude-code"
-version = 4
+version = 6
 
 # The tool permission dialog: the question, the numbered choices, the footer.
 # A live dialog is the last thing on screen; the same text quoted in the
@@ -72,13 +72,20 @@ unless = ['esc to interrupt']
 priority = 10
 activity = "idle"
 
-# Short borders also occur in ordinary output. A compact composer ends
-# with the mode indicator below its input box, even when the hint is cut.
+# Short borders also occur in ordinary output. The compact composer has
+# a mode indicator below its input box, then optional login and effort rows.
+# Claude truncates the effort label and its hint when they reach the pane edge.
 [[rule]]
 name = "compact-prompt"
 region = "rows"
-rows = 4
-pattern = '^─{2,19}\n[❯>](?:[ \x{a0}].*)?\n─{2,19}\n +(?:⏵⏵ (?:auto|accept|don\x27t)|⏸ (?:manual|plan))(?: [^\n]*)?\z'
+rows = 6
+pattern = """^─{2,19}
+[❯>]([ \u00a0].*)?
+─{2,19}
+ +(⏵⏵ (auto|accept|don't)|⏸ (manual|plan))( .*)?(
+ +Not log((g|ge|ged|ged i?)?…|ged in(…| .*)?))?(
+ +(○ low|◐ mediu[m…]|● high|◉ xhigh|◈ max)\
+  ( ?…| ·( ?…| /(effort|(e(f(fo?)?)?)?…))?)?)?\\z"""
 unless = ['esc to interrupt']
 priority = 10
 activity = "idle"

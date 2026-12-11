@@ -28,6 +28,70 @@ priority = 10
 activity = "idle"
 "#;
 
+#[tokio::test(start_paused = true)]
+async fn refusal_after_a_live_resize_clears_permission_on_claude_code_2_1_345() {
+    let stream = include_bytes!("../../tests/fixtures/claude-code/resized-worktree-2.1.345.bin");
+    assert_resized_worktree_refusal(stream, "v2.1.345").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn refusal_after_a_live_resize_clears_permission_on_claude_code_2_1_346() {
+    let stream = include_bytes!("../../tests/fixtures/claude-code/resized-worktree-2.1.346.bin");
+    assert_resized_worktree_refusal(stream, "v2.1.346").await;
+}
+
+/// Both independent Windows ConPTY captures have the same redraw boundaries.
+/// No declines the linked repository's permissions and returns to the composer.
+async fn assert_resized_worktree_refusal(stream: &[u8], version: &str) {
+    use crate::screen::Screen;
+    use tauminus_domain::agent_status::{Activity, AgentState, HostTime, InputKind};
+
+    // The 14-column welcome banner prints its version across three rows.
+    let mut banner = Screen::new(TerminalSize::new(14, 3).unwrap());
+    banner.feed(&stream[8275..8345]);
+    assert_eq!(
+        banner.text().split_whitespace().collect::<String>(),
+        version
+    );
+    let screens = AgentScreens::new(RuleBook::built_in(), Handle::current());
+    let (signals, mut receiver) = mpsc::channel(64);
+    let mut size = TerminalSize::new(100, 36).unwrap();
+    let tap = screens.watch(&HostRef::Local, "claude-code", size, signals);
+    let mut state = AgentState::launched(HostTime(0));
+    let mut from = 0;
+    for (cols, rows, to, kind) in [
+        (100, 36, 2035, Some(InputKind::Permission)),
+        (48, 32, 4124, Some(InputKind::Permission)),
+        (28, 24, 5809, Some(InputKind::Permission)),
+        (14, 24, 7872, Some(InputKind::Permission)),
+        (14, 24, stream.len(), None),
+    ] {
+        let next = TerminalSize::new(cols, rows).unwrap();
+        if size != next {
+            tap.resize(next);
+            size = next;
+        }
+        tap.output(&stream[from..to]);
+        from = to;
+        settle().await;
+        while let Ok(signal) = receiver.try_recv() {
+            match signal {
+                PaneSignal::Evidence { evidence, .. } | PaneSignal::Question { evidence, .. } => {
+                    state = state.apply(evidence);
+                }
+                PaneSignal::Gap => panic!("lost the recorded redraw at {cols} x {rows}"),
+            }
+        }
+        let activity = if kind.is_some() {
+            Activity::NeedsInput
+        } else {
+            Activity::Idle
+        };
+        assert_eq!(state.activity(), activity, "byte {to} at {cols} x {rows}");
+        assert_eq!(state.input_kind(), kind);
+    }
+}
+
 /// No signal arrived.
 const NOTHING: [&str; 0] = [];
 

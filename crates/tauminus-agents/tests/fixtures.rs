@@ -283,6 +283,13 @@ fn a_short_composer_box_needs_its_live_mode_footer() {
     let (rules, _) = RuleBook::built_in()
         .rules_for(&HostRef::Local, "claude-code")
         .unwrap();
+    let is_idle = |cols, text: &str| {
+        let mut screen = Screen::new(TerminalSize::new(cols, 24).unwrap());
+        screen.feed(text.as_bytes());
+        let mut tail = Tail::default();
+        screen.tail(MAX_ROWS, &mut tail);
+        matches!(rules.evaluate(screen.title(), &tail), Verdict::Matched(rule) if rule.report() == ScreenReport::Idle)
+    };
     let border = "─".repeat(14);
     let composer = format!("{border}\r\n>\r\n{border}");
     for (text, idle) in [
@@ -294,18 +301,43 @@ fn a_short_composer_box_needs_its_live_mode_footer() {
         (composer.clone(), false),
         (format!("{composer}\r\n  ordinary text"), false),
         (format!("{composer}\r\n  ⏸ paused"), false),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ◐ still busy"), false),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ◐ mediumish"), false),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ◐ low"), false),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ◐ medium x"), false),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ○ low · /run"), false),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ○ low · /…"), true),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ◐ medium …"), true),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ◐ mediu…"), true),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ● high · …"), true),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ◉ xhigh ·…"), true),
+        (format!("{composer}\r\n  ⏸ manual\r\n  ◈ max · /…"), true),
+        (format!("{composer}\r\n  ⏸ manual\r\n  Not logs…"), false),
+        (
+            format!("{composer}\r\n  ⏸ manual\r\n  Not logge…\r\n  ◐ medium …\r\nMore output"),
+            false,
+        ),
+        (
+            format!("{composer}\r\n  ⏸ manual\r\n  Note about a\r\n  ◐ medium …"),
+            false,
+        ),
         ("  ⏵⏵ auto  ·".to_owned(), false),
         (format!("{composer}\r\n  ⏸ manual\r\nEnd of example"), false),
     ] {
-        let mut screen = Screen::new(TerminalSize::new(14, 24).unwrap());
-        screen.feed(text.as_bytes());
-        let mut tail = Tail::default();
-        screen.tail(MAX_ROWS, &mut tail);
-        assert_eq!(
-            matches!(rules.evaluate(screen.title(), &tail), Verdict::Matched(rule) if rule.report() == ScreenReport::Idle),
-            idle,
-            "{text}"
-        );
+        assert_eq!(is_idle(14, &text), idle, "{text}");
+    }
+
+    // The low-effort footer reveals more of its command at each width.
+    for (cols, hint) in [
+        (15, "/e…"),
+        (16, "/ef…"),
+        (17, "/eff…"),
+        (18, "/effo…"),
+        (19, "/effort"),
+    ] {
+        let border = "─".repeat(usize::from(cols));
+        let text = format!("{border}\r\n>\r\n{border}\r\n  ⏸ manual\r\n  ○ low · {hint}");
+        assert!(is_idle(cols, &text), "{text}");
     }
 }
 
