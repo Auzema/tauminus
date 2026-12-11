@@ -18,7 +18,16 @@ import type { ProjectView } from "@/ipc/projects.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { WindowedRows } from "@/design/WindowedRows.tsx";
 import { IconButton } from "@/design/Button.tsx";
-import { ArrowLeft, Close, Settings } from "@/design/icons.tsx";
+import {
+  ArrowLeft,
+  Close,
+  CommandKey,
+  Folder,
+  Server,
+  Settings,
+  TerminalTab,
+  Wrench,
+} from "@/design/icons.tsx";
 import { composing } from "@/design/focus.ts";
 import { useOpenRow, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
@@ -27,7 +36,6 @@ import { useKeymap } from "./use-keymap.ts";
 
 import { groupCommands } from "./command-match.ts";
 import { type Command, runCommand } from "./commands.ts";
-import { Icon } from "./icons.tsx";
 import { paletteCommands } from "./palette-commands.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import type { PaletteScope } from "@/app/window-state.ts";
@@ -364,13 +372,13 @@ function CommandIcon({ command }: { command: Command }) {
   const className = "size-4 shrink-0 text-muted";
   if (command.group === "Settings") return <Settings className={className} />;
   if (command.id.startsWith("nav.host.") || command.id === "hosts.add") {
-    return <Icon name="server" className={className} />;
+    return <Server className={className} />;
   }
-  const icon = {
-    Navigate: "command",
-    "Terminal & agents": "terminal",
-    "Project & sessions": "folder",
-    "Host tools": "plug",
-  } as const;
-  return <Icon name={icon[command.group]} className={className} />;
+  const Glyph = {
+    Navigate: CommandKey,
+    "Terminal & agents": TerminalTab,
+    "Project & sessions": Folder,
+    "Host tools": Wrench,
+  }[command.group];
+  return <Glyph className={className} />;
 }
