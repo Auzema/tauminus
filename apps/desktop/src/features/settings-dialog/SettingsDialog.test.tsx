@@ -141,9 +141,10 @@ describe("SettingsDialog structure", () => {
       <SettingsDialog client={fakeSettings()} hosts={HOSTS} onClose={() => undefined} />,
     );
     const theme = screen.getByText("Theme").element().closest(".tm-set-row");
-    expect(theme?.textContent).toContain("Default");
+    // App scope names no source, and an instant setting says nothing about when it applies.
+    expect(theme?.textContent).not.toContain("Default");
     expect(theme?.textContent).toContain("Syncs");
-    expect(theme?.textContent).toContain("Applies now");
+    expect(theme?.textContent).not.toContain("Applies");
     const font = screen.getByText("Interface font").element().closest(".tm-set-row");
     expect(font?.textContent).toContain("This device only");
     await screen.getByRole("button", { name: "Workspace & navigation" }).click();
@@ -162,9 +163,7 @@ describe("SettingsDialog structure", () => {
       />,
     );
     await expect.element(screen.getByRole("heading", { name: "Terminal" })).toBeVisible();
-    await expect
-      .element(screen.getByText("Host scope for dev-box.", { exact: false }))
-      .toBeVisible();
+    await expect.element(screen.getByText("Host scope: dev-box", { exact: false })).toBeVisible();
   });
 });
 
@@ -574,7 +573,17 @@ it("reads the host agent inventory and rescans only when requested", async () =>
   };
   const preflight = {
     get: vi.fn<PreflightClient["get"]>(async () => inventory),
-    run: vi.fn<PreflightClient["run"]>(async () => inventory),
+    run: vi.fn<PreflightClient["run"]>(async () => ({
+      ...inventory,
+      probes: ["codex", "opencode"].map((group) => ({
+        group,
+        status: "notFound",
+        reason: null,
+        checkedMs: null,
+        observedMs: null,
+        data: [],
+      })),
+    })),
     setDefaultShell: vi.fn<PreflightClient["setDefaultShell"]>(async () => inventory),
   };
   const agents = new FakeAgents();
@@ -611,15 +620,17 @@ it("reads the host agent inventory and rescans only when requested", async () =>
     .element(screen.getByRole("region", { name: "Local agent launch default" }))
     .not.toBeInTheDocument();
   await expect.element(screen.getByText("Process presence")).toBeVisible();
-  await expect.element(screen.getByText("fixture status note")).toBeVisible();
+  // The long reason sits in the source's tooltip.
+  expect(screen.getByText("Process presence").element().getAttribute("data-tip")).toBe(
+    "fixture status note",
+  );
   await expect.element(screen.getByRole("region", { name: "Attach and restore" })).toBeVisible();
-  await expect
-    .element(screen.getByText("No entries added. The supported agents use per-run settings."))
-    .toBeVisible();
+  await expect.element(screen.getByText("No entries added.")).toBeVisible();
   expect(preflight.get).toHaveBeenCalledWith("h1");
   expect(preflight.run).not.toHaveBeenCalled();
   await screen.getByRole("button", { name: "Rescan" }).click();
   expect(preflight.run).toHaveBeenCalledExactlyOnceWith("h1");
+  await expect.element(screen.getByText("2 not installed (Codex, OpenCode)")).toBeVisible();
 });
 
 it("requires a separate confirmation to remove the selected host's recorded hook", async () => {
@@ -653,9 +664,7 @@ it("requires a separate confirmation to remove the selected host's recorded hook
   await region.getByRole("button", { name: "Remove", exact: true }).click();
   await region.getByRole("button", { name: "Confirm removal" }).click();
   expect(remove).toHaveBeenCalledWith("h1", "receipt-1");
-  await expect
-    .element(region.getByText("No entries added. The supported agents use per-run settings."))
-    .toBeVisible();
+  await expect.element(region.getByText("No entries added.")).toBeVisible();
 });
 
 it("shows the file to inspect when a hook write was never acknowledged", async () => {
@@ -681,7 +690,12 @@ it("shows the file to inspect when a hook write was never acknowledged", async (
   );
   const region = screen.getByRole("region", { name: "Hook entries" });
   await expect.element(region.getByText("pending hook")).toBeVisible();
-  await expect.element(region.getByText(/Ownership is unconfirmed/)).toBeVisible();
+  const unconfirmed = region.getByText("Unconfirmed", { exact: true });
+  await expect.element(unconfirmed).toBeVisible();
+  expect(unconfirmed.element().getAttribute("data-tip")).toMatch(/Ownership is unconfirmed/);
+  expect(region.getByText("hooks", { exact: true }).element().getAttribute("data-tip")).toBe(
+    "/fixture/hooks",
+  );
   await expect
     .element(region.getByRole("button", { name: "Remove", exact: true }))
     .not.toBeInTheDocument();

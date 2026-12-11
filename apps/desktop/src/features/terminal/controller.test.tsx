@@ -31,6 +31,7 @@ import { ENTER_GUARD_MS } from "@/design/focus.ts";
 
 import { ACK_THRESHOLD_BYTES } from "./ack-batcher.ts";
 import { TerminalController } from "./controller.ts";
+import { windowsAdapterName } from "./renderer.ts";
 import type { PathSource } from "@/features/complete/path-suggestions.ts";
 import { mostUrgent } from "./activity.ts";
 import { OutputScheduler } from "./output-scheduler.ts";
@@ -1566,14 +1567,20 @@ describe("TerminalController with TerminalView", () => {
     "keeps rendering on the DOM renderer after the WebGL context is lost",
     { timeout: 10_000 },
     async () => {
-      const { sessions, controller } = setup();
+      const { sessions, controller } = setup({ renderer: "webgl" });
       const screen = await mount(controller);
       sessions.resolveOpen();
       // The addon loads on demand; headless Chromium provides WebGL2 via SwiftShader.
       await expect.poll(() => controller.rendererKind).toBe("webgl");
-      const loseContext = [...screen.container.querySelectorAll("canvas")]
-        .map((canvas) => canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context"))
-        .find((extension) => extension);
+      const gl = [...screen.container.querySelectorAll("canvas")]
+        .map((canvas) => canvas.getContext("webgl2"))
+        .find((context) => context !== null);
+      expect(gl).toBeDefined();
+      const info = gl?.getExtension("WEBGL_debug_renderer_info");
+      const adapter: unknown = info && gl?.getParameter(info.UNMASKED_RENDERER_WEBGL);
+      expect(typeof adapter).toBe("string");
+      expect(windowsAdapterName(controller.terminal.element)).toBe(adapter);
+      const loseContext = gl?.getExtension("WEBGL_lose_context");
       expect(loseContext).toBeDefined();
       loseContext?.loseContext();
       // The addon waits 3 s for the context to come back before giving it up.
@@ -2141,6 +2148,8 @@ async function marked() {
     await new Promise<void>((resolve) => controller.terminal.write("", resolve));
   };
   await show("\u001b]133;A\u0007$ \u001b]133;B\u0007");
+  // The first marked prompt gives the command input its strip once.
+  await settledSize(controller);
   return { sessions, controller, show };
 }
 
@@ -2171,6 +2180,8 @@ describe("TerminalController completing the command being typed", () => {
         `\x1b]133;A;cl=m;aid=17\x07\x1b]7;file://${remote ? "canonical.db.example" : "workstation-9"}/work/src\x1b\\\x1b]133;P;k=i\x07$ \x1b]133;B\x07cat ./no`,
       );
       expect(list).not.toHaveBeenCalled();
+      // The first marked prompt gives the command input its strip once.
+      await settledSize(controller);
       expect(await controller.complete()).toBe(true);
       expect(list.mock.calls).toEqual([["project-a", "src"]]);
       expect(controller.getCompletion()?.items.map((item) => item.name)).toEqual([
@@ -2607,6 +2618,7 @@ describe("TerminalController completing the command being typed", () => {
     };
     const prompt = "\x1b]133;A\x07\x1b]7;file://db.example/work\x07$ \x1b]133;B\x07";
     await show(prompt + "cat no");
+    await settledSize(controller);
     const opening = controller.complete();
     await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
     scope = { ...scope, project: "replacement" };

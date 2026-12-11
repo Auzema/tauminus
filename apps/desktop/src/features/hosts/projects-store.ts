@@ -72,13 +72,13 @@ export class ProjectsStore {
    * its previous list on error and disable the action until the next open.
    * Returns true only when this read supplied the current list.
    */
-  async load({ keepOnError = false } = {}): Promise<boolean> {
+  async load({ keepOnError = false, refresh = false } = {}): Promise<boolean> {
     if (!this.#client) return false;
     const load = ++this.#loads;
     if (!keepOnError && this.#snapshot.status === "failed")
       this.#set({ status: "loading", projects: HOME_ONLY });
     try {
-      const projects = await this.#client.list();
+      const projects = await this.#client.list({ refresh });
       if (load !== this.#loads) return false;
       this.#set({ status: "ready", projects });
       return true;

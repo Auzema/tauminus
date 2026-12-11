@@ -11,11 +11,10 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { useFrame } from "@/app/Frame.tsx";
 import type { Workbench } from "@/app/workbench.ts";
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
-import { AsksInput, Layers, PanelLeft, Plus, Search, Settings, Warning } from "@/design/icons.tsx";
+import { AsksInput, Wrench, Plus, Preferences, TerminalMark, Warning } from "@/design/icons.tsx";
 import { Menu } from "@/design/Menu.tsx";
 import { Reason, describedBy } from "@/design/reason.tsx";
 import { hostNodes, useTabRefs } from "@/features/hosts/host-nodes.ts";
@@ -27,6 +26,8 @@ import { ProjectRowMenu, RemoveProjectDialog } from "@/features/hosts/ProjectRow
 import { tabActions } from "@/features/workspace/TabActions.tsx";
 import { useKeymap } from "@/app/use-keymap.ts";
 import { OsMark } from "@/features/hosts/HostTree.tsx";
+import { ProjectIcon } from "@/features/hosts/ProjectIcon.tsx";
+import { TabAgentIcon } from "@/features/workspace/AgentTabStatus.tsx";
 import { orderHosts } from "@/features/hosts/reorder.ts";
 import { useOpenRow } from "@/features/agents/AgentsRegion.tsx";
 import type { ProjectView } from "@/ipc/index.ts";
@@ -45,22 +46,17 @@ const HOST = "[data-rail-host]";
 
 interface RailProps {
   shell: Workbench;
-  /** The shortcut that switches between the tree and the rail, as shown. */
-  toggleChord?: string;
-  /** The palette's shortcut, as shown. */
-  searchChord?: string;
 }
 
 /**
- * The sidebar as an icon rail, 60 px wide (spec 7.4-R6): Expand and
- * Search, a button per host with projects, Agents, then Host tools,
+ * The sidebar as an icon rail, 60 px wide (spec 7.4-R6): a button per
+ * host with projects, Agents, then Host tools,
  * Settings and Add host. A host button opens a flyout of that host's
  * projects and tabs. The host buttons are one Tab stop, moved through
  * with Up, Down, Home and End. O(H + P + T) per change of the hosts,
  * projects or tabs.
  */
-export function Rail({ shell, toggleChord, searchChord }: RailProps) {
-  const { mode } = useFrame();
+export function Rail({ shell }: RailProps) {
   const keymap = useKeymap(shell);
   const hostsState = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
@@ -68,7 +64,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
     shell.workspace.subscribe,
     shell.workspace.getSnapshot,
   );
-  const { maximized, navSheet, pickedProject, pickedHost, hostTools } = useSyncExternalStore(
+  const { maximized, pickedProject, pickedHost, hostTools } = useSyncExternalStore(
     shell.subscribe,
     shell.getState,
   );
@@ -177,8 +173,6 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
     next?.focus();
   };
 
-  const narrow = mode === "narrow";
-  const expandLabel = narrow ? (navSheet ? "Hide hosts" : "Show hosts") : "Expand sidebar";
   const settingsReason = shell.commands.unavailableReason("app.settings");
   const settingsChord = keymap.chords("app.settings")[0];
   const showLabels = shell.settings.railLabels;
@@ -193,22 +187,6 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
 
   return (
     <nav aria-label="Hosts (collapsed)" className={cx("tm-rail", !showLabels && "no-labels")}>
-      <IconButton
-        label={expandLabel}
-        icon={<PanelLeft />}
-        className="tm-rail-btn"
-        {...(narrow ? { "aria-expanded": navSheet } : {})}
-        {...(toggleChord ? { kbd: toggleChord } : {})}
-        onClick={() => shell.windowLayout.toggleSidebar()}
-      />
-      <IconButton
-        label="Search commands"
-        icon={<Search />}
-        className="tm-rail-btn"
-        {...(searchChord ? { kbd: searchChord } : {})}
-        onClick={() => shell.setPaletteOpen(true)}
-      />
-      <div className="tm-rail-sep" aria-hidden="true" />
       {projects.status === "loading" && <output className="sr-only">Projects are loading</output>}
       {projects.status === "failed" && (
         <IconButton
@@ -261,7 +239,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
                   {host.gone !== undefined ? (
                     <Warning className="text-error" />
                   ) : (
-                    <OsMark host={host} localOs={shell.localOs} />
+                    <OsMark host={host} localOs={shell.localOs} systems={shell.hostSystems} />
                   )}
                   {host.id !== null && <span className="tm-rail-dot" aria-hidden="true" />}
                 </span>
@@ -302,12 +280,15 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
             </span>
           )}
         </span>
+        <span className="tm-rail-name" aria-hidden="true">
+          Agents
+        </span>
       </button>
       {!shell.agentSessions && <Reason id={agentsReasonId}>{AGENTS_UNAVAILABLE}</Reason>}
       <div className="tm-rail-bottom">
         <IconButton
           label="Host tools"
-          icon={<Layers />}
+          icon={<Wrench />}
           className="tm-rail-btn"
           aria-haspopup="dialog"
           aria-expanded={hostTools !== undefined}
@@ -315,7 +296,7 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
         />
         <IconButton
           label="Settings"
-          icon={<Settings />}
+          icon={<Preferences />}
           className="tm-rail-btn"
           {...(settingsReason ? { disabled: true, reason: settingsReason } : {})}
           {...(settingsChord ? { kbd: displayChord(settingsChord, shell.platform) } : {})}
@@ -344,6 +325,17 @@ export function Rail({ shell, toggleChord, searchChord }: RailProps) {
                 : undefined
           }
           titleOf={(tabId) => names.get(tabId) ?? ""}
+          hostMark={<OsMark host={flyHost} localOs={shell.localOs} systems={shell.hostSystems} />}
+          renderProjectIcon={(project) => (
+            <ProjectIcon store={shell.avatars} id={project.id} path={project.path} />
+          )}
+          renderTabIcon={(tabId) => (
+            <TabAgentIcon
+              shell={shell}
+              tabId={tabId}
+              fallback={<TerminalMark className="shrink-0 text-muted" />}
+            />
+          )}
           onPickProject={pickProject}
           onPickTab={(tabId) => {
             close(false);

@@ -12,14 +12,15 @@ import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { render } from "vitest-browser-react";
 import { tauriAgents } from "@/ipc/agents.ts";
 import { Workbench } from "@/app/workbench.ts";
-import { agentRows, Launcher } from "./Launcher.tsx";
+import { agentRows, commandName, Launcher } from "./Launcher.tsx";
 
 it("lists the installed executable and discloses missing agents with their setup action", async () => {
   const inventory = await new FakeInventory().run(null);
   const toggle = vi.fn<() => void>();
   const setup = vi.fn<(url: string) => void>();
   const collapsed = agentRows(inventory, false, toggle, setup);
-  expect(collapsed.find((row) => row.label === "Codex")?.hint).toBe("/usr/bin/codex");
+  expect(collapsed.find((row) => row.label === "Codex")?.hint).toBe("codex");
+  expect(commandName("C:\\Tools\\codex.exe")).toBe("codex");
   expect(collapsed.find((row) => row.label === "Claude Code")).toBeUndefined();
   const disclosure = collapsed.find((row) => row.expanded === false)!;
   disclosure.run!();

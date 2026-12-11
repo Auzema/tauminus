@@ -22,6 +22,7 @@
 
 #[cfg(unix)]
 mod bundled_helper;
+mod foreground;
 mod local_fs;
 #[cfg(unix)]
 pub use bundled_helper::verified_bundled_helper;
@@ -37,8 +38,8 @@ use std::time::Duration;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tauminus_app::ports::{
-    InputDelivery, LaunchError, PtyLauncher, TerminalEvent, TerminalInput, TerminalStream,
-    Terminator,
+    Foreground, InputDelivery, LaunchError, PtyLauncher, TerminalEvent, TerminalInput,
+    TerminalStream, Terminator,
 };
 use tauminus_domain::{LocalShell, TerminalSize};
 use tokio::sync::mpsc;
@@ -58,11 +59,14 @@ const INPUT_QUEUE: usize = 64;
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 
 pub use local_fs::{
-    LocalCopyStage, LocalProjectFs, create_download_stage, local_replacement_supported,
-    move_local_exclusive, publish_download_replacement, publish_local_replacement,
-    publish_new_local_file, publish_recorded_local_replacement, transfer_recovery,
+    LocalCopyStage, LocalProjectFs, TransferDirectory, create_download_stage,
+    local_replacement_supported, move_local_exclusive, publish_download_replacement,
+    publish_local_replacement, publish_new_local_file, publish_recorded_local_replacement,
+    transfer_recovery,
 };
-pub use local_host::{LocalHost, open_pinned_file};
+pub use local_host::{
+    LocalHost, open_pinned_file, open_regular_transfer_file, open_single_link_file_for_update,
+};
 pub use shells::NativeShellFinder;
 
 /// Launches local shells with the operating system's PTY.
@@ -148,6 +152,8 @@ impl NativePtyLauncher {
 
         #[cfg(unix)]
         let shell_pid = child.process_id().and_then(|id| i32::try_from(id).ok());
+        #[cfg(windows)]
+        let shell_pid = child.process_id();
         let start_io = || -> io::Result<()> {
             let read_ready = readiness.clone();
             before_writer(child.as_ref())?;
@@ -202,7 +208,7 @@ impl NativePtyLauncher {
                 guard,
                 child_reaped,
                 killer,
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 shell_pid,
                 #[cfg(unix)]
                 master,
@@ -247,6 +253,9 @@ struct PtyTerminator {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(unix)]
     shell_pid: Option<i32>,
+    /// The shell's process, whose descendants are what runs in front of it.
+    #[cfg(windows)]
+    shell_pid: Option<u32>,
     /// Read for the terminal's foreground process group, which only Unix has.
     #[cfg(unix)]
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -314,6 +323,26 @@ impl Terminator for PtyTerminator {
     fn kill(&self) {
         self.end(process::Ending::Kill);
     }
+
+    fn foreground(&self) -> Foreground {
+        #[cfg(windows)]
+        {
+            self.shell_pid.map(foreground::below).unwrap_or_default()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let leader = self
+                .master
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .process_group_leader();
+            foreground::in_front(leader, self.shell_pid)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            Foreground::Idle
+        }
+    }
 }
 
 impl Drop for PtyTerminator {
@@ -348,6 +377,9 @@ fn command_for(shell: &LocalShell) -> CommandBuilder {
             command.args(&shell.args);
             command
         }
+        // Unix starts the login shell as portable-pty does (`-zsh`, so the
+        // profile runs); Windows starts PowerShell (spec 4.5).
+        None if cfg!(windows) => CommandBuilder::new(shells::default_program()),
         None => CommandBuilder::new_default_prog(),
     };
     if let Some(cwd) = &shell.cwd {
@@ -420,9 +452,28 @@ fn read_loop(
     _drained: std_mpsc::Sender<()>,
     readiness: &PtyReadiness,
 ) {
-    let mut buffer = vec![0u8; READ_BUFFER_BYTES];
+    // Linux faults in only the pages a PTY writes. Keep the full read size
+    // so that a final burst can queue ahead of the child's exit in one event.
+    #[cfg(target_os = "linux")]
+    if let Ok(mut pages) = memmap2::MmapMut::map_anon(READ_BUFFER_BYTES) {
+        return read_into(&mut *reader, events, readiness, &mut pages);
+    }
+    read_into(
+        &mut *reader,
+        events,
+        readiness,
+        &mut vec![0; READ_BUFFER_BYTES],
+    );
+}
+
+fn read_into(
+    reader: &mut dyn Read,
+    events: &mpsc::Sender<TerminalEvent>,
+    readiness: &PtyReadiness,
+    buffer: &mut [u8],
+) {
     loop {
-        match reader.read(&mut buffer) {
+        match reader.read(buffer) {
             Ok(0) => return,
             Ok(n) => {
                 if events

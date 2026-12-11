@@ -16,7 +16,14 @@ import { fakeLayout } from "@/ipc/fake-layout.ts";
 import { type FakeProjects, fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
-import type { HostView, HostsClient, ProjectView, ProjectsClient } from "@/ipc/index.ts";
+import type {
+  HostView,
+  HostsClient,
+  InventoryView,
+  PreflightClient,
+  ProjectView,
+  ProjectsClient,
+} from "@/ipc/index.ts";
 
 import { Rail } from "./Rail.tsx";
 
@@ -38,7 +45,12 @@ interface Setup {
 
 /** This computer with Home and one tab; web with project api; alpha with no project. */
 async function setup(
-  options: { list?: ProjectsClient["list"]; load?: boolean } = {},
+  options: {
+    list?: ProjectsClient["list"];
+    load?: boolean;
+    userAgent?: string;
+    preflight?: PreflightClient;
+  } = {},
 ): Promise<Setup> {
   const hosts = fakeHosts();
   await hosts.saveHost({ label: "web", address: "web.test", tags: [] });
@@ -62,7 +74,8 @@ async function setup(
     hosts,
     layout: fakeLayout(),
     vault: fakeVault(),
-    userAgent: "test",
+    userAgent: options.userAgent ?? "test",
+    ...(options.preflight && { preflight: options.preflight }),
     storage: localStorage,
     root: document.documentElement,
     clipboard: undefined,
@@ -78,7 +91,7 @@ async function setup(
 async function show(app: Workbench, style: CSSProperties = {}) {
   return render(
     <div style={{ width: 60, height: 640, display: "flex", ...style }}>
-      <Rail shell={app} toggleChord="Ctrl+Shift+H" />
+      <Rail shell={app} />
     </div>,
   );
 }
@@ -120,9 +133,8 @@ describe("Rail", () => {
       .getByRole("button")
       .elements()
       .map((el) => el.getAttribute("aria-label"));
+    // The header's sidebar button is the one way to expand; the rail has none of its own.
     expect(names).toEqual([
-      "Expand sidebar",
-      "Search commands",
       "This computer, local",
       "web, me@web.test, status unknown",
       "Agents",
@@ -149,6 +161,21 @@ describe("Rail", () => {
     // The host of the shown tab is marked current.
     expect(hostButton("This computer").getAttribute("aria-current")).toBe("true");
     expect(hostButton("web").getAttribute("aria-current")).toBeNull();
+  });
+
+  it("keeps a long host name to one line under its icon, cut with an ellipsis", async () => {
+    const { app } = await setup();
+    await show(app);
+    const button = hostButton("This computer");
+    const name = button.querySelector<HTMLElement>(".tm-rail-name")!;
+    const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
+    expect(name.textContent).toBe("This computer");
+    expect(name.getBoundingClientRect().width).toBeLessThanOrEqual(44);
+    expect(Math.round(name.getBoundingClientRect().height / lineHeight)).toBe(1);
+    expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
+    expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
+    // The whole name stays in the button's own name.
+    expect(button.getAttribute("aria-label") ?? button.textContent).toContain("This computer");
   });
 
   it("keeps Agents off with the reason, until the Agents list exists", async () => {
@@ -197,7 +224,8 @@ describe("Rail", () => {
 
   it("keeps a flyout inside the window when its button sits near the bottom", async () => {
     const { app } = await setup();
-    const top = window.innerHeight - 200;
+    // Low enough that a flyout beside the host button would run off the window.
+    const top = window.innerHeight - 110;
     await show(app, { position: "fixed", left: 0, top });
     const web = hostButton("web");
     await userEvent.click(web);
@@ -354,18 +382,13 @@ describe("Rail", () => {
     await vi.waitFor(() => expect(hostNames()).toContain("web, me@web.test, status unknown"));
   });
 
-  it("runs Expand, Search, Settings and Add host, and lists Host tools in a menu", async () => {
+  it("runs Settings and Add host, and lists Host tools in a menu", async () => {
     const { app } = await setup();
     app.windowLayout.setSidebar({ form: "rail", width: 256 });
     // A window with a settings client, so Settings runs.
     vi.spyOn(app.settings, "available", "get").mockReturnValue(true);
     const run = vi.spyOn(app.commands, "run");
     await show(app);
-    await userEvent.click(rail().getByRole("button", { name: "Expand sidebar" }));
-    expect(app.getState().sidebar.form).toBe("tree");
-    await userEvent.click(rail().getByRole("button", { name: "Search commands" }));
-    expect(app.getState().paletteOpen).toBe(true);
-    app.setPaletteOpen(false);
     await userEvent.click(rail().getByRole("button", { name: "Add host" }));
     expect(app.getState().addingHost).toBe(true);
     await userEvent.click(rail().getByRole("button", { name: "Settings" }));
@@ -432,5 +455,121 @@ describe("Rail", () => {
         .projects.filter((p) => p.host === web.id)
         .map((p) => p.name),
     ).toEqual(["api", "ui"]);
+  });
+});
+
+/** A preflight client whose kept checks found `systems[host]` on a saved host. */
+function checkedSystems(systems: Record<string, string>): PreflightClient {
+  const off = { enabled: false, needsUpdate: false, reason: null };
+  const view = (host: string | null): InventoryView => {
+    const name = host === null ? undefined : systems[host];
+    return {
+      probes: name
+        ? [
+            {
+              group: "os",
+              status: "found",
+              reason: null,
+              checkedMs: 1,
+              observedMs: 1,
+              data: [
+                {
+                  name,
+                  path: "x86_64",
+                  version: null,
+                  signedIn: "unknown",
+                  login: false,
+                  args: [],
+                  observedMs: 1,
+                },
+              ],
+            },
+          ]
+        : [],
+      defaultShell: null,
+      tmuxControl: off,
+      herdrBackgroundSessions: off,
+    };
+  };
+  return {
+    get: (host) => Promise.resolve(view(host)),
+    run: (host) => Promise.resolve(view(host)),
+    setDefaultShell: (host) => Promise.resolve(view(host)),
+  };
+}
+
+/** The vendor mark inside a rail button or flyout, and what the generic icon says otherwise. */
+function markOf(el: Element) {
+  const mark = el.querySelector<HTMLElement>("[data-mark]");
+  return {
+    mark: mark?.getAttribute("data-mark") ?? null,
+    label: el.querySelector('[role="img"]')?.getAttribute("aria-label") ?? null,
+    os: el.querySelector("[data-os]")?.getAttribute("data-os") ?? null,
+  };
+}
+
+describe("Rail host marks", () => {
+  it("shows This computer's Windows mark on Windows, as a loaded bundled image", async () => {
+    const { app } = await setup({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+    await show(app);
+    const button = hostButton("This computer");
+    expect(markOf(button)).toEqual({ mark: "Windows", label: "Windows", os: "Windows" });
+    const img = button.querySelector("img");
+    expect(img?.getAttribute("src")).toBe("/logos/windows.svg");
+    expect(img?.getAttribute("alt")).toBe("");
+    // The file is served from public/logos, not drawn from a URL elsewhere.
+    await expect.poll(() => img?.complete && img.naturalWidth > 0).toBe(true);
+    // The button keeps its name: the mark adds none to it.
+    expect(button.getAttribute("aria-label")).toBe("This computer, local");
+  });
+
+  it("paints macOS through a mask in the text color", async () => {
+    const { app } = await setup({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)" });
+    await show(app);
+    const button = hostButton("This computer");
+    expect(markOf(button)).toEqual({ mark: "macOS", label: "macOS", os: "macOS" });
+    const mark = button.querySelector<HTMLElement>("[data-mark]");
+    if (!mark) throw new Error("no mark");
+    expect(mark.tagName).toBe("SPAN");
+    expect(getComputedStyle(mark).maskImage).toContain("/logos/apple.svg");
+  });
+
+  it("keeps the generic marks where no system mark is known", async () => {
+    // Linux, with no distribution known, and a saved host never checked.
+    const { app } = await setup();
+    await show(app);
+    expect(markOf(hostButton("This computer"))).toEqual({ mark: null, label: null, os: "Linux" });
+    expect(markOf(hostButton("web"))).toEqual({ mark: null, label: null, os: "" });
+  });
+
+  it.each([
+    ["Windows", "Windows"],
+    ["Darwin", "macOS"],
+  ])("shows a saved host's system from its last check: %s", async (system, mark) => {
+    // Filled once the host has its id; a row asks only when it shows.
+    const systems: Record<string, string> = {};
+    const { app, web } = await setup({ preflight: checkedSystems(systems) });
+    systems[web.id] = system;
+    await show(app);
+    await expect.poll(() => markOf(hostButton("web")).mark).toBe(mark);
+    expect(markOf(hostButton("web"))).toEqual({ mark, label: mark, os: system });
+  });
+
+  it("keeps the server icon for a saved host on Linux", async () => {
+    const systems: Record<string, string> = {};
+    const { app, web } = await setup({ preflight: checkedSystems(systems) });
+    systems[web.id] = "Linux";
+    await show(app);
+    await expect.poll(() => markOf(hostButton("web")).os).toBe("Linux");
+    expect(markOf(hostButton("web")).mark).toBeNull();
+  });
+
+  it("shows the host's mark at the head of its flyout", async () => {
+    const { app } = await setup({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+    await show(app);
+    hostButton("This computer").click();
+    await expect.element(flyout("This computer")).toBeVisible();
+    const head = flyoutEl()?.querySelector(".tm-flyout-head");
+    expect(head && markOf(head)).toEqual({ mark: "Windows", label: "Windows", os: "Windows" });
   });
 });

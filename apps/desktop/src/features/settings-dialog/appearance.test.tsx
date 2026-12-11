@@ -67,9 +67,9 @@ describe("applyAppearance", () => {
 
   it("density changes the control height", () => {
     applyAppearance(root, { ...BASE, density: "compact" }, false);
-    expect(token("--tm-ctl-h")).toBe("28px");
+    expect(token("--tm-ctl-h")).toBe("26px");
     applyAppearance(root, { ...BASE, density: "comfortable" }, false);
-    expect(token("--tm-ctl-h")).toBe("36px");
+    expect(token("--tm-ctl-h")).toBe("34px");
     applyAppearance(root, BASE, false);
     expect(root.hasAttribute("data-density")).toBe(false);
   });

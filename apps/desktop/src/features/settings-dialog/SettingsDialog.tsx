@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { ManagedServiceSettings } from "./ManagedServiceSettings.tsx";
 import { AboutDiagnostics } from "./AboutDiagnostics.tsx";
 import {
   HighlightSettings,
@@ -12,9 +13,25 @@ import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
 import type { Workbench } from "@/app/workbench.ts";
 import { HookEntries } from "./HookEntries.tsx";
 import type { AgentsClient } from "@/ipc/agents.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
+import {
+  AgentMark,
+  BellMark,
+  Download,
+  Folder,
+  History,
+  Info,
+  KeyboardMark,
+  Locked,
+  PaletteMark,
+  Search,
+  Server,
+  StartScreen,
+  TerminalMark,
+  Undo,
+} from "@/design/icons.tsx";
 import {
   type InstallClient,
   type PreflightClient,
@@ -41,13 +58,34 @@ import { ConnectionActions } from "./ConnectionActions.tsx";
 import { AgentInventory } from "./AgentInventory.tsx";
 import { LocalAgentDefault } from "./LocalAgentDefault.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
+import { SectionHead } from "./parts.tsx";
+
+import { SecurityCards } from "./SecurityCards.tsx";
 import { CATALOG, catalogForTray, type Entry, GROUPS, type GroupId } from "./catalog.ts";
 import { readKeymap } from "./readers.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
 import { SettingRow } from "./SettingRow.tsx";
 import { type ShortcutsSetup, ShortcutsPage } from "./ShortcutsPage.tsx";
 import { isStale, runSettled } from "./write.ts";
+import { TAG_COLOR_SETTING, TAG_SETTING } from "@/features/hosts/host-tag.ts";
+import { TagEditor } from "./TagEditor.tsx";
 import "./settings-dialog.css";
+
+/** Each group's icon in the nav. */
+const GROUP_ICON: Record<GroupId, ReactNode> = {
+  appearance: <PaletteMark aria-hidden="true" />,
+  workspace: <StartScreen aria-hidden="true" />,
+  terminal: <TerminalMark aria-hidden="true" />,
+  connections: <Server aria-hidden="true" />,
+  agents: <AgentMark aria-hidden="true" />,
+  files: <Folder aria-hidden="true" />,
+  notifications: <BellMark aria-hidden="true" />,
+  shortcuts: <KeyboardMark aria-hidden="true" />,
+  security: <Locked aria-hidden="true" />,
+  history: <History aria-hidden="true" />,
+  updates: <Download aria-hidden="true" />,
+  about: <Info aria-hidden="true" />,
+};
 
 export interface HostChoice {
   id: string;
@@ -56,6 +94,8 @@ export interface HostChoice {
   ssh?: boolean;
   online?: boolean;
   endpoint?: string;
+  /** A production host: its tag defaults to `prod`. */
+  prod?: boolean;
 }
 
 interface SettingsDialogProps {
@@ -446,6 +486,36 @@ export function SettingsDialog({
     );
   };
 
+  /** The host's own value of `id`, or `undefined` when it holds none. */
+  const ownValue = (id: string): string | undefined => {
+    const view = byId.get(id);
+    const value = view?.source === "host" ? settingFromSpec(view.value) : undefined;
+    return typeof value === "string" ? value : undefined;
+  };
+  /** Writes the host's tag text and colour, in turn; a refusal shows under the Tag. */
+  const saveTag = (forHost: string, text: string, color: string) => {
+    const key = pendKey(forHost, TAG_SETTING);
+    clearError(key);
+    void send(forHost, () => client.override(forHost, TAG_SETTING, text))
+      .then(() =>
+        ownValue(TAG_COLOR_SETTING) === color
+          ? undefined
+          : send(forHost, () => client.override(forHost, TAG_COLOR_SETTING, color)),
+      )
+      .catch((error: unknown) => fail(key, error));
+  };
+  const resetTag = (forHost: string) => {
+    const key = pendKey(forHost, TAG_SETTING);
+    clearError(key);
+    void send(forHost, () => client.clearOverride(forHost, TAG_SETTING))
+      .then(() => send(forHost, () => client.clearOverride(forHost, TAG_COLOR_SETTING)))
+      .catch((error: unknown) => fail(key, error));
+  };
+  const hostProd = (id: string): boolean =>
+    host?.prod ??
+    historyShell?.hosts.getSnapshot().view.hosts.find((h) => h.id === id)?.guarded ??
+    false;
+
   const entriesOf = (g: GroupId) => catalog.filter((e) => e.group === g);
   const keymapText = views && hostId === undefined ? readKeymap(views) : undefined;
   /** Changed shortcuts count in App scope only: they have no host overrides. */
@@ -714,11 +784,7 @@ export function SettingsDialog({
         <div className="tm-set-head">
           <div>
             <h2>{groupLabel(group)}</h2>
-            <p>
-              {hostScope
-                ? `Host scope for ${hostScope.name}. Rows marked Inherited use the App value.`
-                : "App scope. Hosts inherit these values unless they override them."}
-            </p>
+            {hostScope ? <p>Host scope: {hostScope.name}</p> : null}
           </div>
           {all.length > 0 && listed.length > 0 ? (
             asking ? (
@@ -734,6 +800,9 @@ export function SettingsDialog({
             ) : (
               <Button
                 size="sm"
+                variant="ghost"
+                className="tm-set-reset"
+                icon={<Undo />}
                 disabled={n === 0}
                 {...(n === 0 ? { reason: "Nothing changed in this group" } : {})}
                 onClick={() => setAsking(true)}
@@ -745,27 +814,13 @@ export function SettingsDialog({
         </div>
         {group === "about" && historyShell && <AboutDiagnostics shell={historyShell} />}
         {group === "security" && historyShell && (
-          <section aria-label="Vault tools">
-            <h3>Secret sources</h3>
-            <p>
-              Identities can store secrets in the local vault or refer to a password manager. Manage
-              their sources in Keys &amp; vaults.
-            </p>
-            <Button
-              size="sm"
-              onClick={() => leave.current?.(() => historyShell.hostActions.openVault())}
-            >
-              Keys &amp; vaults
-            </Button>
-            <Button
-              size="sm"
-              onClick={() =>
-                leave.current?.(() => historyShell.hostActions.openVault("Known hosts"))
-              }
-            >
-              Known hosts
-            </Button>
-          </section>
+          <SecurityCards
+            vault={historyShell.vault}
+            openVault={() => leave.current?.(() => historyShell.hostActions.openVault())}
+            openKnownHosts={() =>
+              leave.current?.(() => historyShell.hostActions.openVault("Known hosts"))
+            }
+          />
         )}
         {group === "security" && historyShell?.sync && (
           <SyncSettings
@@ -789,12 +844,9 @@ export function SettingsDialog({
             }}
           />
         )}
-        {group === "history" && historyShell && (
-          <HistoryStorage key={hostId ?? ""} shell={historyShell} hostId={hostId} />
-        )}
         {group === "agents" && (
           <>
-            <p className="tm-set-note">Tauminus starts an agent only from New tab.</p>
+            <p className="tm-set-hint">Tauminus starts an agent only from New tab.</p>
             {agents && hostId === undefined && <LocalAgentDefault agents={agents} />}
             <HookEntries
               key={hostId ?? ""}
@@ -803,11 +855,10 @@ export function SettingsDialog({
               label={hostScope?.name ?? "This computer"}
             />
             <section aria-label="Attach and restore">
-              <h3>Attach and restore</h3>
-              <p>
-                Restore checks for the original runtime session before attaching. Start a
-                replacement from New tab. A plain PTY agent ends when its terminal closes.
-              </p>
+              <SectionHead
+                title="Attach and restore"
+                tip="Restore checks for the original runtime session before attaching. Start a replacement from New tab. A plain PTY agent ends when its terminal closes."
+              />
             </section>
             {preflight && (
               <AgentInventory
@@ -876,26 +927,43 @@ export function SettingsDialog({
         ) : (
           <div className="tm-set-rows">{listed.map(row)}</div>
         )}
+        {/* After the settings, as the reference orders them: location, export, deletion. */}
+        {group === "history" && historyShell && (
+          <HistoryStorage key={hostId ?? ""} shell={historyShell} hostId={hostId} />
+        )}
+        {group === "connections" && !hostScope && <ManagedServiceSettings />}
         {group === "connections" ? (
           hostScope ? (
-            <ConnectionActions
-              host={hostScope.id}
-              label={hostScope.name}
-              preflight={preflight}
-              checkReason={
-                host?.ssh === false
-                  ? `${hostScope.name} is not an SSH host, so there is nothing to check.`
-                  : undefined
-              }
-              onOpenHostTools={
-                onOpenHostTools ? (id) => leave.current?.(() => onOpenHostTools(id)) : undefined
-              }
-            />
+            <>
+              <TagEditor
+                key={hostScope.id}
+                hostName={hostScope.name}
+                prod={hostProd(hostScope.id)}
+                own={{ text: ownValue(TAG_SETTING), color: ownValue(TAG_COLOR_SETTING) }}
+                onSave={(text, color) => saveTag(hostScope.id, text, color)}
+                onReset={() => resetTag(hostScope.id)}
+              />
+              {errors[pendKey(hostScope.id, TAG_SETTING)] && (
+                <p className="tm-set-error" role="alert">
+                  {errors[pendKey(hostScope.id, TAG_SETTING)]}
+                </p>
+              )}
+              <ConnectionActions
+                host={hostScope.id}
+                label={hostScope.name}
+                preflight={preflight}
+                checkReason={
+                  host?.ssh === false
+                    ? `${hostScope.name} is not an SSH host, so there is nothing to check.`
+                    : undefined
+                }
+                onOpenHostTools={
+                  onOpenHostTools ? (id) => leave.current?.(() => onOpenHostTools(id)) : undefined
+                }
+              />
+            </>
           ) : (
-            <p className="tm-set-note">
-              Choose a host in Scope to override these for one host, run its preflight again or open
-              it in Host tools.
-            </p>
+            <p className="tm-set-note">Pick a host in Scope to override these for it.</p>
           )
         ) : null}
       </div>
@@ -962,7 +1030,14 @@ export function SettingsDialog({
     >
       <div className="tm-set" data-page={showGroup || searching}>
         <div className="tm-set-top">
-          <div className="tm-set-scope">
+          <div
+            className="tm-set-scope"
+            data-tip={
+              hostId === undefined
+                ? "App scope. Hosts inherit these values unless they override them."
+                : "Host scope. Rows marked Inherited use the App value."
+            }
+          >
             <span>Scope</span>
             <Select
               aria-label="Settings scope"
@@ -972,20 +1047,22 @@ export function SettingsDialog({
                 setHostId(v === "" ? undefined : v);
               }}
               options={[
-                { value: "", label: "App: this computer and synced devices" },
+                { value: "", label: "App: This computer and synced devices" },
                 ...hosts.map((h) => ({ value: h.id, label: `Host: ${h.name}` })),
               ]}
             />
           </div>
-          <TextInput
-            type="search"
-            className="tm-set-search"
-            aria-label="Search all settings"
-            placeholder="Search settings"
-            data-autofocus
-            value={query}
-            onChange={(e) => setQuery(e.currentTarget.value)}
-          />
+          <span className="tm-set-search">
+            <Search aria-hidden="true" />
+            <TextInput
+              type="search"
+              aria-label="Search all settings"
+              placeholder="Search settings…"
+              data-autofocus
+              value={query}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+            />
+          </span>
         </div>
         <nav ref={groupNav} className="tm-set-nav" aria-label="Settings groups">
           {GROUPS.map((g) => {
@@ -999,6 +1076,7 @@ export function SettingsDialog({
                 data-on={here || undefined}
                 onClick={() => goto(g.id)}
               >
+                {GROUP_ICON[g.id]}
                 <span className="tm-set-trunc">{g.label}</span>
                 {n > 0 ? (
                   <span

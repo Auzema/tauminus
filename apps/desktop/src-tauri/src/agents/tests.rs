@@ -6053,6 +6053,7 @@ pub(super) mod runtime {
                             name: "claude".into(),
                             path: path.into(),
                             version: Some("1.0.30".into()),
+                            distro_id: None,
                             signed_in: SignIn::Unknown,
                             login: false,
                             args: Vec::new(),

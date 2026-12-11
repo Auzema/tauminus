@@ -1174,6 +1174,34 @@ fn ensure_tray_icon<R: Runtime>(app: &AppHandle<R>) -> bool {
     }
 }
 
+/// Let GTK receive edge presses on an undecorated window. A full-size
+/// `WebKit` view consumes them before Tao can start the native resize.
+#[cfg(target_os = "linux")]
+pub(crate) fn install_resize_border<R: Runtime>(main: &WebviewWindow<R>) -> tauri::Result<()> {
+    use gtk::gdk::WindowState;
+    use gtk::prelude::{ContainerExt as _, GtkWindowExt as _, WidgetExt as _};
+
+    let window = main.gtk_window()?;
+    if window.is_decorated() || !window.is_resizable() {
+        return Ok(());
+    }
+    let content = main.default_vbox()?;
+    let update = move |state: WindowState| {
+        let fills_screen = state.intersects(WindowState::MAXIMIZED | WindowState::FULLSCREEN);
+        content.set_border_width(if fills_screen { 0 } else { 4 });
+    };
+    update(
+        window
+            .window()
+            .map_or(WindowState::empty(), |surface| surface.state()),
+    );
+    window.connect_window_state_event(move |_, event| {
+        update(event.new_window_state());
+        gtk::glib::Propagation::Proceed
+    });
+    Ok(())
+}
+
 /// Initializes the OS system tray icon with `Show` and `Quit` menu entries.
 ///
 /// On Linux, starts immediately in taskbar fallback without blocking the setup
@@ -1518,6 +1546,40 @@ mod tests {
     use tauri::ipc::InvokeResponseBody;
 
     use super::*;
+
+    /// The header draws the window buttons (spec 10-R11), so the main window
+    /// has no native frame on any desktop: one set of buttons, not two. It
+    /// stays resizable, and keeps its shadow, which on Windows also gives an
+    /// undecorated window its resize border.
+    #[test]
+    fn the_main_window_has_no_native_title_bar_and_stays_resizable() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        let main = windows
+            .iter()
+            .find(|w| w["label"] == "main")
+            .expect("the main window is configured");
+        assert_eq!(main["decorations"], serde_json::json!(false));
+        assert_ne!(main["resizable"], serde_json::json!(false));
+        assert_ne!(main["shadow"], serde_json::json!(false));
+        // A title bar style or a hidden title only means something with
+        // decorations; none is set to bring the native buttons back.
+        assert!(main.get("titleBarStyle").is_none());
+        // No platform file brings the frame back.
+        for file in [
+            "tauri.windows.conf.json",
+            "tauri.macos.conf.json",
+            "tauri.linux.conf.json",
+        ] {
+            assert!(
+                !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(file)
+                    .exists(),
+                "{file} overrides the window"
+            );
+        }
+    }
 
     #[test]
     fn demo_m4_confirmed_quit_persists_the_pending_session_before_exit() {

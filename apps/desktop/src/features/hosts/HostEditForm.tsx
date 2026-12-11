@@ -21,6 +21,19 @@ import type {
   TriggerSetView,
 } from "@/ipc/index.ts";
 
+import { cx } from "@/design/cx.ts";
+import {
+  Eye,
+  Folder,
+  KeyMark,
+  Locked,
+  Pencil,
+  Play,
+  Plus,
+  Server,
+  TerminalMark,
+} from "@/design/icons.tsx";
+import { Select, type SelectOption } from "@/design/Select.tsx";
 import { ForwardFields } from "@/features/forwards/ForwardFields.tsx";
 import { type RuleError, rulesToSave } from "@/features/forwards/rules.ts";
 
@@ -67,8 +80,20 @@ import {
 } from "./host-edit.ts";
 import { useEditorRun } from "./editor-run.ts";
 import { type HostsStore, messageOf } from "./hosts-store.ts";
+import "./host-form.css";
 
 const FIELD = "tm-input";
+const AREA = "tm-input tm-textarea";
+const PROTOCOLS: readonly SelectOption[] = [
+  { value: "ssh", label: "SSH" },
+  { value: "mosh", label: "Mosh" },
+  { value: "telnet", label: "Telnet" },
+];
+const onOff = (inherit: string): SelectOption[] => [
+  { value: "inherit", label: inherit },
+  { value: "on", label: "On" },
+  { value: "off", label: "Off" },
+];
 
 /**
  * The problems a failed save found, one per field, with the props that tie
@@ -405,66 +430,80 @@ export function HostForm({
       onDelete={undefined}
       onAskDelete={onAskDelete}
     >
-      <Field label="Name" {...check.error("label")}>
-        <input
-          value={label}
-          onChange={(e) => {
-            setLabel(e.target.value);
-            check.clear("label");
-          }}
-          {...check.aria("label")}
-          className={FIELD}
-        />
-      </Field>
-      <Field label="Address" {...check.error("address")}>
-        <input
-          value={address}
-          onChange={(e) => {
-            setAddress(e.target.value);
-            check.clear("address");
-          }}
-          {...check.aria("address")}
-          placeholder="db.example.com or 10.0.0.5"
-          spellCheck={false}
-          className={`${FIELD} font-mono`}
-        />
-      </Field>
-      <Field label="Protocol">
-        <select
-          value={protocol}
-          onChange={(e) => {
-            setProtocol(
-              e.target.value === "telnet" ? "telnet" : e.target.value === "mosh" ? "mosh" : "ssh",
-            );
-            setForwardError(undefined);
-            check.clear();
-          }}
-          className={FIELD}
-        >
-          <option value="ssh">SSH</option>
-          <option value="mosh">Mosh</option>
-          <option value="telnet">Telnet</option>
-        </select>
-      </Field>
-      {protocol === "mosh" && (
-        <p className="mb-3 text-xs opacity-70">
-          Signs in over SSH with this host's settings, then the terminal runs over Mosh, which keeps
-          going across sleep and network changes and shows typing at once. Needs Mosh installed here
-          and on the host, UDP ports 60000 to 61000 open to it, and a direct route: no jump host or
-          proxy. Files and forwards still use SSH. Not available on Windows.
-        </p>
-      )}
-      {protocol === "telnet" && (
-        <p className="mb-3 text-xs text-error">
-          Telnet sends everything, passwords included, as clear text. It connects on port 23 unless
-          this host sets a port; user, jump hosts, keys, the vault identity, agent forwarding,
-          environment variables, port forwards, and startup snippets are not used, and a group that
-          reaches its network through a jump host or a proxy cannot hold it.
-        </p>
-      )}
-      <div className="grid grid-cols-[1fr_7rem] gap-2">
+      <Section legend="Connection" icon={<Server />}>
+        <div className="tm-hf-row">
+          <Field label="Name" {...check.error("label")}>
+            <input
+              value={label}
+              onChange={(e) => {
+                setLabel(e.target.value);
+                check.clear("label");
+              }}
+              {...check.aria("label")}
+              className={FIELD}
+            />
+          </Field>
+          <SelectField
+            className="tm-hf-mid"
+            label="Protocol"
+            value={protocol}
+            options={PROTOCOLS}
+            onChange={(value) => {
+              setProtocol(value === "telnet" ? "telnet" : value === "mosh" ? "mosh" : "ssh");
+              setForwardError(undefined);
+              check.clear();
+            }}
+          />
+        </div>
+        {protocol === "mosh" && (
+          <p
+            className="tm-hf-note"
+            data-tip="Signs in over SSH with this host's settings, then the terminal runs over Mosh, which keeps going across sleep and network changes. Needs Mosh here and on the host, UDP 60000 to 61000 open, and no jump host or proxy. Files and forwards still use SSH. Not available on Windows."
+          >
+            Terminal over Mosh, sign-in over SSH.
+          </p>
+        )}
+        {protocol === "telnet" && (
+          <p
+            className="tm-hf-note tm-hf-warn"
+            data-tip="Port 23 unless this host sets one. User, jump hosts, keys, the vault identity, agent forwarding, environment variables, port forwards and startup snippets are not used, and a group that reaches its network through a jump host or a proxy cannot hold it."
+          >
+            Telnet sends everything, passwords included, as clear text.
+          </p>
+        )}
+        <div className="tm-hf-row">
+          <Field label="Address" {...check.error("address")}>
+            <input
+              value={address}
+              onChange={(e) => {
+                setAddress(e.target.value);
+                check.clear("address");
+              }}
+              {...check.aria("address")}
+              placeholder="server.example.com"
+              spellCheck={false}
+              className={`${FIELD} font-mono`}
+            />
+          </Field>
+          <Field className="tm-hf-narrow" label="Port" {...check.error("port")}>
+            <input
+              value={portText}
+              onChange={(e) => {
+                setPortText(e.target.value);
+                check.clear("port");
+              }}
+              inputMode="numeric"
+              {...check.aria("port")}
+              placeholder={protocol === "telnet" ? "23" : "22"}
+              className={FIELD}
+            />
+            {protocol !== "telnet" && !portText.trim() && inherited.port && (
+              <small>{inherited.port}</small>
+            )}
+          </Field>
+        </div>
         {shown.signIn && (
-          <Field label="User (blank inherits)" {...check.error("user")}>
+          <Field label="User" tip="Blank uses the group's user" {...check.error("user")}>
             <input
               value={user}
               onChange={(e) => {
@@ -472,77 +511,71 @@ export function HostForm({
                 check.clear("user");
               }}
               {...check.aria("user")}
+              placeholder={inherited.user ? undefined : "Inherited"}
               spellCheck={false}
               className={FIELD}
             />
             {!user.trim() && inherited.user && <small>{inherited.user}</small>}
           </Field>
         )}
-        <Field label="Port" {...check.error("port")}>
+      </Section>
+      <Section legend="Organize" icon={<Folder />}>
+        <div className="tm-hf-row tm-hf-end">
+          <SelectField
+            label="Group"
+            value={group}
+            options={[
+              { value: "", label: "No group" },
+              ...groupPaths(view.groups).map((g) => ({ value: g.id, label: g.path })),
+            ]}
+            onChange={setGroup}
+          />
+          <div className="tm-hf-actions">
+            <button type="button" className="tm-btn" onClick={() => setGroupEditor({ id: null })}>
+              <Plus aria-hidden />
+              New group
+            </button>
+            {selectedGroup && (
+              <button
+                type="button"
+                className="tm-btn"
+                onClick={() => setGroupEditor({ id: selectedGroup.id })}
+              >
+                <Pencil aria-hidden />
+                Edit group
+              </button>
+            )}
+          </div>
+        </div>
+        <Field label="Tags" tip="Comma-separated, as prod, web" {...check.error("tags")}>
           <input
-            value={portText}
+            value={tags}
             onChange={(e) => {
-              setPortText(e.target.value);
-              check.clear("port");
+              setTags(e.target.value);
+              check.clear("tags");
             }}
-            inputMode="numeric"
-            {...check.aria("port")}
-            placeholder={protocol === "telnet" ? "23" : "22"}
+            {...check.aria("tags")}
+            placeholder="prod, web"
+            spellCheck={false}
             className={FIELD}
           />
-          {protocol !== "telnet" && !portText.trim() && inherited.port && (
-            <small>{inherited.port}</small>
-          )}
         </Field>
-      </div>
-      <Field label="Group">
-        <select value={group} onChange={(e) => setGroup(e.target.value)} className={FIELD}>
-          <option value="">No group</option>
-          {groupPaths(view.groups).map((g) => (
-            <option key={g.id} value={g.id}>
-              {g.path}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <div className="flex gap-2">
-        <button type="button" className="tm-btn" onClick={() => setGroupEditor({ id: null })}>
-          New group
-        </button>
-        {selectedGroup && (
-          <button
-            type="button"
-            className="tm-btn"
-            onClick={() => setGroupEditor({ id: selectedGroup.id })}
-          >
-            Edit group
-          </button>
-        )}
-      </div>
-
-      <Field label="Tags (comma-separated)" {...check.error("tags")}>
-        <input
-          value={tags}
-          onChange={(e) => {
-            setTags(e.target.value);
-            check.clear("tags");
-          }}
-          {...check.aria("tags")}
-          spellCheck={false}
-          className={FIELD}
-        />
-      </Field>
-      <Field label="Notes">
-        <textarea
-          value={notes}
-          onChange={(event) => setNotes(event.target.value)}
-          rows={3}
-          className={FIELD}
-        />
-      </Field>
+        <Field label="Notes">
+          <textarea
+            value={notes}
+            onChange={(event) => setNotes(event.target.value)}
+            rows={2}
+            className={AREA}
+          />
+        </Field>
+      </Section>
       {shown.signIn && (
-        <>
-          <Field label="Jump hosts (like ssh -J; blank inherits)" {...check.error("jumps")}>
+        <Section legend="Sign-in" icon={<KeyMark />}>
+          <Field
+            label="Jump hosts"
+            tip="As ssh -J takes them. Blank uses the group's"
+            {...check.error("jumps")}
+          >
             <input
               disabled={direct}
               value={jumps}
@@ -559,9 +592,10 @@ export function HostForm({
               <small>{inherited.jumps}</small>
             )}
           </Field>
-          <label className="mb-3 flex items-center gap-2">
+          <label className="tm-hf-check">
             <input
               type="checkbox"
+              className="tm-checkbox"
               checked={direct}
               onChange={(e) => {
                 setDirect(e.target.checked);
@@ -571,13 +605,14 @@ export function HostForm({
             <span>Connect directly, without the group's jump hosts</span>
           </label>
           {host.settings.route && host.settings.route.kind !== "direct" && (
-            <p className="mb-3 text-xs opacity-70">
+            <p className="tm-hf-note">
               Connects through {describeRoute(host.settings.route)}. It came from ~/.ssh/config and
               is kept as it is.
             </p>
           )}
           <Field
-            label="Key files (blank uses ssh-agent and ~/.ssh/id_*)"
+            label="Key files"
+            tip="Blank uses ssh-agent and ~/.ssh/id_*"
             {...check.error("identityFiles")}
           >
             <input
@@ -596,7 +631,8 @@ export function HostForm({
               inherited.identityFiles && <small>{inherited.identityFiles}</small>}
           </Field>
           <Field
-            label="Agent socket (IdentityAgent; blank inherits, else the default agent; none turns it off)"
+            label="Agent socket"
+            tip="IdentityAgent. Blank inherits, else the default agent; none turns it off"
             {...check.error("identityAgent")}
           >
             <input
@@ -606,7 +642,7 @@ export function HostForm({
                 check.clear("identityAgent");
               }}
               {...check.aria("identityAgent")}
-              placeholder="~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh"
+              placeholder="Default agent"
               spellCheck={false}
               className={`${FIELD} font-mono`}
             />
@@ -620,7 +656,7 @@ export function HostForm({
             identities={identities}
             inherited={inherited.identity}
           />
-        </>
+        </Section>
       )}
       <SessionFields
         value={session}
@@ -793,22 +829,19 @@ export function GroupForm({
           className={FIELD}
         />
       </Field>
-      <Field label="Inside">
-        <select value={parent} onChange={(e) => setParent(e.target.value)} className={FIELD}>
-          <option value="">Top level</option>
-          {groupPaths(view.groups)
+      <SelectField
+        label="Inside"
+        value={parent}
+        options={[
+          { value: "", label: "Top level" },
+          ...groupPaths(view.groups)
             .filter((g) => !excluded.has(g.id))
-            .map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.path}
-              </option>
-            ))}
-        </select>
-      </Field>
-      <p className="mb-2 text-xs opacity-60">
-        Hosts in this group use these unless they set their own.
-      </p>
-      <div className="grid grid-cols-[1fr_7rem] gap-2">
+            .map((g) => ({ value: g.id, label: g.path })),
+        ]}
+        onChange={setParent}
+      />
+      <p className="tm-hf-note">Hosts in this group use these unless they set their own.</p>
+      <div className="tm-hf-row">
         <Field label="User" {...check.error("user")}>
           <input
             value={user}
@@ -822,7 +855,7 @@ export function GroupForm({
           />
           {!user.trim() && fromParent.user && <small>{fromParent.user}</small>}
         </Field>
-        <Field label="Port" {...check.error("port")}>
+        <Field className="tm-hf-narrow" label="Port" {...check.error("port")}>
           <input
             value={portText}
             onChange={(e) => {
@@ -836,7 +869,7 @@ export function GroupForm({
           {!portText.trim() && fromParent.port && <small>{fromParent.port}</small>}
         </Field>
       </div>
-      <Field label="Jump hosts (like ssh -J)" {...check.error("jumps")}>
+      <Field label="Jump hosts" tip="As ssh -J takes them" {...check.error("jumps")}>
         <input
           value={jumps}
           onChange={(e) => {
@@ -906,17 +939,19 @@ function IdentityField({
 }) {
   const known = identities.some((i) => i.id === value);
   return (
-    <Field label="Identity from the vault">
-      <select value={value} onChange={(e) => onChange(e.target.value)} className={FIELD}>
-        <option value="">{inherited ?? "None (inherit)"}</option>
-        {value && !known && <option value={value}>{`${value} (vault locked)`}</option>}
-        {identities.map((identity) => (
-          <option key={identity.id} value={identity.id}>
-            {identity.user ? `${identity.name} (${identity.user})` : identity.name}
-          </option>
-        ))}
-      </select>
-    </Field>
+    <SelectField
+      label="Identity from the vault"
+      value={value}
+      options={[
+        { value: "", label: inherited ?? "None (inherit)" },
+        ...(value && !known ? [{ value, label: `${value} (vault locked)` }] : []),
+        ...identities.map((identity) => ({
+          value: identity.id,
+          label: identity.user ? `${identity.name} (${identity.user})` : identity.name,
+        })),
+      ]}
+      onChange={onChange}
+    />
   );
 }
 
@@ -953,78 +988,72 @@ function SessionFields({
     (value.forwardAgent === "on" || (value.forwardAgent === "inherit" && forwarding?.enabled));
   const set = (patch: Partial<SessionFieldsState>) => onChange({ ...value, ...patch });
   return (
-    <details className="rounded border border-line bg-surface-2 px-3 py-2 mb-3">
-      <summary className="cursor-pointer select-none">Session</summary>
-      <div className="mt-2">
+    <details className="tm-hf-more">
+      <summary>
+        <TerminalMark aria-hidden />
+        Session
+      </summary>
+      <div>
         {shown.forwardAgent && (
-          <Field label="Forward the SSH agent (ssh -A)">
-            <select
-              value={value.forwardAgent}
-              onChange={(e) => set({ forwardAgent: guardChoice(e.target.value) })}
-              className={FIELD}
-            >
-              <option value="inherit">
-                {forwarding
-                  ? `Inherited from ${forwarding.group}: ${forwarding.enabled ? "On" : "Off"}`
-                  : "Inherit (off by default)"}
-              </option>
-              <option value="on">On</option>
-              <option value="off">Off</option>
-            </select>
-          </Field>
+          <SelectField
+            label="Forward the SSH agent (ssh -A)"
+            value={value.forwardAgent}
+            options={onOff(
+              forwarding
+                ? `Inherited from ${forwarding.group}: ${forwarding.enabled ? "On" : "Off"}`
+                : "Inherit (off by default)",
+            )}
+            onChange={(next) => set({ forwardAgent: guardChoice(next) })}
+          />
         )}
         {forwards && (
-          <p className="mb-3 text-xs text-error">
+          <p className="tm-hf-note tm-hf-warn">
             {value.forwardAgent === "inherit" ? "A group forwards the agent. " : ""}
             Anyone with root on the server can use your agent&apos;s keys while you are connected.
           </p>
         )}
-        <Field label="Record commands in the history">
-          <select
+        <div className="tm-hf-row">
+          <SelectField
+            label="Record commands in the history"
             value={value.history}
-            onChange={(e) => set({ history: guardChoice(e.target.value) })}
-            className={FIELD}
-          >
-            <option value="inherit">
-              {history
+            options={onOff(
+              history
                 ? `Inherited from ${history.group}: ${history.enabled ? "On" : "Off"}`
-                : "Inherit (on by default)"}
-            </option>
-            <option value="on">On</option>
-            <option value="off">Off</option>
-          </select>
-        </Field>
-        {shown.encoding && (
-          <Field label="Character set">
-            <select
+                : "Inherit (on by default)",
+            )}
+            onChange={(next) => set({ history: guardChoice(next) })}
+          />
+          {shown.encoding && (
+            <SelectField
+              label="Character set"
               value={value.encoding}
-              onChange={(e) => set({ encoding: encodingChoice(e.target.value) })}
-              className={FIELD}
-            >
-              <option value="inherit">
-                {encoding
-                  ? `Inherited from ${encoding.group}: ${
-                      ENCODINGS.find(([spec]) => spec === encoding.encoding)?.[1] ??
-                      encoding.encoding
-                    }`
-                  : "Inherit (UTF-8 by default)"}
-              </option>
-              {ENCODINGS.map(([spec, name]) => (
-                <option key={spec} value={spec}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </Field>
-        )}
+              options={[
+                {
+                  value: "inherit",
+                  label: encoding
+                    ? `Inherited from ${encoding.group}: ${
+                        ENCODINGS.find(([spec]) => spec === encoding.encoding)?.[1] ??
+                        encoding.encoding
+                      }`
+                    : "Inherit (UTF-8 by default)",
+                },
+                ...ENCODINGS.map(([spec, name]) => ({ value: spec, label: name })),
+              ]}
+              onChange={(next) => set({ encoding: encodingChoice(next) })}
+            />
+          )}
+        </div>
         {protocol === "mosh" && (
-          <p className="mb-2 text-xs opacity-60">
+          <p className="tm-hf-note">
             A Mosh terminal is always UTF-8 and takes no environment variables or agent forwarding.
           </p>
         )}
         {shown.env && (
           <>
-            <Field label="Environment variables (one per line, as LANG=C.UTF-8)">
+            <Field
+              label="Environment variables"
+              tip="One per line, as LANG=C.UTF-8. The server keeps only the names its AcceptEnv allows. Saved as plain text: keep secrets out"
+            >
               <textarea
                 value={value.env}
                 onChange={(e) => set({ env: e.target.value })}
@@ -1040,11 +1069,11 @@ function SessionFields({
                     .filter(Boolean)
                     .join(" ") || undefined
                 }
-                className={`${FIELD} font-mono`}
+                className={`${AREA} font-mono`}
               />
             </Field>
             {envError !== undefined && (
-              <p id={envErrorId} role="alert" className="mb-2 text-error">
+              <p id={envErrorId} role="alert" className="tm-hf-error">
                 {envError}
               </p>
             )}
@@ -1052,7 +1081,7 @@ function SessionFields({
               <ul
                 id={envListId}
                 aria-label="Inherited environment variables"
-                className="mb-2 text-xs"
+                className="tm-hf-inherited"
               >
                 {inheritedEnv.map((variable) => (
                   <li
@@ -1066,10 +1095,6 @@ function SessionFields({
                 ))}
               </ul>
             )}
-            <p className="text-xs opacity-60">
-              The server keeps only the names its AcceptEnv allows. Values are saved in the host
-              list as plain text: keep secrets out of them.
-            </p>
           </>
         )}
       </div>
@@ -1099,25 +1124,21 @@ function GuardFields({
 }) {
   const set = (patch: Partial<GuardFieldsState>) => onChange({ ...value, ...patch });
   return (
-    <details
-      className="rounded border border-line bg-surface-2 px-3 py-2 mb-3"
-      open={value.enabled === "on"}
-    >
-      <summary className="cursor-pointer select-none">Prod guard</summary>
-      <div className="mt-2">
-        <Field label="Check commands before they run">
-          <select
-            value={value.enabled}
-            onChange={(e) => set({ enabled: guardChoice(e.target.value) })}
-            className={FIELD}
-          >
-            <option value="inherit">{inherited}</option>
-            <option value="on">On</option>
-            <option value="off">Off</option>
-          </select>
-        </Field>
+    <details className="tm-hf-more" open={value.enabled === "on"}>
+      <summary>
+        <Locked aria-hidden />
+        Prod guard
+      </summary>
+      <div>
+        <SelectField
+          label="Check commands before they run"
+          value={value.enabled}
+          options={onOff(inherited)}
+          onChange={(next) => set({ enabled: guardChoice(next) })}
+        />
         <Field
-          label="Always ask before (one pattern per line, * matches anything)"
+          label="Always ask before"
+          tip="One pattern per line; * matches anything. A deny pattern always asks, even when an allow pattern matches"
           {...check.error("deny")}
         >
           <textarea
@@ -1127,11 +1148,15 @@ function GuardFields({
             rows={2}
             placeholder="systemctl stop *"
             spellCheck={false}
-            className={`${FIELD} font-mono`}
+            className={`${AREA} font-mono`}
           />
         </Field>
         <InheritedPatterns label="Groups also ask before" patterns={patterns.deny} />
-        <Field label="Never ask before" {...check.error("allow")}>
+        <Field
+          label="Never ask before"
+          tip="Patterns from the host and all its groups apply"
+          {...check.error("allow")}
+        >
           <textarea
             value={value.allow}
             {...check.aria("allow")}
@@ -1139,14 +1164,10 @@ function GuardFields({
             rows={2}
             placeholder="rm -rf /tmp/build/*"
             spellCheck={false}
-            className={`${FIELD} font-mono`}
+            className={`${AREA} font-mono`}
           />
         </Field>
         <InheritedPatterns label="Groups also never ask before" patterns={patterns.allow} />
-        <p className="text-xs opacity-60">
-          Patterns from the host and all its groups apply. A deny pattern always asks, even when an
-          allow pattern matches.
-        </p>
       </div>
     </details>
   );
@@ -1163,10 +1184,8 @@ function InheritedPatterns({
   const id = useId();
   if (patterns.length === 0) return null;
   return (
-    <div className="mb-3 text-xs">
-      <p id={id} className="opacity-70">
-        {label}
-      </p>
+    <div className="tm-hf-inherited">
+      <p id={id}>{label}</p>
       <ul aria-labelledby={id}>
         {patterns.map((item) => (
           <li key={`${item.group}\n${item.pattern}`}>
@@ -1180,26 +1199,77 @@ function InheritedPatterns({
 
 function Field({
   label,
+  tip,
   error,
   errorId,
+  className,
   children,
 }: {
   label: string;
+  /** What the field takes, shown as its tooltip rather than in the label. */
+  tip?: string;
   /** Why the last save refused the field; it shows under the control. */
   error?: string | undefined;
   errorId?: string;
+  className?: string;
   children: ReactNode;
 }) {
   return (
-    <label className="mb-3 block">
-      <span className="mb-1.5 block text-[13px] font-medium text-muted">{label}</span>
+    <label className={cx("tm-hf-field", className)} data-tip={tip}>
+      <span className="tm-hf-label">{label}</span>
       {children}
       {error !== undefined && (
-        <span id={errorId} role="alert" className="block text-error">
+        <span id={errorId} role="alert" className="tm-hf-error">
           {error}
         </span>
       )}
     </label>
+  );
+}
+
+/** A dropdown drawn by the app, under its label as a Field lays one out; the label names it. */
+function SelectField({
+  label,
+  className,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  className?: string;
+  value: string;
+  options: readonly SelectOption[];
+  onChange: (value: string) => void;
+}) {
+  const labelId = useId();
+  return (
+    <div className={cx("tm-hf-field", className)}>
+      <span id={labelId} className="tm-hf-label">
+        {label}
+      </span>
+      <Select aria-labelledby={labelId} value={value} options={options} onChange={onChange} />
+    </div>
+  );
+}
+
+/** A titled group of fields with a rule above it, as the reference lays out a form. */
+function Section({
+  legend,
+  icon,
+  children,
+}: {
+  legend: string;
+  icon: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <fieldset className="tm-hf-section">
+      <legend>
+        {icon}
+        {legend}
+      </legend>
+      {children}
+    </fieldset>
   );
 }
 
@@ -1269,8 +1339,8 @@ function Form({
     field.focus();
   }, [failures]);
   return (
-    <form ref={formRef} onSubmit={onSubmit} className="p-4">
-      <h2 id={titleId} className="mb-3 font-semibold">
+    <form ref={formRef} onSubmit={onSubmit} className="tm-host-form">
+      <h2 id={titleId} className="tm-hf-title">
         {title}
       </h2>
       {children}
@@ -1346,22 +1416,16 @@ export function HighlightFields({
   /** The groups' sets that apply after these, as `inheritedHighlightSets` lists them. */
   inherited?: readonly InheritedSet[];
 }) {
-  const selectId = useId();
   const inheritedId = useId();
   const byId = new Map(sets.map((s) => [s.id, s]));
   const left = sets.filter((s) => !value.includes(s.id));
   return (
-    <details
-      className="rounded border border-line bg-surface-2 px-3 py-2 mb-3"
-      open={value.length > 0 || inherited.length > 0}
-    >
-      <summary className="cursor-pointer select-none">Highlight sets</summary>
-      <div className="mt-2 flex flex-col gap-1">
-        {value.length === 0 && (
-          <p className="opacity-60">
-            Colour what output matches. Sets named here add to those of the groups above.
-          </p>
-        )}
+    <details className="tm-hf-more" open={value.length > 0 || inherited.length > 0}>
+      <summary data-tip="Colour what output matches. Sets named here add to those of the groups above">
+        <Eye aria-hidden />
+        Highlight sets
+      </summary>
+      <div className="tm-hf-list">
         <ol aria-label="Highlight sets" className="flex flex-col gap-1">
           {value.map((id, i) => {
             const name = byId.get(id)?.name ?? `${id} (deleted)`;
@@ -1391,29 +1455,20 @@ export function HighlightFields({
           })}
         </ol>
         {left.length > 0 && value.length < MAX_SETS && (
-          <label htmlFor={selectId} className="flex items-center gap-2">
-            Add
-            <select
-              id={selectId}
-              aria-label="Add a highlight set"
-              value=""
-              onChange={(e) => {
-                if (e.target.value) onChange([...value, e.target.value]);
-              }}
-              className={FIELD}
-            >
-              <option value="">Choose a set</option>
-              {left.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Select
+            className="tm-hf-add"
+            aria-label="Add a highlight set"
+            value=""
+            placeholder="Add a highlight set…"
+            options={left.map((s) => ({ value: s.id, label: s.name }))}
+            onChange={(next) => {
+              if (next) onChange([...value, next]);
+            }}
+          />
         )}
         {inherited.length > 0 && (
           <>
-            <p id={inheritedId} className="mt-1 text-xs opacity-70">
+            <p id={inheritedId} className="tm-hf-inherited">
               Then from the groups
             </p>
             <ul aria-labelledby={inheritedId} className="flex flex-col gap-1 text-xs">
@@ -1443,15 +1498,14 @@ function StartupFields({
   snippets: readonly SnippetView[];
   onChange: (value: readonly string[]) => void;
 }) {
-  const selectId = useId();
   const byId = new Map(snippets.map((s) => [startupChoice(s, value), s]));
   const left = snippets.filter((s) => !startupChoice(s, value));
   return (
-    <fieldset className="flex flex-col gap-1 rounded border border-current/15 p-2">
-      <legend className="px-1">Startup snippets</legend>
-      {value.length === 0 && (
-        <p className="opacity-60">Each new shell on this host can start by running snippets.</p>
-      )}
+    <fieldset className="tm-hf-section tm-hf-list">
+      <legend data-tip="Each new shell on this host can start by running snippets">
+        <Play aria-hidden />
+        Startup snippets
+      </legend>
       <ol aria-label="Startup snippets" className="flex flex-col gap-1">
         {value.map((id, i) => {
           const selected = byId.get(id);
@@ -1489,24 +1543,19 @@ function StartupFields({
         })}
       </ol>
       {left.length > 0 && value.length < MAX_STARTUP && (
-        <label htmlFor={selectId} className="flex items-center gap-2">
-          Add
-          <select
-            id={selectId}
-            value=""
-            onChange={(e) => {
-              if (e.target.value) onChange([...value, e.target.value]);
-            }}
-            className={FIELD}
-          >
-            <option value="">Choose a snippet</option>
-            {left.map((s) => (
-              <option key={s.id} value={s.startup_ref ?? s.id}>
-                {s.folder ? `${s.folder} / ${s.name}` : s.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Select
+          className="tm-hf-add"
+          aria-label="Add a startup snippet"
+          value=""
+          placeholder="Add a snippet…"
+          options={left.map((s) => ({
+            value: s.startup_ref ?? s.id,
+            label: s.folder ? `${s.folder} / ${s.name}` : s.name,
+          }))}
+          onChange={(next) => {
+            if (next) onChange([...value, next]);
+          }}
+        />
       )}
     </fieldset>
   );

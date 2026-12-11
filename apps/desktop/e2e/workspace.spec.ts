@@ -25,6 +25,17 @@ test("runs commands in the first terminal", async ({ page }) => {
   await expect(screenOf(focusedPane(page))).toContainText("hello from e2e");
 });
 
+test("marks a plain shell's tab with the agent CLI typed in it, until it exits", async ({
+  page,
+}) => {
+  const tab = frame(page).tab({ selected: true });
+  await expect(frame(page).tabMark(tab)).toHaveCount(0);
+  await typeIn(page, "claude");
+  await expect(frame(page).tabMark(tab)).toHaveAttribute("data-mark", "Claude Code");
+  await typeIn(page, "/exit");
+  await expect(frame(page).tabMark(tab)).toHaveCount(0);
+});
+
 test("opens, cycles and closes tabs with shortcuts, asking before a shell ends", async ({
   page,
 }) => {
@@ -69,6 +80,62 @@ test("splits panes and moves focus between them", async ({ page }) => {
 
   await page.keyboard.press("Control+Shift+E");
   await expect(panes(page)).toHaveCount(3);
+});
+
+async function launchOpenCode(page: Page) {
+  const ui = frame(page);
+  await ui.newTabButton.click();
+  await ui.launcher.getByRole("menuitem", { name: /^OpenCode\b/u }).click();
+  await expect(ui.tab({ selected: true })).toContainText("OpenCode");
+  await expect(ui.focusedScreen).toContainText("$");
+  return ui.pane(await ui.focusedPaneId());
+}
+
+test("splits a plain agent into an ordinary shell without restarting the agent", async ({
+  page,
+}) => {
+  const ui = frame(page);
+  const agent = await launchOpenCode(page);
+  await ui.inputOf(agent).press("Control+Shift+D");
+  await expect(ui.panes).toHaveCount(2);
+  const sibling = ui.pane(await ui.focusedPaneId());
+  await expect(ui.screenOf(sibling)).toContainText("$");
+  await typeIn(page, "echo sibling-ready");
+  await expect(ui.screenOf(sibling)).toContainText("sibling-ready");
+  await expect(ui.screenOf(agent)).not.toContainText("sibling-ready");
+
+  await sibling.getByRole("button", { name: "Close pane" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("This is a local shell. Closing the pane ends its process.");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(ui.panes).toHaveCount(2);
+});
+
+test("keeps the first click on an unfocused pane control when the tab mixes a shell and an agent", async ({
+  page,
+}) => {
+  const ui = frame(page);
+  const shell = ui.pane(await ui.focusedPaneId());
+  const hint = page.getByRole("region", { name: "Getting started" });
+  await expect(hint).toBeVisible();
+  await typeIn(page, "echo still-here");
+  const agent = await launchOpenCode(page);
+  await ui.tab({ name: "Terminal", exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Split and Move Right" }).click();
+  await expect(shell).toHaveAttribute("data-focused", "true");
+  await agent.hover();
+  await agent.getByRole("button", { name: "Maximize pane" }).click();
+  await expect(agent).toHaveAttribute("data-maximized", "true");
+  await expect(shell).toHaveAttribute("inert", "");
+  await agent.getByRole("button", { name: "Restore panes" }).click();
+  await expect(ui.screenOf(shell)).toContainText("still-here");
+  await shell.hover();
+  await shell.getByRole("button", { name: "Close pane" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("This is a local shell. Closing the pane ends its process.");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(hint).toHaveCount(0);
+  await expect(ui.panes).toHaveCount(2);
 });
 
 test("closes a pane whose shell exits cleanly, and keeps one that fails", async ({ page }) => {
@@ -206,13 +273,22 @@ test("opens the launcher under New tab and starts the shell picked there", async
   expect(box!.y).toBeGreaterThanOrEqual(below!.y + below!.height);
   await expect(launcher.getByRole("group", { name: "Terminal" })).toBeVisible();
   const agents = launcher.getByRole("group", { name: "Coding agents" });
-  await expect(agents.getByRole("menuitem")).toHaveCount(4);
-  await Promise.all(
-    ["Claude Code", "Codex", "OpenCode", "Gemini CLI"].map((name) =>
-      expect(
-        agents.getByRole("menuitem", { name, exact: true, disabled: true }),
-      ).toHaveAccessibleDescription("Agent inventory has not been checked"),
-    ),
+  // This computer is checked for agents on the first New tab: the ones
+  // found, then the ones missing behind one row, then the task worktree
+  // entry (#746).
+  await expect(agents.getByRole("menuitem")).toHaveText([
+    /^Codex/u,
+    /^OpenCode/u,
+    /^2 more agents not installed/u,
+    /^Create task worktree…/u,
+  ]);
+  await expect(
+    agents.getByRole("menuitem", { name: "Agent inventory has not been checked" }),
+  ).toHaveCount(0);
+  await expect(
+    agents.getByRole("menuitem", { name: "Create task worktree…", exact: true, disabled: true }),
+  ).toHaveAccessibleDescription(
+    "Select a saved local project other than Home to create a task worktree.",
   );
   await page.keyboard.press("Escape");
   await expect(launcher).toBeHidden();
@@ -221,7 +297,10 @@ test("opens the launcher under New tab and starts the shell picked there", async
   const pane = focusedPane(page);
   await button.click();
   await expect(launcher).toBeVisible();
-  await pane.locator(".xterm-screen").click();
+  // A click on the terminal outside the launcher, which opens over its top left.
+  const screen = pane.locator(".xterm-screen");
+  const size = (await screen.boundingBox())!;
+  await screen.click({ position: { x: size.width - 8, y: size.height - 8 } });
   await expect(launcher).toBeHidden();
   await expect(pane.locator(".xterm-helper-textarea")).toBeFocused();
 
@@ -274,7 +353,7 @@ test("marks a tab from a pane split after it opened", async ({ page }) => {
   await expect(tabs(page).first().getByRole("img", { name: "New output" })).toBeVisible();
 });
 
-test("opens the tab menu from the keyboard, with Share session disabled and why", async ({
+test("opens the tab menu from the keyboard, and opens the local sharing preview", async ({
   page,
 }) => {
   await tabs(page).first().focus();
@@ -282,26 +361,42 @@ test("opens the tab menu from the keyboard, with Share session disabled and why"
   const menu = page.getByRole("menu", { name: /^Actions for /u });
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("menuitem")).toHaveText([
-    /Maximise pane/u,
-    /Close pane/u,
-    /Share session…/u,
-    /Start recording/u,
-    /Captured lines/u,
-    /Session info/u,
-    /Rename tab/u,
-    /Close tab…/u,
+    /Maximize Pane/u,
+    /Close Pane/u,
+    /Share Session Preview…/u,
+    /Session Info/u,
+    /Start Recording/u,
+    /Captured Lines/u,
+    /^Close/u,
+    /Close Other Tabs/u,
+    /Close All Tabs/u,
+    /Close Tabs to the Left/u,
+    /Close Tabs to the Right/u,
+    /Copy Path\/Reference…/u,
+    /Split Right/u,
+    /Split and Move Right/u,
+    /Split Down/u,
+    /Split and Move Down/u,
+    /Pin Tab/u,
+    /Rename Tab…/u,
+    /Rename Pane…/u,
   ]);
-  const share = menu.getByRole("menuitem", { name: /Share session/u });
-  await expect(share).toHaveAttribute("aria-disabled", "true");
-  await expect(share).toHaveAccessibleDescription(
-    "Sharing needs a relay, which this build does not have",
-  );
+  await menu.getByRole("menuitem", { name: /Share Session/u }).press("Enter");
+  const share = page.getByRole("dialog", { name: "Session sharing preview" });
+  await expect(share.getByRole("radio", { name: /From now on/u })).toBeChecked();
+  await share.getByRole("button", { name: "Cancel" }).click();
+  await expect(share).toBeHidden();
+  // Closing the dialog returns to the session.
+  await expect(frame(page).terminalInput).toBeFocused();
+  await tabs(page).first().focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(menu).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(tabs(page).first()).toBeFocused();
 
   await page.keyboard.press("Shift+F10");
-  await menu.getByRole("menuitem", { name: "Captured lines", exact: true }).press("Enter");
+  await menu.getByRole("menuitem", { name: "Captured Lines", exact: true }).press("Enter");
   const captures = page.getByRole("region", { name: "Captured lines" });
   await expect(captures.getByRole("button", { name: "Close" })).toBeFocused();
 });
@@ -312,7 +407,7 @@ test("maximises a pane from the tab menu and restores the panes", async ({ page 
   await frame(page)
     .tabList.getByRole("button", { name: /^More actions for /u })
     .click();
-  await page.getByRole("menuitem", { name: /Maximise pane/u }).click();
+  await page.getByRole("menuitem", { name: /Maximize Pane/u }).click();
   // The other pane stays mounted, inert, so its session keeps running.
   const shown = panes(page).and(page.locator(":not([inert])"));
   await expect(shown).toHaveCount(1);
@@ -320,7 +415,7 @@ test("maximises a pane from the tab menu and restores the panes", async ({ page 
   await frame(page)
     .tabList.getByRole("button", { name: /^More actions for /u })
     .click();
-  await page.getByRole("menuitem", { name: /Restore panes/u }).click();
+  await page.getByRole("menuitem", { name: /Restore Panes/u }).click();
   await expect(shown).toHaveCount(2);
 });
 
@@ -341,7 +436,8 @@ test("keeps a keyboard resize of the panes across a reload", async ({ page }) =>
 });
 
 test("scrolls the strip sideways under a vertical wheel, and never the page", async ({ page }) => {
-  await page.setViewportSize({ width: 700, height: 600 });
+  // The narrowest window with a tab strip: the phone frame takes over below 760 px.
+  await page.setViewportSize({ width: 760, height: 600 });
   for (let i = 0; i < 12; i += 1) {
     // oxlint-disable-next-line no-await-in-loop -- one tab after another
     await frame(page).newTab();
@@ -351,7 +447,7 @@ test("scrolls the strip sideways under a vertical wheel, and never the page", as
   await expect(tabs(page).last()).toBeInViewport();
   await tabs(page).first().click();
   await expect(tabs(page).first()).toBeInViewport();
-  const strip = frame(page).tabList;
+  const strip = frame(page).tabScroller;
   const before = await strip.evaluate((el) => el.scrollLeft);
   await strip.hover();
   await page.mouse.wheel(0, 300);

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import "@/app/styles.css";
+
 import { useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
@@ -12,6 +14,7 @@ import { type SidebarLayout } from "@/features/sidebar/sidebar-layout.ts";
 
 import { Frame, type FrameProps } from "./Frame.tsx";
 import { INSPECTOR_WIDTH, MAIN_MIN, SIDEBAR_WIDTH } from "./frame.ts";
+import { WindowControls } from "./WindowControls.tsx";
 
 afterEach(resetTheme);
 
@@ -29,6 +32,37 @@ function frame(over: Partial<FrameProps> = {}): FrameProps {
     onNavSheetChange: () => {},
     ...over,
   };
+}
+
+const DRAG_REGION = "data-tauri-drag-region";
+
+/** Tauri's drag script's clickable elements: a press on one never drags. */
+const clickable = (el: HTMLElement) =>
+  ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY"].includes(el.tagName) ||
+  (el.hasAttribute("contenteditable") && el.getAttribute("contenteditable") !== "false") ||
+  (el.hasAttribute("tabindex") && el.getAttribute("tabindex") !== "-1") ||
+  ["button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option"].includes(
+    el.getAttribute("role") ?? "",
+  );
+
+/**
+ * Whether a left press at (x, y) starts a window drag, by the rule of
+ * Tauri 2.13's drag script (`tauri/src/window/scripts/drag.js`): walk up from
+ * the element pressed; a clickable element with no drag attribute stops it,
+ * and a bare attribute counts only on the element pressed itself.
+ */
+function dragsAt(x: number, y: number): boolean {
+  const pressed = document.elementFromPoint(x, y);
+  for (let el = pressed; el; el = el.parentElement) {
+    if (!(el instanceof HTMLElement)) continue;
+    const attr = el.getAttribute(DRAG_REGION);
+    if (clickable(el) && attr === null) return false;
+    if (attr === null) continue;
+    if (attr === "false") return false;
+    if (attr === "deep") return true;
+    if (attr === "" || attr === "true") return el === pressed;
+  }
+  return false;
 }
 
 const currentMode = () =>
@@ -96,6 +130,19 @@ async function at(width: number, props: Partial<FrameProps> = {}) {
   return { view, mode: currentMode };
 }
 
+/** Window controls for `platform`, which do nothing when pressed. */
+const controls = (platform: "mac" | "other") => (
+  <WindowControls
+    platform={platform}
+    minimizeBehavior="taskbar"
+    closeBehavior="tray"
+    maximized={false}
+    onMinimize={() => {}}
+    onToggleMaximize={() => {}}
+    onClose={() => {}}
+  />
+);
+
 describe("Frame", () => {
   it("reports wide at sidebar + inspector + 520 px, medium at sidebar + 520 px, narrow below", async () => {
     const wide = SIDEBAR_WIDTH + INSPECTOR_WIDTH + MAIN_MIN;
@@ -110,6 +157,180 @@ describe("Frame", () => {
       const { view, mode } = await at(width);
       // oxlint-disable-next-line no-await-in-loop -- see above
       await vi.waitFor(() => expect(mode()).toBe(expected));
+      // oxlint-disable-next-line no-await-in-loop -- see above
+      await view.unmount();
+    }
+  });
+
+  it("lays out the header as the UI reference does, with no workspace text between its controls", async () => {
+    const { view } = await at(1400, {
+      inspector: <aside aria-label="Inspector">files</aside>,
+    });
+    const header = view.getByRole("banner").element();
+    const names = [...header.querySelectorAll("button")].map(
+      (b) => b.getAttribute("aria-label") ?? b.textContent?.trim(),
+    );
+    expect(names).toEqual(["Collapse sidebar", "tauminus", "Search commands", "Hide Inspector"]);
+    // Every visible word in the header belongs to one of its controls.
+    const loose = [...header.childNodes].filter(
+      (n) =>
+        !(n instanceof HTMLElement && n.querySelector("button, [role=menu]")) &&
+        !(n instanceof HTMLButtonElement) &&
+        (n.textContent ?? "").trim() !== "",
+    );
+    expect(loose).toEqual([]);
+  });
+
+  it("puts the macOS traffic lights at the title bar's left edge and nothing on the right", async () => {
+    const { view } = await at(1400, {
+      platform: "mac",
+      inspector: <aside aria-label="Inspector">files</aside>,
+      windowControls: controls("mac"),
+    });
+    const header = view.getByRole("banner").element();
+    const names = [...header.querySelectorAll("button")].map(
+      (b) => b.getAttribute("aria-label") ?? b.textContent?.trim(),
+    );
+    expect(names).toEqual([
+      "Close to tray",
+      "Minimize",
+      "Maximize",
+      "Collapse sidebar",
+      "tauminus",
+      "Search commands",
+      "Hide Inspector",
+    ]);
+    const lights = [...header.querySelectorAll<HTMLElement>(".tm-tl")];
+    expect(lights.map((l) => Math.round(l.getBoundingClientRect().width))).toEqual([12, 12, 12]);
+    expect(getComputedStyle(lights[0]).backgroundColor).toBe("rgb(255, 95, 87)");
+    // The toggle's glyph sits 14 px from the last light and from the logo.
+    const glyph = header.querySelector("button[aria-label='Collapse sidebar'] svg")!;
+    const logo = header.querySelector("img")!;
+    const g = glyph.getBoundingClientRect();
+    expect(Math.round(g.left - lights[2].getBoundingClientRect().right)).toBe(14);
+    expect(Math.round(logo.getBoundingClientRect().left - g.right)).toBe(14);
+    await view.unmount();
+
+    // Windows keeps its caption buttons at the right, after Inspector.
+    const win = await at(1400, {
+      platform: "other",
+      inspector: <aside aria-label="Inspector">files</aside>,
+      windowControls: controls("other"),
+    });
+    const last = [...win.view.getByRole("banner").element().querySelectorAll("button")].map((b) =>
+      b.getAttribute("aria-label"),
+    );
+    expect(last.slice(-3)).toEqual(["Minimize", "Maximize", "Close to tray"]);
+    expect(last[0]).toBe("Collapse sidebar");
+  });
+
+  it("draws no line between the title bar, sidebar, work area, Inspector and status bar", async () => {
+    const { view } = await at(1400, { inspector: <aside aria-label="Inspector">files</aside> });
+    const surface = getComputedStyle(view.getByRole("banner").element()).backgroundColor;
+    for (const el of [
+      view.getByRole("banner").element(),
+      view.getByRole("contentinfo", { name: "Status bar" }).element(),
+      document.querySelector("main")!,
+    ]) {
+      const style = getComputedStyle(el);
+      expect(style.backgroundColor).toBe(surface);
+      for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
+        expect(style[`border${side}Width`]).toBe("0px");
+      }
+    }
+    const search = view.getByRole("button", { name: "Search commands" }).element();
+    expect(search.getBoundingClientRect().height).toBe(28);
+    expect(search.getBoundingClientRect().width).toBeGreaterThanOrEqual(280);
+    expect(getComputedStyle(search).fontSize).toBe("12px");
+  });
+
+  it("aligns the sidebar toggle with the rail's icons when the sidebar is the rail", async () => {
+    const { view } = await at(1400, { sidebarLayout: { form: "rail", width: 256 } });
+    const toggle = view.getByRole("button", { name: "Expand sidebar" }).element();
+    const t = toggle.getBoundingClientRect();
+    // The rail slot: the docked column the rail fills.
+    const railBox = rail()!.parentElement!.getBoundingClientRect();
+    expect(Math.round(t.left + t.width / 2)).toBe(Math.round(railBox.left + railBox.width / 2));
+  });
+
+  it("centres the search button in the header, wide and narrow", async () => {
+    for (const width of [1400, 600]) {
+      // oxlint-disable-next-line no-await-in-loop -- each width renders on its own
+      const { view } = await at(width);
+      const header = view.getByRole("banner").element().getBoundingClientRect();
+      const search = view
+        .getByRole("button", { name: "Search commands" })
+        .element()
+        .getBoundingClientRect();
+      expect(
+        Math.abs(search.left + search.width / 2 - (header.left + header.width / 2)),
+      ).toBeLessThan(1);
+      expect(
+        Math.abs(search.top + search.height / 2 - (header.top + header.height / 2)),
+      ).toBeLessThan(1);
+      expect(search.width).toBeGreaterThanOrEqual(width === 1400 ? 220 : 0);
+      // oxlint-disable-next-line no-await-in-loop -- see above
+      await view.unmount();
+    }
+  });
+
+  it("moves the window from the header's empty space and never from a control in it", async () => {
+    // Within the 1280 px test viewport, so every point can be hit-tested.
+    for (const width of [1200, 600]) {
+      // oxlint-disable-next-line no-await-in-loop -- each width renders on its own
+      const { view } = await at(width, {
+        inspector: <aside aria-label="Inspector">files</aside>,
+        windowControls: (
+          <WindowControls
+            minimizeBehavior="taskbar"
+            closeBehavior="tray"
+            maximized={false}
+            onMinimize={() => {}}
+            onToggleMaximize={() => {}}
+            onClose={() => {}}
+          />
+        ),
+      });
+      const header = view.getByRole("banner").element();
+      const spacer = header.querySelector(":scope > [aria-hidden]");
+      expect(header.hasAttribute(DRAG_REGION)).toBe(true);
+      expect(spacer?.hasAttribute(DRAG_REGION)).toBe(true);
+
+      const buttons = [...header.querySelectorAll("button")];
+      expect(
+        buttons.slice(1).map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()),
+      ).toEqual([
+        "tauminus",
+        "Search commands",
+        expect.stringMatching(/Inspector$/),
+        "Minimize",
+        "Maximize",
+        "Close to tray",
+      ]);
+      for (const button of buttons) {
+        expect(button.closest(`[${DRAG_REGION}]:not(header)`)).toBeNull();
+        // A press at its centre lands on the button, even the search button
+        // that sits over the spacer, so it clicks rather than drags.
+        const box = button.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        expect(button.contains(document.elementFromPoint(x, y))).toBe(true);
+        expect(dragsAt(x, y)).toBe(false);
+      }
+
+      // The empty space either side of the search button moves the window.
+      const search = view.getByRole("button", { name: "Search commands" }).element();
+      const menu = view.getByRole("button", { name: "tauminus" }).element();
+      const inspector = buttons[3];
+      const s = search.getBoundingClientRect();
+      const middle = s.top + s.height / 2;
+      const leftGap = (menu.getBoundingClientRect().right + s.left) / 2;
+      const rightGap = (s.right + inspector.getBoundingClientRect().left) / 2;
+      expect(dragsAt(leftGap, middle)).toBe(true);
+      expect(dragsAt(rightGap, middle)).toBe(true);
+      // So does the header's top edge, above the controls.
+      const top = header.getBoundingClientRect().top + 1;
+      expect(dragsAt(leftGap, top)).toBe(true);
       // oxlint-disable-next-line no-await-in-loop -- see above
       await view.unmount();
     }
@@ -168,8 +389,15 @@ describe("Frame", () => {
     expect(tree()).toBeNull();
     // A narrow window has no edge to drag: the rail is all that docks.
     expect(edge()).toBeNull();
-    await userEvent.click(view.getByRole("button", { name: "Show hosts" }));
+    const toggle = view.getByRole("banner").getByRole("button", { name: "Show hosts" });
+    // It opens a sheet: screen readers hear collapsed or expanded, not pressed.
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle.element().hasAttribute("aria-pressed")).toBe(false);
+    await userEvent.click(toggle);
     await expect.element(view.getByRole("dialog", { name: "Sidebar" })).toBeVisible();
+    await expect
+      .element(view.getByRole("banner").getByRole("button", { name: "Hide hosts" }))
+      .toHaveAttribute("aria-expanded", "true");
     await expect
       .element(view.getByRole("navigation", { name: "Hosts", exact: true }))
       .toBeVisible();

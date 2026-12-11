@@ -328,6 +328,7 @@ const ADAPTERS: &[&str] = &[
     "tauminus-fido",
     "tauminus-forge",
     "tauminus-import",
+    "tauminus-managed",
     "tauminus-mosh",
     "tauminus-presence",
     "tauminus-pty",
@@ -351,6 +352,7 @@ const LEAVES: &[&str] = &[
 
 /// Edges where one transport is built on another: `(from, to)` (ADR 0003).
 const COMPOSITION_EDGES: &[(&str, &str)] = &[
+    ("tauminus-managed", "tauminus-cloud"),
     ("tauminus-ssh", "tauminus-pty"),
     ("tauminus-ssh", "tauminus-mosh"),
     ("tauminus-mosh", "tauminus-pty"),
@@ -655,6 +657,7 @@ mod tests {
     #[test]
     fn the_listed_adapter_edges_pass() {
         let edges = [
+            ("tauminus-managed", "tauminus-cloud"),
             ("tauminus-ssh", "tauminus-pty"),
             ("tauminus-ssh", "tauminus-mosh"),
             ("tauminus-ssh", "tauminus-fido"),

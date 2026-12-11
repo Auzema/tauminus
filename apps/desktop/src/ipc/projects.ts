@@ -60,7 +60,10 @@ export const BROWSE_LIMIT = 5000;
  * the form field it belongs to.
  */
 export interface ProjectsClient {
-  list(): Promise<ProjectView[]>;
+  /** Reads the published list. A refresh also picks up changes saved by other windows. */
+  list(options?: { refresh?: boolean }): Promise<ProjectView[]>;
+  /** Committed local project IDs for placing a new terminal after a move or removal. */
+  localTerminalProjectIds(): Promise<string[]>;
   taskWorktrees(id: string): Promise<TaskWorktreeView[]>;
   createWorktree(id: string, expectedPath: string, name: string): Promise<TaskWorktreeView>;
   /** Moves the checkout to a private folder and detaches its HEAD. */
@@ -125,7 +128,8 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 }
 
 export const tauriProjects: ProjectsClient = {
-  list: () => unwrap(commands.projectsList()),
+  list: ({ refresh = false } = {}) => unwrap(commands.projectsList(refresh)),
+  localTerminalProjectIds: () => unwrap(commands.localTerminalProjectIds()),
   taskWorktrees: (id) => unwrap(commands.projectTaskWorktrees(id)),
   createWorktree: (id, expectedPath, name) =>
     unwrap(commands.projectCreateWorktree(id, expectedPath, name)),

@@ -1,1 +1,213 @@
-{"n":["grep"],"d":"Matches patterns in input text. Supports simple patterns and regular expressions","o":[{"n":["--help"],"d":"Print a usage message briefly summarizing these command-line options and the bug-reporting address, then exit"},{"n":["-E","--extended-regexp"],"d":"Interpret PATTERN as an extended regular expression (-E is specified by POSIX.)"},{"n":["-F","--fixed-string"],"d":"Interpret PATTERN as a list of fixed strings, separated by newlines, any of which is to be matched. (-F is specified by…"},{"n":["-G","--basic-regexp"],"d":"Interpret PATTERN as a basic regular expression (BRE, see below). This is the default"},{"n":["-e","--regexp"],"d":"Use PATTERN as the pattern. This can be used to specify multiple search patterns, or to protect a pattern beginning wit…","a":[{"n":"pattern"}]},{"n":["-i","--ignore-case","-y"],"d":"Ignore case distinctions in both the PATTERN and the input files. (-i is specified by POSIX.)"},{"n":["-v","--invert-match"],"d":"Invert the sense of matching, to select non-matching lines. (-v is specified by POSIX.)"},{"n":["-w","--word-regexp"],"d":"Select only those lines containing matches that form whole words. The test is that the matching substring must either b…"},{"n":["-x","--line-regexp"],"d":"Select only those matches that exactly match the whole line. (-x is specified by POSIX.)"},{"n":["-c","--count"],"d":"Suppress normal output; instead print a count of matching lines for each input file. With the -v, --invert-match option…"},{"n":["--color"],"d":"Surround the matched (non-empty) strings, matching lines, context lines, file names, line numbers, byte offsets, and se…","a":[{"n":"WHEN","s":[{"n":"never"},{"n":"always"},{"n":"auto"}]}]},{"n":["-L","--files-without-match"],"d":"Suppress normal output; instead print the name of each input file from which no output would normally have been printed…"},{"n":["-l","--files-with-matches"],"d":"Suppress normal output; instead print the name of each input file from which output would normally have been printed. T…"},{"n":["-m","--max-count"],"d":"Stop reading a file after NUM matching lines. If the input is standard input from a regular file, and NUM matching line…","a":[{"n":"NUM"}]},{"n":["-o","--only-matching"],"d":"Print only the matched (non-empty) parts of a matching line, with each such part on a separate output line"},{"n":["-q","--quiet","--silent"],"d":"Quiet; do not write anything to standard output. Exit immediately with zero status if any match is found, even if an er…"},{"n":["-s","--no-messages"],"d":"Suppress error messages about nonexistent or unreadable files. Portability note: unlike GNU grep, 7th Edition Unix grep…"},{"n":["-b","--byte-offset"],"d":"Print the 0-based byte offset within the input file before each line of output. If -o (--only-matching) is specified, p…"},{"n":["-H","--with-filename"],"d":"Print the file name for each match. This is the default when there is more than one file to search"},{"n":["-h","--no-filename"],"d":"Suppress the prefixing of file names on output. This is the default when there is only one file (or only standard input…"},{"n":["--label"],"d":"Display input actually coming from standard input as input coming from file LABEL. This is especially useful when imple…","a":[{"n":"LABEL"}]},{"n":["-n","--line-number"],"d":"Prefix each line of output with the 1-based line number within its input file. (-n is specified by POSIX.)"},{"n":["-T","--initial-tab"],"d":"Make sure that the first character of actual line content lies on a tab stop, so that the alignment of tabs looks norma…"},{"n":["-u","--unix-byte-offsets"],"d":"Report Unix-style byte offsets. This switch causes grep to report byte offsets as if the file were a Unix-style text fi…"},{"n":["--null"],"d":"Output a zero byte (the ASCII NUL character) instead of the character that normally follows a file name. For example, g…"},{"n":["-A","--after-context"],"d":"Print num lines of trailing context after each match","a":[{"n":"NUM"}]},{"n":["-B","--before-context"],"d":"Print num lines of leading context before each match. See also the -A and -C options","a":[{"n":"NUM"}]},{"n":["-C","--context"],"d":"Print NUM lines of output context. Places a line containing a group separator (--) between contiguous groups of matches…","a":[{"n":"NUM"}]},{"n":["-a","--text"],"d":"Treat all files as ASCII text. Normally grep will simply print ``Binary file ... matches'' if files contain binary char…"},{"n":["--binary-files"],"d":"Controls searching and printing of binary files","a":[{"n":"value","s":[{"n":"binary","d":"Search binary files but do not print them"},{"n":"without-match","d":"Do not search binary files"},{"n":"text","d":"Treat all files as text"}]}]},{"n":["-D","--devices"],"d":"Specify the demanded action for devices, FIFOs and sockets","a":[{"n":"action","s":[{"n":"read","d":"Read as if they were normal files"},{"n":"skip","d":"Devices will be silently skipped"}]}]},{"n":["-d","--directories"],"d":"Specify the demanded action for directories","a":[{"n":"action","s":[{"n":"read","d":"Directories are read in the same manner as normal files"},{"n":"skip","d":"Silently ignore the directories"},{"n":"recurse","d":"Read directories recursively"}]}]},{"n":["--exclude"],"d":"Note that --exclude patterns take priority over --include patterns, and if no --include pattern is specified, all files…","a":[{"n":"GLOB","o":1}]},{"n":["--exclude-dir"],"d":"If -R is specified, only directories matching the given filename pattern are searched. Note that --exclude-dir patterns…","a":[{"n":"dir","o":1,"t":"d"}],"r":1},{"n":["-I"],"d":"Ignore binary files. This option is equivalent to --binary-file=without-match option"},{"n":["--include"],"d":"If specified, only files matching the given filename pattern are searched. Note that --exclude patterns take priority o…","a":[{"n":"GLOB","o":1}]},{"n":["--include-dir"],"d":"If -R is specified, only directories matching the given filename pattern are searched. Note that --exclude-dir patterns…","a":[{"n":"dir","o":1,"t":"d"}]},{"n":["-R","-r","--recursive"],"d":"Recursively search subdirectories listed"},{"n":["--line-buffered"],"d":"Force output to be line buffered. By default, output is line buffered when standard output is a terminal and block buff…"},{"n":["-U","--binary"],"d":"Search binary files, but do not attempt to print them"},{"n":["-J","-bz2decompress"],"d":"Decompress the bzip2(1) compressed file before looking for the text"},{"n":["-V","--version"],"d":"Print version number of grep to the standard output stream"},{"n":["-P","--perl-regexp"],"d":"Interpret pattern as a Perl regular expression"},{"n":["-f","--file"],"d":"Obtain patterns from FILE, one per line. The empty file contains zero patterns, and therefore matches nothing. (-f is s…","a":[{"n":"FILE","t":"f"}]}],"a":[{"n":"search pattern"},{"n":"file","t":"f"}]}
+{
+  "n": ["grep"],
+  "d": "Matches patterns in input text. Supports simple patterns and regular expressions",
+  "o": [
+    {
+      "n": ["--help"],
+      "d": "Print a usage message briefly summarizing these command-line options and the bug-reporting address, then exit"
+    },
+    {
+      "n": ["-E", "--extended-regexp"],
+      "d": "Interpret PATTERN as an extended regular expression (-E is specified by POSIX.)"
+    },
+    {
+      "n": ["-F", "--fixed-string"],
+      "d": "Interpret PATTERN as a list of fixed strings, separated by newlines, any of which is to be matched. (-F is specified by…"
+    },
+    {
+      "n": ["-G", "--basic-regexp"],
+      "d": "Interpret PATTERN as a basic regular expression (BRE, see below). This is the default"
+    },
+    {
+      "n": ["-e", "--regexp"],
+      "d": "Use PATTERN as the pattern. This can be used to specify multiple search patterns, or to protect a pattern beginning wit…",
+      "a": [{ "n": "pattern" }]
+    },
+    {
+      "n": ["-i", "--ignore-case", "-y"],
+      "d": "Ignore case distinctions in both the PATTERN and the input files. (-i is specified by POSIX.)"
+    },
+    {
+      "n": ["-v", "--invert-match"],
+      "d": "Invert the sense of matching, to select non-matching lines. (-v is specified by POSIX.)"
+    },
+    {
+      "n": ["-w", "--word-regexp"],
+      "d": "Select only those lines containing matches that form whole words. The test is that the matching substring must either b…"
+    },
+    {
+      "n": ["-x", "--line-regexp"],
+      "d": "Select only those matches that exactly match the whole line. (-x is specified by POSIX.)"
+    },
+    {
+      "n": ["-c", "--count"],
+      "d": "Suppress normal output; instead print a count of matching lines for each input file. With the -v, --invert-match option…"
+    },
+    {
+      "n": ["--color"],
+      "d": "Surround the matched (non-empty) strings, matching lines, context lines, file names, line numbers, byte offsets, and se…",
+      "a": [{ "n": "WHEN", "s": [{ "n": "never" }, { "n": "always" }, { "n": "auto" }] }]
+    },
+    {
+      "n": ["-L", "--files-without-match"],
+      "d": "Suppress normal output; instead print the name of each input file from which no output would normally have been printed…"
+    },
+    {
+      "n": ["-l", "--files-with-matches"],
+      "d": "Suppress normal output; instead print the name of each input file from which output would normally have been printed. T…"
+    },
+    {
+      "n": ["-m", "--max-count"],
+      "d": "Stop reading a file after NUM matching lines. If the input is standard input from a regular file, and NUM matching line…",
+      "a": [{ "n": "NUM" }]
+    },
+    {
+      "n": ["-o", "--only-matching"],
+      "d": "Print only the matched (non-empty) parts of a matching line, with each such part on a separate output line"
+    },
+    {
+      "n": ["-q", "--quiet", "--silent"],
+      "d": "Quiet; do not write anything to standard output. Exit immediately with zero status if any match is found, even if an er…"
+    },
+    {
+      "n": ["-s", "--no-messages"],
+      "d": "Suppress error messages about nonexistent or unreadable files. Portability note: unlike GNU grep, 7th Edition Unix grep…"
+    },
+    {
+      "n": ["-b", "--byte-offset"],
+      "d": "Print the 0-based byte offset within the input file before each line of output. If -o (--only-matching) is specified, p…"
+    },
+    {
+      "n": ["-H", "--with-filename"],
+      "d": "Print the file name for each match. This is the default when there is more than one file to search"
+    },
+    {
+      "n": ["-h", "--no-filename"],
+      "d": "Suppress the prefixing of file names on output. This is the default when there is only one file (or only standard input…"
+    },
+    {
+      "n": ["--label"],
+      "d": "Display input actually coming from standard input as input coming from file LABEL. This is especially useful when imple…",
+      "a": [{ "n": "LABEL" }]
+    },
+    {
+      "n": ["-n", "--line-number"],
+      "d": "Prefix each line of output with the 1-based line number within its input file. (-n is specified by POSIX.)"
+    },
+    {
+      "n": ["-T", "--initial-tab"],
+      "d": "Make sure that the first character of actual line content lies on a tab stop, so that the alignment of tabs looks norma…"
+    },
+    {
+      "n": ["-u", "--unix-byte-offsets"],
+      "d": "Report Unix-style byte offsets. This switch causes grep to report byte offsets as if the file were a Unix-style text fi…"
+    },
+    {
+      "n": ["--null"],
+      "d": "Output a zero byte (the ASCII NUL character) instead of the character that normally follows a file name. For example, g…"
+    },
+    {
+      "n": ["-A", "--after-context"],
+      "d": "Print num lines of trailing context after each match",
+      "a": [{ "n": "NUM" }]
+    },
+    {
+      "n": ["-B", "--before-context"],
+      "d": "Print num lines of leading context before each match. See also the -A and -C options",
+      "a": [{ "n": "NUM" }]
+    },
+    {
+      "n": ["-C", "--context"],
+      "d": "Print NUM lines of output context. Places a line containing a group separator (--) between contiguous groups of matches…",
+      "a": [{ "n": "NUM" }]
+    },
+    {
+      "n": ["-a", "--text"],
+      "d": "Treat all files as ASCII text. Normally grep will simply print ``Binary file ... matches'' if files contain binary char…"
+    },
+    {
+      "n": ["--binary-files"],
+      "d": "Controls searching and printing of binary files",
+      "a": [
+        {
+          "n": "value",
+          "s": [
+            { "n": "binary", "d": "Search binary files but do not print them" },
+            { "n": "without-match", "d": "Do not search binary files" },
+            { "n": "text", "d": "Treat all files as text" }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["-D", "--devices"],
+      "d": "Specify the demanded action for devices, FIFOs and sockets",
+      "a": [
+        {
+          "n": "action",
+          "s": [
+            { "n": "read", "d": "Read as if they were normal files" },
+            { "n": "skip", "d": "Devices will be silently skipped" }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["-d", "--directories"],
+      "d": "Specify the demanded action for directories",
+      "a": [
+        {
+          "n": "action",
+          "s": [
+            { "n": "read", "d": "Directories are read in the same manner as normal files" },
+            { "n": "skip", "d": "Silently ignore the directories" },
+            { "n": "recurse", "d": "Read directories recursively" }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["--exclude"],
+      "d": "Note that --exclude patterns take priority over --include patterns, and if no --include pattern is specified, all files…",
+      "a": [{ "n": "GLOB", "o": 1 }]
+    },
+    {
+      "n": ["--exclude-dir"],
+      "d": "If -R is specified, only directories matching the given filename pattern are searched. Note that --exclude-dir patterns…",
+      "a": [{ "n": "dir", "o": 1, "t": "d" }],
+      "r": 1
+    },
+    {
+      "n": ["-I"],
+      "d": "Ignore binary files. This option is equivalent to --binary-file=without-match option"
+    },
+    {
+      "n": ["--include"],
+      "d": "If specified, only files matching the given filename pattern are searched. Note that --exclude patterns take priority o…",
+      "a": [{ "n": "GLOB", "o": 1 }]
+    },
+    {
+      "n": ["--include-dir"],
+      "d": "If -R is specified, only directories matching the given filename pattern are searched. Note that --exclude-dir patterns…",
+      "a": [{ "n": "dir", "o": 1, "t": "d" }]
+    },
+    { "n": ["-R", "-r", "--recursive"], "d": "Recursively search subdirectories listed" },
+    {
+      "n": ["--line-buffered"],
+      "d": "Force output to be line buffered. By default, output is line buffered when standard output is a terminal and block buff…"
+    },
+    { "n": ["-U", "--binary"], "d": "Search binary files, but do not attempt to print them" },
+    {
+      "n": ["-J", "-bz2decompress"],
+      "d": "Decompress the bzip2(1) compressed file before looking for the text"
+    },
+    { "n": ["-V", "--version"], "d": "Print version number of grep to the standard output stream" },
+    { "n": ["-P", "--perl-regexp"], "d": "Interpret pattern as a Perl regular expression" },
+    {
+      "n": ["-f", "--file"],
+      "d": "Obtain patterns from FILE, one per line. The empty file contains zero patterns, and therefore matches nothing. (-f is s…",
+      "a": [{ "n": "FILE", "t": "f" }]
+    }
+  ],
+  "a": [{ "n": "search pattern" }, { "n": "file", "t": "f" }]
+}

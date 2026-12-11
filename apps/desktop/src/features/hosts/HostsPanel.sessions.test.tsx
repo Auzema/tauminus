@@ -238,17 +238,28 @@ it("displays host text with control and direction marks without writing to the t
   app.tabs.showTab(tab.id);
   expect(app.workspace.activeTab?.id).toBe(tab.id);
 
-  const question = "Choisir « Été\u0007\u200e & 秋 » ?";
-  const shownQuestion = "Choisir « Été^G<U+200E> & 秋 » ?";
+  const prefix = "Choisir « Été\u0007\u200e & 秋 » ?";
+  const padding = "📝".repeat(4000 - prefix.length);
+  const shownQuestion = "Choisir « Été^G<U+200E> & 秋 » ?" + padding + "… 9 more characters";
   agents.trackHooks(host.id);
   const agent = {
     hostId: host.id,
     instance: fakeRuntimeControls.instance(host.id),
     runtimeId: "$1",
   };
-  agents.restore(agent, "codex");
-  agents.report(agent, { activity: "needsInput", inputKind: "question", question });
-  await page.getByRole("button", { name: "1 need input", exact: true }).click();
+  const other = { ...agent, runtimeId: "$0" };
+  for (const [key, suffix] of [
+    [other, "version A"],
+    [agent, "version B"],
+  ] as const) {
+    agents.restore(key, "codex");
+    agents.report(key, {
+      activity: "needsInput",
+      inputKind: "question",
+      question: prefix + padding + suffix,
+    });
+  }
+  await page.getByRole("button", { name: "2 need input", exact: true }).click();
   const attention = page.getByRole("dialog", { name: "Needs input" });
   const questionLabel = attention.getByText(
     `${shownQuestion} · Café & Thé — 早番^G<U+200E>${"x".repeat(64)}`,
@@ -256,8 +267,11 @@ it("displays host text with control and direction marks without writing to the t
   );
   await expect.element(questionLabel).toBeVisible();
   await expect.element(questionLabel).toHaveAttribute("title", shownQuestion);
-  await questionLabel.click();
+  const selectedQuestion = attention.getByRole("button", { name: /… 9 more characters · Café/ });
+  await expect.element(selectedQuestion).not.toHaveAccessibleName(/version [AB]/u);
+  await selectedQuestion.click();
   await expect.poll(() => app.workspace.activeTab?.id).toBe(sessionTab.id);
+  expect(app.runtimeTabs.openTab(host.id, other)).toBeUndefined();
 
   const file = "résumé 研究\u0007\u200e & notes.txt";
   const shownFile = "résumé 研究^G<U+200E> & notes.txt";
@@ -341,7 +355,9 @@ it("bounds and escapes oversized questions, transfer paths, and status explanati
   const questionLabel = attention.getByText(`${shownQuestion} · ${shownSession}`, { exact: true });
   await expect.element(questionLabel).toBeVisible();
   await expect.element(questionLabel).toHaveAttribute("title", shownQuestion);
-  expect(attention.element().querySelectorAll("b, img, script")).toHaveLength(0);
+  // The one image is the agent's vendor mark; the question adds no markup.
+  expect(attention.element().querySelectorAll("img[data-mark]")).toHaveLength(1);
+  expect(attention.element().querySelectorAll("b, img:not([data-mark]), script")).toHaveLength(0);
   expect(receivedWrites()).toEqual(before);
   await questionLabel.click();
   await expect.poll(() => app.workspace.activeTab?.id).toBe(sessionTab.id);
@@ -375,7 +391,7 @@ it("bounds and escapes oversized questions, transfer paths, and status explanati
     .getByRole("tablist")
     .getByRole("button", { name: /^More actions/ })
     .click();
-  await page.getByRole("menuitem", { name: "Session info", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Session Info", exact: true }).click();
   const dialog = page.getByRole("dialog");
   const status = dialog.getByRole("region", { name: "Agent status", exact: true });
   await expect

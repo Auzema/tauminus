@@ -60,6 +60,9 @@ async function pickDesignElement(expectedOrigin) {
   // Undefined is unrestricted; null means the shape cannot be established.
   function paintClip(el, css, inherited) {
     if (inherited === null) return null;
+    // Layout rectangles cannot establish which pixels of a CSS mask are painted.
+    if ([css.maskImage, css.webkitMaskImage, css.maskBorderSource, css.webkitMaskBoxImageSource]
+        .some((source) => source && source !== "none")) return null;
     const clipX = css.overflowX !== "visible";
     const clipY = css.overflowY !== "visible";
     if (!clipX && !clipY && css.clipPath === "none" && css.clip === "auto") return inherited;

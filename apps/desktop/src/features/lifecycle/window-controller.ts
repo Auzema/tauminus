@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { layerOpen } from "@/design/focus.ts";
 import { liveState } from "@/features/hosts/host-status.ts";
 import { snapshotOf } from "@/features/hosts/host-axes.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -248,7 +249,9 @@ export class WindowLifecycle {
   closeQuitDialog(): void {
     if (!this.#state.quitDialogOpen) return;
     this.#dismissQuitDialog();
-    this.#app.focusActivePane();
+    requestAnimationFrame(() => {
+      if (!layerOpen()) this.#app.focusShownPane();
+    });
   }
 
   confirmQuit(): void {

@@ -27,7 +27,7 @@ mod identity_delete;
 mod identity_install;
 mod inspector_reads;
 mod local_transfer;
-mod oversized_inputs;
+pub(crate) mod oversized_inputs;
 mod password_fill;
 mod path_confinement;
 mod recording_playback;
@@ -148,6 +148,230 @@ fn forwards_status_returns_the_failed_rule_to_the_webview() {
         false
     );
     assert_eq!(status(), json!([]));
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test runs each username environment in an isolated child process"
+)]
+fn saved_ssh_user_and_jump_fallback_reach_the_connection_checks() {
+    const CASE: &str = "TAUMINUS_TEST_SAVED_SSH_USER_CASE";
+    let Ok(case) = std::env::var(CASE) else {
+        let name = "ipc_tests::saved_ssh_user_and_jump_fallback_reach_the_connection_checks";
+        for case in ["missing", "known"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", name, "--nocapture", "--color", "never"])
+                .env(CASE, case);
+            for variable in ["USER", "LOGNAME", "USERNAME"] {
+                child.env_remove(variable);
+            }
+            if case == "known" {
+                child.env("LOGNAME", "local-fixture");
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .contains("test result: ok. 1 passed;"),
+                "{case}: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        return;
+    };
+    check_saved_ssh_user_and_jump_fallback(&case);
+}
+
+fn check_saved_ssh_user_and_jump_fallback(case: &str) {
+    let local = (case == "known").then_some("local-fixture");
+    let (app, _scratch) = app("saved-ssh-user");
+    call(
+        &app,
+        "group_save",
+        json!({"group": {
+            "id": "team", "name": "Team", "settings": {"user": "team-user"}
+        }}),
+    )
+    .unwrap();
+    for (id, group, settings, destination, jump) in [
+        (
+            "explicit",
+            Some("team"),
+            json!({"user": "host-user"}),
+            Some("host-user"),
+            None,
+        ),
+        (
+            "inherited",
+            Some("team"),
+            json!({}),
+            Some("team-user"),
+            None,
+        ),
+        ("fallback", None, json!({}), local, None),
+        (
+            "named-hop",
+            None,
+            json!({"user": "host-user", "jumps": ["hop-user@127.0.0.1"]}),
+            Some("host-user"),
+            Some("hop-user"),
+        ),
+        (
+            "local-hop",
+            None,
+            json!({"user": "host-user", "jumps": ["127.0.0.1"]}),
+            local.map(|_| "host-user"),
+            local,
+        ),
+    ] {
+        let saved = call(
+            &app,
+            "host_save",
+            json!({"host": {
+                "id": id, "label": id, "address": "127.0.0.1", "group": group, "settings": settings,
+                "forwards": [{"label": "Fixture", "kind": "dynamic", "bind": "loopback", "port": 0}]
+            }}),
+        )
+        .unwrap();
+        call(&app, "link_disable", json!({"id": id, "disabled": true})).unwrap();
+        let login = tauri::async_runtime::block_on(crate::ssh::login(
+            &app.state::<crate::hosts::Hosts>(),
+            &app.state::<Arc<tauminus_app::vault::Vault>>(),
+            &app.state::<crate::sync::Gate>(),
+            id,
+        ));
+        let host = saved["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["id"] == id)
+            .unwrap();
+        let refused = call(
+            &app,
+            "forward_start",
+            json!({
+                "host": id, "ruleId": host["forwards"][0]["id"], "onPrompt": "__CHANNEL__:1"
+            }),
+        )
+        .unwrap_err();
+        if let Some(destination) = destination {
+            let target = login.unwrap().target;
+            assert_eq!(target.destination.user.as_str(), destination, "{id}");
+            assert_eq!(
+                target.jumps.first().map(|hop| hop.user.as_str()),
+                jump,
+                "{id}"
+            );
+            assert_eq!(host["target"]["destination"]["user"], destination);
+            assert_eq!(refused["code"], "not_allowed", "{id}: {refused}");
+        } else {
+            assert_eq!(
+                login.unwrap_err().message,
+                "no user name given and the local one is unknown"
+            );
+            assert!(host["target"].is_null());
+            assert_eq!(refused["code"], "invalid_argument", "{id}: {refused}");
+        }
+    }
+    check_vault_user_and_jumps(&app, local);
+    if let Some(local) = local {
+        check_equal_saved_user_revision(&app, local);
+    }
+}
+
+fn check_vault_user_and_jumps(app: &App<tauri::test::MockRuntime>, local: Option<&str>) {
+    call(
+        app,
+        "vault_create",
+        json!({"password":"saved login fixture passphrase"}),
+    )
+    .unwrap();
+    let identity = call(
+        app,
+        "identity_save",
+        json!({"identity":{"name":"deploy login","user":"deploy"}}),
+    )
+    .unwrap();
+    call(
+        app,
+        "group_save",
+        json!({"group":{"id":"vault-group","name":"Vault group","settings":{"identity":identity}}}),
+    )
+    .unwrap();
+    for (id, jumps, expected) in [
+        ("vault-direct", json!([]), Some(None)),
+        ("vault-named", json!(["via@127.0.0.1"]), Some(Some("via"))),
+        ("vault-unnamed", json!(["127.0.0.1"]), local.map(Some)),
+    ] {
+        let host = json!({"id":id,"label":id,"address":"127.0.0.1","group":"vault-group",
+            "settings":{"jumps":jumps},"forwards":[{"label":"Fixture","kind":"dynamic","bind":"loopback","port":0}]});
+        let saved = call(app, "host_save", json!({"host":host})).unwrap();
+        let host_view = saved["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap();
+        call(app, "link_disable", json!({"id":id,"disabled":true})).unwrap();
+        let login = tauri::async_runtime::block_on(crate::ssh::login(
+            &app.state::<crate::hosts::Hosts>(),
+            &app.state::<Arc<tauminus_app::vault::Vault>>(),
+            &app.state::<crate::sync::Gate>(),
+            id,
+        ));
+        let refused = call(
+            app,
+            "forward_start",
+            json!({"host":id,"ruleId":host_view["forwards"][0]["id"],"onPrompt":"__CHANNEL__:1"}),
+        )
+        .unwrap_err();
+        if let Some(jump) = expected {
+            assert!(host_view["problem"].is_null(), "{host_view}");
+            let target = login.unwrap().target;
+            assert_eq!(target.destination.user.as_str(), "deploy");
+            assert_eq!(target.jumps.first().map(|hop| hop.user.as_str()), jump);
+            assert_eq!(refused["code"], "not_allowed", "{refused}");
+            let preview = call(app, "host_login", json!({"host":host})).unwrap();
+            assert_eq!(preview["identity"]["user"], "deploy");
+        } else {
+            assert_eq!(refused["code"], "invalid_argument", "{refused}");
+            assert_eq!(
+                host_view["problem"],
+                tauminus_domain::HostsError::MissingLocalUser.to_string()
+            );
+            assert_eq!(
+                login.unwrap_err().message,
+                tauminus_domain::HostsError::MissingLocalUser.to_string()
+            );
+        }
+    }
+}
+
+fn check_equal_saved_user_revision(app: &App<tauri::test::MockRuntime>, local: &str) {
+    let mut host = json!({"id":"same-account","label":"Same account","address":"127.0.0.1","settings":{"user":local}});
+    call(app, "host_save", json!({"host":host})).unwrap();
+    let login = tauri::async_runtime::block_on(crate::ssh::login(
+        &app.state::<crate::hosts::Hosts>(),
+        &app.state::<Arc<tauminus_app::vault::Vault>>(),
+        &app.state::<crate::sync::Gate>(),
+        "same-account",
+    ))
+    .unwrap();
+    let key = tauminus_app::LiveKey::of(&login);
+    let connections = app.state::<Arc<tauminus_app::Connections>>();
+    let epoch = connections.host_epoch(&login.host);
+    host["settings"] = json!({});
+    call(app, "host_save", json!({"host":host})).unwrap();
+    connections.check_authorized(&key, epoch).unwrap();
+    host["settings"] = json!({"user":"different"});
+    call(app, "host_save", json!({"host":host})).unwrap();
+    assert!(matches!(
+        connections.check_authorized(&key, epoch),
+        Err(tauminus_app::ports::ConnectError::LoginChanged)
+    ));
 }
 
 #[test]
@@ -375,6 +599,63 @@ fn attach_terminal(
         meta,
     );
     (session, send, writer)
+}
+
+#[test]
+fn foreground_ipc_reports_only_activity_and_a_known_badge() {
+    use tauminus_app::SessionManager;
+    use tauminus_app::ports::{Foreground, ForegroundAgent, TerminalStream, Terminator};
+    use tauminus_domain::SessionMeta;
+    use tauri::ipc::Channel;
+    use tokio::sync::mpsc;
+
+    struct Fixture(Foreground);
+    impl Terminator for Fixture {
+        fn terminate(&self) {}
+        fn foreground(&self) -> Foreground {
+            self.0
+        }
+    }
+
+    let (app, _scratch) = app("foreground-fixture");
+    let sessions = app.state::<Arc<SessionManager>>();
+    for (state, running, agent) in [
+        (Foreground::Idle, false, None),
+        (Foreground::Running, true, None),
+        (
+            Foreground::Agent(ForegroundAgent::ClaudeCode),
+            true,
+            Some("claude-code"),
+        ),
+        (
+            Foreground::Agent(ForegroundAgent::OpenCode),
+            true,
+            Some("opencode"),
+        ),
+    ] {
+        let (input, _writer) = mpsc::channel(1);
+        let (_send, events) = mpsc::channel(1);
+        let id = tauri::async_runtime::block_on(async {
+            sessions.attach(
+                sessions.reserve().unwrap(),
+                TerminalStream {
+                    input,
+                    events,
+                    terminator: Box::new(Fixture(state)),
+                },
+                crate::ipc::ChannelSink {
+                    output: Channel::new(|_| Ok(())),
+                    exit: Channel::new(|_| Ok(())),
+                },
+                SessionMeta::local(),
+            )
+        });
+        let args = json!({"id": id.get()});
+        assert_eq!(
+            call(&app, "session_foreground", args).unwrap(),
+            json!({"running": running, "agent": agent})
+        );
+    }
 }
 
 fn save_password_identity(
@@ -3894,12 +4175,25 @@ pub(crate) fn call_raw_write(
     meta: &Value,
     body: InvokeBody,
 ) -> Result<Value, Value> {
+    call_raw_header(
+        app,
+        cmd,
+        crate::fs::FS_WRITE_META_HEADER,
+        &meta.to_string(),
+        body,
+    )
+}
+
+fn call_raw_header(
+    app: &App<tauri::test::MockRuntime>,
+    cmd: &str,
+    header: &'static str,
+    value: &str,
+    body: InvokeBody,
+) -> Result<Value, Value> {
     let webview = tauri::Manager::get_webview_window(app, "main").unwrap();
     let mut headers = HeaderMap::new();
-    headers.insert(
-        crate::fs::FS_WRITE_META_HEADER,
-        tauri::http::HeaderValue::from_str(&meta.to_string()).unwrap(),
-    );
+    headers.insert(header, tauri::http::HeaderValue::from_str(value).unwrap());
     invoke_from(&webview, cmd, body, headers)
 }
 
@@ -4108,6 +4402,196 @@ fn git_ipc_reports_non_repository() {
 }
 
 #[test]
+fn reviewed_commit_retry_pushes_one_tree_and_leaves_the_other_hunk_unstaged() {
+    let (app, scratch) = app("git-reviewed-retry");
+    let root = scratch.0.join("repo");
+    let remote = scratch.0.join("upstream.git");
+    init_test_git(&root);
+    std::fs::create_dir(&remote).unwrap();
+    run_test_git(&remote, &["init", "--bare", "-q"]);
+    run_test_git(&root, &["config", "core.autocrlf", "false"]);
+    run_test_git(&root, &["branch", "-M", "main"]);
+    let file = root.join("both.txt");
+    let base = "first\n2\n3\n4\n5\n6\n7\n8\n9\nlast\n";
+    let reviewed = base.replace("first", "reviewed");
+    let work = reviewed.replace("last", "still unstaged");
+    std::fs::write(&file, base).unwrap();
+    run_test_git(&root, &["add", "--", "both.txt"]);
+    run_test_git(&root, &["commit", "-qm", "fixture"]);
+    run_test_git(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    run_test_git(&root, &["push", "-qu", "origin", "main"]);
+    let original = run_test_git(&root, &["rev-parse", "HEAD"]);
+    std::fs::write(&file, &reviewed).unwrap();
+    run_test_git(&root, &["add", "--", "both.txt"]);
+    std::fs::write(&file, &work).unwrap();
+    let project = git_test_project(&app, &root);
+    let status = || {
+        call(
+            &app,
+            "git_status",
+            json!({"projectId": project, "trigger": "manual"}),
+        )
+        .unwrap()
+    };
+    let shown = status();
+    let mut selection = json!({"projectId": project, "review": shown["branch"],
+        "selection": {"stage": [], "unstage": [], "statusId": shown["reviewId"], "expected": null}});
+    let trees = call(&app, "git_select_commit_tree", selection.clone()).unwrap();
+    selection["selection"]["expected"] = trees.clone();
+    assert_eq!(
+        call(&app, "git_select_commit_tree", selection).unwrap(),
+        trees
+    );
+    let submitted = json!({"projectId": project, "message": "reviewed", "review": shown["branch"],
+        "amend": false, "expectedTree": trees["after"]});
+    // The native command succeeds, but the renderer loses this reply.
+    call(&app, "git_commit", submitted.clone()).unwrap();
+    let refreshed = status();
+    assert_eq!(refreshed["branch"]["ahead"], 1);
+    assert_eq!(refreshed["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(refreshed["entries"][0]["staged"], false);
+    assert_eq!(run_test_git(&remote, &["rev-parse", "main"]), original);
+    let receipt = call(&app, "git_commit", submitted).unwrap();
+    assert_eq!(receipt["oid"], refreshed["branch"]["oid"]);
+    let mut published = shown["branch"].clone();
+    published["oid"] = receipt["oid"].clone();
+    let pushed = call(
+        &app,
+        "git_push",
+        json!({"projectId": project, "review": published}),
+    )
+    .unwrap();
+    assert_eq!(pushed["commits"], 1);
+    assert_eq!(run_test_git(&remote, &["rev-parse", "main^"]), original);
+    assert_eq!(
+        run_test_git(&remote, &["show", "main:both.txt"]),
+        reviewed.as_bytes()
+    );
+    assert_eq!(
+        run_test_git(&root, &["show", ":both.txt"]),
+        reviewed.as_bytes()
+    );
+    assert!(run_test_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(std::fs::read(file).unwrap(), work.as_bytes());
+}
+
+#[test]
+fn git_commit_selection_refuses_external_staging_and_preserves_the_reviewed_tree() {
+    let (app, scratch) = app("git-selected-tree");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    run_test_git(&root, &["config", "core.autocrlf", "false"]);
+    let project = git_test_project(&app, &root);
+    for path in ["a.txt", "b.txt"] {
+        std::fs::write(root.join(path), "base\n").unwrap();
+    }
+    run_test_git(&root, &["add", "a.txt", "b.txt"]);
+    run_test_git(&root, &["commit", "-qm", "fixture"]);
+    let original = run_test_git(&root, &["rev-parse", "HEAD"]);
+    let show = || {
+        call(
+            &app,
+            "git_status",
+            json!({"projectId":project,"trigger":"manual"}),
+        )
+        .unwrap()
+    };
+    let select = |shown: &Value, expected: &Value| {
+        call(
+            &app,
+            "git_select_commit_tree",
+            json!({
+                "projectId":project,"review":shown["branch"],
+                "selection":{"stage":["a.txt"],"unstage":[],"statusId":shown["reviewId"],"expected":expected}
+            }),
+        )
+    };
+    let commit = |shown: &Value, trees: &Value| {
+        call(
+            &app,
+            "git_commit",
+            json!({
+                "projectId":project,"message":"chosen","review":shown["branch"],"expectedTree":trees["after"]
+            }),
+        )
+    };
+    let stale = |err: Value| {
+        assert!(
+            err["message"].as_str().unwrap().contains("review again"),
+            "{err}"
+        )
+    };
+    std::fs::write(root.join("a.txt"), "reviewed A\n").unwrap();
+    std::fs::write(root.join("b.txt"), "external B\n").unwrap();
+    let shown = show();
+    let trees = select(&shown, &Value::Null).unwrap();
+    assert!(run_test_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    run_test_git(&root, &["add", "b.txt"]);
+    stale(select(&shown, &trees).unwrap_err());
+    assert_eq!(run_test_git(&root, &["show", ":b.txt"]), b"external B\n");
+    assert_eq!(run_test_git(&root, &["show", ":a.txt"]), b"base\n");
+    assert_eq!(run_test_git(&root, &["rev-parse", "HEAD"]), original);
+
+    // Same staged path, but another Git client changes its blob.
+    let displayed = show();
+    let second = select(&displayed, &Value::Null).unwrap();
+    std::fs::write(root.join("b.txt"), "restaged B\n").unwrap();
+    run_test_git(&root, &["add", "b.txt"]);
+    stale(select(&displayed, &second).unwrap_err());
+    assert_eq!(run_test_git(&root, &["show", ":b.txt"]), b"restaged B\n");
+    run_test_git(&root, &["reset", "-q", "HEAD", "--", "b.txt"]);
+
+    // Editing a selected file leaves its name and XY status unchanged.
+    let shown = show();
+    let trees = select(&shown, &Value::Null).unwrap();
+    std::fs::write(root.join("a.txt"), "changed after review\n").unwrap();
+    stale(select(&shown, &trees).unwrap_err());
+    assert!(run_test_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    std::fs::write(root.join("a.txt"), "reviewed A\n").unwrap();
+    assert_eq!(select(&shown, &trees).unwrap(), trees);
+    run_test_git(&root, &["add", "b.txt"]);
+    stale(commit(&shown, &trees).unwrap_err());
+    assert_eq!(run_test_git(&root, &["rev-parse", "HEAD"]), original);
+    assert_eq!(run_test_git(&root, &["show", ":b.txt"]), b"restaged B\n");
+    run_test_git(&root, &["reset", "-q", "HEAD", "--", "b.txt"]);
+
+    // A renewed confirmation leaves b untouched and commits exactly the chosen tree.
+    let shown = show();
+    let trees = select(&shown, &Value::Null).unwrap();
+    assert_eq!(select(&shown, &trees).unwrap(), trees);
+    // The pre-commit hook may change the index after its first check.
+    let hook = root.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\ngit add -- b.txt\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    stale(commit(&shown, &trees).unwrap_err());
+    assert_eq!(run_test_git(&root, &["rev-parse", "HEAD"]), original);
+    assert_eq!(run_test_git(&root, &["show", ":b.txt"]), b"restaged B\n");
+    std::fs::remove_file(hook).unwrap();
+    run_test_git(&root, &["reset", "-q", "HEAD", "--", "b.txt"]);
+    let result = commit(&shown, &trees).unwrap();
+    assert_eq!(result["fileCount"], 1);
+    assert_eq!(
+        String::from_utf8(run_test_git(&root, &["rev-parse", "HEAD^{tree}"]))
+            .unwrap()
+            .trim(),
+        trees["after"].as_str().unwrap()
+    );
+    assert_eq!(
+        run_test_git(&root, &["show", "HEAD:a.txt"]),
+        b"reviewed A\n"
+    );
+    assert_eq!(run_test_git(&root, &["show", "HEAD:b.txt"]), b"base\n");
+    assert_eq!(std::fs::read(root.join("b.txt")).unwrap(), b"restaged B\n");
+}
+
+#[test]
 fn git_commit_receipt_uses_published_objects_after_external_staging() {
     let (app, scratch) = app("git-commit-receipt");
     let root = scratch.0.join("repo");
@@ -4121,13 +4605,12 @@ fn git_commit_receipt_uses_published_objects_after_external_staging() {
         run_test_git(&root, args);
     }
     let project = git_test_project(&app, &root);
-    let commit = || {
+    let commit = |review: &Value| {
         call(
             &app,
             "git_commit",
-            json!({"projectId":project,"message":"receipt"}),
+            json!({"projectId":project,"message":"receipt","review":review}),
         )
-        .unwrap()
     };
     std::fs::write(root.join("first"), "first").unwrap();
     run_test_git(&root, &["add", "first"]);
@@ -4142,16 +4625,27 @@ fn git_commit_receipt_uses_published_objects_after_external_staging() {
     run_test_git(&root, &["symbolic-ref", "HEAD", "refs/heads/published"]);
     std::fs::write(root.join("second"), "second").unwrap();
     run_test_git(&root, &["add", "second"]);
+    let refused = commit(&shown["branch"]).unwrap_err();
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("branch, HEAD or upstream changed")
+    );
+    let receipt = commit(&git_test_review(&root)).unwrap();
     assert_eq!(
-        commit(),
-        json!({"summary":"receipt","branch":"published","fileCount":2})
+        receipt,
+        json!({"summary":"receipt","branch":"published","fileCount":2,
+        "oid":String::from_utf8(run_test_git(&root, &["rev-parse", "HEAD"])).unwrap().trim()})
     );
     run_test_git(&root, &["checkout", "--detach", "--quiet"]);
     std::fs::write(root.join("first"), "different").unwrap();
     run_test_git(&root, &["add", "first"]);
+    let receipt = commit(&git_test_review(&root)).unwrap();
     assert_eq!(
-        commit(),
-        json!({"summary":"receipt","branch":null,"fileCount":1})
+        receipt,
+        json!({"summary":"receipt","branch":null,"fileCount":1,
+        "oid":String::from_utf8(run_test_git(&root, &["rev-parse", "HEAD"])).unwrap().trim()})
     );
 }
 
@@ -4177,6 +4671,9 @@ fn git_ipc_round_trips_unborn_index_diffs_and_commit() {
     let run = |command, args| {
         let mut args: Value = args;
         args["projectId"] = json!(project);
+        if matches!(command, "git_stage" | "git_unstage" | "git_commit") {
+            args["review"] = git_test_review(&root);
+        }
         call(&app, command, args)
     };
     // A wildcard path must stage only the file whose name is passed.
@@ -4252,6 +4749,21 @@ fn git_ipc_round_trips_unborn_index_diffs_and_commit() {
         run("git_diff", json!({"path": path})).unwrap()["content"]["kind"],
         "empty"
     );
+}
+
+fn git_test_review(root: &std::path::Path) -> Value {
+    let raw = run_test_git(
+        root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--untracked-files=no",
+        ],
+    );
+    let status = tauminus_domain::git_status::parse_status(&raw, false).unwrap();
+    json!(crate::git::GitBranchView::from(status.branch))
 }
 
 fn run_test_git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
@@ -4615,7 +5127,7 @@ fn git_ipc_rejects_directory_operands_and_stages_a_large_selection_atomically() 
         let error = call(
             &app,
             command,
-            json!({ "projectId": id, "paths": ["sub"], "path": "sub" }),
+            json!({ "projectId": id, "review": git_test_review(&root), "paths": ["sub"], "path": "sub" }),
         )
         .unwrap_err();
         assert_eq!(error["code"], "invalid_argument", "{command}");
@@ -4623,7 +5135,7 @@ fn git_ipc_rejects_directory_operands_and_stages_a_large_selection_atomically() 
     let empty = call(
         &app,
         "git_stage",
-        json!({ "projectId": id, "paths": ["empty"] }),
+        json!({ "projectId": id, "review": git_test_review(&root), "paths": ["empty"] }),
     )
     .unwrap_err();
     assert_eq!(empty["code"], "invalid_argument");
@@ -4637,7 +5149,7 @@ fn git_ipc_rejects_directory_operands_and_stages_a_large_selection_atomically() 
         call(
             &app,
             "git_stage",
-            json!({ "projectId": id, "paths": paths })
+            json!({ "projectId": id, "review": git_test_review(&root), "paths": paths })
         )
         .is_err()
     );
@@ -4646,7 +5158,7 @@ fn git_ipc_rejects_directory_operands_and_stages_a_large_selection_atomically() 
     call(
         &app,
         "git_stage",
-        json!({ "projectId": id, "paths": paths }),
+        json!({ "projectId": id, "review": git_test_review(&root), "paths": paths }),
     )
     .unwrap();
     let staged = run_test_git(&root, &["diff", "--cached", "--name-only", "-z"]);
@@ -4703,7 +5215,7 @@ fn git_ipc_worktree_rename_after_refresh_stages_and_unstages_both_sides() {
     call(
         &app,
         "git_stage",
-        json!({ "projectId": id, "paths": ["renamed.txt"] }),
+        json!({ "projectId": id, "review": git_test_review(&root), "paths": ["renamed.txt"] }),
     )
     .unwrap();
     assert_eq!(
@@ -4713,7 +5225,7 @@ fn git_ipc_worktree_rename_after_refresh_stages_and_unstages_both_sides() {
     call(
         &app,
         "git_unstage",
-        json!({ "projectId": id, "paths": ["renamed.txt"] }),
+        json!({ "projectId": id, "review": git_test_review(&root), "paths": ["renamed.txt"] }),
     )
     .unwrap();
     assert_eq!(
@@ -4750,7 +5262,7 @@ fn git_ipc_linked_worktree_refuses_pending_merge_and_resumes_normal_commands_aft
         let error = call(
             &app,
             "git_commit",
-            json!({ "projectId": id, "message": "ordinary" }),
+            json!({ "projectId": id, "review": git_test_review(root), "message": "ordinary" }),
         )
         .unwrap_err();
         assert_eq!(error["code"], "not_allowed");
@@ -4783,25 +5295,25 @@ fn git_ipc_linked_worktree_refuses_pending_merge_and_resumes_normal_commands_aft
         call(
             &app,
             "git_stage",
-            json!({ "projectId": id, "paths": ["base"] }),
+            json!({ "projectId": id, "review": git_test_review(root), "paths": ["base"] }),
         )
         .unwrap();
         call(
             &app,
             "git_unstage",
-            json!({ "projectId": id, "paths": ["base"] }),
+            json!({ "projectId": id, "review": git_test_review(root), "paths": ["base"] }),
         )
         .unwrap();
         call(
             &app,
             "git_stage",
-            json!({ "projectId": id, "paths": ["base"] }),
+            json!({ "projectId": id, "review": git_test_review(root), "paths": ["base"] }),
         )
         .unwrap();
         call(
             &app,
             "git_commit",
-            json!({ "projectId": id, "message": "ordinary" }),
+            json!({ "projectId": id, "review": git_test_review(root), "message": "ordinary" }),
         )
         .unwrap();
     }
@@ -4838,7 +5350,7 @@ fn git_ipc_retargets_a_symlink_without_reusing_a_cached_checkout() {
     call(
         &app,
         "git_stage",
-        json!({ "projectId": id, "paths": ["file"] }),
+        json!({ "projectId": id, "review": git_test_review(&alias), "paths": ["file"] }),
     )
     .unwrap();
     assert!(refresh()["repoRoot"].as_str().unwrap().ends_with("/second"));
@@ -4891,11 +5403,11 @@ fn git_ipc_distinguishes_lossy_names_and_stages_only_the_exact_literal_path() {
     let invalid = call(
         &app,
         "git_stage",
-        json!({ "projectId": id, "paths": ["only\u{fffd}.txt"] }),
+        json!({ "projectId": id, "review": git_test_review(&root), "paths": ["only\u{fffd}.txt"] }),
     )
     .unwrap_err();
     assert_eq!(invalid["code"], "invalid_argument");
-    call(&app, "git_stage", json!({ "projectId": id, "paths": [lossy, ":(top)a*.txt", "C:notes.txt", "dir\\file.txt", "\\lead.txt"] })).unwrap();
+    call(&app, "git_stage", json!({ "projectId": id, "review": git_test_review(&root), "paths": [lossy, ":(top)a*.txt", "C:notes.txt", "dir\\file.txt", "\\lead.txt"] })).unwrap();
     assert_eq!(
         run_test_git(&root, &["ls-files", "-z"]),
         format!(":(top)a*.txt\0C:notes.txt\0\\lead.txt\0{lossy}\0dir\\file.txt\0").as_bytes(),
@@ -5221,7 +5733,7 @@ fn git_ipc_commit_drains_a_verbose_hook_before_observing_its_exit() {
     let commit = call(
         &app,
         "git_commit",
-        json!({ "projectId": id, "message": "verbose hook" }),
+        json!({ "projectId": id, "review": git_test_review(&root), "message": "verbose hook" }),
     )
     .unwrap();
     assert_eq!(commit["summary"], "verbose hook");
@@ -5280,7 +5792,7 @@ fn git_ipc_refuses_resolved_conflicts_until_their_operation_finishes() {
         call(
             &app,
             "git_commit",
-            json!({ "projectId": id, "message": "ordinary" }),
+            json!({ "projectId": id, "review": git_test_review(&root), "message": "ordinary" }),
         )
         .unwrap_err()
     };

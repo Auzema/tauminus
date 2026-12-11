@@ -14,8 +14,11 @@ test("a Mosh host opens over Mosh and keeps its files", async ({ page }) => {
   await expect(screen(page)).toContainText("$");
   await frame(page).addHost({ name: "laptop-db", address: "db.internal" });
   const editor = await frame(page).editHost("laptop-db");
-  await editor.getByLabel("Protocol").selectOption("mosh");
-  await expect(editor).toContainText("UDP ports 60000 to 61000");
+  await editor.getByRole("button", { name: "Protocol", exact: true }).click();
+  await page.locator('[role=option][data-value="mosh"]').click();
+  // The short note keeps its requirements, UDP ports among them, in its tip.
+  const note = editor.getByText("Terminal over Mosh, sign-in over SSH.");
+  await expect(note).toHaveAttribute("data-tip", /UDP 60000 to 61000/u);
   await editor.getByRole("button", { name: "Save" }).click();
   await frame(page).closeHostTools();
 
@@ -28,7 +31,10 @@ test("a Mosh host opens over Mosh and keeps its files", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(screen(page)).toContainText("over mosh$");
 
-  await expect((await frame(page).editHost("laptop-db")).getByLabel("Protocol")).toHaveValue(
-    "mosh",
-  );
+  await expect(
+    (await frame(page).editHost("laptop-db")).getByRole("button", {
+      name: "Protocol",
+      exact: true,
+    }),
+  ).toHaveAttribute("data-value", "mosh");
 });

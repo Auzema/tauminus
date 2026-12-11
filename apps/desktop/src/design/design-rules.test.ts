@@ -157,6 +157,14 @@ test("fonts come from bundled packages, never from the network", () => {
   expect(html).not.toMatch(/fonts\.googleapis|fonts\.gstatic/u);
 });
 
+test("the favicon is the bundled T mark", () => {
+  const html = readFileSync(join(src, "..", "index.html"), "utf8");
+  expect(html).toContain(
+    '<link rel="icon" type="image/svg+xml" href="/brand/tauminus-mark.svg" />',
+  );
+  expect(existsSync(join(src, "..", "public", "brand", "tauminus-mark.svg"))).toBe(true);
+});
+
 test("the webview CSP forbids img-src to remote origins", () => {
   const conf = JSON.parse(readFileSync(join(src, "..", "src-tauri", "tauri.conf.json"), "utf8"));
   const csp: Record<string, string> = conf.app.security.csp;
@@ -194,9 +202,10 @@ test("every font the app preloads is declared by a bundled package", () => {
   }
 });
 
-test("focus is neutral and the appearance attributes rewrite the scales", () => {
+test("focus is the reference's neutral ring and the appearance attributes rewrite the scales", () => {
   const tokens = readFileSync(join(src, "design", "tokens.css"), "utf8");
   const styles = readFileSync(join(src, "app", "styles.css"), "utf8");
+  // One ring for the whole app, from the token: styles.css never spells it out.
   expect(tokens).toMatch(/--tm-focus-ring:\s*1px solid var\(--tm-muted\)/u);
   expect(styles).not.toMatch(/outline:[^;]*accent/u);
   expect(styles).not.toMatch(/\.field:focus \{[^}]*accent/u);
@@ -218,7 +227,6 @@ test("every reference role has a Tailwind color", () => {
   const styles = readFileSync(join(src, "app", "styles.css"), "utf8");
   const roles = [
     ["primary", "tm-primary"],
-    ["primary-hover", "tm-primary-hover"],
     ["on-primary", "tm-on-primary"],
     ["hover", "tm-hover"],
     ["pressed", "tm-pressed"],
@@ -281,4 +289,24 @@ test("the desktop uses feature controllers and current component classes", () =>
     const css = bare(readFileSync(join(src, file), "utf8"));
     expect(css).not.toMatch(/\.(?:btn|modal|panel|chip)(?![\w-])[^{}]*\{/u);
   }
+});
+
+test("a tooltip never changes the pointer and a coloured button is filled", () => {
+  const helped = files(src, /\.css$/u).filter((file) =>
+    /cursor:\s*help/u.test(readFileSync(file, "utf8")),
+  );
+  expect(helped).toEqual([]);
+  const primitives = readFileSync(join(src, "design", "primitives.css"), "utf8");
+  const danger = /\.tm-btn-danger \{([^}]*)\}/u.exec(primitives)?.[1] ?? "";
+  expect(danger).toContain("background: var(--tm-danger);");
+  expect(danger).toContain("color: var(--tm-on-danger);");
+});
+
+test("the rail draws no edge line; a panel edge shows only while pointed at, focused or dragged", () => {
+  const styles = readFileSync(join(src, "app", "styles.css"), "utf8");
+  const rail = /\.tm-rail \{([^}]*)\}/u.exec(styles)?.[1] ?? "";
+  expect(rail).not.toContain("border-right");
+  const line = /\.tm-sidebar-edge::after,[^{]*\{([^}]*)\}/u.exec(styles)?.[1] ?? "";
+  expect(line).toContain("opacity: 0;");
+  expect(styles).toMatch(/\.tm-sidebar-edge:hover::after,[^{]*\{\s*opacity: 1;/u);
 });

@@ -393,10 +393,10 @@ it("asks before closing a chat split and ends only its receiver when focus chang
   const raw = f.open.mock.calls.find(([spec]) => spec.kind === "plain-agent")!;
   raw[2].onExit(0, false);
   expect(workspace.terminal(f.pane)?.getStatus().kind).toBe("exited");
-  const tabMenu = page.getByRole("tablist").getByRole("button", { name: /More actions for/ });
+  const pane = page.elementLocator(document.querySelector(`[data-pane-id="${f.pane}"]`)!);
   const closePane = async () => {
-    await tabMenu.click();
-    await page.getByRole("menuitem", { name: /Close pane/ }).click();
+    await pane.hover();
+    await pane.getByRole("button", { name: "Close pane" }).click();
   };
   const dialog = page.getByRole("dialog");
   await closePane();

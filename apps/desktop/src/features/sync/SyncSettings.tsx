@@ -5,6 +5,8 @@ import { type FormEvent, type ReactNode, useEffect, useState, useSyncExternalSto
 
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
+import { SyncMark } from "@/design/icons.tsx";
+import { Card, Pill } from "@/features/settings-dialog/parts.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { RemoveProjectDialog } from "@/features/hosts/ProjectRowMenu.tsx";
 import type { ProjectView, ReportView, ReviewView, S3Input, TargetKind } from "@/ipc/index.ts";
@@ -26,6 +28,8 @@ interface SyncSettingsProps {
   onReviewed?: (hosts: string[]) => void;
 }
 
+const noSubscribe = () => () => {};
+
 /** Sets up sync, shows how it went, and lists what other devices changed. */
 export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSettingsProps) {
   const { status, reviews, noted } = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -35,9 +39,39 @@ export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSett
     void store.refresh().catch((error: unknown) => console.warn("sync status failed", error));
   }, [store]);
   const setup = status?.setup;
+  // With no vault yet, the Vault card above offers Create vault; this card
+  // only says sync waits for it instead of offering a second way in.
+  const vaultStatus = useSyncExternalStore(
+    shell?.vault.subscribe ?? noSubscribe,
+    () => shell?.vault.getSnapshot().status,
+  );
+  const noVault = vaultStatus?.exists === false;
   return (
-    <section aria-label="Device sync">
-      <h3>Sync status</h3>
+    <section aria-label="Device sync" className="tm-set-cards">
+      <Card
+        icon={<SyncMark />}
+        title="Sync status"
+        tip="Keeps hosts, groups and snippets the same on each device, encrypted end to end."
+        status={
+          !setup ? null : setup.kind === "on" ? (
+            <Pill tone="ok">On</Pill>
+          ) : setup.kind === "locked" ? (
+            noVault ? (
+              <Pill tone="off">Needs a vault</Pill>
+            ) : (
+              <Pill tone="warn">Vault locked</Pill>
+            )
+          ) : (
+            <Pill tone="off">Not set up</Pill>
+          )
+        }
+      >
+        {setup?.kind === "locked" && !noVault ? (
+          <Button size="sm" variant="primary" onClick={onOpenVault}>
+            Open the vault
+          </Button>
+        ) : null}
+      </Card>
       {status && setup?.kind !== "locked" && (
         <fieldset disabled={saving || status.running} className="mb-3">
           <legend>What syncs on this device</legend>
@@ -65,14 +99,9 @@ export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSett
       {!setup ? (
         <p className="opacity-70">Reading the sync settings…</p>
       ) : setup.kind === "locked" ? (
-        <div>
-          <p className="mb-3 opacity-80">
-            The sync key is kept in the vault. Unlock it, or create one, to set up or run sync.
-          </p>
-          <button type="button" className="tm-btn tm-btn-primary" onClick={onOpenVault}>
-            Open the vault
-          </button>
-        </div>
+        <p className="tm-set-hint">
+          {noVault ? "Create the vault to set up sync." : "Unlock the vault to set up or run sync."}
+        </p>
       ) : setup.kind === "off" ? (
         <fieldset disabled={saving}>
           <SetUp store={store} />

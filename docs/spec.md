@@ -359,9 +359,12 @@ own message and action.
   need.
 - **Shells:** finds the shells that really exist, their executables and the
   current login shell. The default shell is chosen among valid ones (bash,
-  zsh, fish, pwsh, cmd or a custom one). Neither bash nor pwsh is assumed. The
-  default is stored per host, applies to new terminals and never changes a
-  running session.
+  zsh, fish, pwsh, cmd or a custom one). Neither bash nor pwsh is assumed on a
+  remote host. On This computer a terminal with no chosen shell starts the
+  login shell on macOS and Linux (`$SHELL`, so the user's profile runs) and
+  PowerShell on Windows (`pwsh` when installed, else Windows PowerShell, and
+  `%ComSpec%` only when neither is found). The default is stored per host,
+  applies to new terminals and never changes a running session.
 - **Agent CLIs:** finds which are installed, their executables and versions,
   and whether they run for the connected account. *Installed* is told apart
   from *signed in and ready* where the CLI allows the check.
@@ -502,17 +505,67 @@ own message and action.
   one host and project.
 - One shared tab row; panes live inside a tab. Split horizontally or
   vertically, resize, move focus, maximise and restore, close one pane.
+- The **Pane layout** button at the right of the tab strip opens the layout menu.
+  Press `Ctrl+Shift+\` (`⌘\` on macOS) to split a single pane or cycle layouts.
+  The menu offers **Single** (the focused pane alone, the others keep
+  running), **Side by Side**, **Stacked**, **Grid** (2×2) and **Main and
+  Side** (60% left). A layout that needs more panes is dimmed with its reason
+  ("Needs N or more panes"). The menu also has **Split Right**, **Split Down**
+  and **Equalize Sizes**. Every layout can be resized. In a tab of two or more
+  panes, hovering a pane shows Maximize and Close in its corner. From the
+  palette or shortcuts, **Move pane** left, right, up or down swaps the
+  focused pane with its neighbour. No layout change ends a session.
+- A plain local shell that runs an agent CLI typed at its prompt (`claude`,
+  `codex`, …) shows that CLI's mark on its tab until the CLI exits. The app
+  looks at what runs in front of the shell only after the user presses
+  Enter, and then while something runs (Windows and Linux). A PowerShell tab
+  shows the PowerShell mark.
 - Maximise then restore keeps the split ratio, the selected tab, the content
   and the focus.
 - Three separate actions: **close tab**, **detach session**, **end process**.
   For tmux and Herdr, closing a tab asks **Detach** or **End process**.
 - Duplicate tab names are told apart the way terminals do ("pwsh", "pwsh (2)").
-- A terminal pane shows only what the shell or CLI prints. There is no pane
-  title bar and nothing injected into the terminal area. The actions a pane
-  header would hold (maximise, close pane, share, cancel the agent's task,
-  connection state) live in the tab's menu, in shortcuts and in the status bar.
+- A terminal pane shows what the shell or CLI prints. There is no pane title
+  bar. The actions a pane header would hold (maximise, close pane, share,
+  cancel the agent's task, connection state) live in the tab's menu, in the
+  pane's corner, in shortcuts and in the status bar. The only additions are
+  the command input and command blocks of a shell pane, below.
+- **Command input and blocks.** When a shell pane's shell marks its prompts
+  (OSC 133), a command input sits under the terminal, with chips for the
+  shell, the folder (OSC 7) and the branch. Enter runs it. Shift+Enter,
+  Alt+Enter or a trailing backslash adds a line. Several lines run as one
+  bracketed paste where the shell enabled it, otherwise line by line. A
+  pasted command keeps its lines and never runs by itself. ↑/↓ browse this
+  pane's history from the first and last line; Escape restores the draft.
+  Ctrl+C clears the input, or interrupts the shell when it is empty. The
+  input steps aside, and keys go straight to the terminal, while a command
+  runs, while a full-screen program has the screen, at a password prompt, or
+  when the shell's own line has text. Escape in an empty input, or typing in
+  the terminal at a prompt, keeps that pane on the terminal until the user
+  comes back to the input. Each finished command and its output form a
+  block: hovering it tints its rows and shows its folder, run time and a
+  non-zero exit, with Copy command and Copy output. A shell without OSC 133
+  keeps the plain terminal. Serial, runtime and agent panes never show the
+  input.
+- The tab's menu groups its actions: the pane (Maximize Pane, Close Pane,
+  Share Session…, Session Info, Cancel Agent Task, and the session's own
+  actions); closing (Close, Close Other Tabs, Close All Tabs, Close Tabs to
+  the Left or Right; bulk closes skip pinned tabs); **Copy Path/Reference…**
+  (working directory, host and path, session name, tab name); splitting
+  (Split Right, Split and Move Right, Split Down, Split and Move Down: the
+  tab's panes join the active tab and no session ends); **Pin Tab** or
+  **Unpin Tab** (pinned tabs come first and have no Close button); **Rename
+  Tab…** and **Rename Pane…**. Closing several tabs at once closes at once
+  the tabs with nothing running and asks one question for the rest, which
+  says what closing them ends or detaches.
+- A project with no tab shows **Open terminal** and **New tab…** side by
+  side, the same size.
   In a split, the panes without focus are slightly dimmed; no frame is drawn
   around the focused pane.
+- The status bar names the machine (**Local shell** or the host), then the Git
+  branch of the shown project (`⑂ main`) when it is a repository on This
+  computer, else the project's name. The branch is read again when Git
+  changes are refreshed.
 
 ### 7.2 New tab (the launcher)
 
@@ -542,7 +595,8 @@ registry that feeds labels, key matching and the Settings editor. A few that a
 user meets daily: split right **Ctrl+Shift+D** and split down **Ctrl+Shift+E**
 (⌘D and ⌘⇧D), maximise pane **Ctrl+Shift+Enter**, close pane **Ctrl+Shift+X**,
 close tab **Ctrl+Shift+W** (⌘W), save **Ctrl+S** or **⌘S** only while the editor
-has focus, and Settings **Ctrl+,** or **⌘,**. `Ctrl+\` is never bound.
+has focus, and Settings **Ctrl+,** or **⌘,**. `Ctrl+Shift+\` (`⌘\` on macOS) splits
+one pane or cycles through layouts. [ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)
 Interrupt, clear screen and reverse search go to the terminal and cannot be
 rebound.
 
@@ -564,16 +618,41 @@ rebound.
   Alt+Down on the focused row. This computer always stays first and cannot be
   moved. A project moves only among the projects of its own host. The order
   is saved in the host and project documents and syncs with them.
-- Project names are brighter than host names. Project rows show no agent
-  status and no tab count. A host row shows its connection state and any
-  runtime issue that blocks terminals.
+- Host and project names use the regular weight; project names turn bright
+  when selected. Project rows show no agent status and no tab count. A host
+  row shows its connection state and any runtime issue that blocks
+  terminals.
+- Each host row shows its tag after the name, in mono text. Without a tag of
+  its own, a production host shows `prod` in the neutral colour and other
+  hosts show none. A host sets the tag's text (at most 12 letters, digits,
+  dots, dashes or underscores; empty removes it) and one of six colours
+  (neutral, red, amber, green, blue, purple) in Settings → Connections &
+  hosts, with the host in Scope, or from **Edit Tag…** in the host menu,
+  which opens that page. Reset returns to the default. The prod guard follows
+  the host's production environment, never its tag.
+- Hosts other than the one holding the selected project are shown at 65%
+  opacity and return to full on hover or focus. A project's chevron shows
+  only on the hovered or focused row. A failed read under a host (sessions
+  could not be listed) is one line: a small icon, the cause in a dim colour,
+  and a text **Retry** button; the full message is in the tooltip.
+- The **Hosts** and **Agents** regions each start with a small heading that
+  shows the count and opens or closes the region; collapsing a region hides
+  its list and closes nothing. Host search opens from **Search hosts** in the
+  Hosts heading's More menu and closes with Escape on an empty field; while it is closed, the
+  tree's current row holds the keyboard.
+- The bottom of the sidebar holds Host tools, Settings and Add host.
 - A collapsible **Agents** region below Hosts (9.2), and a contextual
   **Inspector** with **Files**, **Changes** and **Ports**.
+- On macOS the window controls are the traffic lights at the title bar's left
+  edge; elsewhere they sit at its right. The app picks the layout from the
+  device it runs on.
 - The sidebar takes two forms, the **full tree** or an **icon rail**, and never
   disappears. Dragging it below a threshold switches to the rail; the toggle
   shortcut (`Ctrl+Shift+H`, `⌘⇧H` on macOS) switches between the two forms.
-- The rail: expand the sidebar, frequent hosts (tooltip with name and state),
-  Agents (badge with the Needs input count), Host tools, Settings, Add host.
+- The rail: frequent hosts (tooltip with name and state), Agents (badge
+  with the Needs input count), Host tools, Settings, Add host; search stays
+  in the window header. Each button shows its name under the icon. The
+  header's sidebar button is the only control that expands it.
   Choosing a host on the rail opens a flyout with its projects and tabs.
 - Separate actions: collapse one host, collapse one project, collapse the
   sidebar. **Collapse all**, **Expand all**, **Reveal active tab**.
@@ -623,6 +702,10 @@ rebound.
   write to the system clipboard (OSC 52) or read from it; the user allows it
   per host or per session.
 - Font, size, colour scheme, cursor and shortcuts.
+- Ctrl+= and Ctrl+- (Cmd on macOS), or Ctrl+wheel over a terminal, step the
+  App font size (`terminal.size`, 10 to 20 px) by one pixel; Ctrl+0 resets
+  it. Open terminals resize at once, and the page itself never zooms.
+- The terminal scrollbar is the app's thin scrollbar, not xterm's grey track.
 - Shell integration where supported: working directory, command boundaries,
   completion time, exit code.
 - New output, errors and interaction requests are marked.
@@ -691,8 +774,13 @@ rebound.
   gives; a row's status icon names its exact status (Needs input, Failed or
   Interrupted; Starting, Working or Cancelling…; Completed or Cancelled; no
   result or Unconfirmed) to screen readers and in its tooltip, and on touch screens the word shows beside the icon. A
-  result not seen yet carries an **unseen** mark, and Needs input shows its
-  kind when the source gives one.
+  result not seen yet carries an **unseen** mark, and Needs input names its
+  kind, when the source gives one, the same way: in the icon's name and
+  tooltip, and as a word on touch screens.
+- As in the UI reference, a desktop row has two lines: the name, then the
+  project on its host with the time at the line's end. Its menu button shows
+  over the row's end on hover or keyboard focus, and always on a touch screen.
+  A group heading shows its row count at the heading's end.
 - No filter bar and no search field in the Agents region; the command palette
   finds sessions by name, agent, host or project.
 - Within a group, unseen results come first, then the rest by start time,
@@ -775,19 +863,34 @@ runtime reports):
 ## 11 Files and the light editor
 
 - Browse local and remote folders, open by path, refresh.
+- One toolbar button folds the tree: **Collapse all** closes every folder down
+  to the project's root row, and the same button then reads **Expand all**,
+  which opens the root and its top-level folders.
 - Files, folders, symlinks and entries without permission are told apart.
 - Search and filter by name, show or hide hidden files, copy the relative or
   absolute path, **Reveal in tree**.
 - Create, rename, move and copy, with name conflicts handled. The file tree
   offers no Delete; files are deleted from a terminal.
+- On a project of a saved host, a row's menu also offers **Download** (a
+  file, to the download folder through the transfer queue; a folder
+  downloads from Host tools, SFTP), **Open in terminal** (the file in a
+  pager on that host) and **Open in SFTP**.
 - Metadata: size, modification time, permissions and owner where the source
   provides them.
 - The tree lists folders first, then files, each in alphabetical order.
   A single click on a folder expands it and on a file opens it;
   chevrons on folders only; indentation with faint guides; a path at the top
   of the tree for its root. Keyboard: Up and Down move, Right expands or
-  enters, Left collapses or goes to the parent, Enter opens. Git letters sit at
-  the right edge, and a closed folder shows how many files inside changed.
+  enters, Left collapses or goes to the parent, Enter opens. Names take the colour of
+  their Git state (modified, added, deleted, renamed, unversioned,
+  conflicted), and the row's name says the state; a folder takes the colour
+  of the changes below it and says how many there are. What Git ignores
+  (`git check-ignore`, asked once per listed folder) is dimmed with its icon
+  faded, says "Ignored", and dims everything below it. The file open in the
+  editor is marked, files open in diff tabs show brighter, and **Locate
+  opened file** reveals and selects the open file. With **Open files with**
+  set to **Double click**, a single click only selects a file and a double
+  click opens it; folders open on one click either way.
 - Open branches are kept per project. Loading, permission errors, empty
   folders and retry each have their own state.
 - Previews for text, code and images; metadata for formats that cannot be
@@ -805,7 +908,11 @@ runtime reports):
   path. If eligibility cannot be verified, the edits stay unsaved. The state
   reads Saved with the time, Saving, Unsaved, or Not saved.
 - Files up to 10 MB open for editing, up to 100 MB read-only; larger or binary
-  files show their information, **Download** and **Open in terminal**.
+  files show, centred, an icon, the name, the kind (such as "Gzip archive")
+  and size, why there is no preview, and **Open in terminal** and **Copy
+  path**; a remote host adds **Download**. A failed save shows a two-line
+  banner, "Couldn't save *name*" and then its cause, with **Retry** and
+  **Save as…**.
 - Before replacing a file, check for external changes against its last
   confirmed saved version or, if it has not been saved yet, the opened version.
   On a conflict, keep the edits and offer Reload, Compare or Overwrite.
@@ -814,16 +921,49 @@ runtime reports):
   new path.
 - A remote save that fails keeps the edited content. Success is reported only
   once the host confirms it.
-- The editor is a contextual view over the project's work area, not a tab.
-  Closing it returns to the session the user was in. Unsaved content asks
-  first. Changing view never loses edits.
+- An open file covers the project's work area and shows as a **file tab**
+  after the project's terminal tabs, one tab per file. A file opened from the
+  tree is the **preview** tab, its name in italics: the next file opened takes
+  its place. Editing or saving it, or a double click on its tab, keeps it as
+  a tab of its own. Picking a terminal tab sends the file behind it, and
+  picking a file tab brings that file back; each project keeps which of them
+  was in front. One file is open in the editor at a time: picking another
+  file tab opens that file, asking first when the open one has unsaved
+  content. Closing a file tab, or the editor, returns to the session the user
+  was in. Unsaved content asks first. Changing view never loses edits.
+
+### 11.1 Markdown view and wrapping
+
+- Markdown files open in Split view: source on the left, rendered preview on
+  the right. A segmented control in the editor header switches between
+  Source, Split and Preview; the choice is remembered per file kind on this
+  device.
+- In Split view the panes scroll together, both ways, by source line: each
+  preview block knows the line it starts on, and the pane the user is in
+  leads.
+- Long lines do not soft wrap by default (`files.wrap`, default off). Alt+Z
+  or the Word wrap button toggles wrapping for every open document until the
+  setting changes.
+- The header shows the save state as quiet text ("Saved HH:MM", "Unsaved"
+  with a dot, "Not saved", "Read-only"). Save is a filled button only while
+  there are unsaved changes.
 
 ## 12 Git changes and diff
 
 - Finds the repository and branch. Git state is kept apart from session and
-  agent state.
-- Lists files by Git state (2.5), split into staged and unstaged, and
-  refreshes when the user or an agent changes a file.
+  agent state. Files heads its tree with the project folder as the first row
+  (its name, then its path dimmed), not a breadcrumb. When there is no
+  repository, or Git cannot be reached, the **Changes** tab still opens, as the
+  UI reference does, and its panel says why: a plain folder shows **Not a Git
+  repository** and that its files are in Files.
+- Lists changed files once each in **Merge Conflicts**, **Changes** and
+  **Unversioned Files** (closed at first), optionally grouped by directory,
+  with names coloured by state. A toolbar offers Refresh, Roll back, Show
+  diff, one Expand all / Collapse all button and Group by directory; the
+  branch shows on the right with ↑N when commits are not pushed. A click
+  selects a row, a double click or Enter shows its diff, and a row's menu
+  offers Show diff, Reveal in tree and Roll back. Refreshes when the user or
+  an agent changes a file.
 - Diff per file and per hunk: additions and deletions, line numbers, syntax
   highlighting, unified and side by side, a layout that adapts when narrow.
   Shows the current and the original version. Binary and very large files are
@@ -833,9 +973,30 @@ runtime reports):
 - Line notes on a diff are sent together, in one go, to an agent chosen in the
   same project. Notes are kept across view changes until they are sent or
   deleted.
-- Viewing a diff never changes the repository. Stage, unstage and commit are
-  separate actions; a commit needs staged files and a message.
-- Merge, push and conflict resolution are separate actions with a review.
+- Viewing a diff never changes the repository. A tri-state box includes a
+  file, a folder or a list in the next commit. The boxes start from Git's
+  index: when nothing is staged every tracked change is included and
+  unversioned files are not; otherwise they mirror the index, a partly
+  staged file showing as mixed. Ticking never changes the index; Commit
+  stages and unstages only the files whose box was changed, then commits. A
+  commit needs at least one included file and a message; conflicted files
+  cannot be included.
+- **Amend** replaces the last commit with what is staged and a new message,
+  starting from the last commit's message when none is typed; it keeps that
+  commit's author. It is offered only while that commit is not yet on the
+  branch's upstream:
+  amending a pushed commit needs a force push, which is left to a terminal.
+- **Push** sends the branch's commits to its configured upstream after a review
+  that says where they go; it is never forced, and a branch that is behind, has
+  no upstream or is detached says why it cannot push. **Commit and Push** asks
+  the same review once, then does both. A clean working tree with unpushed
+  commits offers the push in its place.
+- **Roll back** returns tracked files to their version in HEAD, after a
+  question that names the files and keeps Cancel first, since their local
+  changes are lost. Unversioned, newly added, renamed and conflicted files have
+  no simple HEAD version to return to and say so. It applies to the selected
+  file, or to the modified and deleted files of the selected list or folder.
+- Merge and conflict resolution are separate actions with a review.
 - A diff opens as a **new tab** in its project, one tab per file; opening the
   same file's diff again focuses that tab. The tab the user was on stays as it
   was, and closing the diff tab returns to it.
@@ -1077,6 +1238,20 @@ runtime reports):
   second stacked dialog.
 - Closing Host tools never stops a transfer, tunnel or agent, and returns to
   the exact tab, pane and position. Running tasks stay visible somewhere.
+- The top bar holds **Target host**, a star that marks the host a favourite,
+  and a filter button whose panel narrows the target list by tag or to
+  favourites. The host's state follows in short form (`user@address,
+  connected`, or `Local, <OS>`); the full sentence is its tooltip. A
+  production host shows a red PRODUCTION mark.
+- Host tools keeps one width for every section, SFTP included.
+- The Hosts page is one list of evenly spaced rows: Address
+  (`user@host:port`, or "Local, no SSH"), Connection, Runtime, Freshness,
+  Identity, Runtimes found, Shells and Projects. What a session survives is the
+  Connection row's tooltip. An SSH host that is up offers no Reconnect, and the
+  guard helper sits under the actions.
+- Keys & vaults switches Identities and Known hosts with a segmented control;
+  the vault header shows its state (Unlocked, Locked, Not set up) in colour.
+  Terminal tools switches Snippets, Session logs and History the same way.
 
 ## 22 Settings and updates
 
@@ -1093,7 +1268,7 @@ runtime reports):
 | Appearance | Theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language. The interface font is separate from the terminal font. |
 | Workspace & navigation | Restore last workspace or open a new local terminal at launch, layout and reset, tree state, rail, Agents, Close and Minimize behaviour. |
 | Terminal | Monospace font, size, line height, ligatures, colour scheme, cursor, scrollback, copy and paste, bell, shell integration, default shell per host, clipboard access. |
-| Connections & hosts | Defaults for reconnect, timeout, keepalive, jump host or proxy, inherited identity; links to a host's settings and to running preflight again. |
+| Connections & hosts | Defaults for reconnect, timeout, keepalive, jump host or proxy, inherited identity; links to a host's settings and to running preflight again. In Host scope, the host's **Tag**: `connections.tag` (text, host-only, synced) and `connections.tagColor` (one of six colours, default neutral); only a host's own values count. |
 | Agents & sessions | Agent CLIs found, executables and arguments, default runtime per host, rescan, attach and restore, status sources, agent modes (section 27). |
 | Files & transfers | Hidden files, open and preview behaviour, editor and auto save, conflict confirmation, default destination folder, concurrent transfers, queue history. |
 | Notifications | Needs input, completed, failed, transfer, connection; sound, OS notifications, mute, quiet mode. |
@@ -1122,6 +1297,12 @@ runtime reports):
   changes asks whether to keep or drop them.
 - Shortcuts follow the platform (Ctrl on Windows and Linux, ⌘ on macOS). The
   label shown always matches the key that works.
+- A row's meta names its source only in Host scope (Overridden for X /
+  Inherited from App). An instant setting says nothing about when it
+  applies; others say Applies after reconnecting, after restarting, in new
+  sessions or after Apply.
+- With no vault yet, Security offers only **Create vault**; the sync card
+  says it needs a vault instead of offering a second way in.
 
 ### 22.3 Updates
 
@@ -1183,7 +1364,16 @@ actions**; there is no "Update all".
       sharing** and **Start**. Every screen of the phone has a way in from this
       list, the tab sheet or a host row.
   - **Session sharing** is shown disabled, with the reason, until a relay
-    exists (section 31). Push notifications and the native apps wait for the
+    exists (section 31). On the desktop, **Share Session…** chooses what
+    viewers see (From now on, or From the start of the session, which warns
+    that earlier output can hold secrets) and the link expiry (1 hour, 24
+    hours, 7 days) before the link exists. Invite takes team names or emails,
+    accents ignored, as chips; an email outside the team is told to use the
+    link. A shared pane has a teal outline and a bar (live dot, viewers,
+    scope, control requests, Copy link, Manage…, Stop sharing); its tab shows
+    a live mark and the viewer count; the status bar shows "Sharing N
+    sessions". Nothing is written into the terminal. Until the relay exists
+    the share is a preview that lives in the window only. Push notifications and the native apps wait for the
     relay and for the apps themselves; the layout ships first.
   - Extra terminal keys and an area for writing long prompts; that area shows
     the target host and project before sending to the selected pane. Copy and

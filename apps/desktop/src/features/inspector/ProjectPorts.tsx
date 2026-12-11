@@ -4,6 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
+import { Plus, Refresh, WebPage } from "@/design/icons.tsx";
 import { ruleKey } from "@/features/forwards/forwards-store.ts";
 import { missingRemoteScope } from "@/features/forwards/rules.ts";
 import { endpoint } from "@/features/forwards/tunnels.ts";
@@ -100,26 +101,29 @@ export function ProjectPorts({
     await store.start(host.id, id);
   };
   const canForward = !!host && host.protocol !== "telnet" && !!store;
+  const where = host
+    ? visibleText(host.label)
+    : project.host
+      ? "a saved host that is unavailable"
+      : "This computer";
   return (
     <section
       className="inspector-ports inspector-note inspector-scroll"
       aria-label="Project services"
     >
-      <h3>Project services</h3>
-      <p>
-        {visibleText(project.name)} ·{" "}
-        {host ? visibleText(host.label) : project.host ? "Saved host unavailable" : "This computer"}
-      </p>
-      {rules.length === 0 && <p>No services declared</p>}
-      <Button
-        size="sm"
-        disabled={!canForward}
-        onClick={() => shell.hostActions.openHostTools(project.host, false, "Tunnels", project.id)}
-      >
-        Add forward
-      </Button>
-      {!canForward && <p>Forwarding needs a saved SSH host.</p>}
-      <ul>
+      <div className="ports-title">
+        <h3>Project services</h3>
+        <span>
+          {rules.length} {rules.length === 1 ? "forward" : "forwards"}
+        </span>
+      </div>
+      {rules.length === 0 && (
+        <div className="ports-empty">
+          <strong>No services declared</strong>
+          Add a forward to reach a port on {where}.
+        </div>
+      )}
+      <ul className="ports-list">
         {rules.map((rule) => {
           const id = rule.id!;
           const key = ruleKey(host!.id, id);
@@ -136,52 +140,69 @@ export function ProjectPorts({
           const error = state?.errors.get(key) ?? row?.failure?.message ?? row?.ended;
           const label = visibleText(rule.label);
           return (
-            <li key={id} aria-label={label}>
-              <strong>{label}</strong>
-              <div>
-                {shape.kind === "dynamic"
-                  ? "SOCKS via " + visibleText(host!.label)
-                  : "Remote · " + visibleText(shape.kind === "remote" ? bind : dest)}
+            <li key={id} aria-label={label} className="ports-service">
+              <strong className="ports-service-title">
+                <WebPage /> {label}
+              </strong>
+              <div className="ports-route">
+                <div>
+                  {shape.kind === "dynamic"
+                    ? "SOCKS via " + visibleText(host!.label)
+                    : "Remote · " + visibleText(shape.kind === "remote" ? bind : dest)}
+                </div>
+                <div>Local · {visibleText(shape.kind === "remote" ? dest : bind)}</div>
               </div>
-              <div>Local · {visibleText(shape.kind === "remote" ? dest : bind)}</div>
-              <span>
-                {running
-                  ? "Forwarding"
-                  : starting
-                    ? "Starting"
-                    : conflict
-                      ? "Port in use"
-                      : error
-                        ? "Error"
-                        : "Stopped"}
-              </span>
-              {error && <p role="alert">{visibleText(error)}</p>}
-              {shape.kind === "local" && (
-                <Button size="sm" onClick={() => shell.tabs.openPreview(project, id)}>
-                  Open preview
-                </Button>
-              )}
-              <Button
-                size="sm"
-                disabled={pending || !canForward}
-                onClick={() => void changes(() => store!.toggle(host!.id, id))}
-              >
-                {running || starting ? "Stop" : "Start"}
-              </Button>
-              {conflict && (
+              <div className="ports-actions">
+                <span data-state={running ? "on" : error || conflict ? "error" : "off"}>
+                  {running
+                    ? "Forwarding"
+                    : starting
+                      ? "Starting"
+                      : conflict
+                        ? "Port in use"
+                        : error
+                          ? "Error"
+                          : "Stopped"}
+                </span>
+                {error && <p role="alert">{visibleText(error)}</p>}
+                {shape.kind === "local" && (
+                  <Button size="sm" onClick={() => shell.tabs.openPreview(project, id)}>
+                    Open preview
+                  </Button>
+                )}
                 <Button
                   size="sm"
-                  onClick={() => shell.hostActions.openHostTools(host!.id, false, "Tunnels")}
+                  disabled={pending || !canForward}
+                  onClick={() => void changes(() => store!.toggle(host!.id, id))}
                 >
-                  Choose another port
+                  {running || starting ? "Stop" : "Start"}
                 </Button>
-              )}
+                {conflict && (
+                  <Button
+                    size="sm"
+                    onClick={() => shell.hostActions.openHostTools(host!.id, false, "Tunnels")}
+                  >
+                    Choose another port
+                  </Button>
+                )}
+              </div>
             </li>
           );
         })}
       </ul>
       <Button
-        size="sm"
+        className="ports-wide"
+        icon={<Plus />}
+        disabled={!canForward}
+        {...(canForward ? {} : { reason: "Forwarding needs a saved SSH host" })}
+        onClick={() => shell.hostActions.openHostTools(project.host, false, "Tunnels", project.id)}
+      >
+        Add forward
+      </Button>
+      <Button
+        className="ports-wide"
+        variant="ghost"
+        icon={<Refresh />}
         disabled={scanning || !client.scanPorts || (!!project.host && !canForward)}
         onClick={() => void scan.start()}
       >

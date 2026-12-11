@@ -4,6 +4,9 @@
 import { Channel } from "@tauri-apps/api/core";
 
 import {
+  type CsvField,
+  type CsvPreview,
+  type CsvImported,
   type CloudAsk,
   type CloudPreview,
   type CloudResult,
@@ -39,6 +42,8 @@ import {
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
 export type {
+  CsvField,
+  CsvPreview,
   CloudAsk,
   CloudPreview,
   EncodingSpec,
@@ -123,7 +128,12 @@ export interface HostsClient {
    * the system's dialog, or PuTTY's own sessions. `null` when nothing was
    * picked.
    */
-  importFrom(kind: ImportKind): Promise<ImportResult | null>;
+  csvPreview(): Promise<CsvPreview | null>;
+  mobaPreview(): Promise<CsvPreview | null>;
+  csvRemap(token: number, fields: (CsvField | null)[]): Promise<CsvPreview>;
+  csvDiscard(token: number): Promise<void>;
+  csvImport(token: number, chosen: number[]): Promise<CsvImported>;
+  importFrom(kind: Exclude<ImportKind, "csv" | "mobaXterm">): Promise<ImportResult | null>;
   /**
    * Lists a cloud account through its provider's CLI and shows what an
    * import would do; nothing is saved.
@@ -185,6 +195,13 @@ export const tauriHosts: HostsClient = {
     return outcome.done;
   },
   importFrom: (kind) => unwrap(commands.hostsImportFrom(kind)),
+  csvPreview: () => unwrap(commands.csvPreview()),
+  mobaPreview: () => unwrap(commands.mobaPreview()),
+  csvRemap: (token, fields) => unwrap(commands.csvRemap(token, fields)),
+  csvDiscard: async (token) => {
+    await unwrap(commands.csvDiscard(token));
+  },
+  csvImport: (token, chosen) => unwrap(commands.csvImportChosen(token, chosen)),
   cloudPreview: (ask) => unwrap(commands.cloudPreview(ask)),
   cloudImport: (token) => unwrap(commands.cloudImport(token)),
   checkCommand: (hostId, lines) => unwrap(commands.guardCheck(hostId, lines)),

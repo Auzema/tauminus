@@ -78,6 +78,26 @@ it("updates the vault's identity lookup on loading, changing and clearing connec
   stop();
 });
 
+it("looks up each host's own tag, ignores the App's and tells only a tag change", async () => {
+  const client = fakeSettings();
+  await client.override("a", "connections.tag", "edge");
+  await client.set("connections.tagColor", "red");
+  const hub = hubOver(client);
+  await hub.load();
+  const before = hub.getTagLookup();
+  expect([before("a"), before("b")]).toEqual([{ text: "edge", color: undefined }, undefined]);
+  const changed = vi.fn<() => void>();
+  const stop = hub.subscribeTags(changed);
+  hub.take(await client.override("a", "terminal.bell", "off"), "a");
+  expect(hub.getTagLookup()).toBe(before);
+  hub.take(await client.override("b", "connections.tagColor", "green"), "b");
+  expect(hub.getTagLookup()("b")).toEqual({ text: undefined, color: "green" });
+  hub.take(await client.clearOverride("a", "connections.tag"), "a");
+  expect(hub.getTagLookup()("a")).toBeUndefined();
+  expect(changed).toHaveBeenCalledTimes(2);
+  stop();
+});
+
 describe("SettingsHub.onAppChange", () => {
   it("tells each change of the App scope, the first read included, and no host scope", async () => {
     const client = fakeSettings();
@@ -235,4 +255,47 @@ describe("SettingsHub terminal settings per host", () => {
     expect(h.terminalFeed(null).current().scrollback).toBe(10_000);
     warn.mockRestore();
   });
+});
+
+describe("SettingsHub.zoomTerminal", () => {
+  it("steps the App font size within its range and resets it, telling open terminals", async () => {
+    const settings = fakeSettings();
+    await settings.set("terminal.size", 19);
+    const hub = hubOver(settings);
+    await hub.load();
+    const { heard } = watch(hub, null);
+    await hub.zoomTerminal(1);
+    await hub.zoomTerminal(1);
+    expect(heard.map((config) => config.size)).toEqual([20]);
+    await hub.zoomTerminal(-1);
+    await hub.zoomTerminal(0);
+    const defaults = await fakeSettings().list();
+    const size = defaults.find((view) => view.id === "terminal.size")?.value.int;
+    expect(heard.map((config) => config.size)).toEqual([20, 19, size]);
+  });
+
+  it("builds quick steps on each other before the first write lands", async () => {
+    const settings = fakeSettings();
+    await settings.set("terminal.size", 12);
+    const hub = hubOver(settings);
+    await hub.load();
+    await Promise.all([hub.zoomTerminal(1), hub.zoomTerminal(1), hub.zoomTerminal(1)]);
+    const views = await settings.list();
+    expect(views.find((view) => view.id === "terminal.size")?.value.int).toBe(15);
+  });
+});
+
+it("keeps a reset pressed right after a step, and reports a refused write", async () => {
+  const settings = fakeSettings();
+  await settings.set("terminal.size", 15);
+  const hub = hubOver(settings);
+  await hub.load();
+  await Promise.all([hub.zoomTerminal(1), hub.zoomTerminal(0)]);
+  const views = await settings.list();
+  const size = views.find((view) => view.id === "terminal.size");
+  expect(size?.source).toBe("default");
+  const refused = hubOver({ ...settings, set: () => Promise.reject(new Error("busy")) });
+  await refused.load();
+  await expect(refused.zoomTerminal(1)).rejects.toThrow("busy");
+  await expect(refused.zoomTerminal(0)).resolves.toBeUndefined();
 });

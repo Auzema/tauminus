@@ -30,7 +30,7 @@ test("M6 keeps the same agent supervised when full access is clicked on prod", a
     await tab.press("Shift+F10");
     await page
       .getByRole("menu", { name: /^Actions for /u })
-      .getByRole("menuitem", { name: "Session info" })
+      .getByRole("menuitem", { name: "Session Info" })
       .click();
   };
   await openInfo();
@@ -52,7 +52,7 @@ test("M6 keeps the same agent supervised when full access is clicked on prod", a
   );
   await page.keyboard.press("Escape");
   const edit = await ui.editHost(host.label);
-  await edit.getByLabel("Tags (comma-separated)").fill("prod");
+  await edit.getByLabel(/^Tags/u).fill("prod");
   await edit.getByRole("button", { name: "Save", exact: true }).click();
   await ui.closeHostTools();
 

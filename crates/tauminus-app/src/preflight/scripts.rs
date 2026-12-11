@@ -122,7 +122,18 @@ discover() {
 
 fn posix(group: &str) -> String {
     let body: Cow<str> = match group {
-        "os" => r#"os=$(uname -s); arch=$(uname -m); found "$os" "$arch" "$(uname -r)" unknown no"#.into(),
+        "os" => r#"os=$(uname -s); arch=$(uname -m)
+printf 'found\t%s\t%s\t%s\tunknown\tno' "$os" "$arch" "$(uname -r)"
+if [ "$os" = Linux ] && [ -f /etc/os-release ] && [ -r /etc/os-release ]; then
+  # Read only ID as data. Its optional seventh field cannot contain record delimiters.
+  awk '/^ID=/ {
+    id = substr($0, 4)
+    sub(/\r$/, "", id)
+    if (id ~ /^".*"$/ || id ~ /^\047.*\047$/) id = substr(id, 2, length(id) - 2)
+  }
+  END { if (length(id) <= 64 && id ~ /^[a-z0-9._-]+$/) printf "\t%s", id }' /etc/os-release || :
+fi
+printf '\n'"#.into(),
         "access" => {
             r#"uid=$(id -u); user=$(id -un); groups=$(id -G); found "$user" "$uid" "$groups" unknown no
 root=no; [ "$uid" != 0 ] || root=yes

@@ -150,11 +150,7 @@ impl SavedSource {
                 reason: error.message,
             })?;
         }
-        let user = self.user.as_ref().ok_or_else(|| LinkFailure {
-            kind: Failure::MissingPermission,
-            class: ConnectionErrorClass::MissingPermission,
-            reason: "The local SSH user name is unavailable".into(),
-        })?;
+        let user = self.user.as_ref();
         let login =
             Login::resolve_transport_gated(&self.hosts, &self.vault, host, user, Some(&self.gate))
                 .await
@@ -191,10 +187,7 @@ impl SavedSource {
 
 impl LinkSource for SavedSource {
     fn revisions(&self, host: &HostId) -> tokio::sync::watch::Receiver<u64> {
-        self.user.as_ref().map_or_else(
-            || self.hosts.changes(),
-            |user| self.hosts.transport_changes(host, user),
-        )
+        self.hosts.transport_changes(host, self.user.as_ref())
     }
 
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, LinkFailure>> {

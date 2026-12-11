@@ -168,7 +168,7 @@ fn partial_spool_batch_rolls_back_and_overlapping_replays_commit_once() {
             .append(&public, &spool("build", "a", &[1, 1], Some(2)))
             .is_err()
     );
-    assert!(reasons(&store, &secret).is_empty());
+    assert_eq!(reasons(&store, &secret), Vec::<String>::new());
     let parallel = FileGuardEventStore::new(dir.0.clone());
     let batch = spool("build", "a", &[1, 3], Some(2));
     std::thread::scope(|scope| {
@@ -247,7 +247,7 @@ fn a_write_failure_is_reported_and_a_later_append_can_recover() {
     assert!(store.append(&public, &batch).is_err());
     fs::remove_file(path).unwrap();
     assert!(store.append(&[0; 32], &batch).is_err());
-    assert!(reasons(&store, &secret).is_empty());
+    assert_eq!(reasons(&store, &secret), Vec::<String>::new());
     store.append(&public, &batch).unwrap();
     assert_eq!(reasons(&store, &secret), ["allowed"]);
 }

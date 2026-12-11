@@ -31,6 +31,7 @@ fn native_helper_pin(os: &str) -> Option<(String, String)> {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=src/command_names.rs");
     // Every app command gets generated `allow-*` and `deny-*` permissions, and
     // a window can call only the commands its capability file grants.
     let manifest = tauri_build::AppManifest::new().commands(COMMANDS);

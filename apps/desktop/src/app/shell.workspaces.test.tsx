@@ -1921,7 +1921,7 @@ describe("Workbench workspaces", () => {
       diff: { path: "file.ts", scope: "unstaged", root: "/demo", editorPath: "file.ts" },
     });
     await expect
-      .element(view.getByRole("button", { name: "Split pane", exact: true }))
+      .element(view.getByRole("button", { name: "Pane layout", exact: true }))
       .toBeDisabled();
     await expect.element(view.getByRole("button", { name: "New tab", exact: true })).toBeDisabled();
     const before = fresh.workspace.activeTab!.root;

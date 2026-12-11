@@ -1,1 +1,72 @@
-{"n":["mount"],"d":"Mount disks and manage subtrees","o":[{"n":["-h","--help"],"d":"Help for abc"},{"n":["-a","--all"],"d":"Mount all filesystems in fstab"},{"n":["-c","--no-canonicalize"],"d":"Don't canonicalize paths"},{"n":["-f","--fake"],"d":"Dry run; skip the mount(2) syscall"},{"n":["-F","--fork"],"d":"Fork off for each device (use with -a)"},{"n":["-T","--fstab"],"d":"Alternative file to /etc/fstab","a":[{"n":"fstab","t":"f"}]},{"n":["-i","--internal-only"],"d":"Don't call the mount.<type> helpers"},{"n":["-l","--show-labels"],"d":"Show also filesystem labels"},{"n":["-m","--mkdir"],"d":"Alias to '-o X-mount.mkdir"},{"n":["-n","--no-mtab"],"d":"Don't write to /etc/mtab"},{"n":["--options-mode"],"d":"What to do with options loaded from fstab","a":[{"n":"mode"}]},{"n":["--options-source"],"d":"Mount options source","a":[{"n":"source","t":"f"}]},{"n":["--options-source-force"],"d":"Force use of options from fstab/mtab"},{"n":["-o","--options"],"d":"Comma-separated list of mount options","a":[{"n":"list"}]},{"n":["-O","--test-opts"],"d":"Limit the set of filesystems (use with -a)","a":[{"n":"list"}]},{"n":["-r","--read-only"],"d":"Mount the filesystem read-only (same as -o ro)"},{"n":["-t","--types"],"d":"Limit the set of filesystem types","a":[{"n":"list"}]},{"n":["--source"],"d":"Explicitly specifies source","a":[{"n":"source","s":[{"n":"path"},{"n":"label"},{"n":"uuid"}]}]},{"n":["--target"],"d":"Explicitly specifies mountpoint","a":[{"n":"mountpoint","t":"d"}]},{"n":["--target-prefix"],"d":"Specifies path used for all mountpoints","a":[{"n":"path","t":"d"}]},{"n":["-v","--verbose"],"d":"Say what is being done"},{"n":["-w","--rw","--read-write"],"d":"Mount the filesystem read-write (default)"},{"n":["-V","--version"],"d":"Display version"},{"n":["-B","--bind"],"d":"Mount a subtree somewhere else (same as -o bind)"},{"n":["-M","--move"],"d":"Move a subtree to some other place"},{"n":["-R","-rbind"],"d":"Mount a subtree and all submounts somewhere else"},{"n":["--make-shared"],"d":"Mark a subtree as shared"},{"n":["--make-slave"],"d":"Mark a subtree as slave"},{"n":["--make-private"],"d":"Mark a subtree as private"},{"n":["--make-unbindable"],"d":"Mark a subtree as unbindable"},{"n":["--make-rshared"],"d":"Recursively mark a whole subtree as shared"},{"n":["--make-rslave"],"d":"Recursively mark a whole subtree as slave"},{"n":["--make-rprivate"],"d":"Recursively mark a whole subtree as private"},{"n":["--make-runbindable"],"d":"Recursively mark a whole subtree as unbindable"}],"a":[{"n":"Disk/loopfile","t":"f"},{"n":"mountpoint","s":[{"n":"/mnt"},{"n":"/run/media/"}],"t":"d"}]}
+{
+  "n": ["mount"],
+  "d": "Mount disks and manage subtrees",
+  "o": [
+    { "n": ["-h", "--help"], "d": "Help for abc" },
+    { "n": ["-a", "--all"], "d": "Mount all filesystems in fstab" },
+    { "n": ["-c", "--no-canonicalize"], "d": "Don't canonicalize paths" },
+    { "n": ["-f", "--fake"], "d": "Dry run; skip the mount(2) syscall" },
+    { "n": ["-F", "--fork"], "d": "Fork off for each device (use with -a)" },
+    {
+      "n": ["-T", "--fstab"],
+      "d": "Alternative file to /etc/fstab",
+      "a": [{ "n": "fstab", "t": "f" }]
+    },
+    { "n": ["-i", "--internal-only"], "d": "Don't call the mount.<type> helpers" },
+    { "n": ["-l", "--show-labels"], "d": "Show also filesystem labels" },
+    { "n": ["-m", "--mkdir"], "d": "Alias to '-o X-mount.mkdir" },
+    { "n": ["-n", "--no-mtab"], "d": "Don't write to /etc/mtab" },
+    {
+      "n": ["--options-mode"],
+      "d": "What to do with options loaded from fstab",
+      "a": [{ "n": "mode" }]
+    },
+    { "n": ["--options-source"], "d": "Mount options source", "a": [{ "n": "source", "t": "f" }] },
+    { "n": ["--options-source-force"], "d": "Force use of options from fstab/mtab" },
+    {
+      "n": ["-o", "--options"],
+      "d": "Comma-separated list of mount options",
+      "a": [{ "n": "list" }]
+    },
+    {
+      "n": ["-O", "--test-opts"],
+      "d": "Limit the set of filesystems (use with -a)",
+      "a": [{ "n": "list" }]
+    },
+    { "n": ["-r", "--read-only"], "d": "Mount the filesystem read-only (same as -o ro)" },
+    { "n": ["-t", "--types"], "d": "Limit the set of filesystem types", "a": [{ "n": "list" }] },
+    {
+      "n": ["--source"],
+      "d": "Explicitly specifies source",
+      "a": [{ "n": "source", "s": [{ "n": "path" }, { "n": "label" }, { "n": "uuid" }] }]
+    },
+    {
+      "n": ["--target"],
+      "d": "Explicitly specifies mountpoint",
+      "a": [{ "n": "mountpoint", "t": "d" }]
+    },
+    {
+      "n": ["--target-prefix"],
+      "d": "Specifies path used for all mountpoints",
+      "a": [{ "n": "path", "t": "d" }]
+    },
+    { "n": ["-v", "--verbose"], "d": "Say what is being done" },
+    { "n": ["-w", "--rw", "--read-write"], "d": "Mount the filesystem read-write (default)" },
+    { "n": ["-V", "--version"], "d": "Display version" },
+    { "n": ["-B", "--bind"], "d": "Mount a subtree somewhere else (same as -o bind)" },
+    { "n": ["-M", "--move"], "d": "Move a subtree to some other place" },
+    { "n": ["-R", "-rbind"], "d": "Mount a subtree and all submounts somewhere else" },
+    { "n": ["--make-shared"], "d": "Mark a subtree as shared" },
+    { "n": ["--make-slave"], "d": "Mark a subtree as slave" },
+    { "n": ["--make-private"], "d": "Mark a subtree as private" },
+    { "n": ["--make-unbindable"], "d": "Mark a subtree as unbindable" },
+    { "n": ["--make-rshared"], "d": "Recursively mark a whole subtree as shared" },
+    { "n": ["--make-rslave"], "d": "Recursively mark a whole subtree as slave" },
+    { "n": ["--make-rprivate"], "d": "Recursively mark a whole subtree as private" },
+    { "n": ["--make-runbindable"], "d": "Recursively mark a whole subtree as unbindable" }
+  ],
+  "a": [
+    { "n": "Disk/loopfile", "t": "f" },
+    { "n": "mountpoint", "s": [{ "n": "/mnt" }, { "n": "/run/media/" }], "t": "d" }
+  ]
+}

@@ -5,29 +5,56 @@
 // It renders the store's identity, dirty flag and save state; the text is in
 // the CodeMirror view the store mounts into the body element.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import type { Workbench } from "@/app/workbench.ts";
 import { Button, IconButton } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
-import { ArrowLeft, ChevronRight, Close, Reveal, Warning } from "@/design/icons.tsx";
-import { Pill, type PillTone } from "@/design/Pill.tsx";
+import {
+  ChevronRight,
+  Close,
+  Copy,
+  Download,
+  Eye,
+  File,
+  FileZip,
+  Locked,
+  Reveal,
+  SendTo,
+  ShowDiff,
+  SourceView,
+  SplitPane,
+  TerminalMark,
+  Warning,
+  WrapLines,
+} from "@/design/icons.tsx";
+import type { PillTone } from "@/design/Pill.tsx";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 import { displayChord } from "@/features/keymap/keymap.ts";
 
 import {
+  type DocumentView as ViewMode,
   type EditorDoc,
   type EditorSnapshot,
   type EditorStore,
   type Navigator,
   overwriteReady,
+  previewKind,
   saveFailed,
 } from "./editor-store.ts";
 import { PdfPreview } from "./PdfPreview.tsx";
 import { RangeControls } from "./RangeControls.tsx";
 import { indentLabel } from "./languages.ts";
 import { savePill } from "./save-state.ts";
+import { binaryKind, isArchive, saveErrorCause } from "./file-kind.ts";
 import "./editor.css";
 
 /** The header's save state (spec 11-R14), or none before there is text. */
@@ -92,6 +119,8 @@ export function EditorPane({
         shell={shell}
         asking={snapshot.asking?.projectId === doc.projectId ? snapshot.asking : undefined}
         navigator={snapshot.navigators.get(doc.projectId)}
+        wrap={snapshot.wrap}
+        views={snapshot.views}
       />
     </div>
   );
@@ -104,6 +133,8 @@ function DocumentView({
   shell,
   asking,
   navigator,
+  wrap,
+  views,
 }: {
   phoneFiles: boolean;
   doc: EditorDoc;
@@ -111,6 +142,8 @@ function DocumentView({
   shell: Workbench;
   asking: EditorSnapshot["asking"];
   navigator: Navigator | undefined;
+  wrap: boolean;
+  views: EditorSnapshot["views"];
 }) {
   const body = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLElement>(null);
@@ -122,17 +155,38 @@ function DocumentView({
     const parent = body.current;
     const position = caret.current;
     if (!ready || !parent || !position) return undefined;
+    // Replacing this text node invalidates the shell's :has() styles on each cursor move.
+    const caretText = position.firstChild ?? position.appendChild(document.createTextNode(""));
     return store.attach(
       projectId,
       parent,
       ({ line, column }) => {
         const label = `Ln ${line}, Col ${column}`;
-        if (position.textContent !== label) position.textContent = label;
+        if (caretText.nodeValue !== label) caretText.nodeValue = label;
       },
       preview.current ?? undefined,
       phoneFiles,
     );
   }, [store, projectId, ready, phoneFiles]);
+  // Alt+Z from the preview too; the text has it in its own keymap.
+  const previewRef = useCallback(
+    (element: HTMLElement | null) => {
+      preview.current = element;
+      if (!element) return undefined;
+      const key = (event: KeyboardEvent) => {
+        if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === "KeyZ") {
+          event.preventDefault();
+          store.toggleWrap();
+        }
+      };
+      element.addEventListener("keydown", key);
+      return () => {
+        element.removeEventListener("keydown", key);
+        preview.current = null;
+      };
+    },
+    [store],
+  );
   useEffect(() => {
     const parent = comparison.current;
     if (!comparing || !parent) return undefined;
@@ -194,6 +248,10 @@ function DocumentView({
     }
   };
   const host = plain(doc.host);
+  // Markdown shows as source, split or preview; a file shown in ranges has no preview.
+  const kind = text && text.rangeSize === undefined ? previewKind(path) : undefined;
+  const view: ViewMode = kind ? views[kind] : "source";
+  const wrapChord = displayChord("alt+z", shell.platform);
   const saveAs = (
     <Button size="sm" onClick={() => store.openSaveAs(projectId)}>
       Save as…
@@ -203,15 +261,6 @@ function DocumentView({
   return (
     <section className="tm-editor" aria-label={`Editor: ${plain(path)}`}>
       <header className="tm-editor-head">
-        {!phoneFiles && (
-          <IconButton
-            size="sm"
-            label="Back to terminal"
-            data-tip="Back to terminal"
-            icon={<ArrowLeft />}
-            onClick={close}
-          />
-        )}
         <nav className="tm-editor-crumbs" aria-label="File location">
           <span>{plain(doc.host)}</span>
           <ChevronRight />
@@ -226,14 +275,45 @@ function DocumentView({
           ))}
         </nav>
         {state && (
-          <span className="tm-editor-state">
-            <Pill tone={state.tone}>{state.text}</Pill>
+          <span
+            className="tm-editor-state"
+            data-tone={state.tone}
+            data-tip={doc.autoSave === true && state.tone === "ok" ? "Auto save is on" : undefined}
+          >
+            {state.tone === "neutral" ? (
+              <Locked aria-hidden />
+            ) : state.tone === "err" ? (
+              <Warning aria-hidden />
+            ) : (
+              <span className="tm-editor-state-dot" aria-hidden="true" />
+            )}
+            <span>{state.text}</span>
           </span>
         )}
         <span className="tm-editor-actions">
-          <Button size="sm" onClick={() => shell.agentContext.showAgentPath(projectId, path)}>
-            Send path to agent
-          </Button>
+          {navigator?.changed.has(path) && (
+            <Button
+              size="sm"
+              className="tm-editor-diff"
+              icon={<ShowDiff aria-hidden />}
+              onClick={() => navigator.diff(path)}
+            >
+              View diff
+            </Button>
+          )}
+          {kind && <ViewSwitch view={view} change={(chosen) => store.setView(kind, chosen)} />}
+          {text && (
+            <IconButton
+              size="sm"
+              label="Word wrap"
+              data-tip={wrap ? "Word wrap is on" : "Word wrap is off"}
+              kbd={wrapChord}
+              pressed={wrap}
+              icon={<WrapLines />}
+              onClick={store.toggleWrap}
+            />
+          )}
+          <span className="tm-editor-sep" aria-hidden="true" />
           <IconButton
             size="sm"
             label="Reveal in tree"
@@ -243,17 +323,21 @@ function DocumentView({
             reason="Show the Inspector to reveal the file"
             onClick={() => navigator?.reveal(path)}
           />
-          {navigator?.changed.has(path) && (
-            <Button size="sm" onClick={() => navigator.diff(path)}>
-              View diff
-            </Button>
-          )}
+          <IconButton
+            size="sm"
+            label="Send path to agent"
+            data-tip="Send this file's path to an agent"
+            icon={<SendTo />}
+            onClick={() => shell.agentContext.showAgentPath(projectId, path)}
+          />
           {editable && doc.autoSave !== true && (
             // On a guarded or production host, or after a failed save, the
-            // button says that saving is by hand (ADR 0041).
+            // button says that saving is by hand (ADR 0041). Filled only
+            // while there is something to save.
             <Button
               size="sm"
-              variant="primary"
+              variant={doc.dirty ? "primary" : "ghost"}
+              className="tm-editor-save"
               kbd={chord}
               busy={doc.saving}
               disabled={!doc.dirty}
@@ -287,9 +371,18 @@ function DocumentView({
         </p>
       )}
       {doc.error !== undefined && (
-        <div className="tm-editor-banner tm-editor-banner-err" role="alert">
+        // Two lines, as the reference has: what failed, then why, without
+        // the path the error repeats; the whole error stays in the tooltip.
+        <div
+          className="tm-editor-banner tm-editor-banner-err tm-editor-save-err"
+          role="alert"
+          title={doc.error}
+        >
           <Warning />
-          <span>{doc.error.replace(/\.$/u, "")}. Your edits are kept.</span>
+          <span className="tm-editor-err-text">
+            <strong>Couldn&apos;t save {name}</strong>
+            <span>{saveErrorCause(doc.error)}. Your edits are kept.</span>
+          </span>
           <Button size="sm" busy={doc.saving} onClick={() => void store.save(projectId)}>
             Retry
           </Button>
@@ -337,46 +430,61 @@ function DocumentView({
       )}
       {doc.body.kind === "loading" && <output className="tm-editor-empty">Opening {name}…</output>}
       {doc.body.kind === "none" && (
-        <div className="tm-editor-empty">
-          <strong>{name}</strong>
-          <p>{doc.body.reason}</p>
-          {doc.body.entry && (
-            <dl>
-              <dt>Size</dt>
-              <dd>{doc.body.entry.size?.toLocaleString() ?? "Unknown"} bytes</dd>
-              <dt>Type</dt>
-              <dd>{doc.body.metadata === "binary" ? "Binary file" : doc.body.entry.kind}</dd>
-              <dt>Modified</dt>
-              <dd>
-                {doc.body.entry.modified == null
-                  ? "Unknown"
-                  : new Date(doc.body.entry.modified * 1000).toLocaleString()}
-              </dd>
-            </dl>
-          )}
-          {actions.download && (
-            <Button
-              onClick={() =>
-                void actions
-                  .download?.()
-                  .catch((e: unknown) =>
-                    setActionError(e instanceof Error ? e.message : "Download failed."),
-                  )
-              }
-            >
-              Download
-            </Button>
-          )}
-          {actions.openInTerminal && (
-            <Button
-              busy={preparingPager}
-              disabled={preparingPager}
-              onClick={() => void openInTerminal()}
-            >
-              Open in terminal
-            </Button>
-          )}
-          {actionError && <span role="alert">{actionError}</span>}
+        // A file the editor cannot show, as the reference has it: centred
+        // icon, name and kind, one line of why, then what to do instead.
+        <div className="tm-editor-nopreview">
+          <div
+            className="tm-editor-nopreview-card"
+            role="note"
+            aria-label={`${name}, ${kindOf(doc.body, name)}. ${doc.body.reason}`}
+          >
+            <span className="tm-editor-nopreview-icon" aria-hidden="true">
+              {isArchive(name) ? <FileZip /> : <File />}
+            </span>
+            <strong>{name}</strong>
+            <span className="tm-editor-nopreview-kind">
+              {kindOf(doc.body, name)}
+              {doc.body.entry?.size != null && ` · ${doc.body.entry.size.toLocaleString()} bytes`}
+            </span>
+            <p>{doc.body.reason}</p>
+            <span className="tm-editor-nopreview-actions">
+              {actions.openInTerminal && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  busy={preparingPager}
+                  disabled={preparingPager}
+                  icon={<TerminalMark />}
+                  onClick={() => void openInTerminal()}
+                >
+                  Open in terminal
+                </Button>
+              )}
+              {actions.download && (
+                <Button
+                  size="sm"
+                  icon={<Download />}
+                  onClick={() =>
+                    void actions
+                      .download?.()
+                      .catch((e: unknown) =>
+                        setActionError(e instanceof Error ? e.message : "Download failed."),
+                      )
+                  }
+                >
+                  Download
+                </Button>
+              )}
+              <Button
+                size="sm"
+                icon={<Copy />}
+                onClick={() => shell.terminalTools.copyText(store.absolutePath(doc))}
+              >
+                Copy path
+              </Button>
+            </span>
+            {actionError && <span role="alert">{actionError}</span>}
+          </div>
         </div>
       )}
       {doc.body.kind === "pdf" && (
@@ -395,10 +503,17 @@ function DocumentView({
         />
       )}
       {text && (
-        <div className="tm-editor-columns">
+        <div className="tm-editor-columns" data-view={view}>
           <div ref={body} className="tm-editor-text" />
-          {doc.path.match(/\.(md|markdown)$/iu) && !text.rangeSize && (
-            <article className="tm-editor-preview" aria-label="Markdown preview" ref={preview} />
+          {kind === "markdown" && (
+            <article
+              className="tm-editor-preview"
+              aria-label="Markdown preview"
+              ref={previewRef}
+              // Reachable by keyboard, so it scrolls with the arrow keys.
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+              tabIndex={0}
+            />
           )}
         </div>
       )}
@@ -500,6 +615,36 @@ function DocumentView({
   );
 }
 
+const VIEWS: readonly { view: ViewMode; label: string; tip: string; icon: ReactNode }[] = [
+  { view: "source", label: "Source", tip: "Source only", icon: <SourceView /> },
+  { view: "split", label: "Split", tip: "Source and preview side by side", icon: <SplitPane /> },
+  { view: "preview", label: "Preview", tip: "Preview only", icon: <Eye /> },
+];
+
+/**
+ * Source, Split or Preview, as VS Code's preview toggle and JetBrains'
+ * editor and preview buttons: a segmented group of icons, one pressed.
+ */
+function ViewSwitch({ view, change }: { view: ViewMode; change: (view: ViewMode) => void }) {
+  return (
+    <span className="tm-editor-views">
+      {VIEWS.map((v) => (
+        <button
+          key={v.view}
+          type="button"
+          aria-pressed={view === v.view}
+          aria-label={v.label}
+          data-tip={v.tip}
+          className="tm-editor-view"
+          onClick={() => change(v.view)}
+        >
+          {v.icon}
+        </button>
+      ))}
+    </span>
+  );
+}
+
 function ImagePreview({ blob, name }: { blob: Blob; name: string }) {
   const image = useRef<HTMLImageElement>(null);
   useEffect(() => {
@@ -566,4 +711,20 @@ function SaveAsField({
       </Button>
     </form>
   );
+}
+
+/** The kind line under a file the editor cannot show. */
+function kindOf(body: Extract<EditorDoc["body"], { kind: "none" }>, name: string): string {
+  switch (body.metadata) {
+    case "binary":
+      return binaryKind(name);
+    case "privateKey":
+      return "Private key";
+    case "tooLarge":
+      return "Large file";
+    case "notRegularFile":
+      return "Special file";
+    default:
+      return body.entry?.kind === "dir" ? "Folder" : "File";
+  }
 }

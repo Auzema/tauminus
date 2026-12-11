@@ -6,6 +6,7 @@ import { createPortal, flushSync } from "react-dom";
 
 import type { Workbench } from "@/app/workbench.ts";
 import { AgentMark, AsksInput } from "@/design/icons.tsx";
+import { AgentIcon } from "@/design/BrandMark.tsx";
 import { connectionDetail, connectionOf } from "@/features/hosts/host-status.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { useFlyout } from "@/features/sidebar/HostFlyout.tsx";
@@ -27,7 +28,7 @@ import {
 
 const noSubscribe = () => () => {};
 
-export function NeedsInputButton({ shell }: { shell: Workbench }) {
+export function NeedsInputButton({ shell, phone = false }: { shell: Workbench; phone?: boolean }) {
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
   const target = useSyncExternalStore(shell.subscribe, () => shell.getState().notificationTarget);
   const loaded = useSyncExternalStore(
@@ -59,20 +60,22 @@ export function NeedsInputButton({ shell }: { shell: Workbench }) {
   );
   return (
     <>
-      <button
-        type="button"
-        ref={setButton}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        className="inline-flex items-center gap-1 whitespace-nowrap hover:text-foreground"
-        onClick={() => shell.agentActivity.setNeedsInputOpen(!open)}
-      >
-        <AsksInput
-          aria-hidden
-          className={snapshot?.needsInput ? "size-3 text-status-attention" : "size-3"}
-        />
-        {reportedInputLabel(snapshot)}
-      </button>
+      {(!phone || !snapshot?.loaded || snapshot.error || open) && (
+        <button
+          type="button"
+          ref={setButton}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          className="inline-flex items-center gap-1 whitespace-nowrap hover:text-foreground"
+          onClick={() => shell.agentActivity.setNeedsInputOpen(!open)}
+        >
+          <AsksInput
+            aria-hidden
+            className={snapshot?.needsInput ? "size-3 text-status-attention" : "size-3"}
+          />
+          {reportedInputLabel(snapshot)}
+        </button>
+      )}
       {notice.dialog}
       {open && button && <NeedsInputPopover shell={shell} opener={button} />}
     </>
@@ -171,7 +174,11 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                   className="tm-flyout-row gap-2 py-1.5 text-left"
                   onClick={() => void open({ row, session, place })}
                 >
-                  <AgentMark aria-hidden className="size-4 shrink-0" />
+                  <AgentIcon
+                    agent={cliName(row.cli)}
+                    className="shrink-0"
+                    fallback={<AgentMark aria-hidden className="size-4 shrink-0" />}
+                  />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate" title={question}>
                       {question ?? cliName(row.cli)} · {visibleText(session)}

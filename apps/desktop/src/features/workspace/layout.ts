@@ -136,6 +136,148 @@ export function dropPane(root: LayoutNode, target: PaneId): LayoutNode | null {
   return { ...root, children: kept.map((k) => k.node), sizes: normalize(kept.map((k) => k.size)) };
 }
 
+/**
+ * The tree with panes `a` and `b` in each other's place: the same shape and
+ * sizes. Unchanged when either is missing or they are the same pane. O(n).
+ */
+export function swapPanes(root: LayoutNode, a: PaneId, b: PaneId): LayoutNode {
+  const ids = paneIds(root);
+  if (a === b || !ids.includes(a) || !ids.includes(b)) return root;
+  const visit = (node: LayoutNode): LayoutNode => {
+    if (node.kind === "split") return { ...node, children: node.children.map(visit) };
+    if (node.id === a) return pane(b);
+    return node.id === b ? pane(a) : node;
+  };
+  return visit(root);
+}
+
+/**
+ * Turns the split that holds pane `target` the other way, side by side to
+ * stacked and back, as the reference's Change split layout does. Its
+ * children keep their order and shares; a split that now runs the way of
+ * its parent joins it (invariant 3). Unchanged without a split. O(n).
+ */
+export function flipSplit(root: LayoutNode, target: PaneId): LayoutNode {
+  if (root.kind === "pane") return root;
+  const visit = (node: SplitNode): LayoutNode => {
+    const holds = node.children.some((child) => child.kind === "pane" && child.id === target);
+    const children = holds
+      ? node.children
+      : node.children.map((child) => (child.kind === "split" ? visit(child) : child));
+    const direction: Direction = holds
+      ? node.direction === "row"
+        ? "column"
+        : "row"
+      : node.direction;
+    return canonical({ ...node, direction, children }) ?? node;
+  };
+  return paneIds(root).includes(target) ? visit(root) : root;
+}
+
+/**
+ * A choice of the pane layout menu: Single shows the focused pane alone
+ * (the others keep running), the rest arrange every pane of the tab.
+ */
+export type LayoutChoice = "single" | "cols" | "rows" | "grid" | "main";
+
+/** The layout menu's choices, in its order, with the words it shows. */
+export const LAYOUT_CHOICES: readonly { readonly id: LayoutChoice; readonly label: string }[] = [
+  { id: "single", label: "Single" },
+  { id: "cols", label: "Side by Side" },
+  { id: "rows", label: "Stacked" },
+  { id: "grid", label: "Grid" },
+  { id: "main", label: "Main and Side" },
+];
+
+const MIN_PANES: Record<LayoutChoice, number> = { single: 1, cols: 2, rows: 2, grid: 3, main: 3 };
+/** The order the next-layout shortcut steps through. */
+const CYCLE: readonly Exclude<LayoutChoice, "single">[] = ["cols", "rows", "grid", "main"];
+/** The main pane's share in Main and Side. */
+export const MAIN_SHARE = 60;
+
+/** Why `choice` does not fit a tab of `n` panes; undefined when it does. O(1). */
+export function layoutReason(choice: LayoutChoice, n: number): string | undefined {
+  const min = MIN_PANES[choice];
+  return n >= min ? undefined : `Needs ${String(min)} or more panes`;
+}
+
+/**
+ * The tab's panes, in reading order, arranged as `choice`: one row (Side by
+ * Side), one column (Stacked), rows of up to ⌈√n⌉ panes (Grid: 2×2 for
+ * four, a third pane fills the bottom row), or the first pane at 60% on the
+ * left with the rest stacked on the right (Main and Side). Splits take new
+ * ids from `makeId`; sizes are equal but for the main pane. A layout that
+ * does not fit leaves the tree as it is. O(n).
+ */
+export function arrange(
+  root: LayoutNode,
+  choice: Exclude<LayoutChoice, "single">,
+  makeId: () => string,
+): LayoutNode {
+  const ids = paneIds(root);
+  if (layoutReason(choice, ids.length) !== undefined) return root;
+  const group = (direction: Direction, kids: LayoutNode[], sizes?: number[]): LayoutNode => {
+    if (kids.length === 1 && kids[0]) return kids[0];
+    return {
+      kind: "split",
+      id: makeId(),
+      direction,
+      children: kids,
+      sizes: sizes ?? kids.map(() => TOTAL / kids.length),
+    };
+  };
+  const leaves = ids.map(pane);
+  if (choice === "cols") return group("row", leaves);
+  if (choice === "rows") return group("column", leaves);
+  if (choice === "main") {
+    const [first, ...rest] = leaves;
+    if (!first) return root;
+    return group("row", [first, group("column", rest)], [MAIN_SHARE, TOTAL - MAIN_SHARE]);
+  }
+  const across = Math.ceil(Math.sqrt(leaves.length));
+  const rows: LayoutNode[] = [];
+  for (let at = 0; at < leaves.length; at += across) {
+    rows.push(group("row", leaves.slice(at, at + across)));
+  }
+  return group("column", rows);
+}
+
+/** The shape of a tree without ids or sizes, to compare layouts. O(n). */
+function shapeOf(node: LayoutNode): string {
+  return node.kind === "pane" ? "p" : `${node.direction}(${node.children.map(shapeOf).join(",")})`;
+}
+
+/**
+ * The layout menu's choice the tree shows: Single for one pane or while
+ * `maximized`, else the arrangement whose shape it has; undefined for a
+ * shape no choice makes, as nested splits make. O(n).
+ */
+export function layoutChoiceOf(root: LayoutNode, maximized = false): LayoutChoice | undefined {
+  if (root.kind === "pane" || maximized) return "single";
+  const shape = shapeOf(root);
+  let next = 0;
+  const makeId = () => `s${String(next++)}`;
+  return CYCLE.find(
+    (choice) =>
+      layoutReason(choice, countPanes(root)) === undefined &&
+      shapeOf(arrange(root, choice, makeId)) === shape,
+  );
+}
+
+/**
+ * The layout after `root`'s in the shortcut's cycle (Side by Side, Stacked,
+ * Grid, Main and Side, then around), among those that fit. A shape outside
+ * the cycle starts it. Undefined for a single pane. O(n).
+ */
+export function nextLayout(root: LayoutNode): Exclude<LayoutChoice, "single"> | undefined {
+  const n = countPanes(root);
+  const fits = CYCLE.filter((choice) => layoutReason(choice, n) === undefined);
+  if (fits.length === 0) return undefined;
+  const current = layoutChoiceOf(root);
+  const at = current === undefined || current === "single" ? -1 : fits.indexOf(current);
+  return fits[(at + 1) % fits.length];
+}
+
 /** Every split's children the same size, as a grid opened at once wants. O(n). */
 export function balanced(root: LayoutNode): LayoutNode {
   if (root.kind === "pane") return root;
@@ -199,8 +341,8 @@ export function paneReceivingSpace(root: LayoutNode, target: PaneId): PaneId | u
 export const MIN_PANE_WIDTH = 260;
 /** The lowest a pane gets above or below another, in CSS px. */
 export const MIN_PANE_HEIGHT = 120;
-/** Width of the line between two panes, in CSS px. */
-const SEPARATOR_PX = 1;
+/** The space between two pane cards, in CSS px. */
+const SEPARATOR_PX = 4;
 
 /**
  * The least space `node` needs along `direction` (`row` measures width,

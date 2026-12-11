@@ -99,7 +99,7 @@ fn a_file_cut_short_reads_up_to_the_cut() {
 #[test]
 fn guard_events_use_complete_streams_of_at_most_64_kib_frames() {
     let (secret, public) = keys();
-    for size in [0, 1, 65536, 65537, 131072] {
+    for size in [0, 1, 65_536, 65_537, 131_072] {
         let input = vec![b'e'; size];
         let sealed = seal_event("fixture/7", &public, &input).unwrap();
         let mut frame_lengths = Vec::new();
@@ -117,8 +117,8 @@ fn guard_events_use_complete_streams_of_at_most_64_kib_frames() {
         .unwrap();
         assert_eq!(ending, Ending::Complete);
         assert_eq!(frame_lengths.iter().sum::<usize>(), size);
-        assert!(frame_lengths.iter().all(|&len| len <= 65536));
-        assert_eq!(frame_lengths.len(), size.div_ceil(65536).max(1));
+        assert!(frame_lengths.iter().all(|&len| len <= 65_536));
+        assert_eq!(frame_lengths.len(), size.div_ceil(65_536).max(1));
     }
 }
 

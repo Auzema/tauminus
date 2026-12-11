@@ -15,7 +15,8 @@ test("a Telnet host opens without SSH prompts and has no files", async ({ page }
   // Add host is SSH; the protocol changes in Edit host.
   await frame(page).addHost({ name: "router", address: "10.0.0.1" });
   const editor = await frame(page).editHost("router");
-  await editor.getByLabel("Protocol").selectOption("telnet");
+  await editor.getByRole("button", { name: "Protocol", exact: true }).click();
+  await page.locator('[role=option][data-value="telnet"]').click();
   await expect(editor).toContainText("clear text");
   await editor.getByRole("button", { name: "Save" }).click();
   await frame(page).closeHostTools();

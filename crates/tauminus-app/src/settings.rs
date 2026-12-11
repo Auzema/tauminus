@@ -160,6 +160,7 @@ struct Core {
     /// `state.db`, or why it is not available.
     device: Result<Arc<dyn StateStore>, String>,
     changes: tokio::sync::watch::Sender<u64>,
+    default_identity: tokio::sync::watch::Sender<u64>,
     inner: RwLock<Inner>,
     writer: Arc<Mutex<()>>,
     timeout: Duration,
@@ -281,6 +282,7 @@ impl Core {
             shared,
             device: state,
             changes: tokio::sync::watch::Sender::new(0),
+            default_identity: tokio::sync::watch::Sender::new(0),
             inner: RwLock::new(Inner {
                 doc: SettingsDoc::default(),
                 device: HashMap::new(),
@@ -417,6 +419,11 @@ impl Core {
     fn publish_doc(&self, doc: SettingsDoc) {
         let mut inner = self.write_inner();
         if inner.doc != doc {
+            let key = tauminus_domain::link::IDENTITY;
+            if inner.doc.app.get(key) != doc.app.get(key) {
+                self.default_identity
+                    .send_modify(|revision| *revision = revision.wrapping_add(2));
+            }
             inner.doc = doc;
             self.changes
                 .send_modify(|revision| *revision = revision.wrapping_add(1));
@@ -430,6 +437,11 @@ impl Core {
         if next == self.read_inner().doc {
             return Ok(());
         }
+        // An import using the default must see a settings write already in flight.
+        let key = tauminus_domain::link::IDENTITY;
+        let changing_identity = self.read_inner().doc.app.get(key) != next.app.get(key);
+        let _identity = changing_identity
+            .then(|| crate::host_links::AuthorizationEdit::begin(&self.default_identity));
         match self.shared.save(&next).await {
             Ok(()) => {
                 self.publish_doc(next);
@@ -864,6 +876,10 @@ impl SettingsBook {
 
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.core.changes.subscribe()
+    }
+
+    pub(crate) fn identity_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.core.default_identity.subscribe()
     }
 
     /// Refresh the shared file under the book writer before merging other devices.

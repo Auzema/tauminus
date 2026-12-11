@@ -32,5 +32,15 @@ variant for themed builds, release channels or marketing art.
 | `tauminus-glass-darkblue` | Translucent outline | Navy gradient (`#194174` → `#0C2545`) |
 | `tauminus-glass-sky` | Translucent outline | Blue gradient (`#263D88` → `#0784C7`) |
 
-The desktop app icons in `apps/desktop/src-tauri/icons/` are not generated
-from these files yet.
+The desktop app icons in `apps/desktop/src-tauri/icons/` are generated from
+`variants/tauminus-black-grey.svg`. To regenerate them, run from
+`apps/desktop`:
+
+```sh
+pnpm tauri icon ../../docs/brand/variants/tauminus-black-grey.svg -o <scratch>
+pnpm tauri icon ../../docs/brand/variants/tauminus-black-grey.svg -o <scratch> -p 1024
+```
+
+Copy the files that `src-tauri/icons/` already holds from the first run.
+Leave out the `android/` and `ios/` folders. Save the second run's
+`1024x1024.png` as `source.png`.

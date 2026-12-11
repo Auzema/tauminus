@@ -179,7 +179,7 @@ async fn forwarding_reports_only_the_open_authorized_transport_without_dialing()
     changes.send_modify(|value| *value += 2);
     assert!(!forwards.list()[0].transport_connected);
     assert!(forwards.stop(&db.host, &rule.id));
-    assert!(forwards.list().is_empty());
+    assert_eq!(forwards.list(), []);
     assert_eq!(connector.logins(), 1);
 }
 

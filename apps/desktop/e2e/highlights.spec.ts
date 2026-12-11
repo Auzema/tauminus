@@ -3,7 +3,7 @@
 
 // Highlight sets against the in-memory library in `src/ipc/fake-triggers.ts`.
 
-import { type Page, expect, test } from "@playwright/test";
+import { type Locator, type Page, expect, test } from "@playwright/test";
 import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
 
 const screen = (page: Page) => frame(page).focusedScreen;
@@ -11,6 +11,16 @@ const dialog = (page: Page) => dialogs(page).named("Settings");
 
 async function palette(page: Page, command: string) {
   await palettePage(page).run(command, { focused: true });
+}
+
+/** Picks the option labelled `option` in the app-drawn dropdown named `name`. */
+async function pick(scope: Locator, name: string, option: string) {
+  await scope.getByRole("button", { name, exact: true }).click();
+  await scope
+    .page()
+    .getByRole("listbox")
+    .getByRole("option", { name: option, exact: true })
+    .click();
 }
 
 async function run(page: Page, command: string) {
@@ -32,7 +42,7 @@ async function newSet(page: Page, name: string, pattern: string) {
   await dialog(page).getByRole("button", { name: "New set" }).click();
   await dialog(page).getByLabel("Name", { exact: true }).fill(name);
   await dialog(page).getByLabel("Rule 1 pattern").fill(pattern);
-  await dialog(page).getByLabel("Rule 1 background").selectOption({ label: "Yellow" });
+  await pick(dialog(page), "Rule 1 background", "Yellow");
   await dialog(page).getByRole("button", { name: "Save" }).click();
   await expect(dialog(page).getByRole("list", { name: "Highlight sets" })).toContainText(name);
 }
@@ -110,7 +120,7 @@ test("a group's set colours its hosts' panes and no other", async ({ page }) => 
   const group = dialogs(page).hostTools;
   await expect(group.getByRole("heading", { name: "Edit group SSH config" })).toBeVisible();
   await group.getByText("Highlight sets", { exact: true }).click();
-  await group.getByLabel("Add a highlight set").selectOption({ label: "Errors" });
+  await pick(group, "Add a highlight set", "Errors");
   await expect(group.getByRole("list", { name: "Highlight sets" })).toContainText("Errors");
   await group.getByRole("button", { name: "Save" }).click();
   await frame(page).closeHostTools();
@@ -126,7 +136,7 @@ test("assigning a set in Host scope colours only the assigned host's pane", asyn
   await page.getByRole("option", { name: "Host: prompt", exact: true }).click();
   const assignments = dialog(page).getByRole("group", { name: "Sets for prompt" });
   await assignments.getByText("Highlight sets", { exact: true }).click();
-  await assignments.getByLabel("Add a highlight set").selectOption({ label: "Errors" });
+  await pick(assignments, "Add a highlight set", "Errors");
   await expect(assignments.getByRole("list")).toContainText("Errors");
   await dialog(page).getByRole("button", { name: "Close" }).click();
   await checkRemoteOnly(page);
@@ -152,7 +162,7 @@ test("unsaved rules survive Settings navigation and Keep editing", async ({ page
   await settings.getByRole("button", { name: "Settings scope" }).click();
   await page.getByRole("option", { name: "Host: prompt", exact: true }).click();
   await settings.getByRole("button", { name: "Settings scope" }).click();
-  await page.getByRole("option", { name: /App: this computer/ }).click();
+  await page.getByRole("option", { name: /^App: /u }).click();
   await expect(name).toHaveValue("Draft set");
   await expect(pattern).toHaveValue("WARN|ERROR");
   await settings.getByRole("button", { name: "Save", exact: true }).click();

@@ -156,6 +156,8 @@ export interface WindowState {
     | {
         readonly tabId: string;
         readonly paneId?: PaneId;
+        /** Other tabs the same answer closes, as Close other tabs asks once for all. */
+        readonly also?: readonly string[];
         readonly impact: CloseImpact;
         readonly endPanes: readonly PaneId[];
         /** True while End process asks the host to stop the session. */
@@ -168,6 +170,15 @@ export interface WindowState {
   maximized: string | undefined;
   /** The tab whose Session info shows. */
   sessionInfo: string | undefined;
+  /** The tab whose Share session dialog shows. */
+  sharing: string | undefined;
+  /** Projects whose open file sits behind their terminal tabs, its file tab not selected. */
+  filesBehind: ReadonlySet<string>;
+  /**
+   * Per project, the files kept as tabs, in strip order, and the one preview
+   * tab, which the next file opened replaces until it is edited or kept.
+   */
+  fileTabs: ReadonlyMap<string, FileTabs>;
   agentContext?:
     | {
         project: string;
@@ -293,4 +304,10 @@ export interface WorkbenchOptions {
   settings?: SettingsClient;
   /** The recent projects; without them Start lists none and nothing is noted. */
   recents?: RecentsClient;
+}
+
+/** A project's file tabs: kept ones in strip order, then the preview. */
+interface FileTabs {
+  readonly kept: readonly string[];
+  readonly preview?: string | undefined;
 }

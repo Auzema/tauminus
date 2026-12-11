@@ -9,7 +9,7 @@ import { Dialog } from "@/design/Dialog.tsx";
 import {
   Copy,
   Folder,
-  Layers,
+  GitChanges,
   Pencil,
   Plus,
   Refresh,
@@ -34,6 +34,7 @@ export function ProjectRowMenu({
   onWorktree,
   onChangePath,
   onRemove,
+  onShow,
 }: {
   shell: Workbench;
   project: ProjectView;
@@ -43,15 +44,19 @@ export function ProjectRowMenu({
   onWorktree: () => void;
   onChangePath: () => void;
   onRemove: () => void;
+  /** Shows the project's Files or Changes in the Inspector; absent where there is none. */
+  onShow?: ((view: "files" | "changes") => void) | undefined;
 }) {
   const local = project.host === null;
   const [changesReason, setChangesReason] = useState("Checking Git status");
+  const [hasGit, setHasGit] = useState(false);
   useEffect(() => {
     if (!local || !project.path) return undefined;
     let current = true;
     void shell.projects.checkLocal(project).then(
       (result) => {
         if (!current) return;
+        setHasGit(Boolean(result?.git) && !result?.problem);
         const reason =
           result?.problem?.message ??
           (result?.git
@@ -88,15 +93,25 @@ export function ProjectRowMenu({
           ? [{ label: "Task worktrees...", icon: <Folder />, run: onWorktree }]
           : []),
         "sep",
-        { label: "Files", icon: <Folder />, reason: "Available with the Files view" },
+        {
+          label: "Files",
+          icon: <Folder />,
+          ...(onShow
+            ? { run: () => onShow("files") }
+            : { reason: "Available with the Files view" }),
+        },
         {
           label: "Changes",
-          icon: <Layers />,
-          reason: !local
-            ? NEEDS_HOST_LINK
-            : project.path
-              ? changesReason
-              : "Git status is unavailable",
+          icon: <GitChanges />,
+          ...(onShow && local && project.path && hasGit
+            ? { run: () => onShow("changes") }
+            : {
+                reason: !local
+                  ? NEEDS_HOST_LINK
+                  : project.path
+                    ? changesReason
+                    : "Git status is unavailable",
+              }),
         },
         {
           label: "Copy path",

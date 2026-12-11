@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useId, useState } from "react";
+import { type CSSProperties, useId, useState } from "react";
 
 import { Button, Select, Switch, TextInput } from "@/design/index.ts";
 import type { SelectOption } from "@/design/index.ts";
@@ -10,22 +10,28 @@ import { type SettingValue, type SettingView, settingFromSpec } from "@/ipc/inde
 import { FONT_FALLBACK } from "./appearance.ts";
 import type { Entry } from "./catalog.ts";
 
-const EFFECT: Record<SettingView["apply"], string> = {
-  now: "Applies now",
+/** When a change takes effect; a change that applies at once says nothing, as in the reference. */
+const EFFECT: Record<SettingView["apply"], string | undefined> = {
+  now: undefined,
   apply: "Applies after Apply",
   newSessions: "Applies in new sessions",
   reconnect: "Applies after reconnecting",
   restart: "Applies after restarting Tauminus",
 };
 
-/** Where the shown value comes from, in words (spec 22.2-R3). */
-function sourceNote(view: SettingView, hostName: string | undefined): string {
-  if (hostName !== undefined) {
-    if (view.source === "host") return `Overridden for ${hostName}`;
-    return view.source === "default" ? "Inherited from App (default)" : "Inherited from App";
-  }
-  if (view.source === "default") return "Default";
-  return view.source === "device" ? "Set on this device" : "Set in App";
+/**
+ * Where the shown value comes from, in words (spec 22.2-R3). As in the
+ * reference, only Host scope says it: in App scope a value is the App's.
+ */
+function sourceNote(view: SettingView, hostName: string | undefined): string | undefined {
+  if (hostName === undefined) return undefined;
+  if (view.source === "host") return `Overridden for ${hostName}`;
+  return view.source === "default" ? "Inherited from App (default)" : "Inherited from App";
+}
+
+/** The room a field leaves at its right for its unit. */
+function unitWidth(unit: string): CSSProperties & Record<`--${string}`, string> {
+  return { "--tm-unit-w": `${unit.length}ch` };
 }
 
 interface RowProps {
@@ -139,17 +145,22 @@ export function SettingRow({
       />
     );
   })();
+  const source = sourceNote(view, host?.name);
   return (
     <div className="tm-set-row" data-inherited={inherited || undefined}>
       <div className="tm-set-text">
         <label htmlFor={controlId} className="tm-set-label">
           {entry.label}
         </label>
-        <p className="tm-set-desc">{entry.description}</p>
+        <p className="tm-set-desc" data-tip={entry.description}>
+          {entry.description}
+        </p>
         <p id={noteId} className="tm-set-meta">
-          <span>{sourceNote(view, host?.name)}</span>
+          {source ? (
+            <span className={view.source === "host" ? "tm-set-over" : undefined}>{source}</span>
+          ) : null}
           <span>{view.device || view.localOnly ? "This device only" : "Syncs"}</span>
-          <span>{EFFECT[view.apply]}</span>
+          {EFFECT[view.apply] ? <span>{EFFECT[view.apply]}</span> : null}
           {pending !== undefined ? <span className="tm-set-pending">Not applied yet</span> : null}
           {missing ? (
             <span className="tm-set-warn">
@@ -207,25 +218,27 @@ function TextControl({
   const invalid = draft === undefined ? undefined : validate(draft);
   return (
     <span className="tm-set-num">
-      <TextInput
-        id={id}
-        value={draft ?? String(value)}
-        disabled={disabled}
-        inputMode={kind.type === "int" ? "numeric" : undefined}
-        aria-describedby={invalid ? `${describedBy} ${errorId}` : describedBy}
-        aria-invalid={invalid ? true : undefined}
-        onBlur={() => setDraft(undefined)}
-        onChange={(e) => {
-          const text = e.currentTarget.value;
-          if (validate(text)) {
-            setDraft(text);
-            return;
-          }
-          setDraft(undefined);
-          onChange(kind.type === "int" ? Number(text) : text);
-        }}
-      />
-      {unit ? <span>{unit}</span> : null}
+      <span className="tm-set-field" style={unit ? unitWidth(unit) : undefined}>
+        <TextInput
+          id={id}
+          value={draft ?? String(value)}
+          disabled={disabled}
+          inputMode={kind.type === "int" ? "numeric" : undefined}
+          aria-describedby={invalid ? `${describedBy} ${errorId}` : describedBy}
+          aria-invalid={invalid ? true : undefined}
+          onBlur={() => setDraft(undefined)}
+          onChange={(e) => {
+            const text = e.currentTarget.value;
+            if (validate(text)) {
+              setDraft(text);
+              return;
+            }
+            setDraft(undefined);
+            onChange(kind.type === "int" ? Number(text) : text);
+          }}
+        />
+        {unit ? <span className="tm-set-unit">{unit}</span> : null}
+      </span>
       {invalid ? (
         <span id={errorId} className="tm-set-error" role="alert">
           {invalid}

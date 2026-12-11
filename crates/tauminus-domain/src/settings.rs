@@ -94,7 +94,13 @@ pub enum TextCheck {
     ProxyJump,
     /// Empty, or the id of a vault identity.
     IdentityRef,
+    /// Empty, or a host tag: at most [`MAX_TAG_CHARS`] letters, digits,
+    /// dots, dashes and underscores.
+    HostTag,
 }
+
+/// The longest host tag, in characters (spec 7.4).
+pub const MAX_TAG_CHARS: usize = 12;
 
 impl TextCheck {
     /// The refusal for `text`, as a fixed phrase that never repeats the
@@ -102,7 +108,7 @@ impl TextCheck {
     fn run(self, text: &str) -> Result<(), &'static str> {
         match self {
             Self::Any => Ok(()),
-            Self::ProxyJump | Self::IdentityRef if text.is_empty() => Ok(()),
+            Self::ProxyJump | Self::IdentityRef | Self::HostTag if text.is_empty() => Ok(()),
             Self::ProxyJump => match Hop::parse_list(text) {
                 Ok(hops) if (1..=SshTarget::MAX_JUMPS).contains(&hops.len()) => Ok(()),
                 Ok(hops) if hops.is_empty() => {
@@ -114,6 +120,14 @@ impl TextCheck {
             Self::IdentityRef => IdentityId::parse(text)
                 .map(|_| ())
                 .map_err(|_| "is not a vault identity id"),
+            Self::HostTag if text.chars().count() > MAX_TAG_CHARS => {
+                Err("is longer than 12 characters")
+            }
+            Self::HostTag => text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                .then_some(())
+                .ok_or("holds a character other than letters, digits, dots, dashes or underscores"),
         }
     }
 }
@@ -460,6 +474,8 @@ pub const READERS: &[&str] = &[
     "connections.keepalive",
     "connections.jump",
     "connections.identity",
+    "connections.tag",
+    "connections.tagColor",
 ];
 
 /// Largest whole number a JavaScript number holds exactly.
@@ -746,7 +762,7 @@ pub const BUILTIN: &[Definition] = &[
         id: "files.wrap",
         group: "files",
         kind: Kind::Bool,
-        default: DefaultValue::Bool(true),
+        default: DefaultValue::Bool(false),
         apply: ApplyMode::Now,
         host: false,
         device: false,
@@ -1046,6 +1062,34 @@ pub const BUILTIN: &[Definition] = &[
         host: true,
         device: false,
         sync: SyncPolicy::Held,
+    },
+    // The tag a host row shows after the name (spec 7.4). Only a host's
+    // own value counts: without one, a production host shows `prod` and
+    // others none. An empty own value removes the tag. The prod guard
+    // follows the host's production environment, never its tag.
+    Definition {
+        id: "connections.tag",
+        group: "connections",
+        kind: Kind::Text {
+            // Twelve characters of up to four bytes each.
+            max: MAX_TAG_CHARS * 4,
+            check: TextCheck::HostTag,
+        },
+        default: DefaultValue::Text(""),
+        apply: ApplyMode::Now,
+        host: true,
+        device: false,
+        sync: SyncPolicy::Shared,
+    },
+    Definition {
+        id: "connections.tagColor",
+        group: "connections",
+        kind: Kind::Choice(&["neutral", "red", "amber", "green", "blue", "purple"]),
+        default: DefaultValue::Text("neutral"),
+        apply: ApplyMode::Now,
+        host: true,
+        device: false,
+        sync: SyncPolicy::Shared,
     },
 ];
 
@@ -1466,7 +1510,8 @@ mod tests {
         let font = r.get("terminal.font").unwrap();
         assert!(font.device && !font.host);
         let groups = |g: &str| r.definitions().filter(|d| d.group == g).count();
-        assert_eq!((groups("terminal"), groups("connections")), (14, 5));
+        // Five connection settings, then the host tag's text and colour.
+        assert_eq!((groups("terminal"), groups("connections")), (14, 7));
     }
 
     #[test]
@@ -1533,6 +1578,38 @@ mod tests {
                 assert!(def.kind.check(id, &value).is_err(), "{id} {bad:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_host_tag_is_short_and_plain() {
+        let r = Registry::builtin();
+        let tag = r.get("connections.tag").unwrap();
+        for ok in [
+            "",
+            "prod",
+            "staging-2",
+            "eu_west.1",
+            "sản-xuất",
+            "abcdefghijkl",
+        ] {
+            assert!(
+                tag.kind.check(tag.id, &Value::Text(ok.into())).is_ok(),
+                "{ok:?}"
+            );
+        }
+        for bad in ["abcdefghijklm", "two words", "a/b", "tag\n", "<b>"] {
+            let refused = tag.kind.check(tag.id, &Value::Text(bad.into()));
+            assert!(refused.is_err(), "{bad:?}");
+            assert!(!refused.unwrap_err().to_string().contains(bad), "{bad:?}");
+        }
+        let color = r.get("connections.tagColor").unwrap();
+        assert!(color.host && color.default == DefaultValue::Text("neutral"));
+        assert!(
+            color
+                .kind
+                .check(color.id, &Value::Text("pink".into()))
+                .is_err()
+        );
     }
 
     #[test]

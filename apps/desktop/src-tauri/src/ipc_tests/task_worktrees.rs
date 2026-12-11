@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use serde_json::json;
 use tauminus_app::ports::{
-    BoundHostExec, BoxFuture, DirIdentity, ExecError, ExecOutput, ExecRequest, HostExec, PinnedFile,
+    BoundHostExec, BoxFuture, DirIdentity, ExecError, ExecOutput, ExecRequest, HostExec,
+    PinnedFile, ProjectStore,
 };
 use tauminus_app::{HostBook, Projects};
 use tauminus_domain::{HostRef, ProjectId};
@@ -24,40 +25,7 @@ fn project_task_worktree_removal_preserves_late_files_and_the_independent_index(
     let path = Path::new(fixture.tree["path"].as_str().unwrap());
     let head = run_test_git(path, &["rev-parse", "HEAD"]);
     let original_git_dir = run_test_git(path, &["rev-parse", "--absolute-git-dir"]);
-    let local = Arc::new(LocalHost::new());
-    let gate = Arc::new(Gate {
-        at: PauseAt::RemovalDispatch,
-        entered: Notify::new(),
-        release: Notify::new(),
-    });
-    let actor = tauri::async_runtime::block_on(window(
-        &fixture.scratch.0.join("config"),
-        Arc::clone(&local),
-        Arc::new(PausedGit {
-            local,
-            gate: Arc::clone(&gate),
-        }),
-    ));
-    let id = ProjectId::parse(fixture.project["id"].as_str().unwrap()).unwrap();
-    let expected = fixture.project["path"].as_str().unwrap().to_owned();
-    let selected = path.to_str().unwrap().to_owned();
-    let operation = tauri::async_runtime::spawn(async move {
-        actor
-            .remove_task_worktree(
-                &id,
-                &expected,
-                "task/review",
-                &selected,
-                Arc::new(LocalProjectFs::new()),
-                rand::random(),
-            )
-            .await
-    });
-    tauri::async_runtime::block_on(async {
-        tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
-            .await
-            .unwrap();
-    });
+    let (gate, operation) = fixture.pause_removal();
     std::fs::write(path.join("ignored.txt"), b"late private bytes").unwrap();
     // Write the new version directly to the index, leaving the tracked file untouched.
     let index_input = fixture.scratch.0.join("staged-only");
@@ -154,6 +122,46 @@ fn assert_recreated_checkout_is_independent(
     assert_eq!(run_test_git(path, &["show", ":tracked.txt"]), b"base");
     assert!(run_test_git(path, &["status", "--porcelain"]).is_empty());
     assert_eq!(run_test_git(path, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn project_task_worktree_removal_leaves_a_switched_branch_at_its_original_path() {
+    let fixture = RemovalFixture::new("switched-task-checkout");
+    let path = Path::new(fixture.tree["path"].as_str().unwrap());
+    let head = run_test_git(path, &["rev-parse", "HEAD"]);
+    let (gate, operation) = fixture.pause_removal();
+    run_test_git(path, &["switch", "-c", "other-task"]);
+    std::fs::write(path.join("tracked.txt"), b"staged on other task").unwrap();
+    run_test_git(path, &["add", "--", "tracked.txt"]);
+    std::fs::write(path.join("tracked.txt"), b"unstaged on other task").unwrap();
+    let git_dir = run_test_git(path, &["rev-parse", "--absolute-git-dir"]);
+    let admin = Path::new(std::str::from_utf8(&git_dir).unwrap().trim());
+    let index = std::fs::read(admin.join("index")).unwrap();
+
+    gate.release.notify_one();
+    let result = tauri::async_runtime::block_on(operation).unwrap();
+    assert!(
+        matches!(result, Err(tauminus_app::TaskWorktreeError::Selection)),
+        "{result:?}"
+    );
+    assert_eq!(
+        run_test_git(path, &["rev-parse", "--absolute-git-dir"]),
+        git_dir
+    );
+    assert_eq!(run_test_git(path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        run_test_git(path, &["symbolic-ref", "HEAD"]),
+        b"refs/heads/other-task\n"
+    );
+    assert_eq!(
+        std::fs::read(path.join("tracked.txt")).unwrap(),
+        b"unstaged on other task"
+    );
+    assert_eq!(std::fs::read(admin.join("index")).unwrap(), index);
+    assert_eq!(
+        run_test_git(path, &["show", ":tracked.txt"]),
+        b"staged on other task"
+    );
 }
 
 #[test]
@@ -302,6 +310,10 @@ fn project_task_worktree_removal_refuses_changes_hidden_by_index_flags() {
     }
 }
 
+type RemovalOperation = tauri::async_runtime::JoinHandle<
+    Result<tauminus_domain::HostPath, tauminus_app::TaskWorktreeError>,
+>;
+
 impl RemovalFixture {
     fn new(label: &str) -> Self {
         let (app, scratch) = app(label);
@@ -326,6 +338,44 @@ impl RemovalFixture {
             project,
             tree,
         }
+    }
+
+    fn pause_removal(&self) -> (Arc<Gate>, RemovalOperation) {
+        let local = Arc::new(LocalHost::new());
+        let gate = Arc::new(Gate {
+            at: PauseAt::RemovalDispatch,
+            entered: Notify::new(),
+            release: Notify::new(),
+        });
+        let actor = tauri::async_runtime::block_on(window(
+            &self.scratch.0.join("config"),
+            Arc::clone(&local),
+            Arc::new(PausedGit {
+                local,
+                gate: Arc::clone(&gate),
+            }),
+        ));
+        let id = ProjectId::parse(self.project["id"].as_str().unwrap()).unwrap();
+        let expected = self.project["path"].as_str().unwrap().to_owned();
+        let selected = self.tree["path"].as_str().unwrap().to_owned();
+        let operation = tauri::async_runtime::spawn(async move {
+            actor
+                .remove_task_worktree(
+                    &id,
+                    &expected,
+                    "task/review",
+                    &selected,
+                    Arc::new(LocalProjectFs::new()),
+                    rand::random(),
+                )
+                .await
+        });
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
+                .await
+                .unwrap();
+        });
+        (gate, operation)
     }
 
     fn remove(
@@ -427,6 +477,17 @@ impl BoundHostExec for PausedCheckout {
         })
     }
 
+    fn run_worktree_move(
+        &self,
+        request: ExecRequest,
+        git_dir: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            self.gate.pause(PauseAt::RemovalDispatch).await;
+            self.inner.run_worktree_move(request, git_dir).await
+        })
+    }
+
     fn run_cancellable(
         &self,
         request: ExecRequest,
@@ -434,17 +495,6 @@ impl BoundHostExec for PausedCheckout {
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
             self.gate.pause(PauseAt::GitDispatch).await;
-            if request
-                .argv
-                .windows(2)
-                .any(|args| args[0] == "worktree" && matches!(args[1].as_str(), "remove" | "move"))
-                && request
-                    .argv
-                    .iter()
-                    .any(|arg| arg.ends_with("notes-task-review"))
-            {
-                self.gate.pause(PauseAt::RemovalDispatch).await;
-            }
             self.inner.run_cancellable(request, cancel).await
         })
     }
@@ -463,6 +513,143 @@ async fn window(config: &Path, local: Arc<LocalHost>, exec: Arc<dyn HostExec>) -
     )
     .await
     .unwrap()
+}
+
+#[test]
+fn ordinary_projects_list_returns_the_published_projects_during_a_save() {
+    let (app, dir) = app("project-list-during-save");
+    let add = |name: &str| {
+        let path = dir.0.join(name);
+        std::fs::create_dir(&path).unwrap();
+        call(
+            &app,
+            "project_add",
+            json!({"input": {"path": path, "name": name}}),
+        )
+        .unwrap()
+    };
+    let first = add("First");
+    let second = add("Second");
+    let id = ProjectId::parse(second["added"]["id"].as_str().unwrap()).unwrap();
+    let published = call(&app, "projects_list", json!({})).unwrap();
+    assert!(published.as_array().unwrap().contains(&first["added"]));
+    assert!(published.as_array().unwrap().contains(&second["added"]));
+
+    let state = app.state::<crate::projects::ProjectsState>();
+    let projects = state.projects().unwrap();
+    let store = JsonProjectStore::new(dir.0.join("config/projects.json"));
+    let webview = app.get_webview_window("main").unwrap();
+    tauri::async_runtime::block_on(async {
+        let (writers, _) = store.hold_project(&id).await.unwrap();
+        let mut rename = std::pin::pin!(projects.rename(&id, "Renamed"));
+        // Start the rename while its file writer is excluded, then leave the
+        // future suspended at save until after the ordinary webview reply.
+        tokio::select! {
+            biased;
+            result = &mut rename => panic!("rename should be waiting for the writer: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        drop(writers);
+        let list = tauri::async_runtime::spawn_blocking(move || {
+            super::call_from(&webview, "projects_list", json!({}))
+        });
+        let during = tokio::time::timeout(Duration::from_secs(5), list).await;
+        rename.await.unwrap();
+        assert_eq!(
+            during
+                .expect("list waited for the paused rename")
+                .unwrap()
+                .unwrap(),
+            published
+        );
+    });
+    let after = call(&app, "projects_list", json!({})).unwrap();
+    assert!(after.as_array().unwrap().contains(&first["added"]));
+    assert!(
+        after
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == second["added"]["id"] && p["name"] == "Renamed")
+    );
+}
+
+#[test]
+fn new_local_terminal_starts_in_the_committed_folder_or_home_after_removal() {
+    let (app, dir) = app("shortcut-committed-cwd");
+    let old = dir.0.join("old");
+    let moved = dir.0.join("moved");
+    let home = dir.0.join("home");
+    for folder in [&old, &moved] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let added = call(&app, "project_add", json!({"input": {"path": old}})).unwrap();
+    let id = ProjectId::parse(added["added"]["id"].as_str().unwrap()).unwrap();
+    let local = Arc::new(LocalHost::new());
+    let writer =
+        tauri::async_runtime::block_on(window(&dir.0.join("config"), Arc::clone(&local), local));
+    tauri::async_runtime::block_on(writer.set_path(&id, moved.to_str().unwrap())).unwrap();
+    let published = || call(&app, "projects_list", json!({})).unwrap();
+    let original = published();
+    assert!(
+        original
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == added["added"]["id"]
+                && Path::new(row["path"].as_str().unwrap()) == old)
+    );
+
+    // Let the actual shell create a relative marker to report where it started.
+    let open = |marker: &str, expected: &Path| {
+        let ids = call(&app, "local_terminal_project_ids", json!({})).unwrap();
+        let project = if ids.as_array().unwrap().contains(&added["added"]["id"]) {
+            id.as_str()
+        } else {
+            "home"
+        };
+        let handle = call(
+            &app,
+            "session_open",
+            json!({
+                "project": project, "size": {"cols": 80, "rows": 24},
+                "onOutput": "__CHANNEL__:1", "onExit": "__CHANNEL__:2"
+            }),
+        )
+        .unwrap();
+        let write = call(
+            &app,
+            "session_write",
+            json!({"id": handle, "data": format!("echo here > {marker}\r")}),
+        );
+        let observed = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while ![&old, &moved, &home]
+                    .iter()
+                    .any(|path| path.join(marker).is_file())
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+        });
+        call(&app, "session_close", json!({"id": handle})).unwrap();
+        write.unwrap();
+        observed.expect("shell did not create its relative marker");
+        for folder in [&old, &moved, &home] {
+            assert_eq!(
+                folder.join(marker).is_file(),
+                folder.as_path() == expected,
+                "{}",
+                folder.display()
+            );
+        }
+    };
+    open("shortcut-moved.txt", &moved);
+    let notes = crate::diff_notes::service(&app.state::<crate::settings::StateDb>()).unwrap();
+    tauri::async_runtime::block_on(writer.remove(&id, &notes)).unwrap();
+    assert_eq!(published(), original);
+    open("shortcut-removed.txt", &home);
 }
 
 #[test]
@@ -498,7 +685,7 @@ fn reopening_reads_another_windows_saved_worktree_project() {
             .unwrap()
             .contains("Reopen Task worktrees")
     );
-    let list = || call(&app, "projects_list", json!({})).unwrap();
+    let list = || call(&app, "projects_list", json!({"refresh": true})).unwrap();
     let refreshed = list();
     let current = refreshed
         .as_array()

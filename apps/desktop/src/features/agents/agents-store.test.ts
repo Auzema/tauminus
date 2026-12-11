@@ -460,4 +460,30 @@ describe("AgentsStore", () => {
     expect(store.getSnapshot().error).toBe("nope");
     expect(store.getSnapshot().loaded).toBe(true);
   });
+
+  it("opens the stream again on Retry after a rejection, and only then", async () => {
+    let fails = true;
+    let lists = 0;
+    class FlakyAgents extends FakeAgents {
+      override list(): Promise<() => void> {
+        lists += 1;
+        return fails ? Promise.reject(new Error("nope")) : Promise.resolve(() => {});
+      }
+    }
+    const store = new AgentsStore(new FlakyAgents());
+    store.retry();
+    expect(lists).toBe(0);
+    store.start();
+    await settle();
+    fails = false;
+    store.retry();
+    expect(store.getSnapshot()).toMatchObject({ loaded: false, error: undefined });
+    await settle();
+    expect(lists).toBe(2);
+    expect(store.getSnapshot().error).toBeUndefined();
+    // The stream is open: Retry does nothing more.
+    store.retry();
+    expect(lists).toBe(2);
+    store.dispose();
+  });
 });

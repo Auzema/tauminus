@@ -37,11 +37,16 @@ fn bookmarks_read_with_their_folders_jump_hosts_and_keys() {
     );
     assert_eq!(web.folder, Vec::<String>::new());
     assert_eq!(web.problem, None);
+    assert!(!web.key_omitted);
 
     assert_eq!(hosts[1].problem.as_deref(), Some("a RDP session, not SSH"));
+    assert!(hosts[1].hostname.is_empty());
+    assert!(hosts[1].user.is_none());
 
     let db = &hosts[2];
+    assert!(db.key_omitted);
     assert_eq!(db.folder, ["Prod", "EU"]);
+    assert!(!db.folder_truncated);
     assert_eq!(db.user, None, "<default> is no user");
     assert_eq!(
         db.proxy_jump.as_deref(),
@@ -85,8 +90,19 @@ fn a_deep_folder_is_cut_and_a_bad_port_reported() {
     );
     let hosts = bookmarks(&deep, Path::new("/h"));
     assert_eq!(hosts[0].folder.len(), 15);
+    assert!(hosts[0].folder_truncated);
     assert_eq!(
         hosts[1].problem.as_deref(),
         Some("the port 99999 is not a number")
     );
+}
+
+#[test]
+fn counts_only_sessions_beyond_the_preview_limit() {
+    let mut text = String::from("[Bookmarks]\n");
+    text.push_str(&"web=#109#0%host.test%22%user\n".repeat(MAX_SESSIONS));
+    text.push_str("not-a-session=ignored\nextra=#109#0%extra.test%22%user\n");
+    let (entries, omitted) = bookmarks_with_omissions(&text, Path::new("/h"));
+    assert_eq!(entries.len(), MAX_SESSIONS);
+    assert_eq!(omitted, 1);
 }

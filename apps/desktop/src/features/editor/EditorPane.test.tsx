@@ -5,7 +5,7 @@ import "@/app/styles.css";
 import { syntaxTree } from "@codemirror/language";
 import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
-import { page, userEvent } from "vitest/browser";
+import { type Locator, page, userEvent } from "vitest/browser";
 
 import type { InspectorClient } from "@/ipc/inspector.ts";
 import { SessionCommandError } from "@/ipc/sessions.ts";
@@ -35,6 +35,7 @@ it("opens a file over the work area with its language and facts in the status ba
   await expect.element(crumbs).toHaveTextContent("This computerWorksrcapp.ts");
   const status = editor.getByLabelText("Editor status");
   await expect.element(status).toHaveTextContent("TypeScriptLn 1, Col 1Spaces: 2UTF-8LF");
+  const position = status.getByText("Ln 1, Col 1", { exact: true }).element().firstChild;
   await expect.element(editor.getByText("Saved", { exact: true })).toBeVisible();
   // The grammar arrived: a keyword is coloured apart from plain text.
   await expect
@@ -51,6 +52,28 @@ it("opens a file over the work area with its language and facts in the status ba
   const cm = await viewOf("src/app.ts");
   cm.dispatch({ selection: { anchor: SOURCE.indexOf("c();") + 2 } });
   await expect.element(status).toMatchTextContent("Ln 3, Col 7");
+  expect(position?.textContent).toBe("Ln 3, Col 7");
+  expect(position?.isConnected).toBe(true);
+});
+
+it("keeps the last file tab when an earlier connection lookup finishes late", async () => {
+  const f = await fixture();
+  await render(<Mounted f={f} />);
+  let release!: () => void;
+  const pending = f.store.openTab(
+    "p",
+    "notes.txt",
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(f.request("notes.txt"));
+      }),
+  );
+  await f.store.openTab("p", "src/app.ts", async () => f.request("src/app.ts"));
+  await expect.element(textbox("src/app.ts")).toBeVisible();
+  release();
+  await pending;
+  expect(f.client.read).not.toHaveBeenCalledWith("p", "notes.txt", expect.anything());
+  expect((await viewOf("src/app.ts")).state.doc.toString()).toBe(SOURCE);
 });
 
 it("updates the cursor position without recomputing document actions on each input", async () => {
@@ -194,10 +217,11 @@ it("closing with unsaved text asks Keep editing, Discard, or Save and close", as
   expect(f.client.write).toHaveBeenCalledTimes(2);
   expect(focusPane).toHaveBeenCalledTimes(2);
 
-  // Nothing unsaved: Back closes at once.
+  // Nothing unsaved: Close closes at once. There is no Back button.
   f.store.open(f.request("notes.txt"));
   await expect.element(textbox("notes.txt")).toBeVisible();
-  await page.getByRole("button", { name: "Back to terminal" }).click();
+  expect(page.getByRole("button", { name: "Back to terminal" }).elements()).toHaveLength(0);
+  await close.click();
   await expect
     .element(page.getByRole("region", { name: "Editor: notes.txt" }))
     .not.toBeInTheDocument();
@@ -696,7 +720,7 @@ it.each(["utf-8", "utf-16le", "utf-16be", "windows-1252"] as const)(
     expect(readRange.mock.calls.slice(readsBeforeSearch).map((call) => [call[2], call[3]])).toEqual(
       legacy ? [[pageSize, pageSize]] : [],
     );
-    await page.getByLabelText("Search matches").selectOptions(String(hit));
+    await choose(page.getByRole("button", { name: "Search matches" }), String(hit));
     await expect
       .poll(() => view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to))
       .toBe(needle);
@@ -727,7 +751,7 @@ it.each(["utf-8", "utf-16le", "utf-16be", "windows-1252"] as const)(
     await expect
       .element(page.getByText("The file changed. Reopen it to continue searching."))
       .toBeVisible();
-    expect(page.getByRole("combobox", { name: "Search matches" }).query()).toBeNull();
+    expect(page.getByRole("button", { name: "Search matches" }).query()).toBeNull();
     expect(readRange.mock.calls.every((call) => call[3] <= pageSize)).toBe(true);
   },
 );
@@ -789,7 +813,7 @@ it.each([1711111111, null])(
       bytes.set(needle, hit);
       await page.getByRole("button", { name: "Find", exact: true }).click();
       await expect.element(page.getByText("1 matches", { exact: true })).toBeVisible();
-      await page.getByLabelText("Search matches").selectOptions(String(hit));
+      await choose(page.getByRole("button", { name: "Search matches" }), String(hit));
       await expect
         .poll(() => f.store.getSnapshot().docs.get("p")?.body)
         .toMatchObject({
@@ -805,7 +829,7 @@ it.each([1711111111, null])(
     await rewriteAndFind(utf8);
     // The result remains in the list while the host rewrites the matched bytes.
     bytes.fill(0x78, hit, hit + utf8.length);
-    await page.getByLabelText("Search matches").selectOptions(String(hit));
+    await choose(page.getByRole("button", { name: "Search matches" }), String(hit));
     await expect.element(page.getByRole("alert")).toMatchTextContent(/again/iu);
     expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
       query,
@@ -901,9 +925,8 @@ it("keeps the detected encoding when a search is cancelled during navigation", a
   ).toBe(false);
   await page.getByLabelText("Search entire file").fill("aa");
   await page.getByRole("button", { name: "Find", exact: true }).click();
-  await expect
-    .element(page.getByRole("option", { name: "Byte 8", exact: true }))
-    .toBeInTheDocument();
+  const matches = page.getByRole("button", { name: "Search matches" });
+  await expect.element(matches).toBeVisible();
   resumeSearch();
   resumePage();
   await expect
@@ -915,7 +938,10 @@ it("keeps the detected encoding when a search is cancelled during navigation", a
     });
   expect(view.state.doc.sliceString(0, 2)).toBe("\u00c3\u00a9");
   await expect.element(page.getByText("1 matches", { exact: true })).toBeVisible();
-  expect(page.getByRole("option", { name: "Byte 8", exact: true }).element()).toBeTruthy();
+  // The match stays listed: the picker's list holds it.
+  await matches.click();
+  await expect.element(page.getByRole("option", { name: "Byte 8", exact: true })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
 });
 
 it("offers both file actions for a 200 MiB file and neither for a private key", async () => {
@@ -936,7 +962,7 @@ it("offers both file actions for a 200 MiB file and neither for a private key", 
   await page.getByRole("button", { name: "Open in terminal" }).click();
   expect(download).toHaveBeenCalledOnce();
   expect(openInTerminal).toHaveBeenCalledOnce();
-  expect(page.getByText("209,715,200 bytes").query()).not.toBeNull();
+  expect(page.getByText("Large file · 209,715,200 bytes", { exact: true }).query()).not.toBeNull();
   vi.mocked(f.client.read).mockResolvedValueOnce({
     kind: "metadataOnly",
     entry,
@@ -1001,7 +1027,7 @@ it("Ctrl+S saves only while the editor has focus", async () => {
   const save = page.getByRole("button", { name: /^Save(?! and)/u });
   await expect.element(save).not.toHaveAttribute("aria-disabled");
 
-  page.getByRole("button", { name: "Back to terminal" }).element().focus();
+  page.getByRole("button", { name: "Close", exact: true }).element().focus();
   await userEvent.keyboard(`{${mod()}>}s{/${mod()}}`);
   expect(f.client.write).not.toHaveBeenCalled();
 
@@ -1105,4 +1131,40 @@ function reactValues(container: HTMLElement): string[] {
       if (next) fibers.push(next);
   }
   return strings;
+}
+
+it("shows a binary file centred with its kind, Open in terminal, Download and Copy path", async () => {
+  const f = await fixture();
+  const request = f.request("backup.tar.gz");
+  const reference = await f.client.read("p", "notes.txt", request.scope);
+  vi.mocked(f.client.read).mockResolvedValueOnce({
+    kind: "metadataOnly",
+    entry: { ...reference.entry, size: 2048 },
+    reason: "binary",
+  });
+  const download = vi.fn<() => Promise<void>>(async () => {});
+  const copy = vi.spyOn(f.shell.terminalTools, "copyText").mockImplementation(() => {});
+  f.store.open({ ...request, download, openInTerminal: () => {} });
+  await render(<Mounted f={f} />);
+  const card = page.getByRole("note", { name: /^backup\.tar\.gz, Compressed tar archive\./u });
+  await expect.element(card).toBeVisible();
+  await expect.element(card.getByText("Compressed tar archive · 2,048 bytes")).toBeVisible();
+  await expect.element(card.getByRole("button", { name: "Open in terminal" })).toBeVisible();
+  await card.getByRole("button", { name: "Download" }).click();
+  expect(download).toHaveBeenCalledOnce();
+  await card.getByRole("button", { name: "Copy path" }).click();
+  expect(copy).toHaveBeenCalledWith(`${request.scope.root}/backup.tar.gz`);
+});
+
+/** Picks `value` in an app-drawn Select as a user does: open it, click the option. */
+async function choose(trigger: Locator, value: string) {
+  await trigger.click();
+  const option = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLElement>(
+      `[role="listbox"] [data-value="${CSS.escape(value)}"]`,
+    );
+    if (!found) throw new Error(`No option ${value}`);
+    return found;
+  });
+  await userEvent.click(option);
 }

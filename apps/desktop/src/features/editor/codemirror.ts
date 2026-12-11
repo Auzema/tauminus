@@ -115,6 +115,15 @@ const tab: Command = (view) => {
   return true;
 };
 
+/** A fold mark: a chevron, shown on hover while open and always while folded (theme.ts). */
+function foldMarker(open: boolean): HTMLElement {
+  const mark = document.createElement("span");
+  mark.className = open ? "cm-fold-mark cm-fold-open" : "cm-fold-mark cm-fold-closed";
+  mark.textContent = "\u203a";
+  mark.title = open ? "Fold" : "Unfold";
+  return mark;
+}
+
 interface DocumentSetup {
   readonly text: string;
   /** The content's accessible name. */
@@ -124,6 +133,8 @@ interface DocumentSetup {
   readonly wrap?: boolean;
   /** Ctrl+S (Cmd+S on macOS), only while the editor has focus. */
   readonly save: () => void;
+  /** Alt+Z, as VS Code has it: soft wrap on or off for every open document. */
+  readonly toggleWrap?: () => void;
 }
 
 /** A document's state: its text, undo history and settings. O(text). */
@@ -141,11 +152,20 @@ export function createDocument(setup: DocumentSetup): EditorState {
               return true;
             },
           },
+          {
+            key: "Alt-z",
+            preventDefault: true,
+            run: () => {
+              if (!setup.toggleWrap) return false;
+              setup.toggleWrap();
+              return true;
+            },
+          },
         ]),
       ),
       lineNumbers(),
       highlightActiveLineGutter(),
-      foldGutter(),
+      foldGutter({ markerDOM: foldMarker }),
       highlightSpecialChars(),
       history(),
       drawSelection(),

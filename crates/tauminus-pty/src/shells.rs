@@ -29,11 +29,61 @@ pub struct NativeShellFinder;
 impl ShellFinder for NativeShellFinder {
     /// O(k * d) file checks for k known shells and d `PATH` folders.
     fn shells(&self) -> Vec<FoundShell> {
-        // The program `CommandBuilder::new_default_prog` starts: `$SHELL`
-        // or the passwd entry on Unix, `%ComSpec%` on Windows.
-        let default = PathBuf::from(CommandBuilder::new_default_prog().get_shell());
-        shells_in(std::env::var_os("PATH").as_deref(), &default, is_program)
+        shells_in(
+            std::env::var_os("PATH").as_deref(),
+            &default_program(),
+            is_program,
+        )
     }
+}
+
+/// The program a terminal starts when no shell is chosen (spec 4.5): the
+/// login shell (`$SHELL` or the passwd entry) on Unix, so the user's own
+/// profile runs; on Windows PowerShell, `pwsh` on `PATH` first, then
+/// Windows PowerShell, and `%ComSpec%` only when neither is there.
+pub(crate) fn default_program() -> PathBuf {
+    let system = PathBuf::from(CommandBuilder::new_default_prog().get_shell());
+    if cfg!(windows) {
+        return powershell_in(
+            std::env::var_os("PATH").as_deref(),
+            std::env::var_os("SystemRoot").as_deref(),
+            is_program,
+        )
+        .unwrap_or(system);
+    }
+    system
+}
+
+/// PowerShell on Windows: `pwsh.exe` in an absolute `PATH` folder, then
+/// `powershell.exe` there, then Windows PowerShell under `system_root`.
+/// O(d) file checks for d `PATH` folders.
+fn powershell_in(
+    path: Option<&OsStr>,
+    system_root: Option<&OsStr>,
+    runs: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let folders: Vec<PathBuf> = path
+        .map(|path| {
+            std::env::split_paths(path)
+                .filter(|folder| folder.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default();
+    for name in ["pwsh.exe", "powershell.exe"] {
+        if let Some(at) = folders
+            .iter()
+            .map(|folder| folder.join(name))
+            .find(|at| runs(at))
+        {
+            return Some(at);
+        }
+    }
+    let at = Path::new(system_root?)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    runs(&at).then_some(at)
 }
 
 /// The default shell, then each known shell found in a folder of `path`,
@@ -189,5 +239,57 @@ mod tests {
             "{found:?}"
         );
         assert_eq!(found.iter().filter(|shell| shell.default).count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod default_tests {
+    use std::collections::BTreeSet;
+    use std::ffi::OsString;
+
+    use super::*;
+
+    fn pick(folders: &[&str], root: Option<&str>, programs: &[PathBuf]) -> Option<PathBuf> {
+        let programs: BTreeSet<PathBuf> = programs.iter().cloned().collect();
+        let path = std::env::join_paths(folders).unwrap_or_else(|_| OsString::new());
+        powershell_in(Some(&path), root.map(OsStr::new), |at| {
+            programs.contains(at)
+        })
+    }
+
+    fn abs(folder: &str) -> PathBuf {
+        std::env::temp_dir().join(folder)
+    }
+
+    #[test]
+    fn windows_starts_pwsh_first_then_windows_powershell() {
+        let (seven, system) = (abs("ps7"), abs("sys"));
+        let folders = [seven.to_str().unwrap_or(""), system.to_str().unwrap_or("")];
+        let both = [system.join("powershell.exe"), seven.join("pwsh.exe")];
+        assert_eq!(pick(&folders, None, &both), Some(seven.join("pwsh.exe")));
+        let old = [system.join("powershell.exe")];
+        assert_eq!(
+            pick(&folders, None, &old),
+            Some(system.join("powershell.exe"))
+        );
+    }
+
+    #[test]
+    fn windows_finds_windows_powershell_off_path_and_else_keeps_comspec() {
+        let root = abs("Windows");
+        let at = root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        assert_eq!(
+            pick(&[], root.to_str(), std::slice::from_ref(&at)),
+            Some(at)
+        );
+        assert_eq!(pick(&[], root.to_str(), &[]), None);
+        assert_eq!(
+            pick(&["relative"], None, &[PathBuf::from("relative/pwsh.exe")]),
+            None
+        );
     }
 }

@@ -1627,6 +1627,7 @@ async fn index_commands_send_one_literal_nul_selection_and_never_enable_hooks() 
             git_dir: "/repo/.git".into(),
             common_dir: "/repo/.git".into(),
             symbolic_ref: Some("refs/heads/main".into()),
+            selection: None,
         })
     );
     for request in writes {
@@ -1868,6 +1869,7 @@ fn cache_evicts_lru_snapshots_by_entry_byte_and_project_budgets_and_forgets_stat
                 &state,
                 CachedGitStatus {
                     status: Arc::new(status),
+                    review_id: String::new(),
                     stale: false,
                 },
             );
@@ -2155,6 +2157,56 @@ async fn status_discards_successful_output_when_its_post_pin_fails() {
             .cache()
             .last_status
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn reviewed_commit_reconciles_a_lost_host_acknowledgement_after_reconnecting() {
+    let branch = |head: &str| {
+        format!("# branch.oid {head}\0# branch.head main\0# branch.upstream origin/main\0")
+    };
+    let mut replies = Vec::from(commit_preflight(b"reviewed\n"));
+    let mut shown = branch(OLD_HEAD);
+    shown.push_str("1 MM N... 100644 100644 100644 a b both.txt\0");
+    replies[1] = ("status", ok(shown.as_bytes()));
+    replies.insert(4, ("write-tree", oid(NEW_TREE)));
+    let (exec, git, id, scope) = setup(replies);
+    let git = git
+        .reviewed(parse_status(shown.as_bytes(), false).unwrap().branch)
+        .with_commit_tree(Some(NEW_TREE.into()));
+    exec.replies.lock().unwrap().extend([
+        (
+            "update-ref",
+            Err(ExecError::Unreachable("lost after publication".into())),
+        ),
+        ("status", Ok(ok(branch(NEW_HEAD).as_bytes()))),
+        ("rev-parse", Ok(oid(NEW_HEAD))),
+        ("merge-base", Ok(ok(b""))),
+        ("status", Ok(ok(branch(NEW_HEAD).as_bytes()))),
+    ]);
+    assert!(matches!(
+        git.commit(&id, &scope, "reviewed").await,
+        Err(GitError::CommitUnconfirmed(_))
+    ));
+    exec.online.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        git.commit(&id, &scope, "reviewed").await,
+        Err(GitError::CommitUnconfirmed(_))
+    ));
+    exec.online.store(true, Ordering::SeqCst);
+    git.status(&id, &scope, RefreshTrigger::Manual)
+        .await
+        .unwrap();
+    let receipt = git.commit(&id, &scope, "reviewed").await.unwrap();
+    assert_eq!(receipt.oid, NEW_HEAD);
+    assert_eq!(
+        exec.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| command(r).1 == "update-ref")
+            .count(),
+        1
     );
 }
 
@@ -2632,4 +2684,505 @@ async fn status_counts_accept_only_complete_rename_limit_diagnostics() {
             "{diagnostics:?} code={code} truncated={truncated}"
         );
     }
+}
+
+/// A porcelain v2 branch header for `main` at `OLD_HEAD`, tracking `origin/main`.
+fn tracking(ahead: u32, behind: u32) -> String {
+    format!(
+        "# branch.oid {OLD_HEAD}\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +{ahead} -{behind}\0"
+    )
+}
+
+const PARENT: &str = "ffffffffffffffffffffffffffffffffffffffff";
+
+#[tokio::test]
+async fn amend_replaces_head_with_a_commit_on_its_parents() {
+    let (exec, git, id, scope) = setup([
+        ("rev-parse", oid(OLD_HEAD)),
+        ("status", ok(b"1 M. N... 100644 100644 100644 a b file\0")),
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+        ("rev-list", ok(format!("{OLD_HEAD} {PARENT}\n").as_bytes())),
+        ("stripspace", ok(b"better\n")),
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+        ("rev-parse", oid(OLD_HEAD)),
+        ("write-tree", oid(NEW_TREE)),
+        ("log", ok(b"Ada\0ada@example.test\x001700000000 +0700\n")),
+        ("commit-tree", oid(NEW_HEAD)),
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+        ("rev-parse", oid(OLD_HEAD)),
+        ("update-ref", ok(b"")),
+    ]);
+    let result = git.amend(&id, &scope, "better").await.unwrap();
+    assert_eq!(result.summary, "better");
+    let calls = exec.calls.lock().unwrap();
+    let find = |word: &str| {
+        calls
+            .iter()
+            .find(|request| command(request).1 == word)
+            .unwrap()
+            .argv
+            .clone()
+    };
+    let tree = find("commit-tree");
+    let parent = tree.iter().position(|word| word == "-p").unwrap();
+    assert_eq!(tree[parent + 1], PARENT);
+    assert_eq!(tree.iter().filter(|word| *word == "-p").count(), 1);
+    // The amended commit keeps the replaced commit's author.
+    let author = &calls
+        .iter()
+        .find(|request| command(request).1 == "commit-tree")
+        .unwrap()
+        .env;
+    for pair in [
+        ("GIT_AUTHOR_NAME", "Ada"),
+        ("GIT_AUTHOR_EMAIL", "ada@example.test"),
+        ("GIT_AUTHOR_DATE", "1700000000 +0700"),
+    ] {
+        assert!(author.contains(&(pair.0.into(), pair.1.into())), "{pair:?}");
+    }
+    let update = find("update-ref");
+    assert!(update.iter().any(|word| word == "commit (amend): better"));
+    assert!(update.ends_with(&[NEW_HEAD.to_owned(), OLD_HEAD.to_owned()]));
+}
+
+#[tokio::test]
+async fn commit_and_amend_reject_an_inexact_staged_name_before_any_write() {
+    let mut changed = tracking(1, 0).into_bytes();
+    changed.extend_from_slice(b"1 M. N... 100644 100644 100644 a b regular\0");
+    changed.extend_from_slice(b"1 A. N... 000000 100644 100644 a b name-\xff\0");
+    for amend in [false, true] {
+        let (exec, git, id, scope) =
+            setup([("rev-parse", oid(OLD_HEAD)), ("status", ok(&changed))]);
+        let result = if amend {
+            git.amend(&id, &scope, "reviewed").await
+        } else {
+            git.commit(&id, &scope, "reviewed").await
+        };
+        assert_eq!(result.unwrap_err(), unrepresentable_staged_name());
+        assert!(
+            exec.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| !r.argv.iter().any(|a| matches!(
+                    a.as_str(),
+                    "hook" | "write-tree" | "commit-tree" | "update-ref"
+                )))
+        );
+    }
+}
+
+#[tokio::test]
+async fn amend_refuses_a_pushed_commit_and_an_empty_history() {
+    let pushed = format!(
+        "{}1 M. N... 100644 100644 100644 a b file\0",
+        tracking(0, 0)
+    );
+    let (exec, git, id, scope) = setup([
+        ("rev-parse", oid(OLD_HEAD)),
+        ("status", ok(pushed.as_bytes())),
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+    ]);
+    let result = git.amend(&id, &scope, "better").await;
+    assert!(
+        matches!(&result, Err(GitError::Unavailable(reason)) if reason.contains("force push")),
+        "{result:?}"
+    );
+    assert!(
+        !exec
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| matches!(command(request).1, "commit-tree" | "update-ref"))
+    );
+
+    // No commit yet: HEAD does not resolve.
+    let (_, git, id, scope) = setup([
+        ("rev-parse", output(1, b"", b"")),
+        ("status", ok(b"1 A. N... 000000 100644 100644 a b file\0")),
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+    ]);
+    assert!(matches!(
+        git.amend(&id, &scope, "first").await,
+        Err(GitError::Unavailable(reason)) if reason.contains("no commit to amend")
+    ));
+}
+
+#[tokio::test]
+async fn push_sends_the_read_commit_to_the_configured_upstream_branch() {
+    let status = tracking(2, 0);
+    let (exec, git, id, scope) = setup([
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+        ("status", ok(status.as_bytes())),
+        (
+            "for-each-ref",
+            // As Git prints it for push.default=simple: no push refspec, so the
+            // upstream's names are the ones read.
+            ok(b"origin/main\0refs/remotes/origin/main\0refs/remotes/origin/main\0origin\0refs/heads/main\n"),
+        ),
+        ("push", ok(b"")),
+    ]);
+    let pushed = git.push(&id, &scope).await.unwrap();
+    assert_eq!(
+        pushed,
+        PushResult {
+            branch: "main".into(),
+            upstream: "origin/main".into(),
+            commits: 2,
+        }
+    );
+    let calls = exec.calls.lock().unwrap();
+    let push = calls
+        .iter()
+        .find(|request| command(request).1 == "push")
+        .unwrap();
+    assert!(push.argv.ends_with(&[
+        "push".to_owned(),
+        "--porcelain".to_owned(),
+        "--".to_owned(),
+        "origin".to_owned(),
+        format!("{OLD_HEAD}:refs/heads/main"),
+    ]));
+    assert!(
+        !push
+            .argv
+            .iter()
+            .any(|word| word == "--force" || word.starts_with('+'))
+    );
+    assert!(
+        push.argv
+            .iter()
+            .any(|word| word == "protocol.ext.allow=never")
+    );
+    assert_eq!(push.timeout, Duration::from_millis(PUSH_TIMEOUT_MS));
+    assert!(
+        push.env
+            .contains(&("GIT_TERMINAL_PROMPT".into(), "0".into()))
+    );
+}
+
+#[tokio::test]
+async fn push_says_why_it_cannot_push() {
+    const SAME: &str = "origin/main\0refs/remotes/origin/main\0refs/remotes/origin/main";
+    for (status, destination, expected) in [
+        (
+            format!("# branch.oid {OLD_HEAD}\0# branch.head main\0"),
+            None,
+            "no upstream",
+        ),
+        (tracking(1, 3), None, "behind"),
+        (
+            tracking(1, 0),
+            Some("origin/other\0refs/remotes/origin/other\0refs/remotes/origin/other\0origin\0refs/heads/other\n".to_owned()),
+            "upstream changed",
+        ),
+        // push.default=simple refuses a branch whose upstream has another name.
+        (
+            tracking(1, 0),
+            Some("origin/main\0refs/remotes/origin/main\0\0origin\0refs/heads/main\n".to_owned()),
+            "other than its upstream",
+        ),
+        // A pushRemote that is not the upstream's remote.
+        (
+            tracking(1, 0),
+            Some(
+                "origin/main\0refs/remotes/origin/main\0refs/remotes/fork/main\0fork\0refs/heads/main\n"
+                    .to_owned(),
+            ),
+            "other than its upstream",
+        ),
+        (
+            tracking(1, 0),
+            Some(format!("{SAME}\0--upload-pack=x\0refs/heads/main\n")),
+            "other than its upstream",
+        ),
+        (
+            tracking(1, 0),
+            Some(format!("{SAME}\0origin\0refs/tags/v1\n")),
+            "other than its upstream",
+        ),
+    ] {
+        let mut replies = vec![
+            ("cat-file", ok(MISSING_OPS)),
+            ("status", ok(b"On branch main\n")),
+            ("status", ok(status.as_bytes())),
+        ];
+        if let Some(destination) = &destination {
+            replies.push(("for-each-ref", ok(destination.as_bytes())));
+        }
+        let (exec, git, id, scope) = setup(replies);
+        let result = git.push(&id, &scope).await;
+        assert!(
+            matches!(&result, Err(GitError::Unavailable(reason)) if reason.contains(expected)),
+            "{expected}: {result:?}"
+        );
+        assert!(
+            !exec
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| command(request).1 == "push")
+        );
+    }
+    let (_, git, id, scope) = setup([
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+        ("status", ok(tracking(0, 0).as_bytes())),
+    ]);
+    assert_eq!(git.push(&id, &scope).await, Err(GitError::NothingToPush));
+}
+
+#[tokio::test]
+async fn rollback_restores_modified_and_deleted_files_from_head() {
+    let (exec, git, id, scope) = setup([
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+        (
+            "status",
+            ok(format!(
+                "# branch.oid {OLD_HEAD}\0# branch.head main\0\
+                 1 .M N... 100644 100644 100644 a b file\x001 D. N... 100644 000000 000000 a 0 gone\0"
+            )
+            .as_bytes()),
+        ),
+        ("rev-parse", oid(OLD_HEAD)),
+        ("restore", ok(b"")),
+    ]);
+    git.rollback(&id, &scope, &["gone".into(), "file".into()])
+        .await
+        .unwrap();
+    let calls = exec.calls.lock().unwrap();
+    let restore = calls
+        .iter()
+        .find(|request| command(request).1 == "restore")
+        .unwrap();
+    assert!(restore.argv.ends_with(&[
+        "restore".to_owned(),
+        format!("--source={OLD_HEAD}"),
+        "--staged".to_owned(),
+        "--worktree".to_owned(),
+        "--pathspec-from-file=-".to_owned(),
+        "--pathspec-file-nul".to_owned(),
+    ]));
+    assert_eq!(restore.stdin.as_deref(), Some(&b"file\0gone\0"[..]));
+    // HEAD's reference is pinned for the write.
+    assert_ne!(restore.dispatch_pins.len(), 0);
+    assert!(
+        restore
+            .env
+            .contains(&("GIT_LITERAL_PATHSPECS".into(), "1".into()))
+    );
+}
+
+#[tokio::test]
+async fn rollback_refuses_files_without_a_committed_version() {
+    for (status, path, expected) in [
+        (&b"? new\0"[..], "new", "not in Git yet"),
+        (
+            &b"1 A. N... 000000 100644 100644 0 a added\0"[..],
+            "added",
+            "new in this commit",
+        ),
+        (
+            &b"1 .M N... 100644 100644 100644 a b file\0"[..],
+            "other",
+            "no change to roll back",
+        ),
+    ] {
+        let (exec, git, id, scope) = setup([
+            ("cat-file", ok(MISSING_OPS)),
+            ("status", ok(b"On branch main\n")),
+            ("status", ok(status)),
+        ]);
+        let result = git.rollback(&id, &scope, &[path.into()]).await;
+        assert!(
+            matches!(&result, Err(GitError::Unavailable(reason)) if reason.contains(expected)),
+            "{expected}: {result:?}"
+        );
+        assert!(
+            !exec
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| command(request).1 == "restore")
+        );
+    }
+    let (exec, git, id, scope) = setup([]);
+    *exec.git_version.lock().unwrap() = Ok(ok(b"git version 2.25.1\n"));
+    assert!(matches!(
+        git.rollback(&id, &scope, &["file".into()]).await,
+        Err(GitError::Unavailable(reason)) if reason.contains("2.26")
+    ));
+    assert!(
+        !exec
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| command(request).1 == "status")
+    );
+}
+
+#[tokio::test]
+async fn rollback_never_overwrites_what_stands_at_a_deleted_path() {
+    let deleted = format!(
+        "# branch.oid {OLD_HEAD}\0# branch.head main\0\
+         1 D. N... 100644 000000 000000 a 0 gone\x001 .D N... 100644 100644 000000 a a dir/inner\0"
+    );
+    // A folder, or a file still on disk after `git rm --cached`, now at the path.
+    for (present, path) in [("/repo/gone", "gone"), ("/repo/dir", "dir/inner")] {
+        let (exec, git, id, scope) = setup([
+            ("cat-file", ok(MISSING_OPS)),
+            ("status", ok(b"On branch main\n")),
+            ("status", ok(deleted.as_bytes())),
+        ]);
+        exec.present_paths.lock().unwrap().insert(present.into());
+        let result = git.rollback(&id, &scope, &[path.into()]).await;
+        assert!(
+            matches!(&result, Err(GitError::Unavailable(reason)) if reason.contains("something else is now at")),
+            "{path}: {result:?}"
+        );
+    }
+    // A link to a folder where the deleted file's folder was.
+    let linked = format!("{deleted}? dir\0");
+    {
+        let (exec, git, id, scope) = setup([
+            ("cat-file", ok(MISSING_OPS)),
+            ("status", ok(b"On branch main\n")),
+            ("status", ok(linked.as_bytes())),
+        ]);
+        let path = "dir/inner";
+        let result = git.rollback(&id, &scope, &[path.into()]).await;
+        assert!(
+            matches!(&result, Err(GitError::Unavailable(reason)) if reason.contains("something else is now at")),
+            "{path}: {result:?}"
+        );
+        assert!(
+            !exec
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| command(request).1 == "restore")
+        );
+    }
+}
+
+#[tokio::test]
+async fn rollback_refuses_when_head_moved_since_the_status_read() {
+    let (exec, git, id, scope) = setup([
+        ("cat-file", ok(MISSING_OPS)),
+        ("status", ok(b"On branch main\n")),
+        (
+            "status",
+            ok(format!(
+                "# branch.oid {OLD_HEAD}\0# branch.head main\0\
+                 1 .M N... 100644 100644 100644 a b file\0"
+            )
+            .as_bytes()),
+        ),
+        ("rev-parse", oid(NEW_HEAD)),
+    ]);
+    let result = git.rollback(&id, &scope, &["file".into()]).await;
+    assert!(
+        matches!(&result, Err(GitError::Unavailable(reason)) if reason.contains("HEAD changed")),
+        "{result:?}"
+    );
+    assert!(
+        !exec
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| command(request).1 == "restore")
+    );
+}
+
+#[tokio::test]
+async fn head_message_reads_the_last_commit_message_and_none_before_one() {
+    let (exec, git, id, scope) = setup([
+        ("rev-parse", oid(OLD_HEAD)),
+        ("log", ok(b"subject\n\nbody\n\n")),
+    ]);
+    assert_eq!(
+        git.head_message(&id, &scope).await.unwrap().as_deref(),
+        Some("subject\n\nbody")
+    );
+    let log = exec
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|request| command(request).1 == "log")
+        .unwrap()
+        .argv
+        .clone();
+    assert!(log.ends_with(&[
+        "log".to_owned(),
+        "-1".to_owned(),
+        "--no-show-signature".to_owned(),
+        "--format=%B".to_owned(),
+        OLD_HEAD.to_owned(),
+        "--".to_owned(),
+    ]));
+    let (_, git, id, scope) = setup([("rev-parse", output(1, b"", b""))]);
+    assert_eq!(git.head_message(&id, &scope).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn ignored_asks_check_ignore_and_treats_none_ignored_as_an_answer() {
+    let (exec, git, id, scope) = setup([("check-ignore", ok(b"node_modules\0dist\0"))]);
+    let asked = [
+        "src".to_owned(),
+        "node_modules".to_owned(),
+        "dist".to_owned(),
+    ];
+    assert_eq!(
+        git.ignored(&id, &scope, &asked).await.unwrap(),
+        ["node_modules", "dist"]
+    );
+    let argv = exec
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|request| command(request).1 == "check-ignore")
+        .unwrap()
+        .argv
+        .clone();
+    assert!(argv.ends_with(&[
+        "check-ignore".to_owned(),
+        "-z".to_owned(),
+        "--".to_owned(),
+        "dist".to_owned(),
+        "node_modules".to_owned(),
+        "src".to_owned(),
+    ]));
+    // Exit 1: nothing among the paths is ignored.
+    let (_, git, id, scope) = setup([("check-ignore", output(1, b"", b""))]);
+    assert_eq!(
+        git.ignored(&id, &scope, &asked).await.unwrap(),
+        Vec::<String>::new()
+    );
+    // Nothing asked, nothing run; a path leaving the repository is refused.
+    let (exec, git, id, scope) = setup([]);
+    assert_eq!(
+        git.ignored(&id, &scope, &[]).await.unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(exec.calls.lock().unwrap().is_empty());
+    assert!(
+        git.ignored(&id, &scope, &["../outside".to_owned()])
+            .await
+            .is_err()
+    );
 }

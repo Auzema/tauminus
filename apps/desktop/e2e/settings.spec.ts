@@ -105,6 +105,127 @@ test("a shortcut recorded in Settings runs the action, shows in the palette and 
   await expect(row.locator("kbd")).toHaveText("Ctrl+Alt+N");
 });
 
+for (const hasTouch of [false, true]) {
+  for (const pointer of [
+    { label: "plain content", x: 150, y: 0.6 },
+    { label: "another tooltip", x: 60, y: 0.7 },
+  ]) {
+    test.describe(
+      hasTouch ? "Environment help on touch screens" : "Environment help on desktop",
+      () => {
+        test.use({ hasTouch });
+
+        test(`keeps keyboard help anchored when Tab scrolls beneath a pointer over ${pointer.label}`, async ({
+          page,
+        }) => {
+          await page.goto("/");
+          await expect(frame(page).tabs.first()).toBeVisible();
+          await settings(page).openWithShortcut();
+          await settings(page).group("Terminal");
+          await page.setViewportSize({ width: 1200, height: 460 });
+          const dialog = settings(page).dialog;
+          await dialog.getByRole("button", { name: "Check environment" }).click();
+          const count = dialog.getByRole("button", { name: "2 agents not installed" });
+          const pane = dialog.locator(".tm-set-main");
+          const settleScroll = () =>
+            page.evaluate(
+              () =>
+                new Promise<void>((done) =>
+                  requestAnimationFrame(() => requestAnimationFrame(() => done())),
+                ),
+            );
+          await count.focus();
+          await page.keyboard.press("Shift+Tab");
+          const paneBox = (await pane.boundingBox())!;
+          await page.mouse.move(paneBox.x + pointer.x, paneBox.y + paneBox.height * pointer.y);
+          const before = await count.evaluate((button) => {
+            const scroller = button.closest<HTMLElement>(".tm-set-main")!;
+            scroller.scrollTop +=
+              button.getBoundingClientRect().top - scroller.getBoundingClientRect().bottom - 4;
+            return scroller.scrollTop;
+          });
+          await settleScroll();
+          const countBox = await count.boundingBox();
+          expect(countBox!.y).toBeGreaterThan(paneBox.y + paneBox.height);
+          await page.keyboard.press("Tab");
+          await settleScroll();
+          await expect(count).toBeFocused();
+          expect(await pane.evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
+          const tip = page.getByRole("tooltip");
+          // Give both hover timers a chance to replace or dismiss the focused help.
+          await page.waitForTimeout(550);
+          await expect(tip).toHaveText("Claude Code, Gemini CLI");
+          const anchor = (await count.boundingBox())!;
+          const box = (await tip.boundingBox())!;
+          expect(
+            Math.min(
+              Math.abs(box.y - anchor.y - anchor.height),
+              Math.abs(anchor.y - box.y - box.height),
+            ),
+          ).toBeCloseTo(6, 0);
+          await page.keyboard.press("Escape");
+          await settleScroll();
+          await expect(tip).toHaveCount(0);
+          await expect(count).toBeFocused();
+          await expect(dialog).toBeVisible();
+        });
+      },
+    );
+  }
+}
+
+test.describe("Environment help", () => {
+  test.use({ hasTouch: true });
+  test("reveals the missing agents with touch, mouse and keyboard", async ({ page }) => {
+    await page.goto("/");
+    await expect(frame(page).tabs.first()).toBeVisible();
+    await settings(page).openWithShortcut();
+    await settings(page).group("Terminal");
+    const dialog = settings(page).dialog;
+    const check = dialog.getByRole("button", { name: "Check environment" });
+    await check.click();
+    const missing = dialog.getByText("2 agents not installed", { exact: true });
+    const tip = page.getByRole("tooltip");
+    await missing.hover();
+    await expect(tip).toHaveText("Claude Code, Gemini CLI");
+    await page.keyboard.press("Escape");
+    await missing.tap();
+    await expect(tip).toHaveText("Claude Code, Gemini CLI");
+    await dialog.getByRole("heading", { name: "Environment" }).click();
+    await expect(tip).toHaveCount(0);
+    await missing.click();
+    await expect(tip).toHaveText("Claude Code, Gemini CLI");
+    await page.keyboard.press("Escape");
+    await expect(tip).toHaveCount(0);
+    await expect(missing).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(missing).toBeFocused();
+    expect(
+      await missing.evaluate(
+        (el) => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none",
+      ),
+    ).toBe(true);
+    const openAndDismiss = async (key: "Enter" | "Space") => {
+      await page.keyboard.press(key);
+      await expect(tip).toHaveText("Claude Code, Gemini CLI");
+      await page.keyboard.press("Escape");
+      await expect(tip).toHaveCount(0);
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          ),
+      );
+      await expect(missing).toBeFocused();
+      await expect(dialog).toBeVisible();
+    };
+    await openAndDismiss("Enter");
+    await openAndDismiss("Space");
+    await expect(dialog.getByText("Login shell", { exact: true })).toBeVisible();
+  });
+});
+
 test("the Terminal group checks This computer and chooses its default shell", async ({ page }) => {
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
@@ -194,7 +315,7 @@ test("Files describes manual saves and Security opens the known-hosts tool", asy
   await settings(page).group("Files & transfers");
   const dialog = settings(page).dialog;
   await expect(
-    dialog.getByText(/Production hosts and read-only files always save by hand/),
+    dialog.getByText(/Production and guarded hosts, read-only files and failed saves save by hand/),
   ).toBeVisible();
   await settings(page).choose("Auto save", "Off");
   await settings(page).group("Security, vault & sync");

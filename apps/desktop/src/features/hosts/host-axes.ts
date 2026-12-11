@@ -272,3 +272,30 @@ export function hostAxes(input: HostAxesInput): HostAxes {
   const freshness = unread ? cached + scanNote(inventory, readMs) : cached;
   return { connection, runtime, freshness, ...state };
 }
+
+/**
+ * The short word and dot colour of a connection sentence, for the top bar.
+ * Every sentence hostAxes writes has its own row; the table test keeps them
+ * in step.
+ */
+const STATES: readonly (readonly [prefix: string, word: string, tone: string])[] = [
+  ["Connected", "connected", "on"],
+  ["Mosh client running", "running", "on"],
+  ["Local", "local", "on"],
+  ["Connecting", "connecting", "busy"],
+  ["Reconnecting", "reconnecting", "busy"],
+  ["Needs attention", "needs attention", "bad"],
+  ["Unreachable", "unreachable", "bad"],
+  ["Disconnected", "disconnected", "bad"],
+  ["Not connected", "not connected", "bad"],
+  ["Saved host removed", "removed", "bad"],
+  ["Saved host unavailable", "unavailable", "bad"],
+  ["Disabled", "disabled", "off"],
+  ["Status unknown", "status unknown", "off"],
+  ["No open session", "idle", "off"],
+];
+
+export function connectionState(connection: string): { word: string; tone: string } {
+  const row = STATES.find(([prefix]) => connection.startsWith(prefix));
+  return row ? { word: row[1], tone: row[2] } : { word: "status unknown", tone: "off" };
+}

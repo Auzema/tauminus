@@ -17,6 +17,8 @@ import {
   type EndView,
   type ErrorClassView,
   type ErrorCode,
+  type ForegroundAgentView,
+  type ForegroundView,
   type GridSize,
   type HostOpenKind,
   type LocalShellView,
@@ -38,6 +40,8 @@ export type {
   EndpointSpec,
   EndView,
   ErrorCode,
+  ForegroundAgentView,
+  ForegroundView,
   GridSize,
   LocalShellView,
   PromptKind,
@@ -99,7 +103,7 @@ export type SessionSpec =
       kind: "host";
       hostId: string;
       label: string;
-      target: SshTargetSpec;
+      target: SshTargetSpec | null;
       plain?: boolean;
       project?: string;
       folder?: string;
@@ -355,6 +359,8 @@ export interface TerminalSession {
   /** Reports output bytes the terminal has parsed, so the backend can resume. */
   acknowledge(bytes: number): Promise<void>;
   close(): Promise<void>;
+  /** Local foreground activity and an optional recognized agent identifier. */
+  foreground?(): Promise<ForegroundView>;
   /**
    * Whether the session's saved host has a login password the vault may
    * type, and the identity's name (`null` while the vault is locked);
@@ -577,8 +583,14 @@ export const tauriSessions: SessionClient = {
       resize: (next) => done(commands.sessionResize(id, next)),
       acknowledge: (bytes) => done(commands.sessionAcknowledge(id, bytes)),
       close: () => done(commands.sessionClose(id)),
-      fillOffer: () => unwrap(commands.sessionFillOffer(id)),
-      fillPassword: (seen) => done(commands.sessionFillPassword(id, seen)),
+      foreground: () => unwrap(commands.sessionForeground(id)),
+      // A local PTY has no saved host login to offer.
+      ...(spec.kind === "local"
+        ? {}
+        : {
+            fillOffer: () => unwrap(commands.sessionFillOffer(id)),
+            fillPassword: (seen: number) => done(commands.sessionFillPassword(id, seen)),
+          }),
     };
   },
   localShells: () => unwrap(commands.localShells()),

@@ -134,6 +134,8 @@ pub fn hosts_version(bytes: &[u8]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use tauminus_domain::{Group, GroupId, Host, HostId, HostName, Label, Snippet, SnippetId};
 
     use super::*;
@@ -194,7 +196,7 @@ mod tests {
         let read = snippets_from_json(&upgraded).unwrap();
         assert_eq!(read.get(&id).unwrap().description(), "Working directory");
         assert_eq!(
-            read.get(&id).unwrap().command(&Default::default()).unwrap(),
+            read.get(&id).unwrap().command(&BTreeMap::new()).unwrap(),
             "pwd\r"
         );
     }

@@ -246,6 +246,16 @@ export class AgentsStore {
       );
   }
 
+  /**
+   * Opens the stream again after a failed `start`, from the Retry beside
+   * the error. Does nothing while a stream is open or after `dispose`.
+   */
+  retry(): void {
+    if (this.#disposed || this.#stop || this.#snapshot.error === undefined) return;
+    this.#set({ ...this.#snapshot, loaded: false, error: undefined });
+    this.start();
+  }
+
   /** Closes the stream; events after this are ignored. */
   dispose(): void {
     this.#disposed = true;

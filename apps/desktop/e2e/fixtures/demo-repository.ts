@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { execFile } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
-import type { GitStatusEntryView } from "../../src/ipc/git.ts";
+import type { GitBranchView, GitStatusEntryView } from "../../src/ipc/git.ts";
 
 import type { FakeGitFixture as Repository } from "../../src/ipc/fake-git.ts";
 declare global {
@@ -15,17 +15,33 @@ declare global {
     m7Diff: Repository["diff"];
     m7Stage: Repository["stage"];
     m7Unstage: Repository["unstage"];
+    m7SelectCommitTree: Repository["selectCommitTree"];
     m7Commit: Repository["commit"];
+    m7Push: Repository["push"];
+    m7Rollback: Repository["rollback"];
+    m7HeadMessage: Repository["headMessage"];
+    m7Ignored: Repository["ignored"];
     m7Saved: Repository["saved"];
   }
+}
+
+function changedIndex() {
+  return Error("The Git index or selected contents changed. Refresh Changes and review again.");
 }
 
 /** The Inspector and the Git panel share one scratch worktree with one tracked text file. */
 export async function demoRepository(page: Page, root: string, original: string) {
   const path = "README.md";
   await mkdir(root, { recursive: true });
-  const git = async (...args: string[]) =>
-    (await promisify(execFile)("git", args, { cwd: root })).stdout;
+  const gitWithIndex = async (index: string | undefined, ...args: string[]) =>
+    (
+      await promisify(execFile)("git", args, {
+        cwd: root,
+        env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env,
+      })
+    ).stdout;
+  const git = (...args: string[]) => gitWithIndex(undefined, ...args);
+  const fileStatus = () => git("status", "--porcelain=v1", "--", path);
   const contents = () => readFile(join(root, path), "utf8");
   await git("init", "--quiet", "--initial-branch=main");
   await git("config", "user.name", "Tauminus demo");
@@ -40,6 +56,26 @@ export async function demoRepository(page: Page, root: string, original: string)
     if (project !== "project-1" || paths.some((file) => file !== path))
       throw Error("Unexpected demo target");
   };
+  const branch = async (): Promise<GitBranchView> => {
+    const name = (await git("branch", "--show-current")).trim() || null;
+    return {
+      name,
+      oid: (await git("rev-parse", "HEAD")).trim(),
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      detached: name === null,
+    };
+  };
+  const verifyReview = async (review: GitBranchView) => {
+    const current = await branch();
+    if (
+      review.name !== current.name ||
+      review.oid !== current.oid ||
+      review.upstream !== current.upstream
+    )
+      throw Error("The Git branch, HEAD or upstream changed. Refresh Changes and review again.");
+  };
   let finishSave!: () => void;
   let observe!: () => void;
   const observedPendingSave = new Promise<void>((resolve) => {
@@ -49,6 +85,10 @@ export async function demoRepository(page: Page, root: string, original: string)
   const pending = new Promise<void>((resolve) => {
     finishSave = resolve;
   });
+  const noUpstream = (project: string): Promise<never> => {
+    verify(project);
+    return Promise.reject(new Error("main has no upstream branch; push it once from a terminal"));
+  };
   const repo = {
     saved: async (project, file, text) => {
       verify(project, [file]);
@@ -59,7 +99,7 @@ export async function demoRepository(page: Page, root: string, original: string)
     },
     status: async (project) => {
       verify(project);
-      const state = await git("status", "--porcelain=v1", "--", path);
+      const state = await fileStatus();
       if (saving && !state) observe();
       const entries: GitStatusEntryView[] = [];
       for (const [column, staged] of [
@@ -70,18 +110,12 @@ export async function demoRepository(page: Page, root: string, original: string)
           entries.push({ path, origPath: null, staged, exactPath: true, state: "modified" });
       }
       return {
+        reviewId: state,
         repoRoot: "/demo",
         entries,
         truncated: false,
         stale: false,
-        branch: {
-          name: "main",
-          oid: (await git("rev-parse", "HEAD")).trim(),
-          upstream: null,
-          ahead: 0,
-          behind: 0,
-          detached: false,
-        },
+        branch: await branch(),
       };
     },
     diff: async (project, file, scope) => {
@@ -121,22 +155,72 @@ export async function demoRepository(page: Page, root: string, original: string)
         },
       };
     },
-    stage: async (project, paths) => {
+    stage: async (project, paths, review) => {
+      await verifyReview(review);
       verify(project, paths);
       await git("add", "--", ...paths);
     },
-    unstage: async (project, paths) => {
+    unstage: async (project, paths, review) => {
+      await verifyReview(review);
       verify(project, paths);
       await git("restore", "--staged", "--", ...paths);
     },
-    commit: async (project, message) => {
+    selectCommitTree: async (project, stage, unstage, statusId, review, expected) => {
+      verify(project, [...stage, ...unstage]);
+      await verifyReview(review);
+      const before = (await git("write-tree")).trim();
+      if ((await fileStatus()) !== statusId || (expected && expected.before !== before))
+        throw changedIndex();
+      const select = async (index?: string) => {
+        if (unstage.length) await gitWithIndex(index, "restore", "--staged", "--", ...unstage);
+        if (stage.length) await gitWithIndex(index, "add", "--", ...stage);
+        return (await gitWithIndex(index, "write-tree")).trim();
+      };
+      const scratch = await mkdtemp(join(root, ".git", "selection-"));
+      try {
+        const index = join(scratch, "index");
+        await gitWithIndex(index, "read-tree", before);
+        const after = await select(index);
+        if (expected && (expected.after !== after || (await select()) !== after))
+          throw changedIndex();
+        return { before, after };
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    },
+    commit: async (project, message, amend, review, expectedTree) => {
+      await verifyReview(review);
       verify(project);
-      await git("commit", "--quiet", "-m", message);
+      if (expectedTree !== undefined && (await git("write-tree")).trim() !== expectedTree)
+        throw changedIndex();
+      await git("commit", "--quiet", ...(amend ? ["--amend"] : []), "-m", message);
       return {
-        branch: "main",
+        oid: (await git("rev-parse", "HEAD")).trim(),
+        branch: review.name,
         fileCount: 1,
         summary: (await git("log", "-1", "--format=%s")).trimEnd(),
       };
+    },
+    push: noUpstream,
+    headMessage: async (project) => {
+      verify(project);
+      return (await git("log", "-1", "--format=%B")).replace(/\n+$/u, "");
+    },
+    rollback: async (project, paths, review) => {
+      await verifyReview(review);
+      verify(project, paths);
+      await git("restore", "--source=HEAD", "--staged", "--worktree", "--", ...paths);
+    },
+    // check-ignore exits 1 when nothing asked about is ignored.
+    ignored: async (project, paths) => {
+      verify(project, paths);
+      if (!paths.length) return [];
+      try {
+        return (await git("check-ignore", "-z", "--", ...paths)).split("\0").filter(Boolean);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === 1) return [];
+        throw error;
+      }
     },
   } satisfies Repository;
   await Promise.all([
@@ -144,7 +228,12 @@ export async function demoRepository(page: Page, root: string, original: string)
     page.exposeFunction("m7Diff", repo.diff),
     page.exposeFunction("m7Stage", repo.stage),
     page.exposeFunction("m7Unstage", repo.unstage),
+    page.exposeFunction("m7SelectCommitTree", repo.selectCommitTree),
     page.exposeFunction("m7Commit", repo.commit),
+    page.exposeFunction("m7Push", repo.push),
+    page.exposeFunction("m7Rollback", repo.rollback),
+    page.exposeFunction("m7HeadMessage", repo.headMessage),
+    page.exposeFunction("m7Ignored", repo.ignored),
     page.exposeFunction("m7Saved", repo.saved),
   ]);
   await page.addInitScript(() => {
@@ -153,7 +242,12 @@ export async function demoRepository(page: Page, root: string, original: string)
       diff: (...args) => window.m7Diff(...args),
       stage: (...args) => window.m7Stage(...args),
       unstage: (...args) => window.m7Unstage(...args),
+      selectCommitTree: (...args) => window.m7SelectCommitTree(...args),
       commit: (...args) => window.m7Commit(...args),
+      push: (...args) => window.m7Push(...args),
+      rollback: (...args) => window.m7Rollback(...args),
+      headMessage: (...args) => window.m7HeadMessage(...args),
+      ignored: (...args) => window.m7Ignored(...args),
       saved: (...args) => window.m7Saved(...args),
     };
   });

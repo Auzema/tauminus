@@ -61,6 +61,10 @@
   border-radius: 8px;
   background: var(--tm-phone-raised);
 }
+.phone-more-icon svg {
+  width: 17px;
+  height: 17px;
+}
 .phone-more-group li p {
   padding: 0 14px 10px 56px;
   color: var(--tm-muted);

@@ -1,0 +1,148 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Add host's import tabs, kept minimal as the reference's are: a short
+   heading with an info mark for what it does, sources as one tidy list, and
+   the cloud choices on one row. */
+.tm-ah-section {
+  min-width: 0;
+  margin: 0 0 var(--tm-space-4);
+  padding: 0;
+  border: 0;
+}
+.tm-ah-section > legend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-1);
+  margin-bottom: var(--tm-space-2);
+  padding: 0;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+  font-weight: 600;
+}
+.tm-ah-about {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--tm-radius-sm);
+  background: none;
+  color: var(--tm-dim);
+}
+.tm-ah-about:hover {
+  color: var(--tm-muted);
+}
+.tm-ah-about svg {
+  width: 14px;
+  height: 14px;
+}
+
+.tm-ah-sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--tm-space-1);
+}
+.tm-ah-source {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  min-width: 0;
+  height: var(--tm-ctl-h);
+  padding: 0 var(--tm-space-3);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  background: var(--tm-fill);
+  color: var(--tm-text);
+  font-size: var(--tm-fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.tm-ah-source:hover:not([aria-disabled="true"]) {
+  border-color: var(--tm-line-strong);
+  background: var(--tm-hover);
+}
+.tm-ah-source[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.tm-ah-source > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--tm-accent);
+}
+.tm-ah-source > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The file type, as a dim mono chip at the row's end. */
+.tm-ah-source > small {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--tm-dim);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-ah-cloud {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-3);
+}
+.tm-ah-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--tm-space-3);
+}
+.tm-ah-pick {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--tm-space-1);
+  min-width: 0;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}
+.tm-ah-pick .tm-select {
+  min-width: 170px;
+}
+.tm-ah-address {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--tm-space-3);
+  height: var(--tm-ctl-h);
+  color: var(--tm-text);
+}
+.tm-ah-address .tm-choice {
+  min-height: 0;
+}
+.tm-ah-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+}
+.tm-ah-actions .tm-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* The cloud preview's groups, coloured by what they do. */
+.tm-ah-listed > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.tm-ah-listed[data-tone="ok"] > summary {
+  color: var(--tm-green);
+}
+.tm-ah-listed[data-tone="warn"] > summary {
+  color: var(--tm-amber);
+}
+.tm-ah-listed[data-tone="off"] > summary {
+  color: var(--tm-dim);
+}

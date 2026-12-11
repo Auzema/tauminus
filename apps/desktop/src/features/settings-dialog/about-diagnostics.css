@@ -1,0 +1,174 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* About & diagnostics: an identity header, the data folder, then two
+   cards. Short text; the long explanations live in tooltips. */
+.tm-about {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-3);
+}
+.tm-about-head {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-3);
+  padding: var(--tm-space-3) var(--tm-space-4);
+  border-radius: var(--tm-radius-lg);
+  background: var(--tm-fill);
+}
+.tm-about-logo {
+  flex: none;
+  width: 36px;
+  height: 36px;
+}
+.tm-about-id {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.tm-about-id h3 {
+  margin: 0;
+  color: var(--tm-text);
+  font-size: var(--tm-fs-lg);
+  font-weight: 600;
+}
+.tm-about-id p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+.tm-about-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-select);
+  color: var(--tm-text);
+  font-size: var(--tm-fs-xs);
+  font-weight: 500;
+}
+.tm-about-mono {
+  color: var(--tm-muted);
+  font-family: var(--tm-font-mono);
+  font-weight: 400;
+}
+.tm-about-os {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}
+.tm-about-folder {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  min-width: 0;
+  padding: 0 var(--tm-space-1) 0 var(--tm-space-3);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.tm-about-folder > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.tm-about-folder-label {
+  flex: none;
+}
+.tm-about-folder code {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--tm-text);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-about-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--tm-space-3);
+}
+.tm-about-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--tm-space-2) var(--tm-space-3);
+  padding: var(--tm-space-3) var(--tm-space-4);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius-lg);
+}
+.tm-about-ico {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: var(--tm-radius);
+  background: var(--tm-fill);
+  color: var(--tm-accent);
+}
+.tm-about-ico svg {
+  width: 16px;
+  height: 16px;
+}
+.tm-about-text {
+  min-width: 0;
+}
+.tm-about-text h4 {
+  margin: 0;
+  color: var(--tm-text);
+  font-size: var(--tm-fs-sm);
+  font-weight: 600;
+}
+.tm-about-text p {
+  margin: 2px 0 0;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+.tm-about-actions {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: var(--tm-space-2);
+}
+.tm-about-report {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tm-about-report pre {
+  margin: 0;
+  padding: var(--tm-space-3);
+  overflow: auto;
+  border-radius: var(--tm-radius);
+  background: var(--tm-fill);
+  color: var(--tm-text);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  white-space: pre-wrap;
+}
+.tm-about-report p {
+  margin: 0;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+.tm-about-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  color: var(--tm-green);
+  font-size: var(--tm-fs-xs);
+}
+.tm-about-status[data-failed] {
+  color: var(--tm-amber);
+}
+.tm-about-status svg {
+  width: 14px;
+  height: 14px;
+}

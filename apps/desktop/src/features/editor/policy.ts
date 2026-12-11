@@ -31,7 +31,7 @@ interface PolicySource {
 export function editorPolicy(app: PolicySource): EditorStoreOptions {
   return {
     autoSave: () => app.settings.autoSave,
-    display: () => app.settings.fileSettings ?? { wrap: true, indent: undefined },
+    display: () => app.settings.fileSettings ?? { wrap: false, indent: undefined },
     hostManual: (hostId) => {
       if (hostId === null) return undefined;
       const host = app.hosts.getSnapshot().view.hosts.find((h) => h.id === hostId);

@@ -92,14 +92,15 @@ describe("the Terminal group", () => {
   it("says when each setting applies", async () => {
     await open({});
     const says: readonly (readonly [string, string])[] = [
-      ["Terminal font", "Applies now"],
-      ["Font size", "Applies now"],
       ["Scrollback lines", "Applies after Apply"],
       ["Shell integration", "Applies in new sessions"],
-      ["Bell", "Applies now"],
     ];
     await vi.waitFor(() => expect(row("Bell")).toBeTruthy());
     for (const [label, text] of says) expect(row(label).textContent).toContain(text);
+    // A setting that applies at once says nothing about it.
+    for (const label of ["Terminal font", "Font size", "Bell"]) {
+      expect(row(label).textContent).not.toContain("Applies");
+    }
   });
 
   it("writes a font size at once, and refuses a number outside 10 to 20", async () => {
@@ -384,7 +385,7 @@ describe("Host scope of the Connections group", () => {
   it("explains in App scope how to reach the host actions", async () => {
     const screen = await open({ group: "connections" });
     await expect
-      .element(screen.getByText(/Choose a host in Scope to override these for one host/))
+      .element(screen.getByText("Pick a host in Scope to override these for it."))
       .toBeVisible();
     await expect
       .element(screen.getByRole("button", { name: "Run preflight again" }))
@@ -454,9 +455,11 @@ describe("scope switches", () => {
       }
       await screen.getByRole("button", { name: "Settings scope" }).click();
       await screen.getByRole("option", { name: /^App:/ }).click();
-      await vi.waitFor(() => expect(row("Bell").textContent).toContain("Set in App"));
-      const label = screen.getByRole("button", { name: "Bell" }).element().textContent;
-      expect(label).toContain("Off");
+      // Back in App scope the row names no host and shows the App value.
+      await vi.waitFor(() =>
+        expect(screen.getByRole("button", { name: "Bell" }).element().textContent).toContain("Off"),
+      );
+      expect(row("Bell").textContent).not.toContain("Overridden");
       await screen.unmount();
     }
   });

@@ -34,17 +34,17 @@ export interface PhoneMoreContext {
   editor: EditorStore | undefined;
 }
 const projectRows = [
-  ["Files", Folder],
-  ["Changes", Layers],
-  ["Ports", SerialMark],
+  ["Files", Folder, "files"],
+  ["Changes", Layers, "changes"],
+  ["Ports", SerialMark, "ports"],
   ["Transfers", Download],
   ["Preview", WebPage],
 ] as const;
 const appRows = [
-  ["Host tools", Server],
-  ["Settings", Settings],
+  ["Host tools", Server, "host-tools"],
+  ["Settings", Settings, "settings"],
   ["Session sharing", Share],
-  ["Start", StartScreen],
+  ["Start", StartScreen, "start"],
 ] as const;
 type Row = (typeof projectRows | typeof appRows)[number][0];
 type Screen = (typeof projectRows)[number][0];
@@ -67,7 +67,7 @@ function Rows({
     <section className="phone-more-group" aria-label={name}>
       <h2>{name}</h2>
       <ul>
-        {rows.map(([label, Icon]) => (
+        {rows.map(([label, Icon, tone]) => (
           <li key={label}>
             <button
               type="button"
@@ -76,7 +76,12 @@ function Rows({
               aria-describedby={label === "Session sharing" ? "phone-sharing-reason" : undefined}
               onClick={() => open(label)}
             >
-              <span className="phone-more-icon">
+              <span
+                className="phone-more-icon"
+                style={
+                  tone ? { backgroundColor: `var(--tm-more-${tone})`, color: "white" } : undefined
+                }
+              >
                 <Icon />
               </span>
               <span>{label}</span>

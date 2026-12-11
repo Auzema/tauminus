@@ -79,9 +79,9 @@ export const editorTheme = EditorView.theme({
     color: "var(--tm-dim)",
     border: "none",
   },
-  ".cm-lineNumbers .cm-gutterElement": { padding: "0 var(--tm-space-2) 0 var(--tm-space-3)" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 var(--tm-space-1) 0 var(--tm-space-3)" },
   ".cm-activeLine": { backgroundColor: "var(--tm-hover)" },
-  ".cm-activeLineGutter": { backgroundColor: "var(--tm-hover)", color: "var(--tm-muted)" },
+  ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--tm-text)" },
   ".cm-matchingBracket, &.cm-focused .cm-matchingBracket": {
     backgroundColor: "var(--tm-accent-soft)",
     outline: "1px solid var(--tm-line-strong)",

@@ -29,6 +29,10 @@ struct MemoryProjects {
 }
 
 impl ProjectStore for MemoryProjects {
+    fn read_committed(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
+        Box::pin(async { Ok(self.saved.lock().unwrap().clone().unwrap_or_default()) })
+    }
+
     fn hold_membership<'a>(
         &'a self,
         id: &'a ProjectId,
@@ -654,7 +658,7 @@ async fn project_removal_clears_only_its_notes_after_a_successful_save() {
     r.store.fail.store(false, Ordering::Relaxed);
     r.projects.remove(&a, &notes).await.unwrap();
     assert!(r.projects.save_diff_note(&notes, note(&a)).await.is_err());
-    assert!(notes.list(a.as_str().into()).await.unwrap().is_empty());
+    assert_eq!(notes.list(a.as_str().into()).await.unwrap(), []);
     assert_eq!(notes.list(b.as_str().into()).await.unwrap().len(), 1);
 
     // Emulate a prior removal that persisted the project list before a
@@ -664,7 +668,7 @@ async fn project_removal_clears_only_its_notes_after_a_successful_save() {
         .await
         .unwrap();
     r.projects.remove(&b, &notes).await.unwrap();
-    assert!(notes.list(b.as_str().into()).await.unwrap().is_empty());
+    assert_eq!(notes.list(b.as_str().into()).await.unwrap(), []);
     assert!(r.projects.remove(&b, &notes).await.is_err());
 }
 
@@ -702,7 +706,7 @@ async fn a_second_open_projects_service_cannot_restore_deleted_notes() {
         other.save_diff_note(&notes, late).await,
         Err(ProjectsError::Project(ProjectError::NoSuch(_)))
     ));
-    assert!(notes.list(id.as_str().into()).await.unwrap().is_empty());
+    assert_eq!(notes.list(id.as_str().into()).await.unwrap(), []);
 }
 
 #[tokio::test]

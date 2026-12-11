@@ -182,7 +182,9 @@ describe("the look of a split", () => {
     const { app } = await opened();
     const [only] = paneIds(tab(app).root);
     expect(section(only!).classList.contains("pane-dim")).toBe(false);
-    expect(getComputedStyle(container()).borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(container()).borderTopWidth).toBe("0px");
+    // The one pane is a card of its own.
+    expect(getComputedStyle(section(only!)).borderTopLeftRadius).toBe("10px");
     expect(document.querySelector('[role="separator"]')).toBeNull();
   });
 
@@ -203,12 +205,14 @@ describe("the look of a split", () => {
       expect(style.borderTopWidth).toBe("0px");
       expect(style.outlineStyle).toBe("none");
     }
-    // One rounded container with a 1 px line round it, square panes inside.
+    // No frame round the tab: every pane is a 10 px rounded card, 4 px apart.
     const outer = getComputedStyle(container());
-    expect(outer.borderTopWidth).toBe("1px");
-    expect(outer.borderTopLeftRadius).toBe("6px");
-    expect(outer.overflow).toBe("hidden");
-    expect(getComputedStyle(section(left!)).borderTopLeftRadius).toBe("0px");
+    expect(outer.borderTopWidth).toBe("0px");
+    expect(outer.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(section(left!)).borderTopLeftRadius).toBe("10px");
+    const gap =
+      section(right!).getBoundingClientRect().left - section(left!).getBoundingClientRect().right;
+    expect(gap).toBeCloseTo(4, 0);
 
     // Focus moves the dim.
     app.workspace.focusPane(left!);
@@ -335,6 +339,24 @@ describe("separators", () => {
     expect(section(bottom!).getBoundingClientRect().height).toBeGreaterThanOrEqual(
       MIN_PANE_HEIGHT - 0.5,
     );
+  });
+
+  it("paint nothing on hover, focus or drag; only the pointer changes", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const sep = document.querySelector<HTMLElement>('[role="separator"]')!;
+    const look = () => {
+      const style = getComputedStyle(sep);
+      return [style.backgroundColor, style.boxShadow, style.outlineStyle];
+    };
+    const quiet = ["rgba(0, 0, 0, 0)", "none", "none"];
+    expect(look()).toEqual(quiet);
+    expect(getComputedStyle(sep).cursor).toBe("col-resize");
+    expect(sep.getBoundingClientRect().width).toBe(4);
+    await userEvent.hover(sep);
+    expect(look()).toEqual(quiet);
+    sep.focus();
+    expect(look()).toEqual(quiet);
   });
 
   it("keep every pane of a nested split at its minimum", async () => {
@@ -493,6 +515,18 @@ async function maximisedSplit() {
 }
 
 describe("maximise and restore", () => {
+  it("keeps keyboard focus on the control that selects an inactive pane", async () => {
+    const { app, left } = await maximisedSplit();
+    const maximize = section(left).querySelector<HTMLButtonElement>(
+      '[aria-label="Maximize pane"]',
+    )!;
+    maximize.focus();
+    await expect.poll(() => tab(app).focused).toBe(left);
+    expect(document.activeElement).toBe(maximize);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => section(left).dataset["maximized"]).toBe("true");
+  });
+
   it("keeps the split ratio, the selected tab, the content and the focus", async () => {
     const { app, sessions, left, right } = await maximisedSplit();
     const tabId = tab(app).id;
@@ -508,7 +542,7 @@ describe("maximise and restore", () => {
     // The pane fills the tab; the other stays mounted, inert and hidden.
     await expect.poll(() => section(right).dataset["maximized"]).toBe("true");
     const box = container().getBoundingClientRect();
-    await expect.poll(() => section(right).getBoundingClientRect().width).toBe(box.width - 2);
+    await expect.poll(() => section(right).getBoundingClientRect().width).toBe(box.width);
     expect(section(left).hasAttribute("inert")).toBe(true);
     expect(getComputedStyle(section(left)).visibility).toBe("hidden");
     expect(section(right).hasAttribute("inert")).toBe(false);
@@ -750,9 +784,7 @@ describe("the production question in a split", () => {
     );
     await running(app);
     const [first] = paneIds(tab(app).root);
-    const header = page.getByRole("banner");
     const status = page.getByRole("contentinfo", { name: "Status bar" });
-    await expect.element(header.getByText("app on live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("app", { exact: true })).toBeVisible();
     app.workspace.split("row", {
@@ -763,7 +795,6 @@ describe("the production question in a split", () => {
     });
     await running(app);
     const second = paneIds(tab(app).root).find((id) => id !== first)!;
-    await expect.element(header.getByText("app on live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("edge", { exact: true })).toBeVisible();
     await expect.element(status.getByText("app", { exact: true })).not.toBeInTheDocument();
 
@@ -876,7 +907,14 @@ describe("a project with no tab", () => {
       .getByRole("button")
       .elements()
       .map((b) => b.textContent);
-    expect(buttons).toEqual(["Open terminal", "New tab"]);
+    expect(buttons).toEqual(["Open terminal", "New tab…"]);
+    // One row, the same size.
+    const [open, more] = state.getByRole("button").elements();
+    const a = open!.getBoundingClientRect();
+    const b = more!.getBoundingClientRect();
+    expect(b.top).toBe(a.top);
+    expect(b.width).toBe(a.width);
+    expect(b.height).toBe(a.height);
   });
 
   it("opens a terminal from the keyboard with Open terminal", async () => {
@@ -889,15 +927,14 @@ describe("a project with no tab", () => {
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
   });
 
-  it("opens a tab from the keyboard with New tab, reached by Tab", async () => {
-    const { app, api } = await empty();
+  it("opens the launcher for the project from the keyboard with New tab…, reached by Tab", async () => {
+    const { app } = await empty();
     const state = page.getByRole("region", { name: "No open tabs in api" });
     focusOn(state.getByRole("button", { name: "Open terminal" }));
     await userEvent.tab();
-    expect(document.activeElement).toBe(state.getByRole("button", { name: "New tab" }).element());
+    expect(document.activeElement).toBe(state.getByRole("button", { name: "New tab…" }).element());
     await userEvent.keyboard(" ");
-    await expect.poll(() => app.workspace.activeTab?.project).toBe(api.id);
-    expect(app.workspace.activeTab?.host).toBeNull();
-    expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
+    await expect.element(page.getByRole("menu", { name: /new tab/i })).toBeVisible();
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(0);
   });
 });

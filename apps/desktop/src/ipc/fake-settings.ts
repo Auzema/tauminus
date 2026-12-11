@@ -26,7 +26,7 @@ export interface FakeDefinition {
   readonly host: boolean;
   readonly device: boolean;
   /** What else a text value must satisfy; the backend's `TextCheck`. */
-  readonly check?: "proxyJump" | "identity" | "agentArgs" | "agentExecutable";
+  readonly check?: "proxyJump" | "identity" | "agentArgs" | "agentExecutable" | "hostTag";
 }
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
@@ -225,7 +225,7 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     id: "files.wrap",
     group: "files",
     kind: { type: "bool" },
-    default: true,
+    default: false,
     apply: "now",
     host: false,
     device: false,
@@ -520,6 +520,25 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     device: false,
     check: "identity",
   },
+  {
+    id: "connections.tag",
+    group: "connections",
+    kind: { type: "text", max: 48 },
+    default: "",
+    apply: "now",
+    host: true,
+    device: false,
+    check: "hostTag",
+  },
+  {
+    id: "connections.tagColor",
+    group: "connections",
+    kind: { type: "choice", options: ["neutral", "red", "amber", "green", "blue", "purple"] },
+    default: "neutral",
+    apply: "now",
+    host: true,
+    device: false,
+  },
 ];
 
 const STORAGE_KEY = "e2e.tauminus.settings";
@@ -559,6 +578,8 @@ const TEXT_CHECKS: Record<NonNullable<FakeDefinition["check"]>, (text: string) =
           ),
         )),
   identity: (text) => text === "" || /^[A-Za-z0-9_-]{1,128}$/u.test(text),
+  // At most 12 letters, digits, dots, dashes and underscores; empty removes the tag.
+  hostTag: (text) => /^[\p{L}\p{N}._-]{0,12}$/u.test(text),
 };
 
 function fits(kind: Kind, value: SettingValue, check?: FakeDefinition["check"]): boolean {

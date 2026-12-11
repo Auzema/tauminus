@@ -1,1 +1,9 @@
-{"n":["tail"],"d":"Display the last part of a file","o":[{"n":["-f"],"d":"Wait for additional data to be appended"},{"n":["-r"],"d":"Display in reverse order"}],"a":[{"v":1,"t":"f"}]}
+{
+  "n": ["tail"],
+  "d": "Display the last part of a file",
+  "o": [
+    { "n": ["-f"], "d": "Wait for additional data to be appended" },
+    { "n": ["-r"], "d": "Display in reverse order" }
+  ],
+  "a": [{ "v": 1, "t": "f" }]
+}

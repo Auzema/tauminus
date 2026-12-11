@@ -8,6 +8,11 @@
 //! bodies, and deeply nested JSON payloads are rejected uniformly at the
 //! boundary without echoing attacker-controlled input.
 
+mod fallback;
+mod ingress;
+pub(crate) use fallback::{attach, configure};
+pub(crate) use ingress::read_body;
+
 use serde_json::Value;
 use tauri::ipc::InvokeBody;
 
@@ -24,10 +29,6 @@ pub(crate) const MAX_STRING_BYTES: usize = 1024 * 1024;
 /// its documented ceiling (`clipboard::MAX_TEXT`, 8 MiB, strictly below 10 MiB).
 pub(crate) const MAX_CLIPBOARD_STRING_BYTES: usize = crate::clipboard::MAX_TEXT;
 
-/// Maximum byte length for strings sent to `recording_save_checkpoints`,
-/// matching its documented ceiling (`recordings::MAX_CHECKPOINTS`, 64 MiB).
-pub(crate) const MAX_RECORDING_CHECKPOINTS_STRING_BYTES: usize = crate::recordings::MAX_CHECKPOINTS;
-
 /// Maximum byte length for the serialized start screen sent to
 /// `recording_start`, matching `tauminus_app::recording::MAX_INITIAL` (4 MiB,
 /// strictly below 10 MiB).
@@ -37,7 +38,7 @@ pub(crate) const MAX_RECORDING_INITIAL_STRING_BYTES: usize = tauminus_app::recor
 /// in an IPC payload (2 MiB).
 pub(crate) const MAX_TOTAL_STRING_BYTES: usize = 2 * 1024 * 1024;
 
-/// Total string byte ceiling for `git_stage` and `git_unstage`: `git_changes`
+/// Total string byte ceiling for Git commands with index or rollback path selections: `git_changes`
 /// accepts up to 20,000 paths and 8 MiB of path bytes (plus JSON keys).
 pub(crate) const MAX_GIT_STAGE_TOTAL_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;
 
@@ -48,9 +49,6 @@ pub(crate) const MAX_RECORDING_BOOKMARKS_TOTAL_BYTES: usize = 4 * 1024 * 1024 + 
 /// Maximum total number of elements across all JSON arrays in an IPC payload.
 pub(crate) const MAX_ARRAY_ITEMS: usize = 65_536;
 
-/// Universal ceiling for raw binary IPC bodies (`InvokeBody::Raw`).
-pub(crate) const MAX_RAW_BYTES: usize = 10 * 1024 * 1024;
-
 /// Raw binary ceiling for `fs_write` and `inspector_write` (matching their
 /// `MAX_EDIT_BYTES * 3` file-edit ceiling).
 const MAX_EDIT_RAW_BYTES: usize = 30 * 1024 * 1024;
@@ -59,14 +57,12 @@ const MAX_EDIT_RAW_BYTES: usize = 30 * 1024 * 1024;
 /// legitimately exceed the 1 MiB default:
 /// - `clipboard_write_text`: 8 MiB (`clipboard::MAX_TEXT`, < 10 MiB).
 /// - `recording_start`: 4 MiB (`tauminus_app::recording::MAX_INITIAL`, < 10 MiB).
-/// - `recording_save_checkpoints`: 64 MiB (`recordings::MAX_CHECKPOINTS`).
 fn max_string_bytes(command: &str) -> usize {
     match command {
         "session_write_reply" => 32,
         "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES,
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES,
-        "recording_save_checkpoints" => MAX_RECORDING_CHECKPOINTS_STRING_BYTES,
         _ => MAX_STRING_BYTES,
     }
 }
@@ -75,17 +71,17 @@ fn max_string_bytes(command: &str) -> usize {
 /// legitimately exceed the 2 MiB default:
 /// - `clipboard_write_text`: 8 MiB + 64 KiB for JSON keys.
 /// - `recording_start`: 4 MiB + 64 KiB for title/keys.
-/// - `recording_save_checkpoints`: 64 MiB + 64 KiB for JSON keys.
 /// - `recording_save_bookmarks`: 1,000 × 4 KiB labels + 256 KiB for keys.
-/// - `git_stage` / `git_unstage`: 8 MiB of path bytes (`git_changes`) + 64 KiB.
+/// - Git commands with path selections: 8 MiB of path bytes (`git_changes`) + 64 KiB.
 fn max_total_string_bytes(command: &str) -> usize {
     match command {
         "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES + 4096,
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES + 64 * 1024,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES + 64 * 1024,
-        "recording_save_checkpoints" => MAX_RECORDING_CHECKPOINTS_STRING_BYTES + 64 * 1024,
         "recording_save_bookmarks" => MAX_RECORDING_BOOKMARKS_TOTAL_BYTES,
-        "git_stage" | "git_unstage" => MAX_GIT_STAGE_TOTAL_BYTES,
+        "git_stage" | "git_unstage" | "git_rollback" | "git_select_commit_tree" => {
+            MAX_GIT_STAGE_TOTAL_BYTES
+        }
         _ => MAX_TOTAL_STRING_BYTES,
     }
 }
@@ -93,7 +89,8 @@ fn max_total_string_bytes(command: &str) -> usize {
 fn max_raw_bytes(command: &str) -> usize {
     match command {
         "fs_write" | "inspector_write" => MAX_EDIT_RAW_BYTES,
-        _ => MAX_RAW_BYTES,
+        "recording_save_checkpoints" => crate::recordings::MAX_CHECKPOINTS,
+        _ => 0,
     }
 }
 
@@ -101,6 +98,10 @@ fn max_raw_bytes(command: &str) -> usize {
 /// before command argument deserialization.
 pub(crate) fn check_invoke_body(command: &str, body: &InvokeBody) -> Result<(), CommandError> {
     match body {
+        InvokeBody::Json(value) if !value.is_object() => Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "IPC arguments must be an object",
+        )),
         InvokeBody::Json(value) => check_json_value(
             value,
             max_string_bytes(command),
@@ -252,11 +253,18 @@ mod tests {
 
     #[test]
     fn enforces_json_nesting_depth_limit() {
-        let at_limit = InvokeBody::Json(nested_array(MAX_JSON_DEPTH));
-        assert!(check_invoke_body("hosts_list", &at_limit).is_ok());
+        assert!(
+            check_json_value(
+                &nested_array(MAX_JSON_DEPTH),
+                MAX_STRING_BYTES,
+                MAX_TOTAL_STRING_BYTES
+            )
+            .is_ok()
+        );
 
-        let over_array = InvokeBody::Json(nested_array(MAX_JSON_DEPTH + 1));
-        let err = check_invoke_body("hosts_list", &over_array).unwrap_err();
+        let over_array = nested_array(MAX_JSON_DEPTH + 1);
+        let err =
+            check_json_value(&over_array, MAX_STRING_BYTES, MAX_TOTAL_STRING_BYTES).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument);
         assert!(
             err.message.contains(&MAX_JSON_DEPTH.to_string()),
@@ -322,20 +330,12 @@ mod tests {
     }
 
     #[test]
-    fn allows_recording_save_checkpoints_up_to_max_checkpoints() {
-        let two_mib = InvokeBody::Json(json!({ "checkpoints": "r".repeat(2 * 1024 * 1024) }));
-        assert!(check_invoke_body("recording_save_checkpoints", &two_mib).is_ok());
-
-        let over_limit = InvokeBody::Json(json!({
-            "checkpoints": "r".repeat(crate::recordings::MAX_CHECKPOINTS + 1)
-        }));
-        let err = check_invoke_body("recording_save_checkpoints", &over_limit).unwrap_err();
-        assert_eq!(err.code, ErrorCode::InvalidArgument);
-        assert!(
-            err.message
-                .contains(&crate::recordings::MAX_CHECKPOINTS.to_string()),
-            "{}",
-            err.message
+    fn checkpoints_accept_large_binary_snapshots() {
+        let body = InvokeBody::Raw(vec![b'x'; 11 * 1024 * 1024]);
+        assert!(check_invoke_body("recording_save_checkpoints", &body).is_ok());
+        assert_eq!(
+            max_raw_bytes("recording_save_checkpoints"),
+            crate::recordings::MAX_CHECKPOINTS
         );
     }
 
@@ -416,16 +416,11 @@ mod tests {
 
     #[test]
     fn enforces_raw_body_limit() {
-        let at_limit = InvokeBody::Raw(vec![0u8; MAX_RAW_BYTES]);
-        assert!(check_invoke_body("session_write_bytes", &at_limit).is_ok());
-
-        let over_limit = InvokeBody::Raw(vec![0u8; MAX_RAW_BYTES + 1]);
-        let err = check_invoke_body("session_write_bytes", &over_limit).unwrap_err();
-        assert_eq!(err.code, ErrorCode::LimitReached);
-        assert!(
-            err.message.contains(&MAX_RAW_BYTES.to_string()),
-            "{}",
-            err.message
+        assert!(check_invoke_body("hosts_list", &InvokeBody::Raw(vec![0])).is_err());
+        assert_eq!(max_raw_bytes("hosts_list"), 0);
+        assert_eq!(
+            max_raw_bytes("recording_save_checkpoints"),
+            crate::recordings::MAX_CHECKPOINTS
         );
 
         let over_edit = InvokeBody::Raw(vec![0u8; MAX_EDIT_RAW_BYTES + 1]);

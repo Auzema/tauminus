@@ -1,12 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Locator, test, type Page } from "@playwright/test";
 import { frame, palette } from "./pages/index.ts";
 
 async function tunnels(page: Page) {
   await palette(page).run("Port forwarding");
   return page.getByRole("dialog", { name: "Host tools" });
+}
+
+/** Picks the Host tools target by the label its option starts with. */
+async function pickTarget(tools: Locator, label: string) {
+  await tools.getByRole("button", { name: "Target host", exact: true }).click();
+  await tools
+    .page()
+    .getByRole("option", { name: new RegExp(`^${label}`, "u") })
+    .click();
 }
 
 test.beforeEach(async ({ page }) => {
@@ -22,7 +31,7 @@ test("creates and edits tunnel cards in Host tools, and reports a stopped servic
   const newRule = tools.getByRole("button", { name: "New", exact: true });
   await expect(newRule).toBeDisabled();
   await expect(tools.getByText("Pick an SSH host as target")).toBeVisible();
-  await tools.getByLabel("Target host").selectOption({ label: "dev-box" });
+  await pickTarget(tools, "dev-box");
   await newRule.click();
   const form = tools.getByRole("form", { name: "New tunnel" });
   await form.getByRole("button", { name: "Save", exact: true }).click();
@@ -40,19 +49,20 @@ test("creates and edits tunnel cards in Host tools, and reports a stopped servic
   await card.getByRole("button", { name: "Start", exact: true }).click();
   await expect(card).toContainText("Running");
   await expect(card).toContainText("No reply from the service");
-  await card.getByText("More", { exact: true }).click();
+  await card.getByRole("button", { name: /^More actions for /u }).click();
   await card.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(1);
   const edit = tools.getByRole("form", { name: "Edit tunnel" });
-  await edit.getByLabel("Type").selectOption("remote");
+  await edit.getByRole("button", { name: "Type", exact: true }).click();
+  await page.getByRole("option", { name: "Remote", exact: true }).click();
   await edit.getByRole("button", { name: "Save" }).click();
   await expect(card.getByText(/Saved changes are waiting/)).toBeVisible();
   await card.getByRole("button", { name: "Apply" }).click();
   await expect(card).toContainText("dev-box:4310 → localhost:3000");
   const copyUrl = card.getByRole("button", { name: "Copy URL" });
   await expect(copyUrl).toBeDisabled();
-  await expect(copyUrl).toHaveAttribute("title", /SSH host/);
-  await card.getByText("More", { exact: true }).click();
+  await expect(copyUrl).toHaveAttribute("data-tip", /SSH host/);
+  await card.getByRole("button", { name: /^More actions for /u }).click();
   await card.getByRole("button", { name: "Edit", exact: true }).click();
   await edit.getByLabel("Bind address").fill("any");
   await edit.getByRole("button", { name: "Save" }).click();
@@ -60,7 +70,7 @@ test("creates and edits tunnel cards in Host tools, and reports a stopped servic
   await expect(card).toContainText("Open to the network");
   await card.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(card).toContainText("No preview tabs");
-  await tools.getByLabel("Target host").selectOption({ label: "This computer" });
+  await pickTarget(tools, "This computer");
   await expect(card).toContainText("dev-box");
   await expect(newRule).toBeDisabled();
 });
@@ -69,11 +79,12 @@ test("a busy SOCKS listener can use the suggested port, then duplicate and remov
   page,
 }) => {
   const tools = await tunnels(page);
-  await tools.getByLabel("Target host").selectOption({ label: "dev-box" });
+  await pickTarget(tools, "dev-box");
   await tools.getByRole("button", { name: "New", exact: true }).click();
   const form = tools.getByRole("form", { name: "New tunnel" });
   await form.getByLabel("Name").fill("busy");
-  await form.getByLabel("Type").selectOption("dynamic");
+  await form.getByRole("button", { name: "Type", exact: true }).click();
+  await page.getByRole("option", { name: "Dynamic", exact: true }).click();
   await form.getByLabel("Listen port").fill("1080");
   await form.getByRole("button", { name: "Save" }).click();
   const card = tools.getByRole("listitem", { name: "busy", exact: true });
@@ -83,11 +94,11 @@ test("a busy SOCKS listener can use the suggested port, then duplicate and remov
   await card.getByRole("button", { name: "Use 1081" }).click();
   await expect(card).toContainText("SOCKS localhost:1081 via dev-box");
   await expect(card).toContainText("Running");
-  await card.getByText("More", { exact: true }).click();
+  await card.getByRole("button", { name: /^More actions for /u }).click();
   await card.getByRole("button", { name: "Duplicate" }).click();
   const copy = tools.getByRole("listitem", { name: "busy copy", exact: true });
   await expect(copy).toContainText("Stopped");
-  await copy.getByText("More", { exact: true }).click();
+  await copy.getByRole("button", { name: /^More actions for /u }).click();
   await copy.getByRole("button", { name: "Delete", exact: true }).click();
   await copy.getByRole("button", { name: "Confirm delete" }).click();
   await expect(copy).toHaveCount(0);
@@ -100,7 +111,7 @@ test("compact Back keeps or discards the tunnel draft only after an explicit cho
 }) => {
   await page.setViewportSize({ width: 560, height: 780 });
   const tools = await tunnels(page);
-  await tools.getByLabel("Target host").selectOption({ label: "dev-box" });
+  await pickTarget(tools, "dev-box");
   await tools.getByRole("button", { name: "New", exact: true }).click();
   const name = tools.getByRole("form", { name: "New tunnel" }).getByLabel("Name");
   await name.fill("unfinished");

@@ -38,7 +38,8 @@ def measure(report):
     for name, label in [("typing", "Typing"), ("cat", "100 MiB of terminal output")]:
         window = editor.get(name) or {}
         duration, frames = window.get("durationMs"), window.get("frames")
-        valid = (type(frames) is int and frames > 0 and type(duration) in (int, float)
+        valid = (window.get("source") == "xterm" and type(frames) is int and frames >= 0
+                 and type(duration) in (int, float)
                  and math.isfinite(duration) and duration > 0)
         share = window.get("droppedShare")
         slots = math.floor(duration * 60 / 1000) if valid else 0

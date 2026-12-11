@@ -83,7 +83,9 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
   );
   const waiting = region.getByRole("button", { name: /Codex.*Needs input/u });
   await expect(waiting).toHaveCount(1);
-  await expect(region.getByRole("heading", { name: /^Agents 2 needs? input$/u })).toBeVisible();
+  await expect(
+    region.getByRole("button", { name: "Agents", exact: true }),
+  ).toHaveAccessibleDescription(/2 needs? input/u);
   await expect(
     page
       .getByRole("contentinfo", { name: "Status bar" })
@@ -141,7 +143,9 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
       disagreement: null,
     },
   });
-  await expect(region.getByRole("heading", { name: /^Agents 1 needs? input$/u })).toBeVisible();
+  await expect(
+    region.getByRole("button", { name: "Agents", exact: true }),
+  ).toHaveAccessibleDescription(/1 needs? input/u);
   const completed = region.getByRole("button", { name: /Codex.*Completed/u });
   await expect(completed).toHaveAccessibleName(/Not opened yet/u);
   await completed.click();
@@ -150,7 +154,7 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
   await expect(ui.tabs).toHaveAttribute("aria-selected", "true");
   await expect(completed).not.toHaveAccessibleName(/Not opened yet/u);
   await ui.tabList.getByRole("button", { name: /^More actions/u }).click();
-  await page.getByRole("menuitem", { name: "Session info", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Session Info", exact: true }).click();
   const dialog = page.getByRole("dialog");
   const status = dialog.getByRole("region", { name: "Agent status", exact: true });
   await expect(status.getByRole("heading", { name: "Explain status", exact: true })).toBeVisible();

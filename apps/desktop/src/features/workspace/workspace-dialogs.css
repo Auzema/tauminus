@@ -33,3 +33,55 @@
     padding-inline: 12px;
   }
 }
+
+.tm-share-dialog .tm-share-scope {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 12px;
+  padding: 0;
+  border: 0;
+}
+
+.tm-share-dialog legend {
+  margin-bottom: 4px;
+  color: var(--tm-text);
+  font-weight: 600;
+}
+
+.tm-share-dialog .tm-choice {
+  align-items: flex-start;
+}
+
+.tm-share-dialog .tm-choice .tm-radio {
+  margin-top: 2px;
+}
+
+.tm-share-dialog .tm-choice small {
+  display: block;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-share-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tm-amber);
+}
+
+.tm-share-dialog small.tm-share-warn {
+  display: flex;
+  color: var(--tm-amber);
+}
+
+.tm-share-expiry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.tm-share-note {
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}

@@ -8,7 +8,7 @@
   width: 100%;
   min-width: 0;
   color: var(--tm-text);
-  background: var(--tm-phone-surface, var(--tm-pane));
+  background: var(--tm-phone-base);
 }
 .tm-screen-head h1,
 .tm-screen-head p {

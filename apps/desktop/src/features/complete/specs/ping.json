@@ -1,1 +1,184 @@
-{"n":["ping"],"d":"Send ICMP ECHO_REQUEST to network hosts","o":[{"n":["-A"],"d":"Audible. Output a bell (ASCII 0x07) character when no packet is received before the next packet is transmitted. To cate…"},{"n":["-a"],"d":"Audible. Include a bell (ASCII 0x07) character in the output when any packet is received. This option is ignored if oth…"},{"n":["-b"],"d":"Bind the socket to interface boundif for sending. This option is an Apple addition","a":[{"n":"boundif"}]},{"n":["-C"],"d":"Prohibit the socket from using the cellular network interface. This option is an Apple addition"},{"n":["-c"],"d":"Stop after sending (and receiving) count ECHO_RESPONSE packets. If this option is not specified, ping will operate unti…","a":[{"n":"count"}]},{"n":["-D"],"d":"Set the Don't Fragment bit"},{"n":["-d"],"d":"Set the SO_DEBUG option on the socket being used"},{"n":["-f"],"d":"Flood ping. Outputs packets as fast as they come back or one hundred times per second, whichever is more. For every ECH…"},{"n":["-G"],"d":"Sweepmaxsize Specify the maximum size of ICMP payload when sending sweeping pings. This option is required for ping swe…","a":[{"n":"count"}]},{"n":["-g"],"d":"Specify the size of ICMP payload to start with when sending sweeping pings","a":[{"n":"sweepminsize"}]},{"n":["-h"],"d":"Specify the number of bytes to increment the size of ICMP payload after each sweep when sending sweeping pings","a":[{"n":"sweepincrsize"}]},{"n":["-I"],"d":"Source multicast packets with the given interface address. This flag only applies if the ping destination is a multicas…","a":[{"n":"iface"}]},{"n":["-i"],"d":"Wait wait seconds between sending each packet. The default is to wait for one second between each packet. The wait time…","a":[{"n":"wait"}]},{"n":["-k"],"d":"Specifies the traffic class to use for sending ICMP packets. By default ping uses the control traffic class (CTL). This…","a":[{"n":"trafficclass","s":[{"n":"BK_SYS"},{"n":"BK"},{"n":"BE"},{"n":"RD"},{"n":"OAM"},{"n":"AV"},{"n":"RV"},{"n":"VI"},{"n":"VO"},{"n":"CTL"}]}]},{"n":["-K"],"d":"Specifies the network service type to use for sending ICMP pack- ets. Note this overrides the default traffic class (-k…","a":[{"n":"netservicetype","s":[{"n":"BK_SYS"},{"n":"BK"},{"n":"BE"},{"n":"RV"},{"n":"AV"},{"n":"RD"},{"n":"OAM"},{"n":"VI"},{"n":"SIG"},{"n":"VO"}]}]},{"n":["-L"],"d":"Suppress loopback of multicast packets. This flag only applies if the ping destination is a multicast address"},{"n":["-l"],"d":"If preload is specified, ping sends that many packets as fast as possible before falling into its normal mode of behavi…","a":[{"n":"preload"}]},{"n":["-M"],"d":"Use ICMP_MASKREQ or ICMP_TSTAMP instead of ICMP_ECHO. For mask, print the netmask of the remote machine. Set the net.in…","a":[{"n":"mask | time"}]},{"n":["-m"],"d":"Set the IP Time To Live for outgoing packets. If not specified, the kernel uses the value of the net.inet.ip.ttl MIB va…","a":[{"n":"ttl"}]},{"n":["-n"],"d":"Numeric output only. No attempt will be made to lookup symbolic names for host addresses"},{"n":["-o"],"d":"Exit successfully after receiving one reply packet"},{"n":["-P"],"d":"Policy specifies IPsec policy for the ping session. For details please refer to ipsec(4) and ipsec_set_policy(3)","a":[{"n":"policy"}]},{"n":["-p"],"d":"You may specify up to 16 'pad' bytes to fill out the packet you send. This is useful for diagnosing data-dependent prob…","a":[{"n":"pattern"}]},{"n":["-Q"],"d":"Somewhat quiet output. Don't display ICMP error messages that are in response to our query messages. Originally, the -v…"},{"n":["-q"],"d":"Quiet output. Nothing is displayed except the summary lines at startup time and when finished"},{"n":["-R"],"d":"Record route. Includes the RECORD_ROUTE option in the ECHO_REQUEST packet and displays the route buffer on returned pac…"},{"n":["-r"],"d":"Bypass the normal routing tables and send directly to a host on an attached network. If the host is not on a directly-a…"},{"n":["-S"],"d":"Use the following IP address as the source address in outgoing packets. On hosts with more than one IP address, this op…","a":[{"n":"src_addr"}]},{"n":["-s"],"d":"Specify the number of data bytes to be sent. The default is 56, which translates into 64 ICMP data bytes when combined …","a":[{"n":"packetsize"}]},{"n":["-T"],"d":"Set the IP Time To Live for multicasted packets. This flag only applies if the ping destination is a multicast address","a":[{"n":"ttl"}]},{"n":["-t"],"d":"Specify a timeout, in seconds, before ping exits regardless of how many packets have been received","a":[{"n":"timeout"}]},{"n":["-v"],"d":"Verbose output. ICMP packets other than ECHO_RESPONSE that are received are listed"},{"n":["-W"],"d":"Time in milliseconds to wait for a reply for each packet sent. If a reply arrives later, the packet is not printed as r…","a":[{"n":"waittime"}]},{"n":["-z"],"d":"Use the specified type of service","a":[{"n":"tos"}]},{"n":["--apple-connect"],"d":"Connects the socket to the destination address"},{"n":["--apple-time"],"d":"Prints the time a packet was received"}],"a":[{"n":"Hostname or IP"}]}
+{
+  "n": ["ping"],
+  "d": "Send ICMP ECHO_REQUEST to network hosts",
+  "o": [
+    {
+      "n": ["-A"],
+      "d": "Audible. Output a bell (ASCII 0x07) character when no packet is received before the next packet is transmitted. To cate…"
+    },
+    {
+      "n": ["-a"],
+      "d": "Audible. Include a bell (ASCII 0x07) character in the output when any packet is received. This option is ignored if oth…"
+    },
+    {
+      "n": ["-b"],
+      "d": "Bind the socket to interface boundif for sending. This option is an Apple addition",
+      "a": [{ "n": "boundif" }]
+    },
+    {
+      "n": ["-C"],
+      "d": "Prohibit the socket from using the cellular network interface. This option is an Apple addition"
+    },
+    {
+      "n": ["-c"],
+      "d": "Stop after sending (and receiving) count ECHO_RESPONSE packets. If this option is not specified, ping will operate unti…",
+      "a": [{ "n": "count" }]
+    },
+    { "n": ["-D"], "d": "Set the Don't Fragment bit" },
+    { "n": ["-d"], "d": "Set the SO_DEBUG option on the socket being used" },
+    {
+      "n": ["-f"],
+      "d": "Flood ping. Outputs packets as fast as they come back or one hundred times per second, whichever is more. For every ECH…"
+    },
+    {
+      "n": ["-G"],
+      "d": "Sweepmaxsize Specify the maximum size of ICMP payload when sending sweeping pings. This option is required for ping swe…",
+      "a": [{ "n": "count" }]
+    },
+    {
+      "n": ["-g"],
+      "d": "Specify the size of ICMP payload to start with when sending sweeping pings",
+      "a": [{ "n": "sweepminsize" }]
+    },
+    {
+      "n": ["-h"],
+      "d": "Specify the number of bytes to increment the size of ICMP payload after each sweep when sending sweeping pings",
+      "a": [{ "n": "sweepincrsize" }]
+    },
+    {
+      "n": ["-I"],
+      "d": "Source multicast packets with the given interface address. This flag only applies if the ping destination is a multicas…",
+      "a": [{ "n": "iface" }]
+    },
+    {
+      "n": ["-i"],
+      "d": "Wait wait seconds between sending each packet. The default is to wait for one second between each packet. The wait time…",
+      "a": [{ "n": "wait" }]
+    },
+    {
+      "n": ["-k"],
+      "d": "Specifies the traffic class to use for sending ICMP packets. By default ping uses the control traffic class (CTL). This…",
+      "a": [
+        {
+          "n": "trafficclass",
+          "s": [
+            { "n": "BK_SYS" },
+            { "n": "BK" },
+            { "n": "BE" },
+            { "n": "RD" },
+            { "n": "OAM" },
+            { "n": "AV" },
+            { "n": "RV" },
+            { "n": "VI" },
+            { "n": "VO" },
+            { "n": "CTL" }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["-K"],
+      "d": "Specifies the network service type to use for sending ICMP pack- ets. Note this overrides the default traffic class (-k…",
+      "a": [
+        {
+          "n": "netservicetype",
+          "s": [
+            { "n": "BK_SYS" },
+            { "n": "BK" },
+            { "n": "BE" },
+            { "n": "RV" },
+            { "n": "AV" },
+            { "n": "RD" },
+            { "n": "OAM" },
+            { "n": "VI" },
+            { "n": "SIG" },
+            { "n": "VO" }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["-L"],
+      "d": "Suppress loopback of multicast packets. This flag only applies if the ping destination is a multicast address"
+    },
+    {
+      "n": ["-l"],
+      "d": "If preload is specified, ping sends that many packets as fast as possible before falling into its normal mode of behavi…",
+      "a": [{ "n": "preload" }]
+    },
+    {
+      "n": ["-M"],
+      "d": "Use ICMP_MASKREQ or ICMP_TSTAMP instead of ICMP_ECHO. For mask, print the netmask of the remote machine. Set the net.in…",
+      "a": [{ "n": "mask | time" }]
+    },
+    {
+      "n": ["-m"],
+      "d": "Set the IP Time To Live for outgoing packets. If not specified, the kernel uses the value of the net.inet.ip.ttl MIB va…",
+      "a": [{ "n": "ttl" }]
+    },
+    {
+      "n": ["-n"],
+      "d": "Numeric output only. No attempt will be made to lookup symbolic names for host addresses"
+    },
+    { "n": ["-o"], "d": "Exit successfully after receiving one reply packet" },
+    {
+      "n": ["-P"],
+      "d": "Policy specifies IPsec policy for the ping session. For details please refer to ipsec(4) and ipsec_set_policy(3)",
+      "a": [{ "n": "policy" }]
+    },
+    {
+      "n": ["-p"],
+      "d": "You may specify up to 16 'pad' bytes to fill out the packet you send. This is useful for diagnosing data-dependent prob…",
+      "a": [{ "n": "pattern" }]
+    },
+    {
+      "n": ["-Q"],
+      "d": "Somewhat quiet output. Don't display ICMP error messages that are in response to our query messages. Originally, the -v…"
+    },
+    {
+      "n": ["-q"],
+      "d": "Quiet output. Nothing is displayed except the summary lines at startup time and when finished"
+    },
+    {
+      "n": ["-R"],
+      "d": "Record route. Includes the RECORD_ROUTE option in the ECHO_REQUEST packet and displays the route buffer on returned pac…"
+    },
+    {
+      "n": ["-r"],
+      "d": "Bypass the normal routing tables and send directly to a host on an attached network. If the host is not on a directly-a…"
+    },
+    {
+      "n": ["-S"],
+      "d": "Use the following IP address as the source address in outgoing packets. On hosts with more than one IP address, this op…",
+      "a": [{ "n": "src_addr" }]
+    },
+    {
+      "n": ["-s"],
+      "d": "Specify the number of data bytes to be sent. The default is 56, which translates into 64 ICMP data bytes when combined …",
+      "a": [{ "n": "packetsize" }]
+    },
+    {
+      "n": ["-T"],
+      "d": "Set the IP Time To Live for multicasted packets. This flag only applies if the ping destination is a multicast address",
+      "a": [{ "n": "ttl" }]
+    },
+    {
+      "n": ["-t"],
+      "d": "Specify a timeout, in seconds, before ping exits regardless of how many packets have been received",
+      "a": [{ "n": "timeout" }]
+    },
+    {
+      "n": ["-v"],
+      "d": "Verbose output. ICMP packets other than ECHO_RESPONSE that are received are listed"
+    },
+    {
+      "n": ["-W"],
+      "d": "Time in milliseconds to wait for a reply for each packet sent. If a reply arrives later, the packet is not printed as r…",
+      "a": [{ "n": "waittime" }]
+    },
+    { "n": ["-z"], "d": "Use the specified type of service", "a": [{ "n": "tos" }] },
+    { "n": ["--apple-connect"], "d": "Connects the socket to the destination address" },
+    { "n": ["--apple-time"], "d": "Prints the time a packet was received" }
+  ],
+  "a": [{ "n": "Hostname or IP" }]
+}

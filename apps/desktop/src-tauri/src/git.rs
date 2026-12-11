@@ -84,7 +84,7 @@ impl From<GitFileState> for GitFileStateSpec {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GitBranchView {
     name: Option<String>,
@@ -97,6 +97,19 @@ pub(crate) struct GitBranchView {
 
 impl From<GitBranch> for GitBranchView {
     fn from(branch: GitBranch) -> Self {
+        Self {
+            name: branch.name,
+            oid: branch.oid,
+            detached: branch.detached,
+            upstream: branch.upstream,
+            ahead: branch.ahead,
+            behind: branch.behind,
+        }
+    }
+}
+
+impl From<GitBranchView> for GitBranch {
+    fn from(branch: GitBranchView) -> Self {
         Self {
             name: branch.name,
             oid: branch.oid,
@@ -136,6 +149,7 @@ impl From<GitStatusEntry> for GitStatusEntryView {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GitStatusView {
+    review_id: String,
     repo_root: String,
     branch: GitBranchView,
     entries: Vec<GitStatusEntryView>,
@@ -147,6 +161,7 @@ impl From<CachedGitStatus> for GitStatusView {
     fn from(cached: CachedGitStatus) -> Self {
         let status = Arc::unwrap_or_clone(cached.status);
         Self {
+            review_id: cached.review_id,
             repo_root: status.repo_root,
             branch: status.branch.into(),
             entries: status.entries.into_iter().map(Into::into).collect(),
@@ -299,6 +314,7 @@ impl From<FileDiff> for GitDiffView {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GitCommitView {
+    oid: String,
     summary: String,
     branch: Option<String>,
     file_count: Option<u32>,
@@ -348,9 +364,11 @@ pub(crate) async fn git_stage(
     git: State<'_, Arc<GitChanges>>,
     project_id: String,
     paths: Vec<String>,
+    review: GitBranchView,
 ) -> Result<(), CommandError> {
     let (id, scope) = resolve_project(&projects, &project_id)?;
-    git.stage(&id, &scope, &paths)
+    git.reviewed(review.into())
+        .stage(&id, &scope, &paths)
         .await
         .map_err(CommandError::from)
 }
@@ -362,11 +380,55 @@ pub(crate) async fn git_unstage(
     git: State<'_, Arc<GitChanges>>,
     project_id: String,
     paths: Vec<String>,
+    review: GitBranchView,
 ) -> Result<(), CommandError> {
     let (id, scope) = resolve_project(&projects, &project_id)?;
-    git.unstage(&id, &scope, &paths)
+    git.reviewed(review.into())
+        .unstage(&id, &scope, &paths)
         .await
         .map_err(CommandError::from)
+}
+
+/// Content-addressed index before the operation and the exact selected tree afterward.
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitCommitTrees {
+    before: String,
+    after: String,
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitCommitSelection {
+    stage: Vec<String>,
+    unstage: Vec<String>,
+    status_id: String,
+    expected: Option<GitCommitTrees>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn git_select_commit_tree(
+    projects: State<'_, ProjectsState>,
+    git: State<'_, Arc<GitChanges>>,
+    project_id: String,
+    review: GitBranchView,
+    selection: GitCommitSelection,
+) -> Result<GitCommitTrees, CommandError> {
+    let (id, scope) = resolve_project(&projects, &project_id)?;
+    let (before, after) = git
+        .reviewed(review.into())
+        .select_commit_tree(
+            &id,
+            &scope,
+            &selection.stage,
+            &selection.unstage,
+            selection.status_id,
+            selection.expected.map(|t| (t.before, t.after)),
+        )
+        .await
+        .map_err(CommandError::from)?;
+    Ok(GitCommitTrees { before, after })
 }
 
 #[tauri::command]
@@ -376,17 +438,101 @@ pub(crate) async fn git_commit(
     git: State<'_, Arc<GitChanges>>,
     project_id: String,
     message: String,
+    amend: Option<bool>,
+    review: GitBranchView,
+    expected_tree: Option<String>,
 ) -> Result<GitCommitView, CommandError> {
     let (id, scope) = resolve_project(&projects, &project_id)?;
-    let result = git
-        .commit(&id, &scope, &message)
-        .await
-        .map_err(CommandError::from)?;
+    let git = git.reviewed(review.into()).with_commit_tree(expected_tree);
+    let result = if amend.unwrap_or(false) {
+        git.amend(&id, &scope, &message).await
+    } else {
+        git.commit(&id, &scope, &message).await
+    }
+    .map_err(CommandError::from)?;
     Ok(GitCommitView {
         summary: result.summary,
         branch: result.branch,
+        oid: result.oid,
         file_count: result.file_count,
     })
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitPushView {
+    branch: String,
+    upstream: String,
+    commits: u32,
+}
+
+/// Pushes the current branch to its upstream, never forced.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn git_push(
+    projects: State<'_, ProjectsState>,
+    git: State<'_, Arc<GitChanges>>,
+    project_id: String,
+    review: GitBranchView,
+) -> Result<GitPushView, CommandError> {
+    let (id, scope) = resolve_project(&projects, &project_id)?;
+    let result = git
+        .reviewed(review.into())
+        .push(&id, &scope)
+        .await
+        .map_err(CommandError::from)?;
+    Ok(GitPushView {
+        branch: result.branch,
+        upstream: result.upstream,
+        commits: result.commits,
+    })
+}
+
+/// Returns tracked files to HEAD; their local changes are lost.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn git_rollback(
+    projects: State<'_, ProjectsState>,
+    git: State<'_, Arc<GitChanges>>,
+    project_id: String,
+    paths: Vec<String>,
+    review: GitBranchView,
+) -> Result<(), CommandError> {
+    let (id, scope) = resolve_project(&projects, &project_id)?;
+    git.reviewed(review.into())
+        .rollback(&id, &scope, &paths)
+        .await
+        .map_err(CommandError::from)
+}
+
+/// The last commit's message, for an amend to start from.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn git_head_message(
+    projects: State<'_, ProjectsState>,
+    git: State<'_, Arc<GitChanges>>,
+    project_id: String,
+) -> Result<Option<String>, CommandError> {
+    let (id, scope) = resolve_project(&projects, &project_id)?;
+    git.head_message(&id, &scope)
+        .await
+        .map_err(CommandError::from)
+}
+
+/// Which of `paths` (repository-relative) Git ignores, so the Files tree
+/// dims them. The entries of one listed folder at a time.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn git_ignored(
+    projects: State<'_, ProjectsState>,
+    git: State<'_, Arc<GitChanges>>,
+    project_id: String,
+    paths: Vec<String>,
+) -> Result<Vec<String>, CommandError> {
+    let (id, scope) = resolve_project(&projects, &project_id)?;
+    git.ignored(&id, &scope, &paths)
+        .await
+        .map_err(CommandError::from)
 }
 
 fn resolve_project(
@@ -413,7 +559,9 @@ impl From<GitError> for CommandError {
         let code = match error {
             GitError::NotARepository => ErrorCode::NotARepository,
             GitError::FileNotFound => ErrorCode::GitFileAbsent,
-            GitError::NothingStaged | GitError::OperationInProgress(_) => ErrorCode::NotAllowed,
+            GitError::NothingStaged
+            | GitError::NothingToPush
+            | GitError::OperationInProgress(_) => ErrorCode::NotAllowed,
             GitError::EmptyCommitMessage
             | GitError::InvalidCommitMessage
             | GitError::InvalidPath(_)
@@ -421,6 +569,7 @@ impl From<GitError> for CommandError {
             GitError::Unreachable(_) => ErrorCode::ConnectFailed,
             GitError::Unavailable(_) | GitError::ScopeChanged(_) => ErrorCode::Unavailable,
             GitError::TimedOut => ErrorCode::TimedOut,
+            GitError::CommitUnconfirmed(_) => ErrorCode::Unconfirmed,
             GitError::Parse(_) => ErrorCode::ProtocolError,
             GitError::CommandFailed { .. } => ErrorCode::Internal,
         };

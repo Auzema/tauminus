@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 
 import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
+import { terminalWheelZoom } from "./wheel-zoom.ts";
 import { PaneFailure } from "./PaneFailure.tsx";
 import { connectionDetail, connectionOf, runtimeIssue } from "@/features/hosts/host-status.ts";
 import type {
@@ -14,6 +15,8 @@ import type {
   TerminalController,
   TerminalStatus,
 } from "./controller.ts";
+import { BlockLayer } from "./BlockLayer.tsx";
+import { Composer } from "./Composer.tsx";
 import { GuardQuestion } from "./GuardQuestion.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
@@ -31,6 +34,10 @@ interface TerminalViewProps {
   project?: string | undefined;
   /** The tab's shown name, for paste target confirmation. */
   tab?: string | undefined;
+  /** The Git branch of the pane's project, for the command input's chip. */
+  branch?: string | undefined;
+  /** Ctrl+wheel (Cmd+wheel on macOS) over the terminal: one font step up or down. */
+  onZoom?: ((direction: -1 | 1) => void) | undefined;
 }
 
 /** The host's padding above and beside the cells; the completion layer copies it. */
@@ -45,8 +52,11 @@ export function TerminalView({
   onFixRuntime,
   project,
   tab,
+  branch,
+  onZoom,
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const status = useSyncExternalStore(controller.subscribe, controller.getStatus);
   const conversation = useSyncExternalStore(
     controller.subscribeSpec,
@@ -65,17 +75,43 @@ export function TerminalView({
     !(controller.spec.kind === "plain-agent" && controller.spec.hostId === null);
   const runtime = controller.spec.kind === "runtime" || controller.spec.kind === "runtime-new";
 
+  // Ctrl+wheel zooms this terminal's font. Not passive, on this terminal
+  // only, so the page never zooms and scrolling elsewhere never waits on it.
+  const zoom = useEffectEvent((direction: -1 | 1) => onZoom?.(direction));
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return undefined;
+    const onWheel = terminalWheelZoom((direction) => zoom(direction));
+    host.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => host.removeEventListener("wheel", onWheel, { capture: true });
+  }, []);
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) {
       return undefined;
     }
     controller.attach(host);
-    return () => controller.detach();
+    // A click at a marked prompt goes to the command input, as the reference
+    // has it; a drag that selected text keeps its selection.
+    const click = (event: MouseEvent) => {
+      if (event.button !== 0 || controller.terminal.hasSelection()) return;
+      // The host's own padding, outside the terminal's cells, focuses the pane too.
+      if (controller.getComposer().active || event.target === host) controller.focus();
+    };
+    host.addEventListener("mouseup", click);
+    return () => {
+      host.removeEventListener("mouseup", click);
+      controller.detach();
+    };
   }, [controller]);
 
   return (
-    <div className={`relative flex flex-col ${className ?? ""}`} style={{ minWidth: 0 }}>
+    <div
+      ref={rootRef}
+      className={`relative flex flex-col ${className ?? ""}`}
+      style={{ minWidth: 0 }}
+    >
       {/*
         Sized by the layout alone: with size containment the terminal's own
         width cannot widen the pane, which fit would answer with more columns
@@ -91,6 +127,8 @@ export function TerminalView({
         data-testid="terminal-host"
         {...{ [PRESS_FOCUS_ATTR]: "" }}
       />
+      <BlockLayer controller={controller} area={rootRef} />
+      <Composer controller={controller} branch={branch} />
       {conversation && controller.resumeConversation && (
         <button
           type="button"
@@ -110,11 +148,7 @@ export function TerminalView({
       {status.kind === "cached" && (
         <CachedPane status={status} liveSession={liveSession} controller={controller} />
       )}
-      {controller.restoredLocal && status.kind === "running" && (
-        <output className="border-t border-line px-3 py-1 text-xs text-muted">
-          The previous local shell ended. A new shell is running.
-        </output>
-      )}
+      {controller.restoredLocal && status.kind === "running" && <RestoredShellNote />}
       {status.kind === "exited" && (
         <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-muted">
           {remote ? "Connection closed" : "Process exited"}
@@ -709,5 +743,26 @@ function CompletionList({
         </ul>
       </div>
     </div>
+  );
+}
+
+/** How long the note on a fresh local shell stays, in ms. */
+export const RESTORED_NOTE_MS = 6000;
+
+/**
+ * Says once that a restored local tab runs a new shell, then goes: the
+ * reference keeps no standing line under a terminal.
+ */
+export function RestoredShellNote() {
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(false), RESTORED_NOTE_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!shown) return null;
+  return (
+    <output className="border-t border-line px-3 py-1 text-xs text-muted">
+      The previous local shell ended. A new shell is running.
+    </output>
   );
 }

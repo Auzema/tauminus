@@ -33,7 +33,8 @@ async function rule(
   await sets(page).getByRole("button", { name: "New set" }).click();
   await sets(page).getByLabel("Name", { exact: true }).fill("Watch");
   await sets(page).getByLabel("Rule 1 pattern").fill(pattern);
-  await sets(page).getByLabel("Rule 1 action").selectOption({ label: action });
+  await sets(page).getByRole("button", { name: "Rule 1 action" }).click();
+  await page.getByRole("option", { name: action, exact: true }).click();
   if (action === "Send text") {
     const enabled = sets(page).getByLabel("Enable Rule 1");
     await expect(enabled).not.toBeChecked();
@@ -75,7 +76,7 @@ test("a capture rule keeps the line, with the secret hidden", async ({ page }) =
   await run(page, "echo login ok token=abc123");
   await expect(screen(page)).toContainText("login ok token=abc123");
   await frame(page).tabs.first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Captured lines" }).click();
+  await page.getByRole("menuitem", { name: "Captured Lines" }).click();
   const panel = page.getByRole("region", { name: "Captured lines" });
   await expect(panel.getByRole("button", { name: "Close" })).toBeFocused();
   const captured = panel.getByRole("list", { name: "Captured lines" });

@@ -100,6 +100,17 @@ jobs:
         shell: bash
         run: mkdir -p apps/desktop/dist
 
+      - name: Test Wry native IPC bounds
+        shell: bash
+        run: |
+          cargo test --locked -p tauminus-desktop --test wry_protocol -- --color never | tee "$RUNNER_TEMP/wry-protocol.log"
+          for check in response_receipt native_method native_uri uri_terminator utf16_uri; do
+            grep -Fx "test $check ... ok" "$RUNNER_TEMP/wry-protocol.log"
+          done
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            grep -Fx 'test mapped_uri ... ok' "$RUNNER_TEMP/wry-protocol.log"
+          fi
+
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -225,11 +236,13 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Verify packaged webview CSP and diagnostics copy
+      - name: Verify packaged webview CSP, IPC transports and diagnostics copy
         shell: bash
         run: |
           for test_name in \
             preview::native::main_csp::packaged_main_blocks_an_http_fetch \
+            preview::native::main_csp::packaged_main_completes_protocol_and_fallback_invokes \
+            preview::native::admission::packaged_pending_ssh_opens_allow_prompt_replies_and_terminal_input \
             preview::native::diagnostics::copied_diagnostics_match_the_packaged_report; do
             args=(--locked -p tauminus-desktop --lib --features tauri/custom-protocol "$test_name" -- --ignored --exact)
             # Cargo also succeeds when a filter matches zero tests.

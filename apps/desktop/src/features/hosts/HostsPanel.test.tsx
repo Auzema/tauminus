@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { startupNotices } from "@/app/startup-notices.ts";
+import { scanManagedMachines } from "@/ipc/managed-machines.ts";
 import { Palette } from "@/app/Palette.tsx";
 import "@/app/styles.css";
 
@@ -581,6 +583,30 @@ describe("phone terminal with a saved host", () => {
 });
 
 describe("HostsPanel", () => {
+  it("draws no line beside the sidebar, and Edit Tag… opens the host's Connections & hosts", async () => {
+    const { app, web } = await setup({ prod: true, settings: true });
+    await show(app);
+    const aside = page.getByRole("complementary", { name: "Hosts" }).element();
+    expect(getComputedStyle(aside).borderRightWidth).toBe("0px");
+    const tag = () => item("web").element().querySelector<HTMLElement>(".tm-host-tag");
+    await expect.poll(() => tag()?.textContent).toBe("prod");
+    await item("web").getByRole("button", { name: "More actions for web" }).click();
+    const labels = page
+      .getByRole("menuitem")
+      .elements()
+      .map((el) => document.getElementById(el.getAttribute("aria-labelledby") ?? "")?.textContent);
+    expect(labels.indexOf("Edit Tag\u2026")).toBe(labels.indexOf("Host settings") - 1);
+    await page.getByRole("menuitem", { name: "Edit Tag\u2026" }).click();
+    expect(app.settings.controller.request).toMatchObject({ group: "connections", host: web.id });
+    // What the dialog saves reaches the row through the hub.
+    const client = app.settings.client!;
+    app.settings.take(await client.override(web.id, "connections.tag", "live"), web.id);
+    app.settings.take(await client.override(web.id, "connections.tagColor", "green"), web.id);
+    await expect
+      .poll(() => [tag()?.textContent, tag()?.dataset["color"]])
+      .toEqual(["live", "green"]);
+  });
+
   it("uses the same host commands for a phone menu button and long press, while allowing accessible reordering", async () => {
     const { app } = await setup({ alpha: true });
     const view = await show(app);
@@ -868,6 +894,7 @@ describe("HostsPanel", () => {
 
   it("opens the EC2 worktree machine inventory from the Hosts menu", async () => {
     const client = {
+      providers: vi.fn<CloudMachinesClient["providers"]>(async () => ["ec2"]),
       scopes: vi.fn<CloudMachinesClient["scopes"]>(async () => []),
       forget: vi.fn<CloudMachinesClient["forget"]>(),
       list: vi.fn<CloudMachinesClient["list"]>(async () => ({ machines: [], incomplete: false })),
@@ -913,6 +940,23 @@ describe("HostsPanel", () => {
     await expect.element(item("api")).toHaveAttribute("aria-expanded", "true");
     await expect.element(item("This computer")).toHaveAttribute("aria-expanded", "false");
     const row = page.getByRole("treeitem").last();
+    await expect.element(row).toHaveAttribute("aria-current", "page");
+  });
+
+  it("opens a collapsed Hosts region to reveal the active tab", async () => {
+    const { app, api } = await setup();
+    expect(app.tabs.newTerminalIn(api).ok).toBe(true);
+    await show(app);
+    const head = page.getByRole("button", { name: "Hosts", exact: true });
+    await head.click();
+    await expect.element(head).toHaveAttribute("aria-expanded", "false");
+    // Closed, the tree is hidden from sight and from the accessibility tree.
+    expect(page.getByRole("tree").query()).toBeNull();
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Reveal active tab" }).click();
+    await expect.element(head).toHaveAttribute("aria-expanded", "true");
+    const row = page.getByRole("treeitem").last();
+    await expect.element(row).toBeVisible();
     await expect.element(row).toHaveAttribute("aria-current", "page");
   });
 
@@ -1010,6 +1054,8 @@ describe("HostsPanel", () => {
     const { app, web } = await setup();
     const connected: HostView[] = [];
     await show(app, connected);
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     await userEvent.type(page.getByRole("searchbox", { name: "Search hosts" }), "web");
     await expect.poll(names).toEqual(["web", "api"]);
     await userEvent.keyboard("{Enter}");
@@ -1022,6 +1068,8 @@ describe("HostsPanel", () => {
     const { app, web } = await setup({ alpha: true });
     const connected: HostView[] = [];
     await show(app, connected);
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     const search = page.getByRole("searchbox", { name: "Search hosts" }).element();
     if (!(search instanceof HTMLInputElement)) throw new Error("no search box");
     /** Types `text` and presses Enter before the deferred search renders. */
@@ -1657,6 +1705,8 @@ describe("HostsPanel", () => {
   it("clears the search to reveal a tab on a host it hides", async () => {
     const { app } = await setup();
     await show(app);
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     const search = page.getByRole("searchbox", { name: "Search hosts" });
     await userEvent.type(search, "web");
     await expect.poll(names).toEqual(["web", "api"]);
@@ -1724,6 +1774,8 @@ describe("HostsPanel", () => {
       .toHaveTextContent("Moved alpha to position 3 of 3");
 
     // Typing in search disables keyboard reorder.
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     const search = page.getByRole("searchbox", { name: "Search hosts" });
     await userEvent.type(search, "a");
     await expect.poll(names).toEqual(["alpha", "Add project"]);
@@ -2087,3 +2139,94 @@ describe("HostsPanel", () => {
     });
   });
 });
+
+it("renders the verified historical managed lease alongside the retry notice on startup", async () => {
+  const { app } = await setup();
+  await render(<Root shell={app} />);
+  const notice = startupNotices(
+    () => app.hosts.getSnapshot().notice,
+    (text) => app.hosts.notify(text),
+  );
+  await scanManagedMachines(notice("managed"), async () => ({
+    count: 1,
+    incomplete: true,
+    selectedCount: 0,
+    selectedIncomplete: false,
+  }));
+  await expect
+    .element(
+      page.getByText(
+        /1 outstanding managed VM lease at a previously selected operator.*Could not verify a previous managed VM operator/,
+      ),
+    )
+    .toBeVisible();
+});
+
+it("shows the recorded Droplet on startup and leaves cleanup to the approved team", async () => {
+  const scope = { team: "a".repeat(40), region: "nyc3", context: "review" };
+  const client = {
+    providers: vi.fn<CloudMachinesClient["providers"]>(async () => ["digitalocean"]),
+    scopes: vi.fn<CloudMachinesClient["scopes"]>(async () => [scope]),
+    list: vi.fn<CloudMachinesClient["list"]>(async () => ({
+      incomplete: true,
+      machines: [
+        {
+          scope,
+          instanceId: "8001",
+          worktree: "docs",
+          clientToken: "a".repeat(32),
+          expiresAt: 1_800_000_000,
+          address: null,
+          originalInstanceId: "8001",
+          localReceiptOnly: true,
+          cleanupReason: "Ownership tags could not be verified.",
+        },
+      ],
+    })),
+    forget: vi.fn<CloudMachinesClient["forget"]>(),
+    create: vi.fn<CloudMachinesClient["create"]>(),
+    terminate: vi.fn<CloudMachinesClient["terminate"]>(),
+    ssh: vi.fn<CloudMachinesClient["ssh"]>(),
+  } satisfies CloudMachinesClient;
+  const { app } = await setup({ cloudMachines: client });
+  await render(<Root shell={app} />);
+  const notice = startupNotices(
+    () => app.hosts.getSnapshot().notice,
+    (text) => app.hosts.notify(text),
+  );
+  await app.cloudMachines!.startup(notice("ec2"));
+  await expect.element(page.getByText(/1 recorded Droplet requires manual review/)).toBeVisible();
+  await page.getByRole("button", { name: "More host actions" }).click();
+  await page.getByRole("menuitem", { name: "Worktree machines" }).click();
+  const row = page
+    .getByRole("listitem")
+    .filter({ hasText: "Ownership tags could not be verified." });
+  await expect.element(row.getByText(scope.team, { exact: true })).toBeVisible();
+  await expect.element(row.getByText("8001", { exact: true }).first()).toBeVisible();
+  expect(row.getByRole("button").query()).toBeNull();
+  expect(row.getByRole("textbox").query()).toBeNull();
+  expect(client.terminate).not.toHaveBeenCalled();
+  expect(client.ssh).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "renders one verified alias lease when the selected inventory succeeds or fails (%s)",
+  async (failed) => {
+    const { app } = await setup();
+    await render(<Root shell={app} />);
+    const notice = startupNotices(
+      () => app.hosts.getSnapshot().notice,
+      (text) => app.hosts.notify(text),
+    );
+    await scanManagedMachines(notice("managed"), async () => ({
+      selectedCount: failed ? 0 : 1,
+      count: failed ? 1 : 0,
+      selectedIncomplete: failed,
+      incomplete: false,
+    }));
+    const message = failed
+      ? "1 outstanding managed VM lease at a previously selected operator. Select the owning endpoint in Settings to review or terminate a lease. Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry."
+      : "1 outstanding managed VM lease. Open Worktree machines in the Hosts menu to review.";
+    await expect.element(page.getByText(message, { exact: true })).toBeVisible();
+  },
+);

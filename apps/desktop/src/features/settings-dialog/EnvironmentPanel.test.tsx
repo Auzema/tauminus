@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { beforeEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import "@/design/tokens.css";
 import "@/design/primitives.css";
-import { fakeInventory, fakePreflight } from "@/ipc/fake-preflight.ts";
+import { TooltipLayer } from "@/design/Tooltip.tsx";
+import { FakeInventory, fakeInventory, fakePreflight } from "@/ipc/fake-preflight.ts";
 import type { InstallClient, InventoryView, PreflightClient } from "@/ipc/index.ts";
 import { FakeInstalls } from "@/ipc/fake-install.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
@@ -35,14 +36,114 @@ function open(host?: string) {
 }
 
 describe("Terminal group environment", () => {
+  it.each(["click", "hover", "focus"] as const)(
+    "updates help opened by %s when a pending check finds different missing agents",
+    async (via) => {
+      const saved = await new FakeInventory().run(null);
+      let finishCheck!: (view: InventoryView) => void;
+      const client: PreflightClient = {
+        get: () => Promise.resolve(saved),
+        run: () =>
+          new Promise((resolve) => {
+            finishCheck = resolve;
+          }),
+        setDefaultShell: () => Promise.reject(new Error("Help changed the shell")),
+      };
+      await render(
+        <>
+          <TooltipLayer />
+          <SettingsDialog
+            client={fakeSettings()}
+            hosts={HOSTS}
+            group="terminal"
+            preflight={client}
+            onClose={() => undefined}
+          />
+        </>,
+      );
+      const check = page.getByRole("button", { name: "Check environment" });
+      const missing = page.getByRole("button", { name: "2 agents not installed" });
+      const tip = page.getByRole("tooltip");
+      const reveal = async () => {
+        if (via === "click") await missing.click();
+        else if (via === "hover") await userEvent.hover(missing);
+        else {
+          await userEvent.keyboard("{Tab}");
+          missing.element().focus();
+        }
+      };
+      await check.click();
+      await reveal();
+      await expect.element(tip).toHaveTextContent("Claude Code, Gemini CLI");
+      finishCheck({
+        ...saved,
+        probes: saved.probes.map((p) => ({
+          ...p,
+          group: p.group === "claude" ? "codex" : p.group === "codex" ? "claude" : p.group,
+        })),
+      });
+      await expect.element(tip).toHaveTextContent("Codex, Gemini CLI");
+      await expect.element(missing).toHaveAccessibleDescription("Codex, Gemini CLI");
+      await userEvent.keyboard("{Escape}");
+      await expect.element(tip).not.toBeInTheDocument();
+      await expect.element(via === "hover" ? check : missing).toHaveFocus();
+      await check.click();
+      await reveal();
+      await expect.element(tip).toHaveTextContent("Codex, Gemini CLI");
+      finishCheck({ ...saved, probes: saved.probes.filter((p) => p.status !== "notFound") });
+      await expect.element(missing).not.toBeInTheDocument();
+      await expect.element(tip).not.toBeInTheDocument();
+    },
+  );
+
+  it("reads help without checking the host or changing the shell", async () => {
+    const client = new FakeInventory();
+    await render(
+      <>
+        <TooltipLayer />
+        <SettingsDialog
+          client={fakeSettings()}
+          hosts={HOSTS}
+          group="terminal"
+          preflight={client}
+          onClose={() => undefined}
+        />
+      </>,
+    );
+    const tooltip = page.getByRole("tooltip");
+    const checkHelp = page.getByRole("button", { name: "About checking the environment" });
+    await checkHelp.click();
+    await expect
+      .element(tooltip)
+      .toHaveTextContent("No shell found yet. Check the environment first.");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(tooltip).not.toBeInTheDocument();
+    await expect.element(checkHelp).toHaveFocus();
+    expect(client.now).toBe(1_700_000_000_000);
+    await page.getByRole("button", { name: "Check environment" }).click();
+    const before = await client.get(null);
+    const section = page.getByRole("button", { name: "About this environment" });
+    await section.click();
+    await expect.element(tooltip).toHaveTextContent("What the last check found on This computer.");
+    await section.click();
+    await expect.element(tooltip).not.toBeInTheDocument();
+    await page.getByRole("button", { name: "/bin/bash", exact: true }).click();
+    await expect.element(tooltip).toHaveTextContent("/bin/bash");
+    expect(await client.get(null)).toEqual(before);
+    expect(client.now).toBe(1_700_000_001_000);
+  });
+
   it("reads the stored inventory without checking, then shows what a check found", async () => {
     await open();
     await expect.element(page.getByText("Not checked yet.")).toBeVisible();
     expect(fakeInventory.now).toBe(1_700_000_000_000);
     await page.getByRole("button", { name: "Check environment" }).click();
-    await expect.element(page.getByText("Shells")).toBeVisible();
-    await expect.element(page.getByText(/codex, codex 1.0, installed, Signed in/)).toBeVisible();
-    await expect.element(page.getByText(/opencode, 1.0, installed, Sign-in unknown/)).toBeVisible();
+    const list = page.getByRole("list", { name: "Environment of This computer" });
+    await expect.element(list.getByText("Shells")).toBeVisible();
+    // Each agent shows its version as a chip and its sign-in state as a pill.
+    await expect.element(list.getByText("Signed in", { exact: true })).toBeVisible();
+    await expect.element(list.getByText("Sign-in unknown", { exact: true })).toBeVisible();
+    await expect.element(page.getByText(/^Checked /)).toBeVisible();
   });
 
   it("shows a failed check with its reason and keeps the last known shells", async () => {
@@ -53,7 +154,8 @@ describe("Terminal group environment", () => {
     await page.getByRole("button", { name: "Check environment" }).click();
     await expect.element(page.getByText("Check failed").first()).toBeVisible();
     await expect.element(page.getByText("connection refused").first()).toBeVisible();
-    await expect.element(page.getByText(/bash, bash 5/)).toBeVisible();
+    const list = page.getByRole("list", { name: "Environment of This computer" });
+    await expect.element(list.getByText("bash", { exact: true })).toBeVisible();
   });
 
   it("keeps each host's inventory apart", async () => {
@@ -117,10 +219,16 @@ describe("Terminal group environment", () => {
         onClose={() => undefined}
       />,
     );
-    await expect.element(page.getByText(/zsh, 5.9, last seen/)).toBeVisible();
-    await expect.element(page.getByText(/^bash, 5.2$/)).toBeVisible();
+    // A fact kept from an earlier check names its own time in its tooltip; a fresh one does not.
+    await expect.element(page.getByText("zsh", { exact: true })).toBeVisible();
+    expect(tip("zsh")).toMatch(/last seen/);
+    expect(tip("bash")).not.toMatch(/last seen/);
   });
 });
+
+/** The tooltip of the found item named `name`. */
+const tip = (name: string) =>
+  page.getByText(name, { exact: true }).element().closest("[data-tip]")?.getAttribute("data-tip");
 
 const CAP = { enabled: true, needsUpdate: false, reason: null };
 

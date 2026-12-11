@@ -357,7 +357,8 @@ test("a disconnected phone terminal explains the input lock and accepts no termi
   await expect(ui.focusedScreen).toContainText("$");
   await ui.addHost({ name: "router", address: "router.test" });
   const host = await ui.editHost("router");
-  await host.getByLabel("Protocol").selectOption("telnet");
+  await host.getByRole("button", { name: "Protocol", exact: true }).click();
+  await page.locator('[role=option][data-value="telnet"]').click();
   await host.getByRole("button", { name: "Save" }).click();
   await ui.closeHostTools();
   await ui.connectHost("router");

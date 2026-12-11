@@ -171,6 +171,27 @@ fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
         [(45, Some(VISIBLE.as_bytes().to_vec()))]
     );
     assert_eq!(bookmarks().unwrap(), marks);
+
+    let command = "recording_save_checkpoints";
+    let header = "x-tauminus-recording-id";
+    let snapshot = vec![b'r'; 10 * 1024 * 1024 + 1];
+    let save = |id: &str, bytes| {
+        super::call_raw_header(
+            &app,
+            command,
+            header,
+            id,
+            tauri::ipc::InvokeBody::Raw(bytes),
+        )
+    };
+    assert!(save("invalid", b"sample".to_vec()).is_err());
+    assert!(save(&id, vec![0xff]).is_err());
+    save(&id, snapshot.clone()).unwrap();
+    assert_eq!(checkpoints(46).unwrap(), json!(true));
+    assert_eq!(
+        chunks.try_iter().collect::<Vec<_>>(),
+        [(46, Some(snapshot))]
+    );
 }
 
 mod import;

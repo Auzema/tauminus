@@ -780,7 +780,7 @@ function withIdentityId(form: HostForm, id: string, identities: readonly Identit
 }
 
 /** `host:port`, with an IPv6 address in brackets. */
-const hostPort = (host: string, port: number) =>
+export const hostPort = (host: string, port: number) =>
   `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
 function jumpText(s: SettingsSpec): string {
@@ -1032,7 +1032,7 @@ export const ADD_HOST_MODES: readonly (readonly [AddHostMode, string])[] = [
 /** `3 hosts`, `1 host`. */
 export const hostCount = (n: number) => `${n} ${n === 1 ? "host" : "hosts"}`;
 
-/** An alias as the list shows it: `dev-box → vinh@10.24.0.8:22`. */
+/** An alias as the list shows it: `dev-box → user@10.0.0.8:22`. */
 export function configTarget(host: SshConfigHost): string {
   return `${host.alias} → ${host.user === null ? "" : `${host.user}@`}${host.address}:${host.port}`;
 }

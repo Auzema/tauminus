@@ -3,10 +3,13 @@
 
 import type {
   GitClient,
+  GitBranchView,
+  GitCommitTrees,
   GitCommitView,
   GitDiffScopeSpec,
   GitDiffView,
   GitFileStateSpec,
+  GitPushView,
   GitStatusEntryView,
   GitRefreshTriggerSpec,
   GitStatusView,
@@ -38,9 +41,25 @@ function invalid(message: string): SessionCommandError {
   return new SessionCommandError({ code: "invalid_argument", message });
 }
 
+const FAKE_IGNORED = new Set(["node_modules", "dist", "target", ".env.local"]);
+
+function stagedTree(status: GitStatusView): string {
+  return JSON.stringify(status.entries.filter(({ staged }) => staged));
+}
+
+function changedIndex(): SessionCommandError {
+  return new SessionCommandError({
+    code: "unavailable",
+    message: "The Git index or selected contents changed. Refresh Changes and review again.",
+  });
+}
+
 export class FakeGitClient implements GitClient {
   readonly #projects = new Map<string, GitStatusView>();
   readonly #tracked = new Map<string, Set<string>>();
+  /** The last commit message per project, for an amend. */
+  #revision = 0;
+  readonly #last = new Map<string, string>();
 
   #project(projectId: string): GitStatusView {
     if (projectId === "not-a-repository" || projectId === "home") {
@@ -53,9 +72,11 @@ export class FakeGitClient implements GitClient {
     if (existing) return existing;
     const status: GitStatusView = {
       repoRoot: "/demo",
+      reviewId: "",
       branch: {
         name: "main",
-        upstream: null,
+        // A branch that was never pushed has no upstream.
+        upstream: projectId === "no-upstream" ? null : "origin/main",
         oid: "1111111",
         detached: false,
         ahead: 0,
@@ -94,6 +115,7 @@ export class FakeGitClient implements GitClient {
   ): Promise<GitStatusView> {
     return Promise.resolve().then(() => {
       const status = structuredClone(this.#project(projectId));
+      status.reviewId = JSON.stringify(status.entries);
       if (withCounts)
         for (const file of status.entries) {
           if (file.state !== "conflicted" && file.path !== "large untracked.txt") {
@@ -188,61 +210,130 @@ export class FakeGitClient implements GitClient {
     });
   }
 
-  stage(projectId: string, paths: readonly string[]): Promise<void> {
-    return this.#updateIndex(projectId, paths, true);
+  #reviewed(projectId: string, review?: GitBranchView): GitStatusView {
+    const status = this.#project(projectId);
+    const branch = status.branch;
+    if (
+      review &&
+      (review.name !== branch.name ||
+        review.detached !== branch.detached ||
+        review.oid !== branch.oid ||
+        review.upstream !== branch.upstream)
+    ) {
+      throw new SessionCommandError({
+        code: "unavailable",
+        message: "The Git branch, HEAD or upstream changed. Refresh Changes and review again.",
+      });
+    }
+    return status;
   }
 
-  unstage(projectId: string, paths: readonly string[]): Promise<void> {
-    return this.#updateIndex(projectId, paths, false);
+  stage(projectId: string, paths: readonly string[], review?: GitBranchView): Promise<void> {
+    return this.#updateIndex(projectId, paths, true, review);
   }
 
-  #updateIndex(projectId: string, paths: readonly string[], staged: boolean): Promise<void> {
+  unstage(projectId: string, paths: readonly string[], review?: GitBranchView): Promise<void> {
+    return this.#updateIndex(projectId, paths, false, review);
+  }
+
+  #updateIndex(
+    projectId: string,
+    paths: readonly string[],
+    staged: boolean,
+    review?: GitBranchView,
+  ): Promise<void> {
     return Promise.resolve().then(() => {
       if (!paths.length || paths.length > 20_000)
         throw invalid("Select between 1 and 20,000 files");
       paths.forEach(validatePath);
-      const status = this.#project(projectId);
-      const selected = new Set(paths);
-      for (const file of status.entries) {
-        if (file.staged === staged || file.origPath === null) continue;
-        if (selected.has(file.path) || selected.has(file.origPath)) selected.add(file.path);
-      }
-      const entries = status.entries.filter(
-        (file) =>
-          !selected.has(file.path) ||
-          !status.entries.some((other) => other.path === file.path && other.staged !== staged) ||
-          file.staged !== staged,
-      );
-      status.entries = entries.flatMap((file) => {
-        if (!selected.has(file.path) || file.staged === staged) return [file];
-        if (!staged && file.state === "renamed" && file.origPath !== null) {
-          return [entry(file.origPath, "deleted"), entry(file.path, "untracked")];
-        }
-        if (file.state === "untracked" || file.state === "added") {
-          file.state = staged ? "added" : "untracked";
-        } else if (file.state === "conflicted" && staged) {
-          file.state = "modified";
-        }
-        file.staged = staged;
-        return [file];
-      });
+      const status = this.#reviewed(projectId, review);
+      this.#applyIndex(status, paths, staged);
     });
   }
 
-  commit(projectId: string, message: string): Promise<GitCommitView> {
+  #applyIndex(status: GitStatusView, paths: readonly string[], staged: boolean) {
+    const selected = new Set(paths);
+    for (const file of status.entries) {
+      if (file.staged === staged || file.origPath === null) continue;
+      if (selected.has(file.path) || selected.has(file.origPath)) selected.add(file.path);
+    }
+    const entries = status.entries.filter(
+      (file) =>
+        !selected.has(file.path) ||
+        !status.entries.some((other) => other.path === file.path && other.staged !== staged) ||
+        file.staged !== staged,
+    );
+    status.entries = entries.flatMap((file) => {
+      if (!selected.has(file.path) || file.staged === staged) return [file];
+      if (!staged && file.state === "renamed" && file.origPath !== null) {
+        return [entry(file.origPath, "deleted"), entry(file.path, "untracked")];
+      }
+      if (file.state === "untracked" || file.state === "added") {
+        file.state = staged ? "added" : "untracked";
+      } else if (file.state === "conflicted" && staged) {
+        file.state = "modified";
+      }
+      file.staged = staged;
+      return [file];
+    });
+  }
+
+  async selectCommitTree(
+    projectId: string,
+    stage: readonly string[],
+    unstage: readonly string[],
+    statusId: string,
+    review: GitBranchView,
+    expected: GitCommitTrees | null,
+  ): Promise<GitCommitTrees> {
+    const status = this.#reviewed(projectId, review);
+    const selected = structuredClone(status);
+    this.#applyIndex(selected, unstage, false);
+    this.#applyIndex(selected, stage, true);
+    const trees = { before: stagedTree(status), after: stagedTree(selected) };
+    if (
+      statusId !== JSON.stringify(status.entries) ||
+      (expected && (expected.before !== trees.before || expected.after !== trees.after))
+    )
+      throw changedIndex();
+    if (expected) Object.assign(status, selected);
+    return trees;
+  }
+
+  commit(
+    projectId: string,
+    message: string,
+    amend = false,
+    review?: GitBranchView,
+    expectedTree?: string,
+  ): Promise<GitCommitView> {
     return Promise.resolve().then(() => {
       const text = message.trim();
       if (!text || message.includes("\0") || encoder.encode(message).length > 64 * 1024) {
         throw invalid("Enter a valid commit message");
       }
-      const status = this.#project(projectId);
+      const status = this.#reviewed(projectId, review);
+      if (expectedTree !== undefined && expectedTree !== stagedTree(status)) throw changedIndex();
+      if (status.entries.some((e) => e.staged && !e.exactPath)) {
+        throw invalid(
+          "A staged filename cannot be displayed exactly. Unstage it in a terminal before committing or amending.",
+        );
+      }
       if (status.entries.some(({ state }) => state === "conflicted")) {
         throw new SessionCommandError({
           code: "not_allowed",
           message: "Git conflict resolution is in progress",
         });
       }
-      if (!status.entries.some(({ staged }) => staged)) {
+      if (amend && (!this.#last.has(projectId) || status.branch.ahead === 0)) {
+        throw new SessionCommandError({
+          code: "unavailable",
+          message: this.#last.has(projectId)
+            ? "The last commit is already pushed; amending it needs a force push from a terminal"
+            : "There is no commit to amend yet",
+        });
+      }
+      if (!amend && !status.entries.some(({ staged }) => staged)) {
         throw new SessionCommandError({
           code: "not_allowed",
           message: "No staged changes to commit",
@@ -256,8 +347,78 @@ export class FakeGitClient implements GitClient {
       }
       const fileCount = new Set(status.entries.filter((e) => e.staged).map((e) => e.path)).size;
       status.entries = status.entries.filter(({ staged }) => !staged);
-      if (status.branch.upstream !== null) status.branch.ahead += 1;
-      return { branch: status.branch.name, fileCount, summary: text.split("\n", 1)[0] ?? text };
+      if (status.branch.upstream !== null && !amend) status.branch.ahead += 1;
+      this.#last.set(projectId, text);
+      status.branch.oid = (++this.#revision).toString(16).padStart(40, "0");
+      return {
+        oid: status.branch.oid,
+        branch: status.branch.name,
+        fileCount,
+        summary: text.split("\n", 1)[0] ?? text,
+      };
+    });
+  }
+
+  push(projectId: string, review?: GitBranchView): Promise<GitPushView> {
+    return Promise.resolve().then(() => {
+      const { branch } = this.#reviewed(projectId, review);
+      if (branch.upstream === null || branch.name === null) {
+        throw new SessionCommandError({
+          code: "unavailable",
+          message: "main has no upstream branch; push it once from a terminal with git push -u",
+        });
+      }
+      if (branch.ahead === 0) {
+        throw new SessionCommandError({
+          code: "not_allowed",
+          message: "There are no commits to push",
+        });
+      }
+      const commits = branch.ahead;
+      branch.ahead = 0;
+      return { branch: branch.name, upstream: branch.upstream, commits };
+    });
+  }
+
+  headMessage(projectId: string): Promise<string | null> {
+    return Promise.resolve().then(() => {
+      const { branch } = this.#project(projectId);
+      return branch.oid === null ? null : (this.#last.get(projectId) ?? "Initial commit");
+    });
+  }
+
+  /** Build output and dependencies are ignored here, as a typical .gitignore has them. */
+  ignored(projectId: string, paths: readonly string[]): Promise<string[]> {
+    return Promise.resolve().then(() => {
+      this.#project(projectId);
+      if (paths.length > 2_000) throw invalid("Ask about at most 2,000 paths");
+      paths.forEach(validatePath);
+      const tracked = this.#tracked.get(projectId);
+      return paths.filter(
+        (path) =>
+          !tracked?.has(path) &&
+          path.split("/").some((part) => FAKE_IGNORED.has(part) || part.endsWith(".log")),
+      );
+    });
+  }
+
+  rollback(projectId: string, paths: readonly string[], review?: GitBranchView): Promise<void> {
+    return Promise.resolve().then(() => {
+      if (!paths.length || paths.length > 20_000)
+        throw invalid("Select between 1 and 20,000 files");
+      paths.forEach(validatePath);
+      const status = this.#reviewed(projectId, review);
+      const selected = new Set(paths);
+      const chosen = status.entries.filter((file) => selected.has(file.path));
+      const refused = chosen.find((file) => file.state !== "modified" && file.state !== "deleted");
+      if (refused || new Set(chosen.map((file) => file.path)).size !== selected.size) {
+        throw new SessionCommandError({
+          code: "unavailable",
+          message:
+            (refused?.path ?? "A selected file") + " has no committed version to roll back to",
+        });
+      }
+      status.entries = status.entries.filter((file) => !selected.has(file.path));
     });
   }
 }

@@ -13,16 +13,19 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 
 import {
   AgentMark,
+  AsksInput,
   Check,
-  ChevronDown,
-  ChevronRight,
   Dot,
   Info,
   Minus,
   More,
+  Offline,
   TerminalMark,
+  Warning,
 } from "@/design/icons.tsx";
 import { IconButton } from "@/design/Button.tsx";
+import { cx } from "@/design/cx.ts";
+import { AgentIcon } from "@/design/BrandMark.tsx";
 import { type MenuItem, Menu, useMenu } from "@/design/Menu.tsx";
 import { PhoneAgentRow } from "./PhoneAgentRow.tsx";
 import { useFrame } from "@/app/Frame.tsx";
@@ -50,6 +53,7 @@ import {
   waitingForInput,
 } from "./agents-list.ts";
 import { AgentStatusIcon } from "./AgentStatusIcon.tsx";
+import { RegionHead } from "@/features/sidebar/RegionHead.tsx";
 import { cancelAgentAction, cancelReason } from "./cancel-action.tsx";
 import { AGENTS_DEFAULT, type AgentsStore } from "./agents-store.ts";
 
@@ -160,9 +164,18 @@ export function labelsOf(
  * Buttons at a row's end. They show at rest on every pointer (D18): a row a
  * person scans shows its menu button before any hover or focus.
  */
-function RowActions({ children }: { children: React.ReactNode }) {
+function RowActions({ children, float = false }: { children: React.ReactNode; float?: boolean }) {
   return (
-    <span data-row-actions className="ml-auto flex shrink-0 items-center">
+    <span
+      data-row-actions
+      className={cx(
+        "flex shrink-0 items-center",
+        // An agent row shows its menu button over its end on hover or focus, as the reference does.
+        float
+          ? "absolute top-1 right-2 rounded-sm bg-hover opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+          : "ml-auto",
+      )}
+    >
       {children}
     </span>
   );
@@ -521,20 +534,27 @@ function AgentRow({
             }
       }
       onKeyDown={phone ? undefined : menu.triggerProps.onKeyDown}
-      className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-border"
+      className={cx(
+        "flex min-w-0 flex-1 gap-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-border",
+        // The reference's row: two lines, the time at the end of the second.
+        !phone && "min-h-[42px] items-start rounded-sm px-2 py-[5px] hover:bg-hover",
+        phone && "items-center",
+      )}
     >
       <span
         // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline SVG icon has no <img> src; the span carries its accessible name
         role="img"
         aria-label={cli}
         data-tip={cli}
-        className="inline-flex shrink-0 text-muted"
+        className={cx("inline-flex shrink-0 text-muted", !phone && "mt-0.5")}
       >
-        <AgentMark className="size-4" aria-hidden />
+        <AgentIcon agent={cli} fallback={<AgentMark className="size-4" aria-hidden />} />
       </span>
-      <span className="flex min-w-0 flex-1 flex-col">
+      <span className={cx("flex min-w-0 flex-1 flex-col", !phone && "gap-px")}>
         <span className="flex items-center gap-1.5">
-          <span className="truncate font-medium">{session}</span>
+          <span className={cx("truncate font-medium", !phone && "text-[13px] text-foreground")}>
+            {session}
+          </span>
           {row.unseen && (
             <span
               // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline SVG icon has no <img> src; the span carries its accessible name
@@ -547,22 +567,42 @@ function AgentRow({
             </span>
           )}
         </span>
-        <span className="truncate text-muted">
-          {isOpening ? (
-            "Attaching\u2026"
-          ) : (
-            <>
-              {place}
-              {when && `, ${when}`}
-            </>
-          )}
-        </span>
-        {kind !== null && <span className="text-status-attention">{kind}</span>}
+        {phone ? (
+          <span className="truncate text-muted">
+            {isOpening ? (
+              "Attaching\u2026"
+            ) : (
+              <>
+                {place}
+                {when && `, ${when}`}
+              </>
+            )}
+          </span>
+        ) : (
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-[12px] text-muted">{place}</span>
+            <span className="min-w-[30px] shrink-0 text-right font-mono text-[12px] leading-none text-faint">
+              {isOpening ? (
+                "Attaching\u2026"
+              ) : row.stale ? (
+                <>
+                  <Offline className="inline size-[11px]" aria-hidden />
+                  <span className="sr-only">last known</span>
+                </>
+              ) : (
+                when
+              )}
+            </span>
+          </span>
+        )}
+        {phone && kind !== null && <span className="text-status-attention">{kind}</span>}
       </span>
-      {row.stale && (
+      {phone && row.stale && (
         <span className="shrink-0 text-[length:var(--tm-fs-sm)] text-muted">last known</span>
       )}
-      <AgentStatusIcon status={{ kind: "row", row }} />
+      <span className={cx("inline-flex shrink-0", !phone && "mt-0.5")}>
+        <AgentStatusIcon status={{ kind: "row", row }} />
+      </span>
     </button>
   );
   if (phone)
@@ -580,9 +620,9 @@ function AgentRow({
       </PhoneAgentRow>
     );
   return (
-    <li className="group relative flex items-center gap-2 px-3.5 py-1.5 hover:bg-hover">
+    <li className="group relative flex items-center px-1">
       {content}
-      <RowActions>
+      <RowActions float>
         <IconButton
           size="sm"
           label={`Actions for ${session}`}
@@ -649,12 +689,28 @@ export function AgentsList({
   const at = Math.max(now, snapshot.at);
 
   if (snapshot.error !== undefined)
+    // One line, as the reference: a small icon, the dim cause, a text Retry;
+    // the whole message in the tooltip.
     return (
-      <p className="px-3.5 py-1.5 text-muted">Could not load agent sessions: {snapshot.error}</p>
+      <div
+        role="alert"
+        className="flex min-w-0 items-center gap-2 px-3.5 py-1.5 text-[12px] text-muted"
+        data-tip={`Could not load agent sessions: ${snapshot.error}`}
+      >
+        <Warning size={12} aria-hidden className="shrink-0 text-error" />
+        <span className="min-w-0 truncate">{snapshot.error}</span>
+        <button
+          type="button"
+          onClick={() => store.retry()}
+          className="h-5 shrink-0 rounded-sm px-1 text-[12px] font-medium text-accent hover:bg-hover hover:text-foreground"
+        >
+          Retry
+        </button>
+      </div>
     );
   if (!snapshot.loaded) return null;
   if (snapshot.groups.length === 0)
-    return <p className="px-3.5 py-1.5 text-muted">No agent sessions</p>;
+    return <p className="px-3.5 py-1.5 text-[12px] text-muted">No agent sessions</p>;
   return (
     <>
       {snapshot.groups.map((group) => (
@@ -665,10 +721,19 @@ export function AgentsList({
         >
           <h3
             id={`agents-group-${group.id}`}
-            className="px-3.5 pt-2 pb-1 text-[length:var(--tm-fs-sm)] font-semibold"
+            aria-label={`${group.heading} (${group.rows.length})`}
+            className={cx(
+              "flex items-center gap-2 font-semibold",
+              phone
+                ? "px-3.5 pt-2 pb-1 text-[length:var(--tm-fs-sm)]"
+                : "mx-1 px-2 py-1 text-[12px]",
+            )}
             style={{ color: `var(${group.colourToken})` }}
           >
-            {group.heading} ({group.rows.length})
+            {group.heading}
+            <span className="sr-only"> (</span>
+            <span className="ml-auto font-normal text-faint">{group.rows.length}</span>
+            <span className="sr-only">)</span>
           </h3>
           <ul className={phone ? "tm-phone-agent-group" : "m-0 list-none p-0"}>
             {group.rows.map((row) => (
@@ -699,29 +764,36 @@ export function AgentsList({
 export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Workbench }) {
   const chrome = useSyncExternalStore(store.subscribeChrome, store.getChrome);
   const waiting = useSyncExternalStore(store.subscribe, () => store.getSnapshot().needsInput);
+  // The count shows once the list has loaded; before that it would say 0 for a while.
+  const count = useSyncExternalStore(store.subscribe, () => {
+    const snapshot = store.getSnapshot();
+    return snapshot.loaded ? snapshot.rows.length : undefined;
+  });
   // The sheet's dismiss, so a successful open puts an open sheet away.
   const { dismiss } = useFrame();
   const { open, opening, dialog } = useOpenRow(shell, dismiss);
 
   const heading = (
-    <h2 className="flex flex-1 items-center justify-between gap-2 text-[13px] font-semibold tracking-[-0.005em]">
-      <button
-        type="button"
-        aria-expanded={!chrome.collapsed}
-        onClick={() => store.setCollapsed(!chrome.collapsed)}
-        className="flex items-center gap-1"
-      >
-        {chrome.collapsed ? (
-          <ChevronRight className="size-3 text-muted" aria-hidden />
-        ) : (
-          <ChevronDown className="size-3 text-muted" aria-hidden />
-        )}
-        Agents
-      </button>
-      {waiting > 0 && (
-        <span className="text-xs font-normal text-muted">{inputCountLabel(waiting)}</span>
-      )}
-    </h2>
+    <RegionHead
+      label="Agents"
+      count={count}
+      open={!chrome.collapsed}
+      onToggle={() => store.setCollapsed(!chrome.collapsed)}
+      badge={
+        // The reference marks waiting input with an icon; its name says how many.
+        waiting > 0 && (
+          <span
+            // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- an inline SVG icon has no <img> src; the span carries its accessible name
+            role="img"
+            aria-label={inputCountLabel(waiting)}
+            data-tip={inputCountLabel(waiting)}
+            className="ml-auto inline-flex pl-2 text-status-attention [&_svg]:size-3.5"
+          >
+            <AsksInput aria-hidden />
+          </span>
+        )
+      }
+    />
   );
 
   if (chrome.collapsed) {
@@ -730,7 +802,7 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
         aria-label="Agents"
         className="flex shrink-0 flex-col overflow-y-auto bg-surface-1 text-[13px]"
       >
-        <div className="flex h-11 shrink-0 items-center pr-2 pl-3.5">{heading}</div>
+        {heading}
       </section>
     );
   }
@@ -740,7 +812,7 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
       aria-label="Agents"
       className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface-1 text-[13px]"
     >
-      <div className="flex h-11 shrink-0 items-center pr-2 pl-3.5">{heading}</div>
+      {heading}
       <AgentsList
         store={store}
         shell={shell}

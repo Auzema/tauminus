@@ -132,18 +132,17 @@ async fn a_running_forward_reports_its_transport_after_an_approved_rule_rename()
     after.hosts.put_host(saved).unwrap();
     f.sync(after).await;
     let shown = f.review("theirs").await;
-    assert!(
-        f.trust
-            .accept(
-                &f.hosts,
-                Some(&f.snippets),
-                &Prints::new(),
-                &[(sid("theirs"), shown.fingerprint)]
-            )
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let remaining = f
+        .trust
+        .accept(
+            &f.hosts,
+            Some(&f.snippets),
+            &Prints::new(),
+            &[(sid("theirs"), shown.fingerprint)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(remaining, []);
     let connector = Arc::new(FakeConnector::default());
     let connections = Arc::new(Connections::new(connector.clone()));
     let forwards = Forwards::new(connections.clone(), Arc::new(FakePorts::default()));
@@ -970,7 +969,7 @@ async fn a_sign_in_subscribing_during_its_identity_edit_sees_the_edit_in_progres
 struct DefaultIdentity(std::sync::Mutex<Option<&'static str>>);
 
 impl crate::link_settings::LinkSettingsSource for DefaultIdentity {
-    fn link_settings(&self, _host: &HostId) -> tauminus_domain::LinkSettings {
+    fn link_settings(&self, _host: Option<&HostId>) -> tauminus_domain::LinkSettings {
         tauminus_domain::LinkSettings {
             identity: (*self.0.lock().unwrap())
                 .map(|id| tauminus_domain::IdentityId::parse(id).unwrap()),

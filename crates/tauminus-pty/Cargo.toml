@@ -33,6 +33,9 @@ tracing.workspace = true
 nix = { version = "0.28", default-features = false, features = ["dir", "fs", "signal", "poll", "user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Safe anonymous mappings fault in reader scratch pages on demand. Maintained by
+# the memmap2 project under MIT OR Apache-2.0.
+memmap2 = "=0.9.12"
 xattr = "1.6.1"
 
 [dev-dependencies]
@@ -41,7 +44,8 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "ti
 
 [target.'cfg(windows)'.dependencies]
 # Maintained by Microsoft, MIT OR Apache-2.0; preserves DACLs of captured files.
-windows-sys = { version = "0.101", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_SystemServices"] }
+# Toolhelp lists what runs below a shell, for the mark of an agent CLI typed in it.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemServices"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 filedescriptor = "0.8.3"

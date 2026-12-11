@@ -220,11 +220,14 @@ export function HostLinkStatus({
       return (
         <span
           id={descriptionId}
-          className="flex shrink-0 items-center gap-1.5"
+          className="flex min-w-0 items-center gap-1.5"
           data-tip={tip}
           data-status={link.connection.kind}
         >
-          {row.runtimeIssue && <span className="text-xs text-warn">{row.runtimeIssue}</span>}
+          {/* It shortens before the host's name does; the tooltip holds all of it. */}
+          {row.runtimeIssue && (
+            <span className="min-w-0 truncate text-xs text-warn">{row.runtimeIssue}</span>
+          )}
           {fixButton(row.fix)}
           <span
             aria-hidden="true"
