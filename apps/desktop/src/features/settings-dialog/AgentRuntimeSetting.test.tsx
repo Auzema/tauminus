@@ -140,20 +140,38 @@ describe("agent session runtime", () => {
     });
   });
 
-  it.each(["same host", "another scope"] as const)(
-    "keeps the saved Plain PTY override when a rescan invalidates a pending tmux choice (%s)",
-    async (scope) => {
+  it.each([
+    ["same host", false],
+    ["another scope", false],
+    ["returned host", false],
+    ["returned host", true],
+  ] as const)(
+    "keeps the saved Plain PTY override when a rescan invalidates a pending tmux choice (%s, rejected=%s)",
+    async (scope, rejected) => {
       const other = { id: "ssh-2", name: "Other", ssh: true };
       const client = fakeSettings();
       await client.override(host.id, key, "plain");
       const preflight = new FakeInventory();
       const override = vi.spyOn(client, "override");
-      const missing = structuredClone(await preflight.run(host.id));
+      let stored = await preflight.run(host.id);
+      const missing = structuredClone(stored);
       const runtimes = missing.probes.find((probe) => probe.group === "runtimes")!;
       runtimes.status = "notFound";
       runtimes.data = [];
-      await preflight.run(other.id);
-      vi.spyOn(preflight, "run").mockResolvedValueOnce(missing);
+      const otherInventory = await preflight.run(other.id);
+      vi.spyOn(preflight, "get").mockImplementation((id) =>
+        Promise.resolve(id === host.id ? stored : otherInventory),
+      );
+      let finishScan!: () => void;
+      const scanning = new Promise<void>((resolve) => {
+        finishScan = resolve;
+      });
+      vi.spyOn(preflight, "run").mockImplementationOnce(async () => {
+        await scanning;
+        if (rejected) throw new Error("SSH connection lost");
+        stored = missing;
+        return stored;
+      });
       const view = await render(
         <SettingsDialog
           client={client}
@@ -169,18 +187,19 @@ describe("agent session runtime", () => {
       await toggle.click();
       await option.click();
       await view.getByRole("button", { name: "Rescan" }).click();
-      await toggle.click();
-      await expect.element(option).toHaveAttribute("aria-disabled", "true");
-      await userEvent.keyboard("{Escape}");
-
-      if (scope === "another scope") {
+      if (scope !== "same host") {
         await view.getByRole("button", { name: "Settings scope" }).click();
         await view.getByRole("option", { name: "Host: Other" }).click();
+      }
+      if (scope === "returned host") {
+        await view.getByRole("button", { name: "Settings scope" }).click();
+        await view.getByRole("option", { name: "Host: Build" }).click();
       }
       const selectedHost = scope === "another scope" ? other : host;
       await expect
         .element(view.getByText("Host scope: " + selectedHost.name, { exact: true }))
         .toBeVisible();
+      finishScan();
       await view.getByRole("button", { name: "Apply", exact: true }).click();
       await expect
         .element(view.getByText("Applied 0 of 1 settings. 1 could not be saved."))

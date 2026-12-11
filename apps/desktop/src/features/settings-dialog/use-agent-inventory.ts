@@ -34,21 +34,40 @@ export function tmuxUnavailable(inventory: InventoryView | undefined): string | 
   );
 }
 
+/** All three Settings pages can rescan a host. A runtime write waits for its
+ * latest scan, then reads the inventory the native service actually stored. */
+function settingsPreflight(client: PreflightClient): PreflightClient & {
+  readRuntimeInventory: (host: string | null) => Promise<InventoryView>;
+} {
+  const rescans = new Map<string | null, Promise<InventoryView>>();
+  return {
+    get: (host) => client.get(host),
+    setDefaultShell: (host, path) => client.setDefaultShell(host, path),
+    run(host) {
+      const result = client.run(host);
+      rescans.set(host, result);
+      return result;
+    },
+    async readRuntimeInventory(host) {
+      const scan = rescans.get(host);
+      await scan;
+      const stored = await client.get(host);
+      if (rescans.get(host) !== scan) throw new Error("The host check changed. Apply again.");
+      return stored;
+    },
+  };
+}
+
 /** The inventory panel and runtime picker share the selected host's latest completed check. */
 export function useAgentInventory(
   client: PreflightClient | undefined,
   host: string | null,
   visible: boolean,
 ) {
-  // Apply can write drafts for hosts the user has since left. Keep the actual
-  // check, including an in-flight or rejected rescan, for each visited host.
-  const checks = useMemo(
-    () => ({ client, byHost: new Map<string | null, Promise<InventoryView>>() }),
-    [client],
-  );
+  const preflight = useMemo(() => client && settingsPreflight(client), [client]);
   const source = useMemo(
-    () => ({ client: visible ? checks.client : undefined, host }),
-    [checks, host, visible],
+    () => ({ client: visible ? preflight : undefined, host }),
+    [preflight, host, visible],
   );
   const [scan, setScan] = useState<{ source: typeof source }>();
   const request = scan?.source === source ? scan : source;
@@ -63,8 +82,9 @@ export function useAgentInventory(
     if (!source.client) return undefined;
     let active = true;
     const response =
-      request === source ? source.client.get(source.host) : source.client.run(source.host);
-    checks.byHost.set(source.host, response);
+      request === source
+        ? source.client.readRuntimeInventory(source.host)
+        : source.client.run(source.host);
     void response.then(
       (inventory) => {
         if (active) setResult({ source, request, inventory });
@@ -83,7 +103,7 @@ export function useAgentInventory(
     return () => {
       active = false;
     };
-  }, [checks, request, source]);
+  }, [request, source]);
 
   const current = result?.source === source ? result : undefined;
   return {
@@ -91,14 +111,7 @@ export function useAgentInventory(
     error: current?.error,
     busy: current?.request !== request,
     rescan: () => setScan({ source }),
-    latestForHost: async (id: string) => {
-      const read = checks.byHost.get(id) ?? checks.client?.get(id);
-      const inventory = await read;
-      if (checks.byHost.has(id) && checks.byHost.get(id) !== read) {
-        throw new Error("The host check changed. Apply again.");
-      }
-      return inventory;
-    },
+    preflight,
   };
 }
 

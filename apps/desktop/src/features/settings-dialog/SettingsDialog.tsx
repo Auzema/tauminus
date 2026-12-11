@@ -587,7 +587,9 @@ export function SettingsDialog({
         try {
           const list = await send(p.host, async () => {
             if (p.host !== undefined && p.id === "agents.defaultRuntime" && p.value === "tmux") {
-              const reason = tmuxUnavailable(await agentInventory.latestForHost(p.host));
+              const reason = tmuxUnavailable(
+                await agentInventory.preflight?.readRuntimeInventory(p.host),
+              );
               if (reason) throw new Error(reason);
             }
             return write(p.id, p.value, p.host);
@@ -934,14 +936,14 @@ export function SettingsDialog({
             )}
           </>
         )}
-        {group === "terminal" && preflight ? (
+        {group === "terminal" && agentInventory.preflight ? (
           hostScope && host?.ssh === false ? (
             <p className="tm-set-note">
               Shell checks cover This computer and SSH hosts. {hostScope.name} is not an SSH host.
             </p>
           ) : (
             <EnvironmentPanel
-              client={preflight}
+              client={agentInventory.preflight}
               installs={installs}
               host={hostScope ? hostScope.id : null}
               label={hostScope ? hostScope.name : "This computer"}
@@ -1014,7 +1016,7 @@ export function SettingsDialog({
               <ConnectionActions
                 host={hostScope.id}
                 label={hostScope.name}
-                preflight={preflight}
+                preflight={agentInventory.preflight}
                 checkReason={
                   host?.ssh === false
                     ? `${hostScope.name} is not an SSH host, so there is nothing to check.`
