@@ -161,6 +161,204 @@ fn saved_screens_match_the_expected_rule_and_activity() {
     }
 }
 
+/// Claude Code 2.1.345 on Windows ConPTY (#838). The 64-column capture
+/// wraps the question. At 20 columns the question scrolls away, the choices
+/// and footer wrap, and Down moves the selection without answering.
+/// Only the workspace paths and hyperlink ids were anonymized.
+#[test]
+fn windows_workspace_trust_reports_permission_until_the_composer_returns() {
+    let rules = RuleBook::built_in()
+        .rules_for(&HostRef::Local, "claude-code")
+        .unwrap();
+    let now = tokio::time::Instant::now();
+    for (cols, rows) in [(64, 24), (32, 24), (29, 36), (20, 24)] {
+        let path = dir("claude-code").join(format!("trust-windows-{cols}x{rows}.bin"));
+        let capture = std::fs::read(path).unwrap();
+        let mut pane = PaneScreen::new(
+            TerminalSize::new(cols, rows).unwrap(),
+            "claude-code",
+            Arc::new(Sequence::new(1)),
+        );
+        let mut signals = Vec::new();
+        pane.feed(&capture, HostTime(1), &mut signals);
+        assert!(signals.is_empty(), "the OSC 7501 query reports no status");
+        assert_eq!(pane.screen().title(), "claude");
+        let Some(PaneSignal::Evidence {
+            evidence: Evidence::Screen(_, PERMISSION),
+            rule: Some(rule),
+        }) = pane.evaluate(now, HostTime(1), Some(&rules))
+        else {
+            panic!("the {cols}-column Windows trust prompt must report permission");
+        };
+        assert_eq!(rule.rule, "folder-trust");
+
+        // The same dialog in the transcript above a live composer.
+        let composer = format!("\x1b[{rows};1H\r\n? for shortcuts");
+        pane.feed(composer.as_bytes(), HostTime(2), &mut signals);
+        assert!(matches!(
+            pane.evaluate(now, HostTime(2), Some(&rules)),
+            Some(PaneSignal::Evidence {
+                evidence: Evidence::Screen(_, ScreenReport::Idle),
+                ..
+            })
+        ));
+    }
+}
+
+/// Real 2.1.345 Windows worktrees. A first-time launch offers to exit.
+/// An already trusted folder whose repository is new can continue without
+/// its project permissions. The narrow layout shortens the scope notice.
+#[test]
+fn a_linked_worktree_reports_permission_at_both_repository_notice_sizes() {
+    let (rules, _) = RuleBook::built_in()
+        .rules_for(&HostRef::Local, "claude-code")
+        .unwrap();
+    for cols in [80, 32, 20, 18, 16] {
+        let rows = 24;
+        let path = dir("claude-code").join(format!("scope-{cols}x{rows}.bin"));
+        let mut screen = Screen::new(TerminalSize::new(cols, rows).unwrap());
+        screen.feed(&std::fs::read(path).unwrap());
+        let mut tail = Tail::default();
+        screen.tail(MAX_ROWS, &mut tail);
+        let Verdict::Matched(rule) = rules.evaluate(screen.title(), &tail) else {
+            panic!("the {cols}-column repository trust controls must report permission");
+        };
+        assert_eq!(rule.report(), PERMISSION);
+    }
+}
+
+/// Continuous Windows ConPTY recordings with the repository untrusted.
+/// At both sizes the user moves Down, Up, then confirms No.
+#[test]
+fn declining_repository_permissions_returns_the_running_agent_to_idle() {
+    let rules = RuleBook::built_in()
+        .rules_for(&HostRef::Local, "claude-code")
+        .unwrap();
+    for (cols, rows, selection_offsets) in
+        [(100, 36, [1934, 1990, 2046]), (14, 24, [1503, 1565, 1627])]
+    {
+        let path = dir("claude-code").join(format!("scope-{cols}x{rows}.bin"));
+        let recording = std::fs::read(path).unwrap();
+        let mut pane = PaneScreen::new(
+            TerminalSize::new(cols, rows).unwrap(),
+            "claude-code",
+            Arc::new(Sequence::new(1)),
+        );
+        let mut state = AgentState::launched(HostTime(0));
+        let now = tokio::time::Instant::now();
+        let mut from = 0;
+        for (to, expected) in [
+            (selection_offsets[0], PERMISSION), // No is selected by default.
+            (selection_offsets[1], PERMISSION), // Down highlights Yes without accepting.
+            (selection_offsets[2], PERMISSION), // Up returns to No.
+            (recording.len(), ScreenReport::Idle), // Enter refuses the permissions.
+        ] {
+            let at = HostTime(to as u64);
+            let mut signals = Vec::new();
+            pane.feed(&recording[from..to], at, &mut signals);
+            from = to;
+            // The pane deduplicates consecutive reports. Check each selection
+            // still matches, as well as the activity its reports produce.
+            let mut tail = Tail::default();
+            pane.screen().tail(MAX_ROWS, &mut tail);
+            let Verdict::Matched(rule) = rules.0.evaluate(pane.screen().title(), &tail) else {
+                panic!("no active screen rule at byte {to} on the {cols}-column screen");
+            };
+            assert_eq!(rule.report(), expected, "at {to}");
+            signals.extend(pane.evaluate(now, at, Some(&rules)));
+            state = applied(state, &signals);
+            if expected == PERMISSION {
+                assert_eq!(state.activity(), Activity::NeedsInput);
+                assert_eq!(state.input_kind(), Some(InputKind::Permission));
+            } else {
+                assert_eq!(state.activity(), Activity::Idle);
+                assert_eq!(state.input_kind(), None);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_composer_box_needs_its_live_mode_footer() {
+    let (rules, _) = RuleBook::built_in()
+        .rules_for(&HostRef::Local, "claude-code")
+        .unwrap();
+    let border = "─".repeat(14);
+    let composer = format!("{border}\r\n>\r\n{border}");
+    for (text, idle) in [
+        (format!("{composer}\r\n  ⏵⏵ auto  ·"), true),
+        (format!("{composer}\r\n  ⏸ manual"), true),
+        (format!("{composer}\r\n  ⏸ plan  ·"), true),
+        (format!("{composer}\r\n  ⏵⏵ accept"), true),
+        (format!("{composer}\r\n  ⏵⏵ don't"), true),
+        (composer.clone(), false),
+        (format!("{composer}\r\n  ordinary text"), false),
+        (format!("{composer}\r\n  ⏸ paused"), false),
+        ("  ⏵⏵ auto  ·".to_owned(), false),
+        (format!("{composer}\r\n  ⏸ manual\r\nEnd of example"), false),
+    ] {
+        let mut screen = Screen::new(TerminalSize::new(14, 24).unwrap());
+        screen.feed(text.as_bytes());
+        let mut tail = Tail::default();
+        screen.tail(MAX_ROWS, &mut tail);
+        assert_eq!(
+            matches!(rules.evaluate(screen.title(), &tail), Verdict::Matched(rule) if rule.report() == ScreenReport::Idle),
+            idle,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn quoting_trust_text_without_the_active_dialog_does_not_report_permission() {
+    let (rules, _) = RuleBook::built_in()
+        .rules_for(&HostRef::Local, "claude-code")
+        .unwrap();
+    for quote in [
+        "\x1b]0;claude\x07Is this a project you created or one you trust?\r\n\
+         The old footer said:\r\n Enter to confirm · Esc to cancel",
+        " Security guide\r\n   No, exit\r\n   Yes, I trust this folder\r\n enter to confirm · esc to cancel",
+        " > No, exit\r\n   Yes, I trust this folder\r\n enter to confirm · esc to cancel",
+        " Security guide\r\n > No, exit\r\n   Yes, I trust this folder\r\n enter to confirm · esc to cancel\r\nEnd of example",
+    ] {
+        let mut screen = Screen::new(TerminalSize::new(100, 24).unwrap());
+        screen.feed(quote.as_bytes());
+        let mut tail = Tail::default();
+        screen.tail(MAX_ROWS, &mut tail);
+        assert!(matches!(
+            rules.evaluate(screen.title(), &tail),
+            Verdict::NoMatch
+        ));
+    }
+}
+
+#[test]
+fn repository_trust_requires_the_notice_one_selection_and_a_live_footer() {
+    let (rules, _) = RuleBook::built_in()
+        .rules_for(&HostRef::Local, "claude-code")
+        .unwrap();
+    let notice = " Security guide\r\n Trust the whole repository:\r\n example";
+    let no = "No, continue without these permissions";
+    let yes = "Yes, I trust this folder and its repository";
+    let footer = " enter to confirm · esc to cancel";
+    for quote in [
+        format!("{notice}\r\n   {no}\r\n   {yes}\r\n{footer}"),
+        format!("{notice}\r\n > {no}\r\n > {yes}\r\n{footer}"),
+        format!(" > {no}\r\n   {yes}\r\n{footer}"),
+        format!(" Security guide\r\n Example\r\n > {no}\r\n   {yes}\r\n{footer}"),
+        format!("{notice}\r\n > {no}\r\n   {yes}\r\n{footer}\r\nEnd of example"),
+        format!("{notice}\r\n > {no}\r\n   {yes}\r\n{footer}\r\n? for shortcuts"),
+    ] {
+        let mut screen = Screen::new(TerminalSize::new(100, 36).unwrap());
+        screen.feed(quote.as_bytes());
+        let mut tail = Tail::default();
+        screen.tail(MAX_ROWS, &mut tail);
+        if let Verdict::Matched(rule) = rules.evaluate(screen.title(), &tail) {
+            assert_ne!(rule.report(), PERMISSION, "{quote}");
+        }
+    }
+}
+
 #[test]
 fn a_shell_screen_matches_no_built_in_rule() {
     let book = RuleBook::built_in();
