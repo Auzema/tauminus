@@ -80,8 +80,3 @@
   gap: 8px;
   margin-bottom: 12px;
 }
-
-.tm-share-note {
-  color: var(--tm-muted);
-  font-size: var(--tm-fs-sm);
-}
