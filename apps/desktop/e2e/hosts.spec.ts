@@ -133,6 +133,14 @@ test.describe("saved hosts", () => {
     );
     await dialog.getByRole("button", { name: "PuTTY on this computer" }).click();
     const preview = dialog.getByRole("region", { name: "PuTTY import preview" });
+    await expect(
+      preview.getByRole("checkbox", { name: /putty-web.*SSH jump route: direct/ }),
+    ).toBeChecked();
+    await expect(
+      preview.getByRole("checkbox", {
+        name: /putty-web.*ops@relay\.example:2222.*ProxyPassword omitted/,
+      }),
+    ).not.toBeChecked();
     await expect(preview.getByRole("checkbox", { name: /kitty-db/ })).toBeChecked();
     await expect(frame(page).host("kitty-db")).toHaveCount(0);
     await preview.getByRole("button", { name: "Import selected hosts" }).click();

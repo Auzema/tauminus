@@ -190,7 +190,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       const port = Number(get("port")) || 22;
       const settings = { user: get("user") || null, port: port === 22 ? null : port };
       fileSettings.push(settings);
-      const { identity, user, port: savedPort } = fileLogin(group, settings);
+      const { identity, user, port: savedPort, jumps } = fileLogin(group, settings);
       return {
         sourceItem: i + 1,
         address,
@@ -198,10 +198,12 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         identity,
         user,
         port: savedPort,
+        jumps,
         group,
         folderAvailable: true,
         folderShortened: false,
         keyOmitted: false,
+        proxyPasswordOmitted: false,
         problem: !address
           ? "no host name is set"
           : hosts.some((h) => h.label === name)
@@ -218,24 +220,27 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       name: string;
       address: string;
       folder?: string[];
+      settings?: SettingsSpec;
       keyOmitted?: boolean;
+      proxyPasswordOmitted?: boolean;
       folderShortened?: boolean;
       problem?: string;
     }[],
   ): CsvPreview {
     fileGroup = group;
-    fileSettings = [];
+    fileSettings = sessions.map((session) => session.settings ?? {});
     const rows = sessions.map((session, at) => {
       const folder = session.folder ?? [];
       return {
         sourceItem: at + 1,
         name: session.name,
         address: session.address,
-        ...fileLogin(folder),
+        ...fileLogin(folder, fileSettings[at]),
         group: folder,
         folderAvailable: true,
         folderShortened: session.folderShortened ?? false,
         keyOmitted: session.keyOmitted ?? false,
+        proxyPasswordOmitted: session.proxyPasswordOmitted ?? false,
         problem:
           session.problem ??
           (hosts.some((host) => host.label === session.name) ? "already saved" : null),
@@ -275,15 +280,19 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
 
   function fileLogin(folder: string[], settings: SettingsSpec = {}) {
     let parent: string | null = null;
+    let inherited: SettingsSpec = {};
     for (const name of [fileGroup, ...folder]) {
       const child = groups.find((group) => group.name === name && group.parent === parent);
       if (!child) break;
+      inherited = inheritSettings(child.settings, inherited);
       parent = child.id;
     }
+    const login = inheritSettings(settings, inherited);
     return {
-      port: nearest(parent, settings.port, "port") ?? 22,
-      user: nearest(parent, settings.user, "user") ?? null,
-      identity: nearest(parent, settings.identity, "identity") ?? null,
+      port: login.port ?? 22,
+      user: login.user ?? null,
+      identity: login.identity ?? null,
+      jumps: [...(login.jumps ?? [])],
     };
   }
 
@@ -653,7 +662,12 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       sessionPreview("PuTTY", [
         { name: "putty-web", address: "web.putty.internal" },
         { name: "kitty-db", address: "db.kitty.internal", keyOmitted: true },
-        { name: "putty-web", address: "second.kitty.internal" },
+        {
+          name: "putty-web",
+          address: "web.putty.internal",
+          settings: { jumps: ["ops@relay.example:2222"] },
+          proxyPasswordOmitted: true,
+        },
         { name: "serial-console", address: "", problem: "a serial session, not SSH" },
       ]),
     csvRemap: async (token, fields) => {
@@ -689,6 +703,15 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
               : null);
         if (!reason) {
           const login = fileLogin(row.group, fileSettings[i]);
+          if (
+            fileGroup === "PuTTY" &&
+            (login.jumps.length !== row.jumps.length ||
+              login.jumps.some((hop, at) => hop !== row.jumps[at]))
+          ) {
+            throw new Error(
+              "the SSH jump route changed since preview; review the selected hosts again",
+            );
+          }
           if (login.identity !== row.identity) {
             reason = "SSH identity changed since preview; review this row again";
           } else if (login.user !== row.user || login.port !== row.port) {
@@ -733,6 +756,9 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         added += 1;
         if (row.keyOmitted) {
           ignoredFields.push(`private key for item ${row.sourceItem} (${row.name})`);
+        }
+        if (row.proxyPasswordOmitted) {
+          ignoredFields.push(`ProxyPassword for item ${row.sourceItem} (${row.name})`);
         }
         if (row.folderShortened) {
           const actual = [fileGroup, ...row.group].join("/");

@@ -25,6 +25,22 @@ pub enum Value {
     Number(u32),
 }
 
+/// The settings needed to construct a local SSH session. Other saved values
+/// can include credentials and need not enter the parsed value map.
+const LOCAL_FIELDS: &[&str] = &[
+    "HostName",
+    "PortNumber",
+    "UserName",
+    "PublicKeyFile",
+    "Protocol",
+    "ProxyMethod",
+    "ProxyType",
+    "ProxySOCKSVersion",
+    "ProxyHost",
+    "ProxyPort",
+    "ProxyUsername",
+];
+
 /// Most sessions read; far more than anyone keeps.
 const MAX_SESSIONS: usize = 20_000;
 /// Longest value read across continued lines; PuTTY's are short.
@@ -272,12 +288,21 @@ pub fn session_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) ->
 /// One Unix session file, with the session name already unescaped.
 #[must_use]
 pub fn session_file(name: &str, text: &str) -> Option<ConfigHost> {
-    let values = text
+    let mut values = HashMap::new();
+    let mut proxy_password_omitted = false;
+    for (key, value) in text
         .lines()
         .filter_map(|line| line.trim_end_matches('\r').split_once('='))
-        .map(|(k, v)| (k.to_owned(), Value::Text(v.to_owned())))
-        .collect::<HashMap<_, _>>();
-    session(name, &values)
+    {
+        if key == "ProxyPassword" {
+            proxy_password_omitted = !value.is_empty();
+        } else if LOCAL_FIELDS.contains(&key) {
+            values.insert(key.to_owned(), Value::Text(value.to_owned()));
+        }
+    }
+    let mut host = session(name, &values)?;
+    host.proxy_password_omitted = proxy_password_omitted;
+    Some(host)
 }
 
 /// Where PuTTY keeps its sessions on Unix, first match first: the

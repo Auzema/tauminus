@@ -961,22 +961,91 @@ describe("File or cloud", () => {
     expect(made.app.hosts.getSnapshot().view).toMatchObject({ hosts: [], groups: [] });
 
     await source.click();
-    await preview.getByRole("checkbox", { name: /second\.kitty\.internal/ }).click();
+    const direct = preview.getByRole("checkbox", {
+      name: /putty-web, web\.putty\.internal:22, SSH jump route: direct/,
+    });
+    const relayed = preview.getByRole("checkbox", {
+      name: /putty-web, web\.putty\.internal:22, SSH jump route: ops@relay\.example:2222/,
+    });
+    await expect.element(direct).toBeChecked();
+    await expect.element(direct).not.toHaveAccessibleName(/ProxyPassword/);
+    await expect.element(relayed).not.toBeChecked();
     await expect
-      .element(preview.getByRole("checkbox", { name: /web\.putty\.internal/ }))
-      .not.toBeChecked();
+      .element(relayed)
+      .toHaveAccessibleName(
+        "Item 3: putty-web, web.putty.internal:22, SSH jump route: ops@relay.example:2222 " +
+          "(ProxyPassword omitted) (duplicate of item 1)",
+      );
+    await relayed.click();
+    await expect.element(direct).not.toBeChecked();
     await preview.getByRole("checkbox", { name: /db\.kitty\.internal/ }).click();
     expect(made.app.hosts.getSnapshot().view).toMatchObject({ hosts: [], groups: [] });
     await preview.getByRole("button", { name: "Import selected hosts" }).click();
     await expect
+      .poll(() => page.getByRole("alert").element().textContent)
+      .toBe(
+        "Imported 1 host from PuTTY; skipped 3: putty-web (item 1: duplicate name), " +
+          "kitty-db (item 2: not selected), serial-console (item 4: a serial session, not SSH). " +
+          "Ignored fields: ProxyPassword for item 3 (putty-web)",
+      );
+    expect(savedHosts(made)).toMatchObject([
+      {
+        label: "putty-web",
+        address: "web.putty.internal",
+        settings: { jumps: ["ops@relay.example:2222"] },
+      },
+    ]);
+  });
+
+  it("saves neither selected PuTTY session when one inherited SSH jump chain changes", async () => {
+    const made = await setup();
+    const group = { id: "putty", name: "PuTTY" };
+    await made.app.hosts.saveGroup({
+      ...group,
+      settings: { jumps: ["edge.example", "hop.example"] },
+    });
+    await open(made, { mode: "fileOrCloud" });
+    const source = page.getByRole("button", { name: "PuTTY on this computer" });
+    const preview = page.getByRole("region", { name: "PuTTY import preview" });
+    const apply = preview.getByRole("button", { name: "Import selected hosts" });
+    await source.click();
+    const unchanged = preview.getByRole("checkbox", { name: /putty-web.*ops@relay\.example:2222/ });
+    const inherited = preview.getByRole("checkbox", {
+      name: /kitty-db.*edge\.example → hop\.example/,
+    });
+    await unchanged.click();
+    await expect.element(unchanged).toBeChecked();
+    await expect.element(inherited).toBeChecked();
+
+    await made.app.hosts.saveGroup({
+      ...group,
+      settings: { jumps: ["hop.example", "edge.example"] },
+    });
+    await apply.click();
+    await expect
       .element(page.getByRole("alert"))
       .toHaveTextContent(
-        "Imported 1 host from PuTTY; skipped 3: putty-web (item 1: duplicate name), " +
-          "kitty-db (item 2: not selected), serial-console (item 4: a serial session, not SSH)",
+        "Import from PuTTY failed: the SSH jump route changed since preview; review the selected hosts again",
       );
-    expect(savedHosts(made).map(({ label, address }) => [label, address])).toEqual([
-      ["putty-web", "second.kitty.internal"],
-    ]);
+    expect(savedHosts(made)).toEqual([]);
+    await expect.element(unchanged).toBeChecked();
+    await expect.element(inherited).toBeChecked();
+
+    await source.click();
+    const updated = preview.getByRole("checkbox", {
+      name: /kitty-db.*hop\.example → edge\.example/,
+    });
+    await expect.element(updated).not.toBeChecked();
+    await expect.element(unchanged).toBeChecked();
+    await updated.click();
+    await apply.click();
+    await expect
+      .poll(() =>
+        savedHosts(made)
+          .map((host) => host.label)
+          .toSorted(),
+      )
+      .toEqual(["kitty-db", "putty-web"]);
   });
 
   it("reviews MobaXterm sessions, cancels without saving and rechecks the selected names", async () => {

@@ -19,9 +19,18 @@ pub trait LinkSettingsSource: Send + Sync + 'static {
     fn default_identity_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
+
+    /// A mutable default jump list exposes the revision held during a reviewed import.
+    fn default_jump_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
 }
 
 impl LinkSettingsSource for SettingsBook {
+    fn default_jump_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.jump_changes())
+    }
+
     fn default_identity_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.identity_changes())
     }

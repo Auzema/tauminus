@@ -123,10 +123,12 @@ pub(crate) struct CsvRow {
     user: Option<String>,
     identity: Option<String>,
     port: u16,
+    jumps: Vec<String>,
     group: Vec<String>,
     folder_available: bool,
     folder_shortened: bool,
     key_omitted: bool,
+    proxy_password_omitted: bool,
     problem: Option<String>,
 }
 
@@ -414,9 +416,12 @@ async fn preview_rows(
     let omitted_columns = parsed.omitted_columns;
     let omitted_rows = parsed.omitted_rows;
     let mut states = book.file_import_rows(source.group(), &parsed.hosts).await?;
-    if let Some(vault) = vault {
-        for row in &mut states {
+    for row in &mut states {
+        if let Some(vault) = vault {
             row.watch_identity(vault);
+        }
+        if matches!(source, Source::Putty) {
+            row.require_reviewed_path();
         }
     }
     let local_user = crate::ssh::local_user().ok();
@@ -435,10 +440,12 @@ async fn preview_rows(
                 display_user(state, local_user.as_deref())
             },
             port: state.port,
+            jumps: state.jumps().iter().map(ToString::to_string).collect(),
             identity: state.identity.as_ref().map(|id| id.as_str().to_owned()),
             folder_available: state.folder_available,
             folder_shortened: entry.folder_truncated,
             key_omitted: entry.key_omitted,
+            proxy_password_omitted: entry.proxy_password_omitted,
             group: entry.folder.iter().map(|s| shown(s.trim())).collect(),
             problem: match &state.state {
                 ConfigState::New => None,
@@ -561,6 +568,11 @@ async fn apply(
         .await
         .map_err(|_| timed_out())??;
         for ((entry, expected), current) in picked.iter_mut().zip(live) {
+            if expected.reviewed_path_changed(&current) {
+                return Err(invalid(
+                    "the SSH jump route changed since preview; review the selected hosts again",
+                ));
+            }
             if current.state != ConfigState::New {
                 continue;
             }
@@ -591,6 +603,7 @@ async fn apply(
     let mut folder_change_count = 0;
     let mut ignored_fields = pending.ignored.clone();
     let mut unlisted_keys = 0;
+    let mut unlisted_proxy_passwords = 0;
     let remaining_details = crate::hosts::MAX_SKIPPED.saturating_sub(report.skipped.len());
     for id in &report.added {
         let Some(host) = inventory.host(id) else {
@@ -599,14 +612,24 @@ async fn apply(
         let Some(row) = selected_rows.get(host.label.as_str()) else {
             continue;
         };
-        if row.key_omitted {
+        for (omitted, field, unlisted) in [
+            (row.key_omitted, "private key", &mut unlisted_keys),
+            (
+                row.proxy_password_omitted,
+                "ProxyPassword",
+                &mut unlisted_proxy_passwords,
+            ),
+        ] {
+            if !omitted {
+                continue;
+            }
             if ignored_fields.len() < crate::hosts::MAX_SKIPPED {
                 ignored_fields.push(format!(
-                    "private key for item {} ({})",
+                    "{field} for item {} ({})",
                     row.source_item, row.name
                 ));
             } else {
-                unlisted_keys += 1;
+                *unlisted += 1;
             }
         }
         let mut saved = Vec::new();
@@ -644,6 +667,11 @@ async fn apply(
     }
     if unlisted_keys > 0 {
         ignored_fields.push(format!("private keys for {unlisted_keys} more items"));
+    }
+    if unlisted_proxy_passwords > 0 {
+        ignored_fields.push(format!(
+            "ProxyPassword for {unlisted_proxy_passwords} more items"
+        ));
     }
     let result = CsvImported {
         folder_change_count,

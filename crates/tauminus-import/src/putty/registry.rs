@@ -12,10 +12,10 @@ use tauminus_app::ports::ConfigHost;
 use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RegCloseKey,
-    RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
+    RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
 };
 
-use super::{MAX_SESSIONS, Value, session, unescape};
+use super::{LOCAL_FIELDS, MAX_SESSIONS, Value, session, unescape};
 
 /// PuTTY's and KiTTY's session keys under the current user.
 pub const PUTTY: &str = r"Software\SimonTatham\PuTTY\Sessions";
@@ -114,7 +114,12 @@ pub fn read_registries(paths: &[&str], limit: usize) -> std::io::Result<(Vec<Con
             let Some(key) = open(root.0, &escaped)? else {
                 continue;
             };
-            if let Some(host) = session(&name, &values(&key)) {
+            let values = LOCAL_FIELDS
+                .iter()
+                .filter_map(|&field| read_value(&key, field).map(|value| (field.to_owned(), value)))
+                .collect::<HashMap<_, _>>();
+            if let Some(mut host) = session(&name, &values) {
+                host.proxy_password_omitted = has_proxy_password(&key);
                 hosts.push(host);
             }
         }
@@ -122,57 +127,61 @@ pub fn read_registries(paths: &[&str], limit: usize) -> std::io::Result<(Vec<Con
     Ok((hosts, 0))
 }
 
-/// A session key's string and number values; any other kind is left out.
-fn values(key: &Key) -> HashMap<String, Value> {
-    let mut values = HashMap::new();
-    for index in 0..1024 {
-        let mut name = [0u16; NAME];
-        let mut name_len = NAME_LEN;
-        // Values PuTTY writes are short; a longer one is skipped.
-        let mut data = vec![0u8; DATA];
-        let mut data_len = DATA_LEN;
-        let mut kind = 0u32;
-        // SAFETY: the buffers hold the lengths passed; the reserved
-        // pointer is null.
-        let status = unsafe {
-            RegEnumValueW(
-                key.0,
-                index,
-                name.as_mut_ptr(),
-                &raw mut name_len,
-                std::ptr::null(),
-                &raw mut kind,
-                data.as_mut_ptr(),
-                &raw mut data_len,
-            )
-        };
-        if status == ERROR_NO_MORE_ITEMS {
-            break;
-        }
-        if status != ERROR_SUCCESS {
-            continue;
-        }
-        let name = String::from_utf16_lossy(&name[..name_len as usize]);
-        let data = &data[..data_len as usize];
-        let value = match kind {
-            REG_DWORD if data.len() == 4 => {
-                Value::Number(u32::from_le_bytes([data[0], data[1], data[2], data[3]]))
-            }
-            REG_SZ | REG_EXPAND_SZ => {
-                let units: Vec<u16> = data
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&p| u16::from_le_bytes(p))
-                    .take_while(|&u| u != 0)
-                    .collect();
-                Value::Text(String::from_utf16_lossy(&units))
-            }
-            _ => continue,
-        };
-        values.insert(name, value);
+/// PuTTY writes a NUL-terminated UTF-16 string, including a single NUL for an empty setting.
+/// A null data buffer asks Windows only for the type and stored size.
+fn has_proxy_password(key: &Key) -> bool {
+    let name = wide("ProxyPassword");
+    let mut kind = 0;
+    let mut len = 0;
+    // SAFETY: key is open, name is NUL-terminated, and both outputs are writable.
+    let status = unsafe {
+        RegQueryValueExW(
+            key.0,
+            name.as_ptr(),
+            std::ptr::null(),
+            &raw mut kind,
+            std::ptr::null_mut(),
+            &raw mut len,
+        )
+    };
+    status == ERROR_SUCCESS && matches!(kind, REG_SZ | REG_EXPAND_SZ) && len > 2
+}
+
+/// Reads only a setting the SSH importer uses, with the same 8 KiB bound as a saved value.
+fn read_value(key: &Key, field: &str) -> Option<Value> {
+    let name = wide(field);
+    let mut data = vec![0u8; DATA];
+    let mut len = DATA_LEN;
+    let mut kind = 0;
+    // SAFETY: key is open, name is NUL-terminated, and data is writable for len bytes.
+    let status = unsafe {
+        RegQueryValueExW(
+            key.0,
+            name.as_ptr(),
+            std::ptr::null(),
+            &raw mut kind,
+            data.as_mut_ptr(),
+            &raw mut len,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
     }
-    values
+    let data = &data[..len as usize];
+    match kind {
+        REG_DWORD => Some(Value::Number(u32::from_le_bytes(data.try_into().ok()?))),
+        REG_SZ | REG_EXPAND_SZ => {
+            let units: Vec<_> = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|bytes| u16::from_le_bytes(*bytes))
+                .take_while(|&unit| unit != 0)
+                .collect();
+            Some(Value::Text(String::from_utf16_lossy(&units)))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -224,6 +233,44 @@ mod tests {
             // SAFETY: four bytes of a DWORD.
             unsafe { RegSetValueExW(key.0, name.as_ptr(), 0, REG_DWORD, bytes.as_ptr(), 4) };
         }
+    }
+
+    #[test]
+    fn local_registry_proxy_password_uses_only_the_configured_string_size() {
+        const MARKER: &str = "synthetic-registry-field-canary";
+        let root = format!(r"Software\Tauminus-proxy-field-test-{}", std::process::id());
+        let primary = format!(r"{root}\PuTTY\Sessions");
+        let kitty = format!(r"{root}\KiTTY\Sessions");
+        let long = MARKER.repeat(DATA);
+        for path in [&primary, &kitty] {
+            write(
+                path,
+                "used",
+                &[("HostName", "db.example"), ("ProxyPassword", &long)],
+                &[],
+            );
+            write(
+                path,
+                "empty",
+                &[("HostName", "empty.example"), ("ProxyPassword", "")],
+                &[],
+            );
+            write(path, "absent", &[("HostName", "plain.example")], &[]);
+        }
+        let (rows, omitted) = read_registries(&[&primary, &kitty], MAX_SESSIONS).unwrap();
+        // SAFETY: deletes only the synthetic test subtree created above.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&root).as_ptr()) };
+        assert_eq!(omitted, 0);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(
+            rows.iter().filter(|row| row.proxy_password_omitted).count(),
+            2
+        );
+        for row in &rows {
+            assert_eq!(row.proxy_password_omitted, row.alias == "used");
+            assert!(!row.key_omitted);
+        }
+        assert!(!format!("{rows:?}").contains(MARKER));
     }
 
     #[test]

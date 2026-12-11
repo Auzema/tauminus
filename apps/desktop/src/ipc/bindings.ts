@@ -1838,10 +1838,12 @@ export type CsvRow = {
 	user: string | null,
 	identity: string | null,
 	port: number,
+	jumps: string[],
 	group: string[],
 	folderAvailable: boolean,
 	folderShortened: boolean,
 	keyOmitted: boolean,
+	proxyPasswordOmitted: boolean,
 	problem: string | null,
 };
 

@@ -131,7 +131,10 @@ async fn local_sessions_wait_for_confirmation_and_report_the_chosen_duplicate() 
     }
     assert_eq!(
         done.ignored_fields,
-        [format!("private key for item {} (web)", chosen + 1)]
+        [
+            format!("private key for item {} (web)", chosen + 1),
+            format!("ProxyPassword for item {} (web)", chosen + 1)
+        ]
     );
     assert!(
         apply(&import, &book, next.token, vec![chosen])
@@ -156,6 +159,119 @@ async fn local_sessions_wait_for_confirmation_and_report_the_chosen_duplicate() 
             .as_str(),
         "PuTTY"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn identical_local_sessions_show_the_route_that_will_be_saved() {
+    let dir = scratch("putty-duplicate-routes");
+    let sessions = dir.join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let endpoint = "HostName=db.example\nUserName=deploy\nPortNumber=2200";
+    std::fs::write(sessions.join("db"), endpoint).unwrap();
+    std::fs::write(
+        sessions.join("%64b"),
+        format!(
+            "{endpoint}\nProxyMethod=6\nProxyHost=relay.example\nProxyUsername=ops\nProxyPort=2222"
+        ),
+    )
+    .unwrap();
+    let book = book_in(&dir).await;
+    let import = CsvImport::default();
+    let review = preview(&dir, &import, &book, 20).await;
+    let wire = serde_json::to_value(&review).unwrap();
+    let rows = wire["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["name"], "db");
+        assert_eq!(row["address"], "db.example");
+        assert_eq!(row["user"], "deploy");
+        assert_eq!(row["port"], 2200);
+    }
+    let jumped = rows
+        .iter()
+        .position(|row| row["jumps"] == serde_json::json!(["ops@relay.example:2222"]))
+        .unwrap();
+    assert_eq!(rows[1 - jumped]["jumps"], serde_json::json!([]));
+    let done = apply(
+        &import,
+        &book,
+        review.token,
+        vec![u32::try_from(jumped).unwrap()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.result.added, 1);
+    let inventory = book_in(&dir).await.snapshot().await;
+    let host = inventory.hosts().next().unwrap();
+    assert_eq!(
+        host.settings.jumps.as_ref().unwrap()[0].to_string(),
+        "ops@relay.example:2222"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_inherited_putty_jump_requires_a_fresh_preview_for_the_whole_selection() {
+    use tauminus_domain::Hop;
+
+    let dir = scratch("putty-route-changed");
+    let sessions = dir.join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    std::fs::write(sessions.join("inherited"), "HostName=inherited.example").unwrap();
+    std::fs::write(
+        sessions.join("fixed"),
+        "HostName=fixed.example\nProxyMethod=6\nProxyHost=fixed-hop.example",
+    )
+    .unwrap();
+    let book = book_in(&dir).await;
+    let with_hop = |hop: &str| {
+        let mut parent = group("putty", "PuTTY", None, None);
+        parent.settings.jumps = Some(vec![Hop::parse(hop).unwrap()]);
+        parent
+    };
+    book.edit(|inv| inv.put_group(with_hop("before.example")))
+        .await
+        .unwrap();
+    let import = CsvImport::default();
+    let first = preview(&dir, &import, &book, 20).await;
+    let hops = |review: &CsvPreview, name: &str| {
+        review
+            .rows
+            .iter()
+            .find(|row| row.name == name)
+            .unwrap()
+            .jumps
+            .clone()
+    };
+    assert_eq!(hops(&first, "inherited"), ["before.example"]);
+    assert_eq!(hops(&first, "fixed"), ["fixed-hop.example"]);
+
+    book_in(&dir)
+        .await
+        .edit(|inv| inv.put_group(with_hop("after.example")))
+        .await
+        .unwrap();
+    let before_apply = std::fs::read(dir.join("hosts.json")).unwrap();
+    let error = apply(&import, &book, first.token, vec![0, 1])
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .message
+            .contains("SSH jump route changed since preview")
+    );
+    assert_eq!(std::fs::read(dir.join("hosts.json")).unwrap(), before_apply);
+    assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 0);
+
+    let fresh = preview(&dir, &import, &book, 20).await;
+    assert_eq!(hops(&fresh, "inherited"), ["after.example"]);
+    assert_eq!(hops(&fresh, "fixed"), ["fixed-hop.example"]);
+    let saved = apply(&import, &book, fresh.token, vec![0, 1])
+        .await
+        .unwrap();
+    assert_eq!(saved.result.added, 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -318,6 +434,60 @@ async fn both_local_registry_stores_feed_one_review() {
     assert_eq!(
         saved.hosts().next().unwrap().address.as_str(),
         "second.example"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn local_proxy_password_omission_is_reported_only_by_name_for_saved_sessions() {
+    const MARKER: &str = "synthetic-saved-field-canary";
+    let dir = scratch("putty-proxy-password");
+    let sessions = dir.join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    for (name, setting) in [
+        ("kept", format!("ProxyPassword={MARKER}")),
+        ("skipped", format!("ProxyPassword={MARKER}")),
+        ("empty", "ProxyPassword=".into()),
+        ("plain", String::new()),
+    ] {
+        std::fs::write(
+            sessions.join(name),
+            format!("HostName={name}.example\nProxyMethod=6\nProxyHost=relay.example\n{setting}\n"),
+        )
+        .unwrap();
+    }
+    let book = book_in(&dir).await;
+    let import = CsvImport::default();
+    let review = preview(&dir, &import, &book, 20).await;
+    let public = serde_json::to_value(&review).unwrap();
+    assert!(!public.to_string().contains(MARKER));
+    assert!(!dir.join("hosts.json").exists());
+    let mut selected = Vec::new();
+    let mut expected = String::new();
+    for (at, row) in review.rows.iter().enumerate() {
+        assert!(!row.key_omitted);
+        let configured = matches!(row.name.as_str(), "kept" | "skipped");
+        assert_eq!(public["rows"][at]["proxyPasswordOmitted"], configured);
+        if row.name != "skipped" {
+            selected.push(u32::try_from(at).unwrap());
+        }
+        if row.name == "kept" {
+            expected = format!("ProxyPassword for item {} (kept)", row.source_item);
+        }
+    }
+    let done = apply(&import, &book, review.token, selected).await.unwrap();
+    assert_eq!(done.result.added, 3);
+    assert_eq!(done.result.skipped_count, 1);
+    assert_eq!(done.ignored_fields, [expected]);
+    assert!(!serde_json::to_string(&done).unwrap().contains(MARKER));
+    let stored = std::fs::read_to_string(dir.join("hosts.json")).unwrap();
+    assert!(!stored.contains(MARKER) && !stored.contains("ProxyPassword"));
+    let saved = book_in(&dir).await.snapshot().await;
+    assert_eq!(saved.hosts().count(), 3);
+    assert!(
+        saved
+            .hosts()
+            .all(|host| host.settings.jumps.as_ref().unwrap()[0].to_string() == "relay.example")
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

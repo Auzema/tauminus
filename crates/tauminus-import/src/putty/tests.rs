@@ -121,6 +121,26 @@ fn unix_session_files_read_as_the_registry_does() {
 }
 
 #[test]
+fn local_session_remembers_only_whether_a_proxy_password_was_configured() {
+    const MARKER: &str = "synthetic-proxy-field-canary";
+    for (setting, expected) in [
+        (String::new(), false),
+        ("ProxyPassword=\r\n".into(), false),
+        (format!("ProxyPassword={MARKER}"), true),
+        (format!("ProxyPassword={MARKER}\nProxyPassword="), false),
+        ("ProxyPassword= ".into(), true),
+    ] {
+        let text =
+            format!("HostName=db.example\nProxyMethod=6\nProxyHost=relay.example\n{setting}");
+        let host = session_file("db", &text).unwrap();
+        assert_eq!(host.proxy_password_omitted, expected);
+        assert!(host.identity_files.is_empty());
+        assert_eq!(host.proxy_jump.as_deref(), Some("relay.example"));
+        assert!(!format!("{host:?}").contains(MARKER));
+    }
+}
+
+#[test]
 fn names_unescape_in_either_case_and_keep_a_stray_percent() {
     assert_eq!(unescape("a%20b%2fc"), "a b/c");
     assert_eq!(unescape("100%"), "100%");

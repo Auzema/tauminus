@@ -90,6 +90,12 @@ across the PuTTY and KiTTY registries. On Unix it uses the first existing
 PuTTY session directory. If another entry exists at the limit, the
 preview and the import report say that at least one entry was omitted.
 
+The local session preview shows a direct connection or the SSH jump hosts
+the saved host would use, including jumps inherited from its group. If
+that route changes before saving, the affected session needs another
+review. For a session with a configured `ProxyPassword`, the preview and
+the report for the saved host identify the omitted field by name alone.
+
 ## Consequences
 
 - Moving from PuTTY, MobaXterm, SecureCRT, Termius (CSV) or mRemoteNG

@@ -94,6 +94,10 @@ export function FileImportForm({
           old.user !== row.user ||
           old.port !== row.port ||
           old.identity !== row.identity ||
+          (kind === "putty" &&
+            (old.jumps?.join("\0") !== row.jumps?.join("\0") ||
+              old.keyOmitted !== row.keyOmitted ||
+              old.proxyPasswordOmitted !== row.proxyPasswordOmitted)) ||
           (row.identity !== null &&
             (changed.has(row.identity) ||
               previous?.identities.get(row.identity)?.user !== identities.get(row.identity)?.user))
@@ -122,15 +126,16 @@ export function FileImportForm({
   const discard = async () => {
     if (owner.current.token !== undefined) await store.csvDiscard(owner.current.token);
     delete owner.current.token;
-    selectionStarted.current = false;
     if (owner.current.alive) setPreview(undefined);
   };
   const choose = async (source: PreviewImportKind) => {
+    const previous = source === "putty" && kind === source ? preview : undefined;
+    if (!previous) selectionStarted.current = false;
     await discard();
     if (!owner.current.alive) return;
     setKind(source);
     const next = await store.filePreview(source);
-    if (next) await receive(next);
+    if (next) await receive(next, previous);
   };
   const remap = async (at: number, field: CsvField | null) => {
     if (!preview) return;
@@ -264,9 +269,15 @@ export function FileImportForm({
                     {row.identity &&
                       !identity &&
                       ` (uses the account from vault identity ${row.identity} when set${row.user ? `, fallback ${row.user}` : ""})`}
+                    {kind === "putty" &&
+                      row.address &&
+                      !row.problem &&
+                      row.jumps &&
+                      `, SSH jump route: ${row.jumps.length ? row.jumps.join(" → ") : "direct"}`}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {row.folderShortened && " (source folder shortened)"}
                     {row.keyOmitted && " (private key omitted: unsupported format)"}
+                    {row.proxyPasswordOmitted && " (ProxyPassword omitted)"}
                     {!row.folderAvailable && " (requested folder cannot be created)"}
                     {row.problem && ` (${row.problem})`}
                     {selected !== undefined &&
