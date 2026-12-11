@@ -13,7 +13,15 @@ import { SyncSettings } from "@/features/sync/SyncSettings.tsx";
 import type { Workbench } from "@/app/workbench.ts";
 import { HookEntries } from "./HookEntries.tsx";
 import type { AgentsClient } from "@/ipc/agents.ts";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
 import {
@@ -252,6 +260,21 @@ export function SettingsDialog({
   const askKey = `${hostId ?? ""}\u0000${group}`;
   const asking = askingFor === askKey;
   const setAsking = (on: boolean) => setAskingFor(on ? askKey : undefined);
+  const cancelResetOnEscape = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setAsking(false);
+    }
+  };
+  const cancelReset = useRef<HTMLButtonElement>(null);
+  const resetButton = useRef<HTMLButtonElement>(null);
+  const previousReset = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (asking) cancelReset.current?.focus();
+    else if (previousReset.current === askKey) resetButton.current?.focus();
+    previousReset.current = asking ? askKey : undefined;
+  }, [asking, askKey]);
 
   // Opening Settings again while it is open moves to the group and host asked for.
   const [seen, setSeen] = useState({ group: initialGroup, host: initialHost });
@@ -790,10 +813,20 @@ export function SettingsDialog({
             asking ? (
               <fieldset className="tm-set-confirm" aria-label="Confirm reset">
                 <span>{what}?</span>
-                <Button size="sm" data-autofocus onClick={() => setAsking(false)}>
+                <Button
+                  size="sm"
+                  ref={cancelReset}
+                  onKeyDown={cancelResetOnEscape}
+                  onClick={() => setAsking(false)}
+                >
                   Cancel
                 </Button>
-                <Button size="sm" variant="danger" onClick={() => resetGroup(group)}>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onKeyDown={cancelResetOnEscape}
+                  onClick={() => resetGroup(group)}
+                >
                   Reset
                 </Button>
               </fieldset>
@@ -802,6 +835,7 @@ export function SettingsDialog({
                 size="sm"
                 variant="ghost"
                 className="tm-set-reset"
+                ref={resetButton}
                 icon={<Undo />}
                 disabled={n === 0}
                 {...(n === 0 ? { reason: "Nothing changed in this group" } : {})}
