@@ -8,7 +8,6 @@ import type {
   EnvSpec,
   ForwardSpec,
   GroupView,
-  GuardSpec,
   HostView,
   IdentityView,
   ProtocolSpec,
@@ -20,7 +19,6 @@ import { isUserName } from "@/features/ssh/destination.ts";
 
 import {
   MAX_LIST,
-  RUST_WORDS,
   USER_RULE,
   agentProblem,
   hostProblem,
@@ -28,7 +26,6 @@ import {
   labelProblem,
   rustTrim,
 } from "./add-host.ts";
-import { PROD_TAG } from "./hosts-store.ts";
 
 /** `a, b ,c` → `["a", "b", "c"]`; blank → `undefined`, meaning inherit. */
 export function list(text: string): string[] | undefined {
@@ -74,45 +71,6 @@ export function withEdits(
   return settings;
 }
 
-type GuardChoice = "inherit" | "on" | "off";
-
-export interface GuardFieldsState {
-  enabled: GuardChoice;
-  /** One pattern per line. */
-  allow: string;
-  deny: string;
-}
-
-export function guardFields(guard: GuardSpec | null | undefined): GuardFieldsState {
-  return {
-    enabled: guard?.enabled == null ? "inherit" : guard.enabled ? "on" : "off",
-    allow: (guard?.allow ?? []).join("\n"),
-    deny: (guard?.deny ?? []).join("\n"),
-  };
-}
-
-function lines(text: string): string[] {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-export function guardChoice(value: string): GuardChoice {
-  return value === "on" || value === "off" ? value : "inherit";
-}
-
-/** The guard fields over `base`; nothing set means no guard settings at all. */
-export function withGuard(base: SettingsSpec, fields: GuardFieldsState): SettingsSpec {
-  const guard: GuardSpec = {
-    enabled: fields.enabled === "inherit" ? null : fields.enabled === "on",
-    allow: lines(fields.allow),
-    deny: lines(fields.deny),
-  };
-  const empty = guard.enabled === null && guard.allow?.length === 0 && guard.deny?.length === 0;
-  return { ...base, guard: empty ? null : guard };
-}
-
 /** The character sets a host's shell may speak, with what each is for. */
 export const ENCODINGS: readonly (readonly [EncodingSpec, string])[] = [
   ["UTF-8", "UTF-8"],
@@ -131,9 +89,16 @@ export function encodingChoice(value: string): EncodingSpec | "inherit" {
   return ENCODINGS.find(([spec]) => spec === value)?.[0] ?? "inherit";
 }
 
+/** A setting a level turns on, turns off, or leaves to its groups. */
+type Choice = "inherit" | "on" | "off";
+
+export function choiceOf(value: string): Choice {
+  return value === "on" || value === "off" ? value : "inherit";
+}
+
 export interface SessionFieldsState {
-  forwardAgent: GuardChoice;
-  history: GuardChoice;
+  forwardAgent: Choice;
+  history: Choice;
   /** The shell's character set, or `inherit`. */
   encoding: EncodingSpec | "inherit";
   /** One `NAME=value` per line. */
@@ -233,9 +198,7 @@ export type ProblemField =
   | "jumps"
   | "identityFiles"
   | "identityAgent"
-  | "env"
-  | "deny"
-  | "allow";
+  | "env";
 export type Problems = Partial<Record<ProblemField, string>>;
 
 /** Most tags on a host (`MAX_TAGS`) and bytes in one tag (`MAX_TAG`). */
@@ -243,10 +206,6 @@ const MAX_TAGS = 32;
 const MAX_TAG = 32;
 /** Longest key file path the backend takes, in bytes (`MAX_PATH`). */
 const MAX_PATH = 4096;
-/** Most patterns in one guard list, characters and `*` in one pattern. */
-const MAX_PATTERNS = 100;
-const MAX_PATTERN = 256;
-const MAX_STARS = 16;
 
 function portProblem(text: string): string | undefined {
   const number = port(text);
@@ -298,31 +257,6 @@ export function identityAgentProblem(text: string): string | undefined {
 }
 
 /**
- * Why the backend refuses one guard list's lines, or undefined: at most 100
- * patterns, each as `Pattern::parse` takes it, and for `allow` a first word
- * with no wildcard (`GuardSettings::new`). O(n).
- */
-export function patternsProblem(text: string, allow: boolean): string | undefined {
-  const patterns = lines(text);
-  if (patterns.length > MAX_PATTERNS) return `At most ${MAX_PATTERNS} patterns`;
-  for (const line of patterns) {
-    const pattern = rustTrim(line);
-    if (
-      pattern === "" ||
-      Array.from(pattern).length > MAX_PATTERN ||
-      /\p{Cc}/u.test(pattern) ||
-      pattern.split("*").length - 1 > MAX_STARS
-    ) {
-      return `${line}: a pattern is 1 to ${MAX_PATTERN} characters with no control characters and at most ${MAX_STARS} *`;
-    }
-    if (allow && /[*?]/u.test(pattern.split(RUST_WORDS)[0] ?? "")) {
-      return `${line}: an allow pattern starts with a command name, such as rm -rf /tmp/*`;
-    }
-  }
-  return undefined;
-}
-
-/**
  * What a host or group form sends, as text. A field left out (hidden by the
  * protocol, or not on the form) is not checked.
  */
@@ -337,7 +271,6 @@ interface CheckedFields {
   readonly jumps?: string | undefined;
   readonly identityFiles?: string | undefined;
   readonly identityAgent?: string | undefined;
-  readonly guard: GuardFieldsState;
   /** The saved route is a `ProxyCommand`, which takes no jump hosts. */
   readonly proxyCommand: boolean;
 }
@@ -365,8 +298,6 @@ export function problemsOf(fields: CheckedFields): Problems {
   if (fields.identityAgent !== undefined) {
     add("identityAgent", identityAgentProblem(fields.identityAgent));
   }
-  add("deny", patternsProblem(fields.guard.deny, false));
-  add("allow", patternsProblem(fields.guard.allow, true));
   return found;
 }
 
@@ -479,62 +410,6 @@ export function ownsPath(fields: {
   route: SettingsSpec["route"];
 }): boolean {
   return fields.direct || fields.route != null || list(fields.jumps) !== undefined;
-}
-
-/** A pattern a host gets from a group, and that group's name. */
-export interface InheritedPattern {
-  readonly pattern: string;
-  readonly group: string;
-}
-
-/** The guard a host or group gets from the groups above it. */
-export interface InheritedGuard {
-  /** The nearest group that turns the guard on or off. */
-  readonly enabled: { readonly on: boolean; readonly group: string } | undefined;
-  readonly allow: readonly InheritedPattern[];
-  readonly deny: readonly InheritedPattern[];
-}
-
-/**
- * The guard settings of `groupId` and the groups above it, as
- * `Inventory::guarded` and `guard_policy` read them: the nearest level's
- * on or off wins, and the patterns of every level apply. O(d·p).
- */
-export function inheritedGuard(groups: readonly GroupView[], groupId: string): InheritedGuard {
-  const byId = new Map(groups.map((group) => [group.id, group]));
-  const seen = new Set<string>();
-  let enabled: InheritedGuard["enabled"];
-  const allow: InheritedPattern[] = [];
-  const deny: InheritedPattern[] = [];
-  let group = byId.get(groupId);
-  while (group && !seen.has(group.id)) {
-    seen.add(group.id);
-    const guard = group.settings.guard;
-    if (!enabled && guard?.enabled != null) enabled = { on: guard.enabled, group: group.name };
-    for (const pattern of guard?.allow ?? []) allow.push({ pattern, group: group.name });
-    for (const pattern of guard?.deny ?? []) deny.push({ pattern, group: group.name });
-    group = group.parent ? byId.get(group.parent) : undefined;
-  }
-  return { enabled, allow, deny };
-}
-
-/**
- * What "inherit" means for a host's guard, as `Inventory::guarded` decides:
- * the nearest group that turns it on or off, else on when the host is
- * tagged `prod`. Tags compare as `Tag::parse` stores them, lower case.
- */
-export function inheritedGuardText(inherited: InheritedGuard, tags: string): string {
-  if (inherited.enabled)
-    return `Inherit: ${inherited.enabled.on ? "On" : "Off"} (from ${inherited.enabled.group})`;
-  const prod = (list(tags) ?? []).some((tag) => tag.toLowerCase() === PROD_TAG);
-  return prod ? "Inherit: On (tagged prod)" : "Inherit: Off (not tagged prod)";
-}
-
-/** What "inherit" means for a group's guard: its parents', else the hosts' tags. */
-export function inheritedGroupGuardText(inherited: InheritedGuard): string {
-  return inherited.enabled
-    ? `Inherit: ${inherited.enabled.on ? "On" : "Off"} (from ${inherited.enabled.group})`
-    : "Inherit: On for hosts tagged prod";
 }
 
 /** A highlight set a level gets from a group, and that group's name. */
@@ -701,7 +576,6 @@ export interface HostFields {
   readonly identityFiles: string;
   readonly identityAgent: string;
   readonly identity: string;
-  readonly guard: GuardFieldsState;
   readonly session: SessionFieldsState;
   readonly rules: readonly RuleRow[];
   readonly startup: readonly string[];
@@ -724,7 +598,6 @@ export function hostFields(host: HostView): HostFields {
     identityFiles: draft.identityFiles,
     identityAgent: draft.identityAgent,
     identity: draft.identity,
-    guard: guardFields(host.settings.guard),
     session: draft.session,
     rules: (host.forwards ?? []).map(ruleRow),
     startup: draft.startup,
@@ -746,7 +619,6 @@ const HOST_FIELDS = [
   "identityFiles",
   "identityAgent",
   "identity",
-  "guard",
   "session",
   "rules",
   "startup",
@@ -838,7 +710,7 @@ const tagList = (text: string) => list(text) ?? [];
  * host the form loaded (`base`), a field at a time: deleting a group saves
  * what the host inherited onto it behind the form. A value the person left
  * as it was takes the saved one, and a value they changed keeps the change.
- * Lists merge entry by entry, so a pattern, variable, tag, forward rule,
+ * Lists merge entry by entry, so a variable, tag, forward rule,
  * snippet or highlight set the deletion copied stays beside the person's
  * own. O(n) in the size of the fields.
  */
@@ -865,11 +737,6 @@ export function merged(base: HostFields, ours: HostFields, theirs: HostFields): 
     identityFiles: scalar("identityFiles"),
     identityAgent: scalar("identityAgent"),
     identity: scalar("identity"),
-    guard: {
-      enabled: leaf(base.guard.enabled, ours.guard.enabled, theirs.guard.enabled),
-      allow: mergedText(base.guard.allow, ours.guard.allow, theirs.guard.allow, lines, same, "\n"),
-      deny: mergedText(base.guard.deny, ours.guard.deny, theirs.guard.deny, lines, same, "\n"),
-    },
     session: {
       forwardAgent: leaf(
         base.session.forwardAgent,

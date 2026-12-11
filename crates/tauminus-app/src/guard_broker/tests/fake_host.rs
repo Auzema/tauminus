@@ -20,11 +20,10 @@ use crate::guard_broker::ports::{
     Bundled, ConsentRecord, GuardRecords, HelperSource, InstallLink, InstallLinks, RecordError,
     RunOutcome, Target, Unsupported,
 };
-use crate::host_install::{GuardRead, InstallGuard};
 use crate::ports::{
     BoxFuture, Clock, EntryKind, ExecError, ExecOutput, ExecRequest, FsError, FsStat,
     HelperLocator, HostAction, HostExec, Located, ProjectFs, ProjectReadHandle, ProjectStage,
-    PublishTarget, QueueFence, RemoteEntry, Transport, Withheld,
+    PublishTarget, QueueFence, RemoteEntry, Transport,
 };
 
 pub(super) const HOME: &str = "/home/a";
@@ -78,8 +77,6 @@ pub(super) struct FsState {
     pub(super) log: Option<Arc<Mutex<Vec<String>>>>,
     /// Runs once, the first time this path is looked at with `lstat`.
     pub(super) on_lstat: Option<(String, Box<dyn FnOnce() + Send>)>,
-    /// Runs once, right after a staged file is published.
-    pub(super) on_publish: Option<Box<dyn FnOnce() + Send>>,
     /// The inode of each path, given on the first ask: a link shares it, and
     /// a new file at a path gets a new one.
     pub(super) inodes: BTreeMap<String, u64>,
@@ -201,11 +198,6 @@ impl FakeFs {
         self.state().insert(path, node);
     }
 
-    /// The inode of the file at `path`.
-    pub(super) fn inode(&self, path: &str) -> Option<u64> {
-        self.state().inode(path)
-    }
-
     pub(super) fn node(&self, path: &str) -> Option<Node> {
         self.0
             .lock()
@@ -297,22 +289,6 @@ impl FakeFs {
         if let Some(hook) = hook {
             hook();
         }
-    }
-
-    /// Runs `then` at the `nth` look at `path` with `lstat`, counted from 1.
-    /// An install looks at the helper's path when it starts, then in the
-    /// publish.
-    pub(super) fn on_nth_lstat(&self, path: &str, nth: usize, then: Box<dyn FnOnce() + Send>) {
-        if nth <= 1 {
-            self.state().on_lstat = Some((path.to_owned(), then));
-            return;
-        }
-        let fs = self.clone();
-        let at = path.to_owned();
-        self.state().on_lstat = Some((
-            path.to_owned(),
-            Box::new(move || fs.on_nth_lstat(&at, nth - 1, then)),
-        ));
     }
 
     /// Records an event in the shared log and not among the writes.
@@ -438,12 +414,6 @@ impl Stage {
         };
         match fs.sent(link) {
             Ok(Ok(())) => {
-                // After the link's reply, past the fence: a save here is one
-                // that came after the publish.
-                let hook = fs.state().on_publish.take();
-                if let Some(hook) = hook {
-                    hook();
-                }
                 fs.state().remove(&path);
                 fs.note(format!("unlink {path}"));
                 Ok(true)
@@ -1180,48 +1150,6 @@ impl GuardRecords for Records {
     }
 }
 
-/// The guard of the rig's host: its read, and whether reading it fails.
-pub(super) struct Guard(pub(super) Arc<Mutex<GuardRead>>, pub(super) AtomicBool);
-
-/// The guard's fence: a policy save changes the read under the same lock.
-struct GuardFence {
-    read: Arc<Mutex<GuardRead>>,
-    revision: u64,
-}
-
-impl QueueFence for GuardFence {
-    fn hold(&self, queue: &mut dyn FnMut()) -> Result<(), Withheld> {
-        let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
-        if read.revision != self.revision {
-            return Err(Withheld::Stale);
-        }
-        queue();
-        Ok(())
-    }
-}
-
-impl InstallGuard for Guard {
-    fn read<'a>(&'a self, _host: &'a HostRef) -> BoxFuture<'a, Result<GuardRead, ()>> {
-        Box::pin(async move {
-            if self.1.load(Ordering::SeqCst) {
-                return Err(());
-            }
-            Ok(self
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone())
-        })
-    }
-
-    fn fence(&self, _host: &HostId, revision: u64) -> Arc<dyn QueueFence> {
-        Arc::new(GuardFence {
-            read: Arc::clone(&self.0),
-            revision,
-        })
-    }
-}
-
 pub(super) struct Source(pub(super) Mutex<BTreeMap<String, Bundled>>);
 
 impl HelperSource for Source {
@@ -1252,16 +1180,6 @@ pub(super) struct Locator {
     /// [`Located::Unusable`] and none is [`Located::None`], as the production
     /// locator's fresh look says.
     pub(super) fs: std::sync::OnceLock<FakeFs>,
-}
-
-impl Locator {
-    /// Whether a verdict is kept: no forget since the last look that kept one.
-    pub(super) fn keeps_a_verdict(&self) -> bool {
-        matches!(
-            *self.kept.lock().unwrap_or_else(PoisonError::into_inner),
-            Kept::Verdict(_)
-        )
-    }
 }
 
 /// The verdict the fake locator keeps.
@@ -1364,7 +1282,6 @@ pub(super) struct Rig {
     pub(super) hosts: Arc<Hosts>,
     pub(super) commands: Arc<Commands>,
     pub(super) records: Arc<Records>,
-    pub(super) guard: Arc<Guard>,
     pub(super) source: Arc<Source>,
     pub(super) locator: Arc<Locator>,
     pub(super) bindings: Arc<Bindings>,
@@ -1401,14 +1318,6 @@ pub(super) fn rig_for_version(version: &str) -> Rig {
     });
     let records = Arc::new(Records::default());
     *records.log.lock().unwrap() = Some(Arc::clone(&log));
-    let guard = Arc::new(Guard(
-        Arc::new(Mutex::new(GuardRead {
-            label: "web".to_owned(),
-            confirm_name: None,
-            revision: 4,
-        })),
-        AtomicBool::new(false),
-    ));
     let locator = Arc::new(Locator::default());
     let _ = locator.fs.set(fs.clone());
     let bindings = Arc::new(Bindings(Mutex::new("login-a".to_owned())));
@@ -1419,7 +1328,6 @@ pub(super) fn rig_for_version(version: &str) -> Rig {
         source: Arc::clone(&source) as _,
         locator: Arc::clone(&locator) as _,
         records: Arc::clone(&records) as _,
-        guard: Arc::clone(&guard) as _,
         clock: Arc::new(FixedClock),
         bindings: Arc::clone(&bindings) as _,
     }));
@@ -1429,7 +1337,6 @@ pub(super) fn rig_for_version(version: &str) -> Rig {
         hosts,
         commands,
         records,
-        guard,
         source,
         locator,
         bindings,
@@ -1440,22 +1347,6 @@ pub(super) fn rig_for_version(version: &str) -> Rig {
 }
 
 impl Rig {
-    /// Another desktop's installer of the same host: the same host, records
-    /// and guard, and its own installs.
-    pub(super) fn another_installer(&self) -> Arc<HelperInstaller> {
-        Arc::new(HelperInstaller::new(InstallerDeps {
-            new_nonce: rand::random,
-            version: VERSION.to_owned(),
-            links: Arc::clone(&self.links) as _,
-            source: Arc::clone(&self.source) as _,
-            locator: Arc::clone(&self.locator) as _,
-            records: Arc::clone(&self.records) as _,
-            guard: Arc::clone(&self.guard) as _,
-            clock: Arc::new(FixedClock),
-            bindings: Arc::clone(&self.bindings) as _,
-        }))
-    }
-
     /// The saved address now resolves to `server`: the next look at the host
     /// reaches it, and the host resolves to its login.
     pub(super) fn retarget(&self, server: Server) {

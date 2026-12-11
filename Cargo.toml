@@ -124,8 +124,8 @@ todo = "deny"
 undocumented_unsafe_blocks = "deny"
 unimplemented = "deny"
 
-# The guard broker hashes its own binary at start, which takes seconds with
-# an unoptimised SHA-256 over a debug build; tests start many brokers.
+# The helper installer hashes the bundled helper (up to 3 MiB), which is slow
+# with an unoptimised SHA-256 in a debug build; its tests do it many times.
 [profile.dev.package.sha2]
 opt-level = 3
 

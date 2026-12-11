@@ -307,17 +307,15 @@ test.describe("saved hosts", () => {
     await expect(sidebar(page)).toBeVisible();
   });
 
-  test("marks a prod host's pane and tab, and asks before a dangerous command", async ({
+  test("marks a prod host's pane and tab, and runs its commands as on any host", async ({
     page,
   }) => {
     await connectProd(page);
-    await expect(frame(page).focusedPane).toHaveAttribute("data-guarded", "true");
+    await expect(frame(page).focusedPane).toHaveAttribute("data-prod-host", "true");
     const strip = frame(page).tab({ name: "db", exact: true });
     await expect(strip).toBeVisible();
     // The strip's tab says prod too, by text and by name.
-    await expect(strip).toHaveAccessibleDescription(
-      "Production host, commands are checked before they run",
-    );
+    await expect(strip).toHaveAccessibleDescription("Production host");
     await expect(strip.getByText("prod", { exact: true })).toBeVisible();
     // The work area's 2 px line marks production; no pane gets a frame.
     const line = page.getByTestId("prod-line");
@@ -345,76 +343,36 @@ test.describe("saved hosts", () => {
     await expect(tab).toHaveAttribute("aria-current", "page");
     await expect(frame(page).host("db").getByText("prod", { exact: true })).toBeVisible();
 
+    // A command runs at Enter without a question.
     await page.keyboard.type("rm -rf /srv");
     await expect(focusedScreen(page)).toContainText("$ rm -rf /srv");
     await page.keyboard.press("Enter");
-    const dialog = dialogs(page).named("Confirm production command");
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByTestId("guard-text")).toHaveText("rm -rf /srv");
-    await expect(dialog.getByTestId("guard-findings")).toContainText("Deletes files recursively");
-    // The pane's session is in no project of its Home tab, so no folder is named.
-    await expect(dialog).toContainText("It will run on db. This can stop");
-    const run = dialog.getByRole("button", { name: "Run on db" });
-    await expect(run).toHaveAttribute("aria-disabled", "true");
-
-    // A reflexive Enter runs nothing, and neither does a name in the wrong case.
-    await page.keyboard.press("Enter");
-    await page.keyboard.type("DB");
-    await expect(run).toHaveAttribute("aria-disabled", "true");
-    await run.click({ force: true });
-    await expect(dialog).toBeVisible();
-    await expect(focusedScreen(page)).not.toContainText("command not found");
-
-    // Escape asks before it drops the typed name; the line stays.
-    await page.keyboard.press("Escape");
-    await dialog.getByRole("button", { name: "Discard" }).click();
-    await expect(dialog).toHaveCount(0);
-    await expect(focusedScreen(page)).toContainText("$ rm -rf /srv");
-    await expect(focusedScreen(page)).not.toContainText("command not found");
-
-    await page.keyboard.press("Enter");
-    await expect(dialog).toBeVisible();
-    await page.keyboard.type("db");
-    await run.click();
     await expect(focusedScreen(page)).toContainText("rm: command not found");
 
     // A harmless line runs without a question.
     await page.keyboard.type("echo fine");
     await page.keyboard.press("Enter");
     await expect(focusedScreen(page)).toContainText(/^.*fine\s*\$/m);
-    await expect(dialogs(page).named(/^Run |^Confirm production/)).toHaveCount(0);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
   });
 
-  test("asks before a multi-line paste into a prod host", async ({ page, context }) => {
+  test("asks before a multi-line paste into a prod host as into any host", async ({
+    page,
+    context,
+  }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await connectProd(page);
     await page.evaluate(() => navigator.clipboard.writeText("echo one\necho two\n"));
     await page.keyboard.press("Control+Shift+V");
-    const dialog = dialogs(page).named("Paste 2 lines into db?");
+    const dialog = dialogs(page).named("Paste 2 lines?");
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByTestId("guard-text")).toHaveText("echo one\necho two");
+    await expect(dialog.getByTestId("paste-text")).toHaveText("echo one\necho two");
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(focusedScreen(page)).not.toContainText("one");
 
     await page.keyboard.press("Control+Shift+V");
     await dialog.getByRole("button", { name: "Paste" }).click();
     await expect(focusedScreen(page)).toContainText("two");
-  });
-
-  test("turning the guard off in the editor stops the checks", async ({ page }) => {
-    await connectProd(page);
-    const editor = await frame(page).editHost("db");
-    await editor.getByText("Prod guard").click();
-    await choose(editor, "Check commands before they run", "off");
-    await editor.getByRole("button", { name: "Save" }).click();
-    await frame(page).closeHostTools();
-    await expect(frame(page).focusedPane).toHaveAttribute("data-guarded", "false");
-    // The prod tag still marks the work area.
-    await expect(page.getByTestId("prod-line")).toBeVisible();
-    await frame(page).focusedPane.click();
-    await page.keyboard.type("rm -rf /srv");
-    await page.keyboard.press("Enter");
-    await expect(focusedScreen(page)).toContainText("rm: command not found");
   });
 
   test("sets agent forwarding and environment variables, with a warning", async ({ page }) => {

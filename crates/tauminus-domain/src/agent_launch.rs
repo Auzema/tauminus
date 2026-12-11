@@ -3,7 +3,7 @@
 
 //! What an agent launch is made of before any process starts (spec 9.1,
 //! ADR 0037): which agent CLI, and the tokens that tie the launch to the
-//! journal and to the guard.
+//! journal and to the status hook.
 
 use std::fmt;
 
@@ -113,14 +113,14 @@ impl fmt::Display for AgentCli {
 /// How an agent handles tool approvals (spec 27-R1, 27-R2, 27-R3, ADR 0038).
 ///
 /// Stored per device in `state.db` and never synced. [`Self::Supervised`] is
-/// the default on every host; [`Self::FullAccess`] is refused on guarded hosts
-/// and requires an explicit native confirmation dialog naming the host.
+/// the default on every host; [`Self::FullAccess`] requires an explicit native
+/// confirmation dialog naming the host.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum AgentMode {
     /// Every action the agent CLI holds for approval waits for the user.
     #[default]
     Supervised,
-    /// The agent runs without interactive tool approvals on an unguarded host.
+    /// The agent runs without interactive tool approvals.
     FullAccess,
 }
 
@@ -194,7 +194,7 @@ pub struct LaunchTokenError;
 
 /// A 128-bit random token as 32 lower-case hex digits: the agent key in
 /// `TAUMINUS_AGENT` and the runtime session token in `TAUMINUS_SESSION`
-/// (ADR 0037, ADR 0044, ADR 0045). The guard and the status hook refuse
+/// (ADR 0037, ADR 0044, ADR 0045). The helper and the status hook refuse
 /// any other shape, so a launch never carries one. It names a launch; it
 /// is not a secret.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -241,9 +241,6 @@ impl fmt::Display for LaunchToken {
     }
 }
 
-/// Exact releases admitted by the guarded launcher and the broker handshake.
-pub const GUARDED_CODEX_VERSIONS: &[&str] = &["0.172.0", "0.174.0"];
-
 /// Codex releases checked with the offline supervised TUI policy fixture.
 /// The launcher and helper both require an exact match.
 pub const SUPERVISED_CODEX_VERSIONS: &[&str] = &[
@@ -256,9 +253,10 @@ pub const SUPERVISED_CODEX_VERSIONS: &[&str] = &[
 ];
 
 /// First argument before `--` that cannot run the pinned interactive Codex
-/// TUI against the helper. The launcher and both helper modes share this list.
+/// TUI against the helper. The supervised launcher and the helper's
+/// `codex-supervised` mode share this list.
 #[must_use]
-pub fn first_disallowed_guarded_codex_arg<'a, I>(args: I) -> Option<&'a str>
+pub fn first_disallowed_codex_arg<'a, I>(args: I) -> Option<&'a str>
 where
     I: IntoIterator<Item = &'a str>,
 {

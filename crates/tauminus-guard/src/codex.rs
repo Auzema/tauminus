@@ -29,13 +29,13 @@ use std::time::{Duration, Instant};
 
 use nix::sys::signal::{SigSet, Signal};
 use serde_json::{Value, json};
-use tauminus_domain::agent_launch::{
-    GUARDED_CODEX_VERSIONS, SUPERVISED_CODEX_VERSIONS, is_plain_path,
-};
+use tauminus_domain::agent_launch::{SUPERVISED_CODEX_VERSIONS, is_plain_path};
 
-use crate::{check, reason::Reason, sys, wire::Key};
+use crate::sys;
 
 const WAIT: Duration = Duration::from_secs(10);
+/// How long a machine policy read or a thread admission may take.
+const POLICY_WAIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(25);
 const FEATURES: &[&str] = &[
     "apps",
@@ -60,77 +60,38 @@ const FEATURES: &[&str] = &[
     "exec_permission_approvals",
 ];
 
-pub(crate) fn run(
-    socket: PathBuf,
-    spool: PathBuf,
-    executable: &Path,
-    args: &[OsString],
-    env: check::Env,
-) -> Result<ExitCode, Reason> {
-    if env.agent.as_deref().and_then(Key::new).is_none() {
-        return Err(Reason::NoAgent);
-    }
-    if !matches!(&env.session, check::Session::Set(value) if Key::new(value).is_some()) {
-        return Err(Reason::BadSession);
-    }
-    let helper = std::env::current_exe().map_err(failed)?;
-    if ![helper.as_path(), &socket, &spool, executable]
-        .into_iter()
-        .all(plain)
-        || !safe_tui_args(args)
-    {
-        return Err(Reason::BadInput);
-    }
-    let stop = signal_watcher().map_err(failed)?;
-    let rules = Rules::new()?;
-    let guard = Guard {
-        args: check::Args {
-            socket,
-            spool,
-            probe: true,
-            revision: None,
-        },
-        env,
-    };
-    guard.probe(&stop)?;
-    run_session(executable, args, rules, ApprovalPath::Broker(guard), &stop).map_err(failed)
+/// Why supervised Codex did not start. The helper prints only the id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    BadInput,
+    CheckFailed,
 }
 
-/// This entry point has no broker. Only a separately verified interactive
-/// thread may send its first turn through the supervised proxy.
+impl Reason {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::BadInput => "bad-input",
+            Self::CheckFailed => "check-failed",
+        }
+    }
+}
+
+/// Only a separately verified interactive thread may send its first turn
+/// through the supervised proxy.
 pub(crate) fn supervised(executable: &Path, args: &[OsString]) -> Result<ExitCode, Reason> {
     if !plain(executable) || !safe_tui_args(args) {
         return Err(Reason::BadInput);
     }
     let stop = signal_watcher().map_err(failed)?;
-    run_session(executable, args, Rules::new()?, ApprovalPath::User, &stop).map_err(failed)
+    run_session(executable, args, Rules::new()?, &stop).map_err(failed)
 }
 
-enum ApprovalPath {
-    Broker(Guard),
-    User,
-}
-
-impl ApprovalPath {
-    fn policy_wait(&self) -> Duration {
-        match self {
-            Self::Broker(_) => WAIT,
-            Self::User => Duration::from_secs(60),
-        }
-    }
-    fn accepts_server(&self, agent: &Value) -> bool {
-        let Some(version) = agent
-            .as_str()
-            .and_then(|s| s.split_once(' '))
-            .and_then(|(agent, _)| agent.strip_prefix("codex-tui/"))
-        else {
-            return false;
-        };
-        match self {
-            Self::Broker(_) => GUARDED_CODEX_VERSIONS.contains(&version),
-            Self::User => SUPERVISED_CODEX_VERSIONS.contains(&version),
-        }
-    }
+fn accepts_server(agent: &Value) -> bool {
+    agent
+        .as_str()
+        .and_then(|s| s.split_once(' '))
+        .and_then(|(agent, _)| agent.strip_prefix("codex-tui/"))
+        .is_some_and(|version| SUPERVISED_CODEX_VERSIONS.contains(&version))
 }
 
 fn failed<T>(_error: T) -> Reason {
@@ -151,32 +112,7 @@ fn safe_tui_args(args: &[OsString]) -> bool {
     else {
         return false;
     };
-    tauminus_domain::agent_launch::first_disallowed_guarded_codex_arg(words).is_none()
-}
-
-#[derive(Clone)]
-struct Guard {
-    args: check::Args,
-    env: check::Env,
-}
-
-impl Guard {
-    fn probe(&self, stop: &AtomicBool) -> Result<(), Reason> {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            if stop.load(Ordering::Relaxed) {
-                return Err(Reason::CheckFailed);
-            }
-            match check::run(&self.args, io::empty(), &self.env) {
-                check::Outcome::Allow => return Ok(()),
-                check::Outcome::Deny(Reason::UnknownAgent) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(100));
-                }
-                check::Outcome::Deny(reason) => return Err(reason),
-                check::Outcome::AllowAt(_) => return Err(Reason::CheckFailed),
-            }
-        }
-    }
+    tauminus_domain::agent_launch::first_disallowed_codex_arg(words).is_none()
 }
 
 struct Rules {
@@ -294,22 +230,20 @@ fn run_session(
     executable: &Path,
     args: &[OsString],
     rules: Rules,
-    approval: ApprovalPath,
     stop: &AtomicBool,
 ) -> io::Result<ExitCode> {
     let (directory, listener) = SocketDir::bind()?;
-    let (mut server, initialized, disabled_mcp) =
-        start_server(executable, &rules, &approval, stop)?;
+    let (mut server, initialized, disabled_mcp) = start_server(executable, &rules, stop)?;
     let endpoint = format!("unix://{}", directory.0.join("app.sock").display());
     let mut tui = Process(
         // A remote resume rejects permission overrides on the TUI. Its
         // authoritative app server receives them and attests the thread.
-        hardened(executable, &disabled_mcp, &approval, true)
+        hardened(executable, &disabled_mcp, true)
             .args(["--remote", &endpoint])
             .args(args)
             .spawn()?,
     );
-    let deadline = Instant::now() + approval.policy_wait();
+    let deadline = Instant::now() + POLICY_WAIT;
     let stream = loop {
         if stop.load(Ordering::Relaxed)
             || Instant::now() >= deadline
@@ -327,15 +261,13 @@ fn run_session(
     };
     drop(listener);
     let (input, send, events) = server.transport;
-    let unguarded = matches!(approval, ApprovalPath::User);
     let (ended, end) = mpsc::sync_channel(1);
     thread::Builder::new().spawn(move || {
         let _ = ended.send(proxy::run(
             stream,
             input,
-            send,
+            &send,
             &events,
-            approval,
             rules,
             initialized,
         ));
@@ -350,12 +282,12 @@ fn run_session(
             thread::sleep(POLL);
         } else {
             match end.recv_timeout(POLL) {
-                Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) if unguarded => {
+                Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     // Stop an in-flight turn before waiting for its TUI to exit.
                     let _ = server.process.0.kill();
                     return Err(invalid());
                 }
-                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => bridge_finished = true,
+                Ok(Ok(())) => bridge_finished = true,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
@@ -376,14 +308,9 @@ fn run_session(
     }
 }
 
-fn hardened(
-    executable: &Path,
-    disabled_mcp: &[String],
-    approval: &ApprovalPath,
-    remote_tui: bool,
-) -> Command {
+fn hardened(executable: &Path, disabled_mcp: &[String], remote_tui: bool) -> Command {
     let mut command = Command::new(executable);
-    if !remote_tui || matches!(approval, ApprovalPath::Broker(_)) {
+    if !remote_tui {
         for value in [
             r#"approval_policy="on-request""#,
             r#"approvals_reviewer="user""#,
@@ -399,11 +326,9 @@ fn hardened(
     ] {
         command.args(["-c", value]);
     }
-    if matches!(approval, ApprovalPath::User) {
-        // The model can select an agent implementation independently of the
-        // legacy multi_agent feature switches.
-        command.args(["-c", "agents.enabled=false"]);
-    }
+    // The model can select an agent implementation independently of the
+    // legacy multi_agent feature switches.
+    command.args(["-c", "agents.enabled=false"]);
     for feature in FEATURES {
         command.args(["-c", &format!("features.{feature}=false")]);
     }
@@ -421,7 +346,6 @@ struct Server {
 fn start_server(
     executable: &Path,
     rules: &Rules,
-    approval: &ApprovalPath,
     stop: &AtomicBool,
 ) -> io::Result<(Server, Value, Vec<String>)> {
     let mut disabled = Vec::new();
@@ -430,7 +354,7 @@ fn start_server(
         let (input, server_stdin) = UnixStream::pair()?;
         server_stdin.shutdown(Shutdown::Write)?;
         let mut process = Process(
-            hardened(executable, &disabled, approval, false)
+            hardened(executable, &disabled, false)
                 .args(["app-server", "--stdio"])
                 .stdin(Stdio::from(OwnedFd::from(server_stdin)))
                 .stdout(Stdio::piped())
@@ -449,7 +373,7 @@ fn start_server(
                 }
             }
         })?;
-        let deadline = Instant::now() + approval.policy_wait();
+        let deadline = Instant::now() + POLICY_WAIT;
         let initialized = startup_rpc(
             &input,
             &events,
@@ -460,7 +384,7 @@ fn start_server(
             &json!({"clientInfo":{"name":"codex-tui","version":"0.172.0"},
                 "capabilities":{"experimentalApi":true}}),
         )?;
-        if !approval.accepts_server(&initialized["userAgent"]) {
+        if !accepts_server(&initialized["userAgent"]) {
             return Err(invalid());
         }
         write_rpc(&input, &json!({"method":"initialized"}), deadline)?;
@@ -485,7 +409,7 @@ fn start_server(
         if !no_requirements(&requirements) {
             return Err(invalid());
         }
-        let enabled = enabled_mcp(&config, approval)?;
+        let enabled = enabled_mcp(&config)?;
         if enabled.is_empty() {
             return Ok((
                 Server {
@@ -542,10 +466,10 @@ fn no_requirements(result: &Value) -> bool {
     result.get("requirements") == Some(&Value::Null)
 }
 
-fn enabled_mcp(result: &Value, approval: &ApprovalPath) -> io::Result<Vec<String>> {
+fn enabled_mcp(result: &Value) -> io::Result<Vec<String>> {
     let config = result.get("config").ok_or_else(invalid)?;
     let layers = result["layers"].as_array().ok_or_else(invalid)?;
-    if (matches!(approval, ApprovalPath::User) && config["agents"]["enabled"] != false)
+    if config["agents"]["enabled"] != false
         || config["approval_policy"] != "on-request"
         || config["approvals_reviewer"] != "user"
         || config["sandbox_mode"] != "read-only"
@@ -613,7 +537,40 @@ fn write_rpc(out: &UnixStream, message: &Value, deadline: Instant) -> io::Result
         return Err(invalid());
     }
     body.push(b'\n');
-    check::Deadline::new(out, deadline).write_all(&body)
+    Deadline::new(out, deadline).write_all(&body)
+}
+
+/// Writes on a stream that give up at one deadline for the whole transfer,
+/// not per call, so a peer that stops reading cannot stretch it.
+struct Deadline<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl<'a> Deadline<'a> {
+    fn new(stream: &'a UnixStream, deadline: Instant) -> Self {
+        Self { stream, deadline }
+    }
+
+    fn remaining(&self) -> io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            Err(io::Error::from(io::ErrorKind::TimedOut))
+        } else {
+            Ok(left)
+        }
+    }
+}
+
+impl Write for Deadline<'_> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        (&mut &*self.stream).write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn invalid() -> io::Error {

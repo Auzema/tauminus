@@ -7,7 +7,7 @@ import { AgentMark, Refresh } from "@/design/icons.tsx";
 import { IconButton } from "@/design/index.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 
-import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
 
 import { Chip, Item, Pill, SectionHead, type Tone } from "./parts.tsx";
 
@@ -36,17 +36,15 @@ const agentNames: Record<string, string> = {
 };
 
 export function AgentInventory({
-  client,
+  check,
   agents,
-  host,
   online,
 }: {
-  client: PreflightClient;
+  check: AgentInventoryCheck;
   agents?: (() => Promise<AgentsClient>) | undefined;
-  host: string | null;
   online: boolean;
 }) {
-  const [inventory, setInventory] = useState<InventoryView>();
+  const { inventory, error, busy, rescan } = check;
   const os = inventory?.probes.find((probe) => probe.group === "os" && probe.status === "found")
     ?.data[0]?.name;
   const family =
@@ -75,28 +73,6 @@ export function AgentInventory({
       active = false;
     };
   }, [agents, family]);
-  const [error, setError] = useState("");
-  const [scan, setScan] = useState(0);
-  const [busy, setBusy] = useState(true);
-  useEffect(() => {
-    let active = true;
-    const request = scan ? client.run(host) : client.get(host);
-    void request
-      .then(
-        (value) => {
-          if (active) setInventory(value);
-        },
-        (reason) => {
-          if (active) setError(reason instanceof Error ? reason.message : String(reason));
-        },
-      )
-      .finally(() => {
-        if (active) setBusy(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [client, host, scan]);
   const probes = inventory?.probes.filter((p) => Object.hasOwn(agentNames, p.group)) ?? [];
   const missingNames = probes
     .filter((p) => p.status === "notFound")
@@ -114,14 +90,10 @@ export function AgentInventory({
           icon={<Refresh />}
           disabled={busy || !online}
           {...(!online ? { reason: "The host is offline" } : {})}
-          onClick={() => {
-            setBusy(true);
-            setError("");
-            setScan((n) => n + 1);
-          }}
+          onClick={rescan}
         />
       </SectionHead>
-      {error && (
+      {!busy && error && (
         <p role="alert" className="tm-set-error">
           {error}
         </p>

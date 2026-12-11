@@ -147,7 +147,8 @@ describe("the Terminal group", () => {
   it("explains the paste confirm instead of promising one it does not have", async () => {
     await open({});
     await vi.waitFor(() => expect(row("Multi-line paste")).toBeTruthy());
-    expect(row("Multi-line paste").textContent).toContain("Production hosts always ask");
+    expect(row("Multi-line paste").textContent).toContain("Ask before pasting several lines.");
+    expect(row("Multi-line paste").textContent).not.toContain("Production");
   });
 
   it("warns that a font missing on this device uses its fallback", async () => {

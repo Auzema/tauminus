@@ -15,9 +15,9 @@ Shipped in v0.1 to v0.5 and in the current build:
 - **Terminal and SSH.** Local shells and SSH with keys, certificates, agent,
   passwords, FIDO2, ProxyJump, ProxyCommand, SOCKS5 and HTTP proxies, and
   OpenSSH `known_hosts` rules. Tabs and split panes. Telnet, serial and Mosh.
-- **A guard for production.** Commands typed on a host tagged `prod` are
-  checked before Enter reaches the host. A check that fails or times out
-  denies the command.
+- **Production hosts marked.** A host tagged `prod` shows its tag and a
+  Production mark. The command guard v0.2 shipped is out of the first release
+  of the rebuild and returns with [#814](https://github.com/KKloudTarus/tauminus/issues/814).
 - **Hosts, vault and history.** Saved hosts with groups and `~/.ssh/config`
   import, an encrypted vault, searchable encrypted history and session
   recordings.
@@ -32,8 +32,6 @@ The development build also includes the rebuilt workspace.
 
 - **Agents.** Start a supported coding agent on this computer or a saved SSH
   host. The Agents list shows its session and the status evidence available.
-- **Guarded agent commands.** Supported agent hooks send shell commands to
-  the host guard. A call that requires approval waits for a decision.
 - **Workspace tools.** Browse and edit files, review Git diffs, transfer files
   between hosts and preview forwarded ports. The phone layout exposes the
   same workspace at a smaller window width.
@@ -55,7 +53,7 @@ platform and performance checks. See the [roadmap](docs/roadmap.md) and
 | M3 Hosts and connections | Add an SSH host step by step and keep working through a network drop |
 | M4 Runtimes and session discovery | See and attach the tmux and Herdr sessions of a host |
 | M5 Agents and the Agents list | Start agents on any host and follow their true status in one list |
-| M6 Guarded hosts and agent safety | Run agents on production hosts with every shell call checked |
+| M6 Guarded hosts and agent safety | Run agents supervised or, after a native dialog, with full access (the guard is deferred to #814) |
 | M7 Files, editor and Git | Browse and edit files, review diffs, stage and commit |
 | M8 Transfers, tunnels and preview | Move files between hosts, open tunnels, preview web apps |
 | M9 Host tools, Settings and updates | Manage hosts, keys and settings, and update in place |

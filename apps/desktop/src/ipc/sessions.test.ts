@@ -246,7 +246,6 @@ describe("opening a saved host", () => {
       notes: "",
       favourite: false,
       tags: [],
-      guarded: false,
       forwardsAgent: false,
       forwards: [],
       startup: [],

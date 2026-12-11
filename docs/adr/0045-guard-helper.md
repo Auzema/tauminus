@@ -1,6 +1,6 @@
 # ADR 0045: The guard helper reaches the desktop through a broker per host
 
-- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037), amended 2026-12-08 (`tauminus-guard codex` app-server proxy for #168)
+- Status: accepted, amended 2026-12-04 (two more modes for the hook journal of ADR 0037), amended 2026-12-08 (`tauminus-guard codex` app-server proxy for #168); guard parts deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814) on 2026-12-11. Deferred: the `broker`, `check` and `codex` modes, the spool, held calls, the guard policy and its revisions, Claude Code and Codex on a guarded host, and the sealed guard events. Kept: the `status`, `journal`, `version`, `codex-supervised` and agent run modes, the installer and its consent records, `cargo xtask guard-helper`, the release job and the build pin. See the last amendment.
 - Date: 2026-12-02
 
 ## Context
@@ -1357,3 +1357,24 @@ The desktop still opens the helper by its verified absolute path.
 - The route by which Codex reaches the check (`M6-07`).
 - Whether the guard rules also flag a command that writes to `/proc/*/fd/*`
   or attaches to a process, as a partial defence for case (d) (`M11-07`).
+
+## Amendment: the guard parts are deferred to #814
+
+Amended 2026-12-11 for issue #815, which takes the prod guard out of the first
+release; [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it
+back.
+
+- Deferred: the `broker`, `check` and `codex` modes, `GuardBroker` in the
+  desktop, the socket, the spool, held calls and their approvals, the policy
+  snapshot and its revisions, the probe, the rules for Claude Code and Codex
+  on a guarded host, the sealed guard events and the commands `guard_reply`
+  and `guard_approvals`. The sections that describe them stay as the design
+  #814 starts from.
+- Kept: the binary and its `status`, `journal`, `version`,
+  `codex-supervised`, `run-parent`, `run-receiver`, `worker`, `worktree` and
+  `worker-processes` modes, the install and update path with its consent
+  records, `guard_helper_status`, `guard_helper_login`,
+  `guard_helper_install`, `cargo xtask guard-helper`, the release job and the
+  build pin.
+- No host is guarded. An agent on a host tagged `prod` starts as on any other
+  host, and installing the helper there asks for no typed host name.

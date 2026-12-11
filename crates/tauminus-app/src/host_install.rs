@@ -21,8 +21,6 @@
 //!    last known inventory: an inconclusive check keeps the old facts.
 //! 5. Every reason shown is a closed code with a fixed message. The only free text is a
 //!    sanitized, bounded tail of the log, shown collapsed.
-//! 6. A guard that cannot be read denies. A host with the guard on asks for its typed name,
-//!    checked here against the name the host book gives, never against the caller's claim.
 
 mod commands;
 pub mod dependencies;
@@ -34,7 +32,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 
-use crate::ports::{BoxFuture, Clock, ExecError, ExecOutput, HostExec, QueueFence, Withheld};
+use crate::ports::{BoxFuture, Clock, ExecError, ExecOutput, HostExec};
 use crate::preflight::Preflight;
 use commands::{Step, StepRole, Tools, digest, display, request, tmux_steps_with};
 use facts::{HostFacts, Privilege, Recovery, Tool, decide};
@@ -48,7 +46,7 @@ use tauminus_domain::host_install::{
     MANUAL_HERDR, Outcome, PackageManager, Phase, PlanId, Refusal,
 };
 use tauminus_domain::preflight::{CheckStatus, HostInventory};
-use tauminus_domain::{HostId, HostRef, OsFamily, TmuxVersion};
+use tauminus_domain::{HostRef, OsFamily, TmuxVersion};
 use tokio::sync::watch;
 
 pub use log::{BATCH_CAP, BATCH_EVERY_MS, LINE_CAP, LOG_CAP, LogBatcher, LogFlusher, VIEW_CAP};
@@ -58,8 +56,6 @@ pub use record::{InstallRuns, RunPhase, RunRecord, StoredOutcome, StoredRun};
 pub const RUN_DEADLINE: Duration = Duration::from_secs(600);
 /// A plan older than this is never run.
 pub const PLAN_TTL_MS: u64 = 5 * 60 * 1000;
-/// The read of the host's guard.
-pub const GUARD_TIMEOUT: Duration = Duration::from_secs(5);
 /// What the view says while a stop could not be confirmed and nothing has been read since.
 pub const UNCONFIRMED_NOTE: &str = "Tauminus could not confirm that the installer stopped. This host stays locked for installs until a check finds nothing of it running.";
 /// A held slot whose last look found a step, or a package manager, still running.
@@ -95,36 +91,10 @@ pub trait InstallLeases: Send + Sync + 'static {
     fn lease<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<InstallLease, Refusal>>;
 }
 
-/// What the prod guard says of a host now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuardRead {
-    /// The name shown to the user.
-    pub label: String,
-    /// The host name to type, when the guard is on for the host.
-    pub confirm_name: Option<String>,
-    pub revision: u64,
-}
-
-pub trait InstallGuard: Send + Sync + 'static {
-    /// `Err` when the policy cannot be read. The caller denies.
-    fn read<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<GuardRead, ()>>;
-
-    /// A fence over the policy of `host` at `revision` (a [`GuardRead`]'s): a
-    /// request sent under it is queued only while the policy is still at that
-    /// revision, checked under the lock a policy save takes to move it. The
-    /// default withholds every request.
-    fn fence(&self, _host: &HostId, _revision: u64) -> Arc<dyn QueueFence> {
-        Arc::new(Withholding)
-    }
-}
-
-/// A fence that queues nothing.
-struct Withholding;
-
-impl QueueFence for Withholding {
-    fn hold(&self, _queue: &mut dyn FnMut()) -> Result<(), Withheld> {
-        Err(Withheld::Stale)
-    }
+/// The saved hosts, as far as an install names them.
+pub trait InstallHosts: Send + Sync + 'static {
+    /// The name the dialog shows for `host` now. `None` when the host is not saved.
+    fn label(&self, host: &HostRef) -> Option<String>;
 }
 
 /// Where a run reports progress. Calls are short and never block.
@@ -150,8 +120,6 @@ pub struct PlanView {
     pub changes: String,
     /// The commands, verbatim, in order.
     pub commands: Vec<String>,
-    /// The host name to type before the run, when the guard is on.
-    pub confirm_name: Option<String>,
     pub expires_ms: u64,
 }
 
@@ -256,7 +224,6 @@ struct InstallPlan {
     privilege: Privilege,
     steps: Vec<Step>,
     digest: String,
-    guard: GuardRead,
     inventory_rev: String,
     binding: Binding,
     endpoint: String,
@@ -282,7 +249,6 @@ struct Assessment {
     digest: String,
     /// What the stop check runs by.
     recovery: Recovery,
-    guard: GuardRead,
     inventory_rev: String,
 }
 
@@ -382,7 +348,7 @@ impl Slot {
 pub struct HostInstalls {
     scanner: Option<Arc<dyn crate::inventory::SessionScanner>>,
     leases: Arc<dyn InstallLeases>,
-    guard: Arc<dyn InstallGuard>,
+    hosts: Arc<dyn InstallHosts>,
     preflight: Arc<Preflight>,
     clock: Arc<dyn Clock>,
     slots: Mutex<HashMap<HostRef, Slot>>,
@@ -497,7 +463,7 @@ fn outcome_message(outcome: &Outcome) -> String {
 impl HostInstalls {
     pub fn new(
         leases: Arc<dyn InstallLeases>,
-        guard: Arc<dyn InstallGuard>,
+        hosts: Arc<dyn InstallHosts>,
         preflight: Arc<Preflight>,
         clock: Arc<dyn Clock>,
         runs: Arc<dyn InstallRuns>,
@@ -505,7 +471,7 @@ impl HostInstalls {
         Self {
             scanner: None,
             leases,
-            guard,
+            hosts,
             preflight,
             clock,
             slots: Mutex::new(HashMap::new()),
@@ -630,10 +596,6 @@ impl HostInstalls {
         {
             return Err(refused(Refusal::RecoveryUnavailable));
         }
-        // The guard is read last, after every await of this read, so the plan and the claim
-        // hold the policy of the latest moment this function knows. It is read again just
-        // before each command is sent (`run::gate`).
-        let guard = self.read_guard(host).await?;
         Ok(Assessment {
             repair: !updating && !facts.tmux.is_empty(),
             update,
@@ -645,17 +607,8 @@ impl HostInstalls {
             digest: digest(&steps),
             recovery,
             steps,
-            guard,
             inventory_rev: inventory_revision(&inventory),
         })
-    }
-
-    /// The guard as it is now. A guard that fails or does not answer in time denies.
-    async fn read_guard(&self, host: &HostRef) -> Result<GuardRead, Refusal> {
-        tokio::time::timeout(GUARD_TIMEOUT, self.guard.read(host))
-            .await
-            .map_err(|_| Refusal::GuardUnavailable)?
-            .map_err(|()| Refusal::GuardUnavailable)
     }
 
     async fn read_facts(&self, host: &HostRef, lease: &InstallLease) -> Result<HostFacts, Refusal> {
@@ -722,11 +675,13 @@ impl HostInstalls {
         }
         let lease = self.leases.lease(host).await?;
         let assessed = self.assess(host, runtime, &lease, updating).await?;
+        // A host removed while it was read has no plan.
+        let label = self.hosts.label(host).ok_or(Refusal::ProbeFailed)?;
         let plan = InstallPlan {
             id: self.new_id(),
             repair: assessed.repair,
             update: assessed.update,
-            label: assessed.guard.label.clone(),
+            label,
             runtime,
             manager: assessed.manager,
             user: assessed.user,
@@ -734,7 +689,6 @@ impl HostInstalls {
             privilege: assessed.privilege,
             steps: assessed.steps,
             digest: assessed.digest,
-            guard: assessed.guard,
             inventory_rev: assessed.inventory_rev,
             binding: lease.binding.clone(),
             endpoint: lease.endpoint.clone(),
@@ -965,13 +919,8 @@ impl HostInstalls {
         Ok(())
     }
 
-    /// Takes the approval: typed name first (a wrong name burns nothing), then one atomic claim.
-    fn claim(
-        &self,
-        host: &HostRef,
-        plan_id: &str,
-        typed: Option<&str>,
-    ) -> Result<Claimed, Refusal> {
+    /// Takes the approval with one atomic claim.
+    fn claim(&self, host: &HostRef, plan_id: &str) -> Result<Claimed, Refusal> {
         let mut slots = locked(&self.slots);
         let slot = slots.get_mut(host).ok_or(Refusal::PlanGone)?;
         if slot.checking {
@@ -982,11 +931,6 @@ impl HostInstalls {
             .clone()
             .filter(|p| p.id.as_str() == plan_id)
             .ok_or(Refusal::PlanGone)?;
-        if let Some(name) = &plan.guard.confirm_name
-            && typed.map(str::trim) != Some(name.as_str())
-        {
-            return Err(Refusal::NameMismatch);
-        }
         slot.phase.apply(Event::Claim {
             plan: plan.id.clone(),
             binding: plan.binding.clone(),
@@ -1068,8 +1012,6 @@ fn approved_tools(facts: &HostFacts, privilege: Privilege) -> Result<Tools, Refu
 fn differs(plan: &InstallPlan, now: &Assessment) -> Option<Difference> {
     if plan.uid != now.uid || plan.user != now.user || plan.privilege != now.privilege {
         Some(Difference::Account)
-    } else if plan.guard != now.guard {
-        Some(Difference::GuardPolicy)
     } else if plan.inventory_rev != now.inventory_rev || plan.update != now.update {
         Some(Difference::Inventory)
     } else if plan.manager != now.manager {
@@ -1179,7 +1121,6 @@ fn plan_view(plan: &InstallPlan) -> PlanView {
             changes
         },
         commands: plan.steps.iter().map(display).collect(),
-        confirm_name: plan.guard.confirm_name.clone(),
         expires_ms: plan.built_ms + PLAN_TTL_MS,
     }
 }

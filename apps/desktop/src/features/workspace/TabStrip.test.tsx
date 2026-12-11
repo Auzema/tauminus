@@ -65,7 +65,7 @@ async function setup({
   // The fake signs in to vault.test with the shared vault.
   await hosts.saveHost({ label: "secure", address: "vault.test", tags: [] });
   await hosts.saveHost({ label: "router", address: "10.0.0.1", tags: [], protocol: "telnet" });
-  // Guarded by its prod tag.
+  // Marked by its prod tag.
   await hosts.saveHost({ label: "live", address: "web.test", tags: ["prod"] });
   // Holds a tmux session that is attached by its key.
   await hosts.saveHost({ label: "jobs", address: "jobs.test", tags: [] });
@@ -1383,7 +1383,7 @@ describe("TabStrip", () => {
     const live = connect(app, "live");
     await show(app);
     await expect.element(tabEl(live)!).toHaveAccessibleDescription(PROD_LABEL);
-    expect(wrap(live)!.getAttribute("data-guarded")).toBe("true");
+    expect(wrap(live)!.getAttribute("data-prod-host")).toBe("true");
     await expect.element(tabEl(live)!.querySelector<HTMLElement>("[data-prod]")!).toBeVisible();
     expect(tabEl(live)!.querySelector("[data-prod] .tm-pill")?.textContent).toBe("prod");
     // Any pane counts: a local split does not hide it. The tab now shows
@@ -1391,7 +1391,7 @@ describe("TabStrip", () => {
     app.workspace.split("row", { kind: "local", project: "home" });
     await expect.element(tabEl(live)!).toHaveAccessibleDescription(`SSH to live ${PROD_LABEL}`);
     app.workspace.activateTab(plain!);
-    await expect.poll(() => wrap(plain!)?.getAttribute("data-guarded")).toBe("false");
+    await expect.poll(() => wrap(plain!)?.getAttribute("data-prod-host")).toBe("false");
     expect(tabEl(plain!)!.getAttribute("aria-describedby")).toBeNull();
   });
 

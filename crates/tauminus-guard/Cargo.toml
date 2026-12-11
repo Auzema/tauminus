@@ -3,9 +3,9 @@
 
 [package]
 name = "tauminus-guard"
-description = "The guard helper that runs on a guarded host: the broker and the check of agent tool calls (ADR 0045)"
+description = "The helper the desktop installs on a host: the agent status journal, supervised Codex and agent run requests (ADR 0045)"
 # A different helper release installs alongside earlier helper binaries.
-version = "0.0.4"
+version = "0.0.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,8 +15,7 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-# SHA-256 of a denied command in the spool and of the helper's own binary.
-# Already in the tree through the app crate.
+# SHA-256 of a run channel ticket. Already in the tree through the app crate.
 sha2 = { version = "0.11.1", default-features = false }
 tauminus-domain.workspace = true
 
@@ -31,18 +30,14 @@ nix = { version = "0.31.3", default-features = false, features = ["fs", "poll", 
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "net", "process"] }
 
 [dev-dependencies]
-# The launcher supplies the real argv and environment for the hook integration test.
+# The M5 demo drives the real hook helper through the desktop's agent
+# runtime, use cases, SSH client and stores. Test builds only: the helper
+# binary does not link them.
 tauminus-agents.workspace = true
-# The desktop's guard broker core, for the contract test that replays this
-# broker's frames into it (src/broker/core/contract.rs). Test builds only:
-# the helper binary does not link it.
 tauminus-app.workspace = true
 tauminus-ssh.workspace = true
 tauminus-store.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
-
-[features]
-fuzzing = []
 
 [lints]
 workspace = true

@@ -174,7 +174,7 @@ function PhoneHostCard({
           className="tm-phone-host-toggle"
           aria-label={`${expanded ? "Hide" : "Show"} projects on ${host.label}`}
           aria-describedby={
-            host.guarded
+            host.prod
               ? `${descriptionId}-prod ${descriptionId}-address`
               : `${descriptionId}-address`
           }
@@ -218,7 +218,7 @@ function PhoneHostCard({
           <span className="tm-phone-host-title">
             <strong>
               {host.label}
-              {host.guarded && (
+              {host.prod && (
                 <Pill tone="prod">
                   <span id={`${descriptionId}-prod`}>prod</span>
                 </Pill>

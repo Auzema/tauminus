@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The proxy owns both RPC directions and releases an approval only after
-//! matching it to a pending server request and the broker's current policy.
+//! The proxy owns both RPC directions and releases a human approval only for
+//! a pending server request on the thread the server verified.
 
 use std::collections::HashMap;
-use std::io::{self, Cursor};
+use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -16,30 +16,22 @@ use serde_json::{Value, json};
 
 use super::admission::ThreadAdmission;
 use super::history::{Packet, Request};
-use super::{ApprovalPath, Rules, WAIT, config_params, enabled_mcp, invalid, websocket, write_rpc};
-use crate::{check, wire::Num};
+use super::{POLICY_WAIT, Rules, WAIT, config_params, enabled_mcp, invalid, websocket, write_rpc};
 
 const MAX_PENDING: usize = 64;
-const MAX_CHECKS: usize = 8;
 const INTERNAL: &str = "tauminus-config/";
 const REQUIREMENTS: &str = "tauminus-config/requirements/";
 
 pub(super) enum Event {
     Server(io::Result<Packet>),
     Client(io::Result<websocket::Message>),
-    Checked {
-        id: String,
-        sequence: u64,
-        outcome: check::Outcome,
-    },
 }
 
 pub(super) fn run(
     mut stream: UnixStream,
     input: UnixStream,
-    send: SyncSender<Event>,
+    send: &SyncSender<Event>,
     events: &Receiver<Event>,
-    approval: ApprovalPath,
     rules: Rules,
     initialized: Value,
 ) -> io::Result<()> {
@@ -60,8 +52,6 @@ pub(super) fn run(
     let mut proxy = Proxy {
         input,
         stream: &mut stream,
-        send,
-        approval,
         threads: ThreadAdmission::default(),
         rules,
         initialized: Some(initialized),
@@ -71,7 +61,6 @@ pub(super) fn run(
         preflight: HashMap::new(),
         policy_deadlines: HashMap::new(),
         approvals: HashMap::new(),
-        checks: 0,
         sequence: 0,
     };
     loop {
@@ -92,11 +81,6 @@ pub(super) fn run(
                     return websocket::write(proxy.stream, 8, &bytes);
                 }
             },
-            Event::Checked {
-                id,
-                sequence,
-                outcome,
-            } => proxy.checked(&id, sequence, outcome)?,
         }
     }
 }
@@ -122,8 +106,6 @@ fn next_event(events: &Receiver<Event>, deadline: Option<Instant>) -> io::Result
 struct Proxy<'a> {
     input: UnixStream,
     stream: &'a mut UnixStream,
-    send: SyncSender<Event>,
-    approval: ApprovalPath,
     rules: Rules,
     threads: ThreadAdmission,
     initialized: Option<Value>,
@@ -133,7 +115,6 @@ struct Proxy<'a> {
     preflight: HashMap<String, Value>,
     policy_deadlines: HashMap<String, Instant>,
     approvals: HashMap<String, Approval>,
-    checks: usize,
     sequence: u64,
 }
 
@@ -146,30 +127,8 @@ enum Dialect {
 struct Approval {
     id: Value,
     dialect: Dialect,
-    phase: Phase,
-}
-
-enum Phase {
-    Checking {
-        sequence: u64,
-        call: CommandCall,
-        request: Value,
-    },
-    Command {
-        call: CommandCall,
-        revision: u64,
-    },
-    Rechecking {
-        sequence: u64,
-        revision: u64,
-    },
-    User(Option<String>),
-}
-
-#[derive(Clone)]
-struct CommandCall {
-    cwd: Option<String>,
-    command: Option<String>,
+    /// The verified thread the human decision belongs to.
+    thread: String,
 }
 
 impl Proxy<'_> {
@@ -220,9 +179,7 @@ impl Proxy<'_> {
                     return self.reject_client(&message);
                 }
                 self.requests.insert(id.clone(), Request::Ordinary);
-                if matches!(self.approval, ApprovalPath::User)
-                    && !self.threads.admits(method, &id, &message["params"])
-                {
+                if !self.threads.admits(method, &id, &message["params"]) {
                     self.requests.remove(&id);
                     return self.reject_client(&message);
                 }
@@ -239,19 +196,15 @@ impl Proxy<'_> {
                     };
                     self.sequence += 1;
                     let internal = format!("{INTERNAL}{}", self.sequence);
-                    if matches!(self.approval, ApprovalPath::User) {
-                        self.policy_deadlines
-                            .insert(id, Instant::now() + self.approval.policy_wait());
-                    }
+                    self.policy_deadlines
+                        .insert(id, Instant::now() + POLICY_WAIT);
                     self.preflight.insert(internal.clone(), message);
                     self.send_server(&json!({"id":internal,"method":"config/read","params":cwd}))
                 } else {
-                    if matches!(self.approval, ApprovalPath::User)
-                        && matches!(
-                            method,
-                            "thread/items/list" | "thread/turns/list" | "thread/read"
-                        )
-                    {
+                    if matches!(
+                        method,
+                        "thread/items/list" | "thread/turns/list" | "thread/read"
+                    ) {
                         let pending = Request::history(&mut message, self.small_pages);
                         self.requests.insert(id, pending);
                     }
@@ -267,7 +220,7 @@ impl Proxy<'_> {
             message["params"] = json!({});
         }
         let params = message["params"].as_object_mut().ok_or_else(invalid)?;
-        let cwd = if matches!(self.approval, ApprovalPath::User) && sandbox == "sandboxPolicy" {
+        let cwd = if sandbox == "sandboxPolicy" {
             self.threads.cwd(&params["threadId"]).ok_or_else(invalid)?
         } else {
             match params.get("cwd") {
@@ -279,7 +232,7 @@ impl Proxy<'_> {
         self.rules.check(cwd)?;
         let config = config_params(cwd);
         params.insert("cwd".into(), config["cwd"].clone());
-        if matches!(self.approval, ApprovalPath::User) && sandbox == "sandboxPolicy" {
+        if sandbox == "sandboxPolicy" {
             // The active thread already returned the verified permissions. A
             // turn may supply input, but cannot select a different policy.
             params.retain(|key, _| matches!(key.as_str(), "threadId" | "input"));
@@ -300,11 +253,7 @@ impl Proxy<'_> {
         ] {
             params.remove(field);
         }
-        let policy = match self.approval {
-            ApprovalPath::Broker(_) => "untrusted",
-            ApprovalPath::User => "on-request",
-        };
-        params.insert("approvalPolicy".into(), json!(policy));
+        params.insert("approvalPolicy".into(), json!("on-request"));
         params.insert("approvalsReviewer".into(), json!("user"));
         if sandbox == "sandbox" {
             params.remove("sandboxPolicy");
@@ -325,14 +274,12 @@ impl Proxy<'_> {
             return match (method.as_str(), id) {
                 (Some(method), Some(id)) => self.server_request(method, id, message),
                 (Some(method), None) if server_notification(method) && self.ready => {
-                    if matches!(self.approval, ApprovalPath::User) {
-                        match method {
-                            "thread/closed" => self.threads.closed()?,
-                            "thread/settings/updated" => {
-                                self.threads.settings_changed(&message["params"])?;
-                            }
-                            _ => {}
+                    match method {
+                        "thread/closed" => self.threads.closed()?,
+                        "thread/settings/updated" => {
+                            self.threads.settings_changed(&message["params"])?;
                         }
+                        _ => {}
                     }
                     if method == "serverRequest/resolved"
                         && let Some(id) = rpc_id(&message["params"]["requestId"])
@@ -357,14 +304,12 @@ impl Proxy<'_> {
                 "sandbox"
             };
             let original = rpc_id(&request["id"]).ok_or_else(invalid)?;
-            let user = matches!(self.approval, ApprovalPath::User);
             let checked = if internal.starts_with(REQUIREMENTS) {
                 super::no_requirements(&message["result"])
             } else {
-                enabled_mcp(&message["result"], &self.approval)
-                    .is_ok_and(|servers| servers.is_empty())
+                enabled_mcp(&message["result"]).is_ok_and(|servers| servers.is_empty())
             };
-            if checked && user && !internal.starts_with(REQUIREMENTS) {
+            if checked && !internal.starts_with(REQUIREMENTS) {
                 let next = format!("{REQUIREMENTS}{}", &internal[INTERNAL.len()..]);
                 self.preflight.insert(next.clone(), request);
                 return self.send_server(
@@ -373,7 +318,7 @@ impl Proxy<'_> {
             }
             if checked
                 && self.prepare(&mut request, sandbox).is_ok()
-                && (!user || self.threads.can_forward(&original, &request))
+                && self.threads.can_forward(&original, &request)
             {
                 let sent = self.send_server(&request);
                 if sandbox == "sandboxPolicy" {
@@ -389,10 +334,8 @@ impl Proxy<'_> {
         if let Some(id) = id
             && self.requests.remove(&id).is_some()
         {
-            if matches!(self.approval, ApprovalPath::User) {
-                self.policy_deadlines.remove(&id);
-                self.threads.reply(&id, message)?;
-            }
+            self.policy_deadlines.remove(&id);
+            self.threads.reply(&id, message)?;
             self.send_client(message)?;
         }
         Ok(())
@@ -413,11 +356,11 @@ impl Proxy<'_> {
     }
 
     fn server_request(&mut self, method: &str, id: String, message: &Value) -> io::Result<()> {
-        let Some((dialect, command)) = (match method {
-            "item/commandExecution/requestApproval" => Some((Dialect::V2, true)),
-            "execCommandApproval" => Some((Dialect::Legacy, true)),
-            "item/fileChange/requestApproval" => Some((Dialect::V2, false)),
-            "applyPatchApproval" => Some((Dialect::Legacy, false)),
+        let Some(dialect) = (match method {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                Some(Dialect::V2)
+            }
+            "execCommandApproval" | "applyPatchApproval" => Some(Dialect::Legacy),
             _ => None,
         }) else {
             return self.send_server(&rejected(&message["id"]));
@@ -442,161 +385,31 @@ impl Proxy<'_> {
                 );
             }
         }
-        if matches!(self.approval, ApprovalPath::User)
-            && self.threads.cwd(&message["params"]["threadId"]).is_none()
-        {
+        if self.threads.cwd(&message["params"]["threadId"]).is_none() {
             return self.send_server(&decision(&message["id"], dialect, false));
         }
-        let phase = if command && matches!(self.approval, ApprovalPath::Broker(_)) {
-            if self.checks >= MAX_CHECKS {
-                return self.send_server(&decision(&message["id"], dialect, false));
-            }
-            let call = CommandCall::from_params(&message["params"]);
-            let sequence = self.check(id.clone(), call.clone(), 0, false)?;
-            Phase::Checking {
-                sequence,
-                call,
-                request,
-            }
-        } else {
-            self.send_client(&request)?;
-            Phase::User(if matches!(self.approval, ApprovalPath::User) {
-                Some(
-                    message["params"]["threadId"]
-                        .as_str()
-                        .ok_or_else(invalid)?
-                        .to_owned(),
-                )
-            } else {
-                None
-            })
-        };
+        self.send_client(&request)?;
+        let thread = message["params"]["threadId"]
+            .as_str()
+            .ok_or_else(invalid)?
+            .to_owned();
         self.approvals.insert(
             id,
             Approval {
                 id: message["id"].clone(),
                 dialect,
-                phase,
+                thread,
             },
         );
         Ok(())
     }
 
     fn approval_response(&mut self, id: &str, message: &Value) -> io::Result<()> {
-        let Some(approval) = self.approvals.get(id) else {
+        let Some(approval) = self.approvals.remove(id) else {
             return Ok(());
         };
-        if matches!(
-            approval.phase,
-            Phase::Checking { .. } | Phase::Rechecking { .. }
-        ) {
-            return Ok(());
-        }
-        let mut approval = self.approvals.remove(id).ok_or_else(invalid)?;
-        let accepted = accepted_response(&approval.phase, &self.threads, message);
-        if accepted && let Phase::Command { call, revision } = approval.phase {
-            if self.checks >= MAX_CHECKS {
-                return self.send_server(&decision(&approval.id, approval.dialect, false));
-            }
-            let sequence = self.check(id.to_owned(), call, revision, true)?;
-            approval.phase = Phase::Rechecking { sequence, revision };
-            self.approvals.insert(id.to_owned(), approval);
-            return Ok(());
-        }
+        let accepted = accepted_response(&approval.thread, &self.threads, message);
         self.send_server(&decision(&approval.id, approval.dialect, accepted))
-    }
-
-    fn check(
-        &mut self,
-        id: String,
-        call: CommandCall,
-        expected: u64,
-        probe: bool,
-    ) -> io::Result<u64> {
-        let ApprovalPath::Broker(guard) = &self.approval else {
-            return Err(invalid());
-        };
-        let mut guard = guard.clone();
-        guard.args.probe = probe;
-        guard.args.revision = Some(Num(expected));
-        self.sequence += 1;
-        let sequence = self.sequence;
-        let send = self.send.clone();
-        thread::Builder::new().spawn(move || {
-            let input = json!({"cwd":call.cwd,"tool_input":{"command":call.command}});
-            let outcome = check::run(&guard.args, Cursor::new(input.to_string()), &guard.env);
-            let _ = send.send(Event::Checked {
-                id,
-                sequence,
-                outcome,
-            });
-        })?;
-        self.checks += 1;
-        Ok(sequence)
-    }
-
-    fn checked(&mut self, id: &str, sequence: u64, outcome: check::Outcome) -> io::Result<()> {
-        self.checks -= 1;
-        let Some(mut approval) = self.approvals.remove(id) else {
-            return Ok(());
-        };
-        match approval.phase {
-            Phase::Checking {
-                sequence: check,
-                call,
-                request,
-            } if check == sequence => {
-                if let check::Outcome::AllowAt(revision) = outcome {
-                    self.send_client(&request)?;
-                    approval.phase = Phase::Command { call, revision };
-                } else {
-                    return self.send_server(&decision(&approval.id, approval.dialect, false));
-                }
-            }
-            Phase::Rechecking {
-                sequence: check,
-                revision,
-            } if check == sequence => {
-                return self.send_server(&decision(
-                    &approval.id,
-                    approval.dialect,
-                    outcome == check::Outcome::AllowAt(revision),
-                ));
-            }
-            _ => {}
-        }
-        self.approvals.insert(id.to_owned(), approval);
-        Ok(())
-    }
-}
-
-impl CommandCall {
-    fn from_params(params: &Value) -> Self {
-        let cwd = params["cwd"]
-            .as_str()
-            .filter(|path| Path::new(path).is_absolute())
-            .map(str::to_owned);
-        let command = match &params["command"] {
-            Value::String(command) if !command.trim().is_empty() => Some(command.clone()),
-            Value::Array(words) if !words.is_empty() => words
-                .iter()
-                .map(|word| {
-                    let word = word.as_str()?;
-                    if !word.is_empty()
-                        && word
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"/._-+:=@".contains(&c))
-                    {
-                        Some(word.to_owned())
-                    } else {
-                        Some(format!("'{}'", word.replace('\'', r"'\''")))
-                    }
-                })
-                .collect::<Option<Vec<_>>>()
-                .map(|words| words.join(" ")),
-            _ => None,
-        };
-        Self { cwd, command }
     }
 }
 
@@ -611,12 +424,10 @@ fn rpc_id(value: &Value) -> Option<String> {
     None
 }
 
-fn accepted_response(phase: &Phase, threads: &ThreadAdmission, message: &Value) -> bool {
-    let current = match phase {
-        Phase::User(Some(thread)) => threads.is_current(thread),
-        _ => true,
-    };
-    current && message.get("error").is_none() && accepts(&message["result"]["decision"])
+fn accepted_response(thread: &str, threads: &ThreadAdmission, message: &Value) -> bool {
+    threads.is_current(thread)
+        && message.get("error").is_none()
+        && accepts(&message["result"]["decision"])
 }
 
 fn accepts(decision: &Value) -> bool {
@@ -738,7 +549,6 @@ mod supervised_tests {
     #[test]
     fn a_held_human_acceptance_cannot_outlive_its_verified_thread() {
         let mut threads = ThreadAdmission::default();
-        let phase = Phase::User(Some("fixture".to_owned()));
         let consent = json!({"result":{"decision":"accept"}});
         assert!(threads.admits("thread/start", "1", &Value::Null));
         threads
@@ -750,8 +560,8 @@ mod supervised_tests {
                 }}),
             )
             .unwrap();
-        assert!(accepted_response(&phase, &threads, &consent));
+        assert!(accepted_response("fixture", &threads, &consent));
         assert!(threads.closed().is_err());
-        assert!(!accepted_response(&phase, &threads, &consent));
+        assert!(!accepted_response("fixture", &threads, &consent));
     }
 }

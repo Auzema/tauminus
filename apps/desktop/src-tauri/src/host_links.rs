@@ -32,14 +32,6 @@ pub(crate) struct SavedLinks {
     away_since: Mutex<Option<std::time::Instant>>,
 }
 
-/// The guard broker keys its channel by the incarnation of the host's link.
-impl tauminus_app::guard_broker::LinkIncarnations for SavedLinks {
-    fn incarnation(&self, host: &HostId) -> Option<u64> {
-        self.status_with_incarnation(host)
-            .map(|(_, incarnation)| incarnation)
-    }
-}
-
 const MAX_STATUS_STREAMS_PER_HOST: usize = 16;
 
 #[derive(Default)]

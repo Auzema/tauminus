@@ -73,6 +73,7 @@ export interface ProjectsClient {
   list(options?: { refresh?: boolean }): Promise<ProjectView[]>;
   /** Committed local project IDs for placing a new terminal after a move or removal. */
   localTerminalProjectIds(): Promise<string[]>;
+  openFolder(id: string): Promise<void>;
   taskWorktrees(id: string): Promise<TaskWorktreeView[]>;
   /**
    * Lists the committed changes against `base` from one Git listing, up to 1000 files, with
@@ -192,6 +193,9 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 export const tauriProjects: ProjectsClient = {
   list: ({ refresh = false } = {}) => unwrap(commands.projectsList(refresh)),
   localTerminalProjectIds: () => unwrap(commands.localTerminalProjectIds()),
+  openFolder: async (id) => {
+    await unwrap(commands.projectOpenFolder(id));
+  },
   taskWorktrees: (id) => unwrap(commands.projectTaskWorktrees(id)),
   taskCommittedDiff: (selection, base) =>
     unwrap(commands.projectTaskCommittedDiff(selection, base)),

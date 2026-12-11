@@ -628,8 +628,9 @@ rebound.
   dots, dashes or underscores; empty removes it) and one of six colours
   (neutral, red, amber, green, blue, purple) in Settings → Connections &
   hosts, with the host in Scope, or from **Edit Tag…** in the host menu,
-  which opens that page. Reset returns to the default. The prod guard follows
-  the host's production environment, never its tag.
+  which opens that page. Reset returns to the default. The `prod` tag and the
+  production marks are a visual cue only and change no behaviour of the host.
+  The prod guard is deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814).
 - Hosts other than the one holding the selected project are shown at 65%
   opacity and return to full on hover or focus. A project's chevron shows
   only on the hovered or focused row. A failed read under a host (sessions
@@ -710,7 +711,8 @@ rebound.
   completion time, exit code.
 - New output, errors and interaction requests are marked.
 - Pasting several lines, or sending input to another session, always shows the
-  target. On a production host a multi-line paste asks first.
+  target. On a production host a multi-line paste asks first (deferred to
+  #814).
 
 ## 9 Coding agents and the Agents list
 
@@ -903,10 +905,11 @@ runtime reports):
   language, line and column, indent, encoding and line endings.
 - Auto save writes shortly after typing stops, and can be turned off. The
   backend checks eligibility before starting the save and again before
-  replacing the destination. Guarded and production hosts and failed saves
-  require manual save. A read-only file can only be saved to a new writable
-  path. If eligibility cannot be verified, the edits stay unsaved. The state
-  reads Saved with the time, Saving, Unsaved, or Not saved.
+  replacing the destination. Failed saves require manual save; manual save on
+  guarded and production hosts is deferred to #814. A read-only file can only
+  be saved to a new writable path. If eligibility cannot be verified, the
+  edits stay unsaved. The state reads Saved with the time, Saving, Unsaved,
+  or Not saved.
 - Files up to 10 MB open for editing, up to 100 MB read-only; larger or binary
   files show, centred, an icon, the name, the kind (such as "Gzip archive")
   and size, why there is no preview, and **Open in terminal** and **Copy
@@ -1209,7 +1212,7 @@ runtime reports):
 - An admin log (rights changes, shares) is searchable by those allowed and
   holds no secret.
 - Admins can enforce prod guard rules for the team, and they apply to agents
-  too.
+  too. Moved to #814.
 
 ## 20 Import, export, cloud inventory
 
@@ -1248,7 +1251,8 @@ runtime reports):
   (`user@host:port`, or "Local, no SSH"), Connection, Runtime, Freshness,
   Identity, Runtimes found, Shells and Projects. What a session survives is the
   Connection row's tooltip. An SSH host that is up offers no Reconnect, and the
-  guard helper sits under the actions.
+  guard helper sits under the actions. The helper serves the agent status
+  hooks, the journal and supervised Codex; it runs no guard checks.
 - Keys & vaults switches Identities and Known hosts with a segmented control;
   the vault header shows its state (Unlocked, Locked, Not set up) in colour.
   Terminal tools switches Snippets, Session logs and History the same way.
@@ -1418,7 +1422,7 @@ actions**; there is no "Update all".
 4. A command with a large impact on a production host shows the command and
    its project and asks the user to type the host name. This holds for
    commands an agent runs as well as for commands a person types (section
-   27).
+   27). Deferred to #814.
 5. Losing the network or a permission keeps unsaved data and reports the
    cause; a failed action is never reported as done.
 6. Viewing a file or a diff, changing project, closing a preview or a dialog,
@@ -1429,8 +1433,9 @@ actions**; there is no "Update all".
 8. No agent gains rights by itself. Orchestration (worktrees, fan-out, workers
    an agent starts, automations) runs only on the user's action or an
    automation the user set up. A worker never gets more rights than the agent
-   that started it, and an automation always runs supervised and never
-   targets a host the prod guard protects (sections 26, 27, 29).
+   that started it, and an automation always runs supervised (sections 26,
+   27, 29). The clause that it never targets a host the prod guard protects
+   is deferred to #814.
 9. Every action targets the right host and scope.
 10. "Not known" is never shown as "stopped", "done" or "succeeded".
 
@@ -1496,7 +1501,8 @@ actions**; there is no "Update all".
   supervised mode waits for the user) or full access. The mode is stored per device and never synced.
   Full access needs the user's yes in a system dialog that names the host; the
   web view cannot grant it.
-- **The prod guard covers agents.** An agent runs its own tool calls on the
+- **The prod guard covers agents** (deferred to #814; a host tagged `prod`
+  starts agents like any other host). An agent runs its own tool calls on the
   host, outside the pane's input. On a guarded host:
   - the agent runs only in supervised mode, and full access is refused;
   - every shell command an agent's tool call would run is checked by the same
@@ -1520,7 +1526,7 @@ actions**; there is no "Update all".
   per-host confirmation that warns when the host has other users. Tokens never
   sync.
 - Every tool call, approval and denial is recorded as a sealed event,
-  written even while the vault is locked.
+  written even while the vault is locked. Deferred to #814.
 - `@skill` invokes a skill the agent CLI provides.
 
 ## 28 Chat view

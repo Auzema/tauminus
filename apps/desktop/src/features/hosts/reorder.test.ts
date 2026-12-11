@@ -32,13 +32,13 @@ function project(id: string, host: string | null, home = false, order = 0): Proj
   };
 }
 
-const LOCAL: HostNode = { id: null, label: "This computer", guarded: false, saved: undefined };
-const WEB: HostNode = { id: "web", label: "web", guarded: false, saved: undefined };
-const DB: HostNode = { id: "db", label: "db", guarded: false, saved: undefined };
+const LOCAL: HostNode = { id: null, label: "This computer", prod: false, saved: undefined };
+const WEB: HostNode = { id: "web", label: "web", prod: false, saved: undefined };
+const DB: HostNode = { id: "db", label: "db", prod: false, saved: undefined };
 const GONE: HostNode = {
   id: "old",
   label: "old",
-  guarded: false,
+  prod: false,
   saved: undefined,
   gone: "This saved host was deleted",
 };

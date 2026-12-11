@@ -24,7 +24,6 @@ import { fakeSettings } from "@/ipc/fake-settings.ts";
 
 import "@/app/styles.css";
 
-import type { GuardSource } from "./command-guard.ts";
 import { type ConfigFeed, DEFAULT_TERMINAL_CONFIG, type TerminalConfig } from "./config.ts";
 import { OutputScheduler } from "./output-scheduler.ts";
 import { TerminalController } from "./controller.ts";
@@ -595,20 +594,13 @@ describe("multi-line paste confirmation and targets", () => {
     );
   });
 
-  it("still asks for multi-line paste on a prod host even when terminal.paste is always", async () => {
+  it("pastes multi-line text on a prod host without asking when terminal.paste is always", async () => {
     const sessions = new FakeSessions();
     const feed = new Feed({ paste: "always" });
-    const guard: GuardSource = {
-      active: () => true,
-      prod: () => true,
-      name: () => "prod-db",
-      subscribe: () => () => {},
-      check: async () => ({ class: "clean", findings: [], incomplete: false }),
-    };
     const controller = new TerminalController(sessions, {
       spec: hostSpec("h-prod", "prod-db"),
       config: feed,
-      guard,
+      prod: { prod: () => true, subscribe: () => () => {} },
     });
     controllers.push(controller);
 
@@ -623,198 +615,52 @@ describe("multi-line paste confirmation and targets", () => {
       </div>,
     );
     await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    expect(controller.prod).toBe(true);
 
     controller.terminal.paste("echo one\necho two\necho three");
 
-    const dialog = screen.getByTestId("guard-dialog");
-    await expect.element(dialog).toBeVisible();
-    const target = screen.getByTestId("paste-target");
-    await expect.element(target).toHaveTextContent("Target: prod-db / /srv/prod / db-shell");
-
-    // Nothing sent until confirmed.
-    expect(sessions.writes.get(controller.sessionId!)).toEqual([]);
-  });
-
-  it("holds broadcast delivery to an unguarded peer until a prod paste is confirmed and cancels both", async () => {
-    const sessions = new FakeSessions();
-    const feed = new Feed({ paste: "always" });
-    const guard: GuardSource = {
-      active: () => true,
-      prod: () => true,
-      name: () => "prod-db",
-      subscribe: () => () => {},
-      check: async () => ({ class: "clean", findings: [], incomplete: false }),
-    };
-    const prod = new TerminalController(sessions, {
-      spec: hostSpec("h-prod", "prod-db"),
-      config: feed,
-      guard,
-    });
-    const peer = new TerminalController(sessions, {
-      spec: hostSpec("h-dev", "dev-box"),
-      config: feed,
-    });
-    prod.setInputListener((data) => peer.typeShared(data));
-    controllers.push(prod, peer);
-
-    const screen = await render(
-      <div style={{ width: 640, height: 320 }}>
-        <TerminalView controller={prod} className="h-1/2 w-full" />
-        <TerminalView controller={peer} className="h-1/2 w-full" />
-      </div>,
+    await vi.waitFor(() =>
+      expect(sessions.writes.get(controller.sessionId!)).toEqual([
+        "echo one\recho two\recho three",
+      ]),
     );
-    await vi.waitFor(() => {
-      expect(prod.status.kind).toBe("running");
-      expect(peer.status.kind).toBe("running");
-    });
-
-    prod.terminal.paste("echo one\necho two\necho three");
-
-    const dialog = screen.getByTestId("guard-dialog");
-    await expect.element(dialog).toBeVisible();
-    // Neither the prod session nor the unguarded broadcast peer received anything yet.
-    expect(sessions.writes.get(prod.sessionId!)).toEqual([]);
-    expect(sessions.writes.get(peer.sessionId!)).toEqual([]);
-
-    // Cancelling leaves both sessions untouched.
-    await screen.getByRole("button", { name: "Cancel" }).click();
-    await expect.element(dialog).not.toBeInTheDocument();
-    expect(sessions.writes.get(prod.sessionId!)).toEqual([]);
-    expect(sessions.writes.get(peer.sessionId!)).toEqual([]);
-
-    // Confirming delivers to prod and then broadcasts to peer.
-    prod.terminal.paste("echo one\necho two\necho three");
-    await expect.element(screen.getByTestId("guard-dialog")).toBeVisible();
-    await screen.getByRole("button", { name: "Paste" }).click();
-    await vi.waitFor(() => {
-      expect(sessions.writes.get(prod.sessionId!)?.join("")).toContain("echo one");
-      expect(sessions.writes.get(peer.sessionId!)?.join("")).toContain("echo one");
-    });
-  });
-
-  it("keeps broadcast write order when Enter is pressed while a guarded paste check is pending", async () => {
-    const sessions = new FakeSessions();
-    const feed = new Feed({ paste: "always" });
-    let resolveCheck: (() => void) | undefined;
-    const guard: GuardSource = {
-      active: () => true,
-      prod: () => true,
-      name: () => "prod-db",
-      subscribe: () => () => {},
-      check: () =>
-        new Promise((resolve) => {
-          resolveCheck = () => resolve({ class: "clean", findings: [], incomplete: false });
-        }),
-    };
-    const prod = new TerminalController(sessions, {
-      spec: hostSpec("h-prod", "prod-db"),
-      config: feed,
-      guard,
-    });
-    const peer = new TerminalController(sessions, {
-      spec: hostSpec("h-dev", "dev-box"),
-      config: feed,
-    });
-    prod.setInputListener((data) => peer.typeShared(data));
-    controllers.push(prod, peer);
-
-    const screen = await render(
-      <div style={{ width: 640, height: 320 }}>
-        <TerminalView controller={prod} className="h-1/2 w-full" />
-        <TerminalView controller={peer} className="h-1/2 w-full" />
-      </div>,
-    );
-    await vi.waitFor(() => {
-      expect(prod.status.kind).toBe("running");
-      expect(peer.status.kind).toBe("running");
-    });
-
-    prod.terminal.paste("echo one\necho two");
-    // Press Enter while the guard check for the paste is still in flight.
-    prod.terminal.input("\r");
-
-    // Neither pane receives Enter ahead of the paste.
-    expect(sessions.writes.get(prod.sessionId!)).toEqual([]);
-    expect(sessions.writes.get(peer.sessionId!)).toEqual([]);
-
-    await vi.waitFor(() => expect(resolveCheck).toBeDefined());
-    resolveCheck!();
-
-    await expect.element(screen.getByTestId("guard-dialog")).toBeVisible();
-    expect(sessions.writes.get(peer.sessionId!)).toEqual([]);
-
-    await screen.getByRole("button", { name: "Paste" }).click();
-    // Resolve the guard check for the queued Enter as well, if it runs.
-    await vi.waitFor(() => {
-      if (resolveCheck) {
-        const done = resolveCheck;
-        resolveCheck = undefined;
-        done();
-      }
-      expect(sessions.writes.get(prod.sessionId!)).toEqual(["echo one\recho two", "\r"]);
-      expect(sessions.writes.get(peer.sessionId!)).toEqual(["echo one\recho two", "\r"]);
-    });
+    expect(controller.getPasteRequest()).toBeUndefined();
+    await expect.element(screen.getByTestId("paste-dialog")).not.toBeInTheDocument();
   });
 
   it("discards queued Enter on a broadcast peer when the peer paste confirmation is cancelled", async () => {
     const sessions = new FakeSessions();
-    const prodFeed = new Feed({ paste: "always" });
+    const sourceFeed = new Feed({ paste: "always" });
     const peerFeed = new Feed({ paste: "ask" });
-    let resolveCheck: (() => void) | undefined;
-    const guard: GuardSource = {
-      active: () => true,
-      prod: () => true,
-      name: () => "prod-db",
-      subscribe: () => () => {},
-      check: () =>
-        new Promise((resolve) => {
-          resolveCheck = () => resolve({ class: "clean", findings: [], incomplete: false });
-        }),
-    };
-    const prod = new TerminalController(sessions, {
+    const source = new TerminalController(sessions, {
       spec: hostSpec("h-prod", "prod-db"),
-      config: prodFeed,
-      guard,
+      config: sourceFeed,
     });
     const peer = new TerminalController(sessions, {
       spec: hostSpec("h-dev", "dev-box"),
       config: peerFeed,
     });
-    prod.setInputListener((data) => peer.typeShared(data));
-    controllers.push(prod, peer);
+    source.setInputListener((data) => peer.typeShared(data));
+    controllers.push(source, peer);
 
     const screen = await render(
       <div style={{ width: 640, height: 320 }}>
-        <TerminalView controller={prod} className="h-1/2 w-full" />
+        <TerminalView controller={source} className="h-1/2 w-full" />
         <TerminalView controller={peer} className="h-1/2 w-full" />
       </div>,
     );
     await vi.waitFor(() => {
-      expect(prod.status.kind).toBe("running");
+      expect(source.status.kind).toBe("running");
       expect(peer.status.kind).toBe("running");
     });
 
-    prod.terminal.paste("echo one\necho two");
-    // Press Enter while the source guard check is still pending.
-    prod.terminal.input("\r");
-
-    await vi.waitFor(() => expect(resolveCheck).toBeDefined());
-    resolveCheck!();
-    resolveCheck = undefined;
-
-    // Approve the source paste; the peer queues its own paste confirmation and
-    // holds the broadcast Enter behind it.
-    await expect.element(screen.getByTestId("guard-dialog")).toBeVisible();
-    await screen.getByRole("button", { name: "Paste" }).click();
-
-    await vi.waitFor(() => {
-      if (resolveCheck) {
-        const done = resolveCheck;
-        resolveCheck = undefined;
-        done();
-      }
-      expect(sessions.writes.get(prod.sessionId!)).toEqual(["echo one\recho two", "\r"]);
-    });
+    // The source pastes at once; the peer queues its own paste confirmation
+    // and holds the broadcast Enter behind it.
+    source.terminal.paste("echo one\necho two");
+    source.terminal.input("\r");
+    await vi.waitFor(() =>
+      expect(sessions.writes.get(source.sessionId!)).toEqual(["echo one\recho two", "\r"]),
+    );
 
     // Cancel the peer's paste confirmation: neither the paste nor the queued
     // Enter should be sent to the peer.
@@ -878,48 +724,39 @@ describe("multi-line paste confirmation and targets", () => {
     expect(sessions.writes.get(controller.sessionId!)).toEqual([]);
   });
 
-  it("runs multiple startup snippets on an unguarded host without queuing a paste confirmation", async () => {
+  it("runs multiple startup snippets on any host without queuing a paste confirmation", async () => {
     const sessions = new FakeSessions();
     const feed = new Feed({ paste: "ask" });
-    const unguarded = new TerminalController(sessions, {
+    const dev = new TerminalController(sessions, {
       spec: hostSpec("h-dev", "dev-box"),
       config: feed,
     });
-    const guard: GuardSource = {
-      active: () => true,
-      prod: () => true,
-      name: () => "prod-db",
-      subscribe: () => () => {},
-      check: async () => ({ class: "clean", findings: [], incomplete: false }),
-    };
-    const guarded = new TerminalController(sessions, {
+    const prod = new TerminalController(sessions, {
       spec: hostSpec("h-prod", "prod-db"),
       config: feed,
-      guard,
+      prod: { prod: () => true, subscribe: () => () => {} },
     });
-    controllers.push(unguarded, guarded);
+    controllers.push(dev, prod);
 
-    const screen = await render(
+    await render(
       <div style={{ width: 640, height: 320 }}>
-        <TerminalView controller={unguarded} className="h-1/2 w-full" />
-        <TerminalView controller={guarded} className="h-1/2 w-full" />
+        <TerminalView controller={dev} className="h-1/2 w-full" />
+        <TerminalView controller={prod} className="h-1/2 w-full" />
       </div>,
     );
     await vi.waitFor(() => {
-      expect(unguarded.status.kind).toBe("running");
-      expect(guarded.status.kind).toBe("running");
+      expect(dev.status.kind).toBe("running");
+      expect(prod.status.kind).toBe("running");
     });
 
     // Startup snippets call controller.type(text) with two one-line commands joined by newline.
-    unguarded.type("export A=1\nexport B=2\n");
-    await vi.waitFor(() =>
-      expect(sessions.writes.get(unguarded.sessionId!)?.join("")).toBe("export A=1\nexport B=2\n"),
-    );
-    expect(unguarded.getPasteRequest()).toBeUndefined();
-
-    // Guarded host still checks startup snippets through the prod guard as before.
-    guarded.type("export A=1\nexport B=2\n");
-    await expect.element(screen.getByTestId("guard-dialog")).toBeVisible();
-    expect(sessions.writes.get(guarded.sessionId!)).toEqual([]);
+    for (const pane of [dev, prod]) {
+      pane.type("export A=1\nexport B=2\n");
+      // oxlint-disable-next-line no-await-in-loop -- each pane is checked in turn
+      await vi.waitFor(() =>
+        expect(sessions.writes.get(pane.sessionId!)?.join("")).toBe("export A=1\nexport B=2\n"),
+      );
+      expect(pane.getPasteRequest()).toBeUndefined();
+    }
   });
 });

@@ -106,7 +106,7 @@ const ORIGIN_ICONS: Record<OriginKind, (props: IconProps) => React.ReactNode> = 
 };
 
 /** The production mark's name: the pill reads prod, this says what it means. */
-export const PROD_LABEL = "Production host, commands are checked before they run";
+export const PROD_LABEL = "Production host";
 
 /** An icon read as an image with a name, for the marks that carry meaning. */
 function named(id: string, label: string) {
@@ -361,10 +361,10 @@ function TabItem({
   const mark = selected || activity === "idle" ? undefined : MARKS[activity];
   const markId = `tab-mark-${tab.id}`;
   // Marked when any of its panes is on a production host, not just the focused one.
-  const subscribeGuards = useCallback(
+  const subscribeProd = useCallback(
     (listener: () => void) => {
       const stops = paneIds(tab.root).map(
-        (id) => workspace.terminal(id)?.subscribeGuard(listener) ?? (() => {}),
+        (id) => workspace.terminal(id)?.subscribeProd(listener) ?? (() => {}),
       );
       return () => {
         for (const stop of stops) stop();
@@ -372,8 +372,8 @@ function TabItem({
     },
     [workspace, tab.root],
   );
-  const guarded = useSyncExternalStore(subscribeGuards, () =>
-    paneIds(tab.root).some((id) => workspace.terminal(id)?.guarded ?? false),
+  const prod = useSyncExternalStore(subscribeProd, () =>
+    paneIds(tab.root).some((id) => workspace.terminal(id)?.prod ?? false),
   );
   const prodId = `tab-prod-${tab.id}`;
   const originId = `tab-origin-${tab.id}`;
@@ -453,7 +453,7 @@ function TabItem({
     recording ? recordingId : undefined,
     agentStatus ? agentStatusId : undefined,
     origin ? originId : undefined,
-    guarded ? prodId : undefined,
+    prod ? prodId : undefined,
     mark ? markId : undefined,
   ]
     .filter(Boolean)
@@ -467,7 +467,7 @@ function TabItem({
       role="presentation"
       data-tab-wrap={tab.id}
       data-selected={selected}
-      data-guarded={guarded}
+      data-prod-host={prod}
       draggable={!renaming}
       className={cx(
         // The selected tab is a pill on the strip, no outline.
@@ -491,7 +491,7 @@ function TabItem({
         onDrop();
       }}
     >
-      {guarded && (
+      {prod && (
         <span
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 top-0 h-0.5 rounded-t-lg bg-prod"
@@ -603,7 +603,7 @@ function TabItem({
               {ORIGIN_ICONS[origin.kind]({ size: 13, ...named(originId, origin.label) })}
             </span>
           )}
-          {guarded && (
+          {prod && (
             <span data-tip={PROD_LABEL} data-prod className="flex shrink-0">
               <Pill tone="prod">prod</Pill>
               <span id={prodId} className="sr-only">

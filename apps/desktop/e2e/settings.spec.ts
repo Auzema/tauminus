@@ -314,9 +314,7 @@ test("Files describes manual saves and Security opens the known-hosts tool", asy
   await settings(page).openWithShortcut();
   await settings(page).group("Files & transfers");
   const dialog = settings(page).dialog;
-  await expect(
-    dialog.getByText(/Production and guarded hosts, read-only files and failed saves save by hand/),
-  ).toBeVisible();
+  await expect(dialog.getByText(/Read-only files and failed saves save by hand/)).toBeVisible();
   await settings(page).choose("Auto save", "Off");
   await settings(page).group("Security, vault & sync");
   await expect(dialog.getByRole("button", { name: "Keys & vaults" })).toBeVisible();

@@ -40,7 +40,7 @@ pub enum SessionKind {
 }
 
 /// Facts about a session that policies need, independent of its transport.
-/// Prod guard and recording read this; the pump does not.
+/// Recording reads this; the pump does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,

@@ -281,6 +281,17 @@ describe("Rail", () => {
     expect(document.activeElement?.textContent).not.toContain("api");
   });
 
+  it("names the remote host when its project folder cannot open locally", async () => {
+    const { app } = await setup();
+    await show(app);
+    await userEvent.click(hostButton("web"));
+    await flyout("web").getByRole("button", { name: "More actions for api" }).click();
+
+    const open = page.getByRole("menuitem", { name: "Open in file manager" });
+    await expect.element(open).toBeDisabled();
+    await expect.element(open).toHaveAccessibleDescription("The project folder is on web");
+  });
+
   it("selects a picked project as the tree does, and keeps the keyboard on the rail", async () => {
     const { app, api } = await setup();
     const select = vi.spyOn(app.tabs, "selectProject");

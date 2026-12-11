@@ -147,7 +147,6 @@ pub trait RecordingStore: Send + Sync + 'static {
 
 /// Starts and stops recordings, and reads them back.
 pub struct Recordings {
-    guard_stream: std::sync::OnceLock<Box<timeline::GuardStream>>,
     store: Arc<dyn RecordingStore>,
     vault: Arc<Vault>,
     sessions: Arc<SessionManager>,
@@ -175,7 +174,6 @@ impl Recordings {
             vault,
             sessions,
             active: Mutex::default(),
-            guard_stream: std::sync::OnceLock::new(),
         }
     }
 

@@ -318,48 +318,6 @@ async fn idle_agent(world: &World, on: &HostRef, id: u64) -> SessionKey {
 }
 
 #[tokio::test]
-async fn registered_guard_permissions_overlay_reports_until_the_last_call_is_gone() {
-    let world = world();
-    let web = host("web");
-    let other = host("other");
-    world.agents.set_tracking(&web, HOOKS);
-    let first = world.agents.start(request(&web)).await.unwrap();
-    let second = world.agents.start(request(&web)).await.unwrap();
-    world
-        .agents
-        .set_guard_permissions([(other, token(1))].into_iter().collect());
-    assert_eq!(
-        row(&world.agents, &first).state.activity(),
-        Activity::Starting
-    );
-    world.agents.cancel(&first).await.unwrap();
-    world
-        .agents
-        .set_guard_permissions([(web.clone(), token(1))].into_iter().collect());
-    let waiting = row(&world.agents, &first);
-    assert!(waiting.guard_held);
-    assert_eq!(waiting.cancel_report, 0);
-    assert_eq!(waiting.state.activity(), Activity::NeedsInput);
-    assert_eq!(waiting.state.input_kind(), Some(InputKind::Permission));
-    assert_eq!(
-        row(&world.agents, &second).state.activity(),
-        Activity::Starting
-    );
-    world.agents.journal(&web, hook(1, 1, HookReport::Working));
-    assert_eq!(row(&world.agents, &first).cancel_report, 1);
-    assert_eq!(
-        row(&world.agents, &first).state.activity(),
-        Activity::NeedsInput
-    );
-    world.agents.set_guard_permissions(HashSet::new());
-    assert!(!row(&world.agents, &first).guard_held);
-    assert_eq!(
-        row(&world.agents, &first).state.activity(),
-        Activity::Working
-    );
-}
-
-#[tokio::test]
 async fn two_sessions_of_one_agent_in_one_project_are_two_records_and_never_merge() {
     let world = world();
     let web = host("web");
@@ -1352,37 +1310,6 @@ async fn user_send_refuses_unknown_and_waiting_with_no_ticket_or_queued_bytes() 
     }
 }
 
-#[tokio::test]
-async fn a_held_guard_call_refuses_context_paste_without_a_terminal_confirmation() {
-    let world = world();
-    let web = host("web");
-    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
-    let key = idle_agent(&world, &web, id.get()).await;
-    world.agents.journal(&web, hook(1, 2, HookReport::Working));
-    world
-        .agents
-        .set_guard_permissions(HashSet::from([(web, token(1))]));
-    assert_eq!(
-        row(&world.agents, &key).state.activity(),
-        Activity::NeedsInput
-    );
-    let refused = world.agents.gate_context_send(id).unwrap_err();
-    assert_eq!(refused.skip.refusal, Refusal::NeedsInput);
-    assert!(refused.confirmation.is_none());
-    let writing =
-        world
-            .agents
-            .write_context_send(id, "\x1b[200~src/main.rs\x1b[201~".into(), Vec::new());
-    tokio::pin!(writing);
-    tokio::select! {
-        result = &mut writing => assert_eq!(result.unwrap().unwrap_err(), refused),
-        message = receiver.recv() => panic!("context paste reached a broker permission: {message:?}"),
-    }
-    assert!(receiver.try_recv().is_err());
-    world.agents.set_guard_permissions(HashSet::new());
-    assert!(world.agents.gate_context_send(id).is_ok());
-}
-
 #[tokio::test(start_paused = true)]
 async fn context_paste_checks_the_confirmed_session_and_waits_for_the_receiver() {
     use crate::ports::TerminalInput;
@@ -1477,72 +1404,6 @@ async fn a_user_send_refuses_a_prompt_that_arrives_before_the_writer() {
     );
     let refused = writing.await.unwrap().unwrap_err();
     assert_eq!(refused.skip.refusal, Refusal::NeedsInput);
-    assert!(refused.confirmation.is_none());
-}
-
-#[tokio::test]
-async fn guard_permission_blocks_agent_sends_without_offering_confirmation() {
-    let world = world();
-    let web = host("web");
-    let (id, _stream, _receiver) = gate_stream_with_input(&world, true);
-    let key = idle_agent(&world, &web, id.get()).await;
-    world.agents.journal(&web, hook(1, 2, HookReport::Working));
-
-    world
-        .agents
-        .set_guard_permissions([(host("other"), token(1))].into_iter().collect());
-    assert_eq!(world.agents.gate_user_send(id), Ok(()));
-
-    world
-        .agents
-        .set_guard_permissions([(web, token(1))].into_iter().collect());
-    assert!(row(&world.agents, &key).guard_held);
-    for refused in [
-        world.agents.gate_user_send(id).unwrap_err(),
-        world.agents.gate_input(id, None).unwrap_err(),
-    ] {
-        assert_eq!(refused.skip.refusal, Refusal::NeedsInput);
-        assert_eq!(refused.skip.key.as_ref(), Some(&key));
-        assert!(refused.confirmation.is_none());
-    }
-
-    world.agents.set_guard_permissions(HashSet::new());
-    assert_eq!(row(&world.agents, &key).state.activity(), Activity::Working);
-    assert_eq!(world.agents.gate_user_send(id), Ok(()));
-}
-
-#[tokio::test]
-async fn guard_permission_blocks_confirmed_input_at_transport_handoff() {
-    let world = world();
-    let web = host("web");
-    let (id, _stream, mut receiver) = gate_stream_with_input(&world, true);
-    idle_agent(&world, &web, id.get()).await;
-    world.agents.journal(
-        &web,
-        hook(1, 2, HookReport::NeedsInput(Some(InputKind::Question))),
-    );
-    let offer = offered(&world, id);
-    let writing = world
-        .agents
-        .write_input(id, "answer".into(), Some(&offer), Vec::new());
-    tokio::pin!(writing);
-    let message = tokio::select! {
-        biased;
-        result = &mut writing => panic!("returned before handoff: {result:?}"),
-        message = receiver.recv() => message.unwrap(),
-    };
-    world
-        .agents
-        .set_guard_permissions([(web, token(1))].into_iter().collect());
-    let (_, delivery) = message.split_delivery();
-    assert_eq!(
-        delivery
-            .unwrap()
-            .poll_start::<()>(|| panic!("input reached a held permission"), |()| true),
-        std::task::Poll::Ready(None)
-    );
-    let refused = writing.await.unwrap().unwrap_err();
-    assert_eq!(refused.skip.refusal, Refusal::Changed);
     assert!(refused.confirmation.is_none());
 }
 
@@ -3097,64 +2958,6 @@ async fn runtime_cancel_requires_a_current_active_task() {
 }
 
 #[tokio::test]
-async fn runtime_cancel_uses_held_permission_after_a_hook_gap() {
-    let world = world();
-    let web = host("web");
-    let follower = world.agents.install_follower(&web);
-    let key = world.agents.start(request(&web)).await.unwrap();
-    world.agents.journal(&web, hook(1, 1, HookReport::Working));
-    world
-        .agents
-        .set_guard_permissions([(web.clone(), token(1))].into_iter().collect());
-    world.agents.journal_ended(&web, follower);
-
-    let waiting = row(&world.agents, &key);
-    assert!(waiting.guard_held);
-    assert!(!waiting.state.is_stale());
-    assert_eq!(waiting.state.input_kind(), Some(InputKind::Permission));
-    world.agents.cancel(&key).await.unwrap();
-
-    world.agents.set_guard_permissions(HashSet::new());
-    assert!(row(&world.agents, &key).state.is_stale());
-    assert!(matches!(
-        world.agents.cancel(&key).await,
-        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
-    ));
-    assert_eq!(
-        *world.runtime.cancels.lock().unwrap(),
-        [(key, Some(AgentCli::ClaudeCode), Some(launch_pane(10)))]
-    );
-}
-
-#[tokio::test]
-async fn runtime_cancel_uses_held_permission_after_an_idle_report() {
-    let world = world();
-    let web = host("web");
-    world.agents.set_tracking(&web, HOOKS);
-    let key = world.agents.start(request(&web)).await.unwrap();
-    world
-        .agents
-        .set_guard_permissions([(web.clone(), token(1))].into_iter().collect());
-    world.agents.journal(&web, hook(1, 1, HookReport::Idle));
-
-    let waiting = row(&world.agents, &key);
-    assert!(waiting.guard_held);
-    assert_eq!(waiting.state.input_kind(), Some(InputKind::Permission));
-    world.agents.cancel(&key).await.unwrap();
-
-    world.agents.set_guard_permissions(HashSet::new());
-    assert_eq!(row(&world.agents, &key).state.activity(), Activity::Idle);
-    assert!(matches!(
-        world.agents.cancel(&key).await,
-        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
-    ));
-    assert_eq!(
-        *world.runtime.cancels.lock().unwrap(),
-        [(key, Some(AgentCli::ClaudeCode), Some(launch_pane(10)))]
-    );
-}
-
-#[tokio::test]
 async fn runtime_cancel_rechecks_after_looking_up_the_pane() {
     let world = world();
     let web = host("web");
@@ -3733,11 +3536,6 @@ mod streams {
                 assert!(input.is_none());
             };
             expect_refused('z').await;
-            world
-                .agents
-                .set_guard_permissions([(host.clone(), token.clone())].into_iter().collect());
-            expect_refused('y').await;
-            world.agents.set_guard_permissions(HashSet::new());
         }
         let (old, next) = tokio::join!(
             world
@@ -5953,17 +5751,6 @@ async fn current_question_text_and_time_follow_the_accepted_request() {
         row(&world.agents, &key).question,
         Some((HostTime(101), prompt("First?")))
     );
-    world
-        .agents
-        .set_guard_permissions([(web.clone(), token(1))].into_iter().collect());
-    let held = row(&world.agents, &key);
-    assert!(held.guard_held);
-    assert_eq!(held.question, None);
-    world.agents.set_guard_permissions(HashSet::new());
-    assert_eq!(
-        row(&world.agents, &key).question,
-        Some((HostTime(101), prompt("First?")))
-    );
     ask(3, "Second?");
     assert_ne!(row(&world.agents, &key).state.prompt_revision(), first);
     ask(1, "Old?");
@@ -6031,7 +5818,6 @@ async fn start_records_full_access_mode_and_discovered_leaves_mode_unset() {
 
     let shown = row(&world.agents, &key);
     assert_eq!(shown.launch_mode, Some(AgentMode::FullAccess));
-    assert!(!shown.guarded_full_access);
 
     let discovered_key = key_on(&web, 99);
     world
@@ -6045,57 +5831,6 @@ async fn start_records_full_access_mode_and_discovered_leaves_mode_unset() {
         .unwrap();
     let discovered = row(&world.agents, &discovered_key);
     assert_eq!(discovered.launch_mode, None);
-    assert!(!discovered.guarded_full_access);
-}
-
-#[tokio::test]
-async fn host_became_guarded_marks_known_full_access_launches_for_attention() {
-    let world = world();
-    let web = host("web");
-    let other = host("other");
-
-    let mut full_web_req = request(&web);
-    full_web_req.mode = AgentMode::FullAccess;
-    let full_web = world.agents.start(full_web_req).await.unwrap();
-
-    let sup_web = world.agents.start(request(&web)).await.unwrap();
-
-    let mut full_other_req = request(&other);
-    full_other_req.mode = AgentMode::FullAccess;
-    let full_other = world.agents.start(full_other_req).await.unwrap();
-
-    attach(&world.agents, &full_web, 1);
-    let mut list = world.agents.subscribe();
-    let _ = list.next().await;
-
-    let marked = world.agents.host_became_guarded(&web);
-    assert_eq!(marked, vec![token(1)]);
-
-    // Calling again is idempotent and returns no additional tokens.
-    assert_eq!(
-        world.agents.host_became_guarded(&web),
-        Vec::<LaunchToken>::new()
-    );
-
-    assert!(row(&world.agents, &full_web).guarded_full_access);
-    assert!(!row(&world.agents, &sup_web).guarded_full_access);
-    assert!(!row(&world.agents, &full_other).guarded_full_access);
-
-    match list.next().await {
-        Some(ListEvent::Change(AgentChange::Row(updated, _))) => {
-            assert_eq!(updated.key, full_web);
-            assert!(updated.guarded_full_access);
-        }
-        other => panic!("expected row update, got {other:?}"),
-    }
-
-    // A fresh supervised session on the same host is not guarded and allows shell calls.
-    let fresh_sup = world.agents.start(request(&web)).await.unwrap();
-    assert!(!row(&world.agents, &fresh_sup).guarded_full_access);
-    assert_eq!(
-        row(&world.agents, &fresh_sup).launch_mode,
-        Some(AgentMode::Supervised)
-    );
 }
 
 #[tokio::test]
@@ -6495,14 +6230,14 @@ async fn revocation_wins_before_a_waiting_dispatch() {
 }
 
 #[tokio::test]
-async fn orchestration_grant_ends_on_parent_exit_end_run_and_host_guard() {
+async fn orchestration_grant_ends_on_parent_exit_and_end_run() {
     use tauminus_domain::OrchestrationError;
 
     let world = world();
     let web = host("web");
     let proj = project();
 
-    // FullAccess parent allows Supervised or FullAccess workers until host becomes guarded.
+    // A FullAccess parent allows Supervised or FullAccess workers.
     let mut full_req = request(&web);
     full_req.mode = AgentMode::FullAccess;
     full_req.orchestration = Some(OrchestrationStart::default());
@@ -6525,27 +6260,6 @@ async fn orchestration_grant_ends_on_parent_exit_end_run_and_host_guard() {
         row(&world.agents, &full_worker).launch_mode,
         Some(AgentMode::FullAccess)
     );
-
-    // Host becomes guarded -> grant downgrades to Supervised, FullAccess worker request is rejected.
-    let _ = world.agents.host_became_guarded(&web);
-    assert!(matches!(
-        world
-            .agents
-            .spawn_worker(WorkerStartRequest {
-                parent_session: parent_a.clone(),
-                host: web.clone(),
-                project: proj.clone(),
-                cli: AgentCli::ClaudeCode,
-                requested_mode: Some(AgentMode::FullAccess),
-                args: Vec::new(),
-                folder: None,
-                executable: None,
-            })
-            .await,
-        Err(AgentError::Orchestration(
-            OrchestrationError::ModeExceedsParent
-        ))
-    ));
 
     // end_run ends the parent grant.
     world.agents.end_run(&parent_a).unwrap();

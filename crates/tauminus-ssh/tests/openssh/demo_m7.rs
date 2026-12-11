@@ -13,9 +13,7 @@ use tauminus_app::project_files::{
     Baseline, Expected, ProjectFilesError, ProjectScope, ReadOutcome, SaveGate, WriteOptions,
 };
 use tauminus_app::{Connections, GitChanges, SshHosts};
-use tauminus_domain::{
-    GuardSettings, Host, HostName, HostRef, Inventory, Label, OsFamily, ProjectId,
-};
+use tauminus_domain::{Host, HostName, HostRef, Inventory, Label, OsFamily, ProjectId};
 
 const FILE: &str = "README.md";
 const ORIGINAL: &str = "# Demo\n";
@@ -1060,22 +1058,17 @@ impl SaveGate for AutoSavePolicy {
         let inventory = self.inventory.clone();
         let host = self.host.clone();
         Box::new(move || {
-            let guarded = inventory
-                .lock()
-                .unwrap()
-                .guarded(&host)
-                .map_err(|e| e.to_string())?;
-            if guarded {
-                Err("Host is guarded".into())
-            } else {
+            if inventory.lock().unwrap().host(&host).is_some() {
                 Ok(())
+            } else {
+                Err("Host is not saved".into())
             }
         })
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GuardAt {
+enum RemoveAt {
     Recheck,
     Rename,
 }
@@ -1083,41 +1076,41 @@ enum GuardAt {
 /// Trigger the inventory edit at the selected save boundary on the loopback server.
 struct StagedPolicy {
     policy: AutoSavePolicy,
-    guard_at: GuardAt,
+    remove_at: RemoveAt,
     checks: Mutex<usize>,
-    enable_guard: Arc<dyn Fn() + Send + Sync>,
+    remove_host: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl SaveGate for StagedPolicy {
     fn check(&self) -> BoxFuture<'_, Result<(), String>> {
         let mut checks = self.checks.lock().unwrap();
         *checks += 1;
-        if *checks == 2 && self.guard_at == GuardAt::Recheck {
-            (self.enable_guard)();
+        if *checks == 2 && self.remove_at == RemoveAt::Recheck {
+            (self.remove_host)();
         }
         self.policy.check()
     }
 
     fn admission(&self) -> Admission {
         let admit = self.policy.admission();
-        let guard_at = self.guard_at;
-        let enable_guard = Arc::clone(&self.enable_guard);
+        let remove_at = self.remove_at;
+        let remove_host = Arc::clone(&self.remove_host);
         Box::new(move || {
-            if guard_at == GuardAt::Rename {
-                enable_guard();
+            if remove_at == RemoveAt::Rename {
+                remove_host();
             }
             admit()
         })
     }
 }
 
-async fn save_after_staged_policy_change(guard_at: GuardAt) {
+async fn save_after_staged_host_removal(remove_at: RemoveAt) {
     let Some(repo) = Repository::start("internal-sftp").await else {
         return;
     };
     let files = repo.files().await;
     let expected = Expected::Baseline(repo.baseline(&files).await);
-    let mut host = Host::new(
+    let host = Host::new(
         repo.login.host.clone(),
         Label::parse("dev-box").unwrap(),
         HostName::parse("localhost").unwrap(),
@@ -1130,12 +1123,11 @@ async fn save_after_staged_policy_change(guard_at: GuardAt) {
         host: host.id.clone(),
     };
     let file = repo.file();
-    host.settings.guard = GuardSettings::new(Some(true), vec![], vec![]).unwrap();
     let gate = StagedPolicy {
         policy,
-        guard_at,
+        remove_at,
         checks: Mutex::new(0),
-        enable_guard: Arc::new(move || {
+        remove_host: Arc::new(move || {
             // Inspect the sshd's actual directory before changing the saved host.
             let stages: Vec<_> = std::fs::read_dir(file.parent().unwrap())
                 .unwrap()
@@ -1150,7 +1142,7 @@ async fn save_after_staged_policy_change(guard_at: GuardAt) {
             assert_eq!(stages.len(), 1);
             assert_eq!(std::fs::read(stages[0].path()).unwrap(), EDIT.as_bytes());
             assert_eq!(std::fs::read(&file).unwrap(), ORIGINAL.as_bytes());
-            inventory.lock().unwrap().put_host(host.clone()).unwrap();
+            inventory.lock().unwrap().remove_host(&host.id).unwrap();
         }),
     };
     let result = files
@@ -1164,7 +1156,7 @@ async fn save_after_staged_policy_change(guard_at: GuardAt) {
         )
         .await;
     assert!(
-        matches!(result, Err(ProjectFilesError::NotEligible(ref reason)) if reason == "Host is guarded"),
+        matches!(result, Err(ProjectFilesError::NotEligible(ref reason)) if reason == "Host is not saved"),
         "{result:?}"
     );
     assert_eq!(*gate.checks.lock().unwrap(), 2);
@@ -1177,23 +1169,23 @@ async fn save_after_staged_policy_change(guard_at: GuardAt) {
 }
 
 #[tokio::test]
-async fn demo_m7_guard_at_the_staged_recheck_discards_the_edit() {
-    save_after_staged_policy_change(GuardAt::Recheck).await;
+async fn demo_m7_host_removed_at_the_staged_recheck_discards_the_edit() {
+    save_after_staged_host_removal(RemoveAt::Recheck).await;
 }
 
 #[tokio::test]
-async fn demo_m7_guard_at_rename_admission_discards_the_edit() {
-    save_after_staged_policy_change(GuardAt::Rename).await;
+async fn demo_m7_host_removed_at_rename_admission_discards_the_edit() {
+    save_after_staged_host_removal(RemoveAt::Rename).await;
 }
 
 #[tokio::test]
-async fn demo_m7_enabling_the_guard_while_an_edit_is_pending_keeps_it_unsaved() {
+async fn demo_m7_removing_the_host_while_an_edit_is_pending_keeps_it_unsaved() {
     let Some(repo) = Repository::start("internal-sftp").await else {
         return;
     };
     let files = repo.files().await;
     let base = Expected::Baseline(repo.baseline(&files).await);
-    let mut host = Host::new(
+    let host = Host::new(
         repo.login.host.clone(),
         Label::parse("dev-box").unwrap(),
         HostName::parse("localhost").unwrap(),
@@ -1207,7 +1199,7 @@ async fn demo_m7_enabling_the_guard_while_an_edit_is_pending_keeps_it_unsaved() 
     };
     assert!(gate.check().await.is_ok());
 
-    // Release the pending automatic save after the user has changed this saved host's policy.
+    // Release the pending automatic save after the user has removed this saved host.
     let (elapsed, delay) = tokio::sync::oneshot::channel();
     let scope = repo.scope.clone();
     let save = tokio::spawn(async move {
@@ -1223,11 +1215,10 @@ async fn demo_m7_enabling_the_guard_while_an_edit_is_pending_keeps_it_unsaved() 
             )
             .await
     });
-    host.settings.guard = GuardSettings::new(Some(true), vec![], vec![]).unwrap();
-    inventory.lock().unwrap().put_host(host).unwrap();
+    inventory.lock().unwrap().remove_host(&host.id).unwrap();
     elapsed.send(()).unwrap();
     assert!(
-        matches!(save.await.unwrap(), Err(ProjectFilesError::NotEligible(ref reason)) if reason == "Host is guarded")
+        matches!(save.await.unwrap(), Err(ProjectFilesError::NotEligible(ref reason)) if reason == "Host is not saved")
     );
     assert_eq!(std::fs::read_to_string(repo.file()).unwrap(), ORIGINAL);
     assert_eq!(

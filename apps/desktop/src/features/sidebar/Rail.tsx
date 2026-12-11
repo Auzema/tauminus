@@ -221,7 +221,7 @@ export function Rail({ shell }: RailProps) {
                   "tm-rail-host",
                   current && "is-current",
                   open && "is-open",
-                  host.guarded && "is-prod",
+                  host.prod && "is-prod",
                 )}
                 onFocus={() => setFocusKey(key)}
                 onKeyDown={onHostKey}
@@ -346,6 +346,7 @@ export function Rail({ shell }: RailProps) {
               key={project.id}
               shell={shell}
               project={project}
+              hostLabel={flyHost.label}
               menu={menu}
               onOpenTerminal={() => {
                 if (shell.tabs.newTerminalIn(project).ok) close(false);

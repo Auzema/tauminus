@@ -148,7 +148,7 @@ describe("SessionInfoDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("reports an observed launch and follows changes to the agent's mode, guard, and attachment", async () => {
+  it("reports an observed launch and follows changes to the agent's mode and attachment", async () => {
     const { shell, saved } = await setupShell();
     shell.agentSessions!.start();
     const request = {
@@ -177,38 +177,26 @@ describe("SessionInfoDialog", () => {
       await expect.element(full).toBeDisabled();
       await expect
         .element(full)
-        .toHaveAccessibleDescription(
-          "This host adapter cannot enforce guard changes on a running full-access agent.",
-        );
+        .toHaveAccessibleDescription("Full access is available only for agents on this computer.");
 
       const spec = terminal.spec;
       if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing launch key");
 
-      // Tagging the host prod disables Full access and shows the guarded reason.
+      // Tagging the host prod changes nothing about the agent's mode.
       await shell.hosts.saveHost({
         id: saved.id,
         label: "web",
         address: "web.test",
         tags: ["prod"],
       });
-      await expect.element(full).toBeDisabled();
+      await expect.element(supervised).toBeChecked();
       await expect
         .element(full)
-        .toHaveAccessibleDescription("web is guarded. Agents can only run supervised here.");
-      // This process was already running when the host was tagged; it has no
-      // registration acknowledgement. Only an acknowledgement removes the alert.
-      await expect.element(mode.getByRole("alert")).toBeVisible();
+        .toHaveAccessibleDescription("Full access is available only for agents on this computer.");
+      await expect.element(mode.getByRole("alert")).not.toBeInTheDocument();
 
-      // When a full-access session is running on a now-guarded host, show the restart warning.
-      fakeAgents.report(spec.key, { launchMode: "fullAccess", guardedFullAccess: true });
+      fakeAgents.report(spec.key, { launchMode: "fullAccess" });
       await expect.element(full).toBeChecked();
-      await expect
-        .element(
-          mode.getByText(
-            "The guard for this running process is unverified. End the process before continuing on this guarded host.",
-          ),
-        )
-        .toBeVisible();
 
       fakeAgents.detach(spec.key);
       await expect
@@ -310,21 +298,12 @@ describe("SessionInfoDialog", () => {
     const rowKey = { ...key, hostId: saved.id };
     await shell.hosts.saveHost({ id: saved.id, label: "web", address: "web.test", tags: ["prod"] });
     fakeAgents.restore(rowKey, "codex", pane + 1);
-    fakeAgents.report(rowKey, {
-      launchMode: "supervised",
-      attached: true,
-      guardRegistrationConfirmed: true,
-    });
+    fakeAgents.report(rowKey, { launchMode: "supervised", attached: true });
     const mode = dialog.getByRole("group", { name: "Agent mode" });
     expect(mode.elements()).toHaveLength(0);
     fakeAgents.report(rowKey, { pane });
     await expect.element(mode.getByRole("radio", { name: "Supervised" })).toBeChecked();
-    await expect
-      .element(mode.getByText("The guard acknowledged this process at launch."))
-      .toBeVisible();
     await expect.element(mode.getByRole("alert")).not.toBeInTheDocument();
-    fakeAgents.report(rowKey, { guardRegistrationConfirmed: false });
-    await expect.element(mode.getByRole("alert")).toBeVisible();
     fakeAgents.report(rowKey, { pane: null });
     await expect.element(mode).not.toBeInTheDocument();
 

@@ -150,9 +150,9 @@ async function split(app: Workbench, direction: "row" | "column") {
 
 /**
  * A tab on the production host "live", split with a local shell that has
- * focus: the guarded pane is the one that would be hidden.
+ * focus: the production pane is the one that would be hidden.
  */
-async function guardedSplit() {
+async function prodSplit() {
   // The fake signs in to vault.test with the shared vault.
   const vault = sharedFakeVault();
   if (!vault.unlocked()) await vault.create("correct horse");
@@ -220,9 +220,9 @@ describe("the look of a split", () => {
     expect(section(left!).classList.contains("pane-dim")).toBe(false);
   });
 
-  it("puts no frame and no bar on a guarded pane", async () => {
-    const { app, live } = await guardedSplit();
-    await expect.poll(() => section(live).dataset["guarded"]).toBe("true");
+  it("puts no frame and no bar on a production pane", async () => {
+    const { app, live } = await prodSplit();
+    await expect.poll(() => section(live).dataset["prodHost"]).toBe("true");
     expect(section(live).className).not.toMatch(/ring|border|outline/u);
     expect(getComputedStyle(section(live)).boxShadow).toBe("none");
     // Nothing is drawn into the terminal area (7.1-R6): the work area's line says it.
@@ -232,7 +232,7 @@ describe("the look of a split", () => {
   });
 
   it("draws the 2 px production line over the work area while a prod pane has focus", async () => {
-    const { app, live } = await guardedSplit();
+    const { app, live } = await prodSplit();
     // The new local pane has focus: no line.
     expect(prodLine()).toBeNull();
     app.workspace.focusPane(live);
@@ -681,17 +681,17 @@ describe("maximise and restore", () => {
     expect(hiddenLabel("error", 2)).toBe("2 hidden panes need you");
   });
 
-  it("shows every pane when a hidden one asks a production question", async () => {
-    const { app, live } = await guardedSplit();
+  it("shows every pane when a hidden one asks to paste", async () => {
+    const { app, live } = await prodSplit();
     app.tabs.toggleMaximize();
     expect(app.getState().maximized).toBe(tab(app).id);
     await expect.poll(() => section(live).hasAttribute("inert")).toBe(true);
-    // The hidden pane is on the production host: a broadcast or a trigger types a delete.
-    app.workspace.terminal(live)!.type("rm -rf /srv\r");
+    // The hidden pane gets a multi-line paste, as a broadcast would type it.
+    app.workspace.terminal(live)!.type("echo a\necho b\n", { paste: true });
     await expect.poll(() => app.getState().maximized).toBeUndefined();
     // The question is a modal over the app, named for the pane's host.
     const dialog = document.querySelector<HTMLElement>(
-      '[role="dialog"] [data-testid="guard-dialog"]',
+      '[role="dialog"] [data-testid="paste-dialog"]',
     );
     expect(dialog).not.toBeNull();
     await expect.element(dialog!).toBeVisible();
@@ -699,10 +699,10 @@ describe("maximise and restore", () => {
   });
 
   it("does not hide a pane that waits for an answer", async () => {
-    const { app, live } = await guardedSplit();
+    const { app, live } = await prodSplit();
     const [, local] = paneIds(tab(app).root);
-    app.workspace.terminal(live)!.type("rm -rf /srv\r");
-    await expect.poll(() => app.workspace.terminal(live)!.getGuardRequest()).toBeDefined();
+    app.workspace.terminal(live)!.type("echo a\necho b\n", { paste: true });
+    await expect.poll(() => app.workspace.terminal(live)!.getPasteRequest()).toBeDefined();
     // The question took focus; the user goes back to the local pane and maximises it.
     app.workspace.focusPane(local!);
     app.tabs.toggleMaximize();
@@ -710,34 +710,34 @@ describe("maximise and restore", () => {
     await expect.element(toast("Another pane in this tab is waiting for an answer")).toBeVisible();
   });
 
-  it("keeps the tab marked as production while the guarded pane is hidden", async () => {
-    const { app, live } = await guardedSplit();
+  it("keeps the tab marked as production while the production pane is hidden", async () => {
+    const { app, live } = await prodSplit();
     app.tabs.toggleMaximize();
     await expect.poll(() => section(live).hasAttribute("inert")).toBe(true);
     const wrap = document.querySelector<HTMLElement>(`[data-tab-wrap="${tab(app).id}"]`)!;
-    expect(wrap.dataset["guarded"]).toBe("true");
+    expect(wrap.dataset["prodHost"]).toBe("true");
   });
 });
 
-/** The text of the production question open now, or undefined. */
+/** Where the paste question open now says the paste lands, or undefined. */
 const question = () =>
-  document.querySelector<HTMLElement>('[role="dialog"] [data-testid="guard-dialog"]')
+  document.querySelector<HTMLElement>('[role="dialog"] [data-testid="paste-target"]')
     ?.textContent ?? undefined;
 
 /**
- * Sends a delete to `paneId`, as a broadcast or a trigger would, reads the
- * sentence that names where it lands, and cancels it.
+ * Pastes two lines into `paneId`, as a broadcast would, reads the line that
+ * names where they land, and cancels it.
  */
 async function asked(app: Workbench, paneId: string) {
-  app.workspace.terminal(paneId)!.type("rm -rf /srv\r");
-  await expect.poll(question).toContain("This can stop or remove live data");
+  app.workspace.terminal(paneId)!.type("echo a\necho b\n", { paste: true });
+  await expect.poll(question).toContain("Target:");
   const text = question()!;
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect.poll(question).toBeUndefined();
   return text;
 }
 
-describe("the production question in a split", () => {
+describe("the paste question in a split", () => {
   it("names the project of the pane that asks, never the tab's", async () => {
     const vault = sharedFakeVault();
     if (!vault.unlocked()) await vault.create("correct horse");
@@ -799,17 +799,17 @@ describe("the production question in a split", () => {
     await expect.element(status.getByText("app", { exact: true })).not.toBeInTheDocument();
 
     const onLive = await asked(app, first!);
-    expect(onLive).toContain("into live (/srv/app).");
+    expect(onLive).toContain("Target: live / /srv/app");
     const onEdge = await asked(app, second);
     // edge's session runs in no project of this tab: no folder is named.
-    expect(onEdge).toContain("into edge.");
+    expect(onEdge).toContain("Target: edge");
     expect(onEdge).not.toContain("/srv/app");
   });
 
   it("names no folder for a production pane in a tab of This computer", async () => {
-    const { app, live } = await guardedSplit();
+    const { app, live } = await prodSplit();
     const text = await asked(app, live);
-    expect(text).toContain("into live.");
+    expect(text).toContain("Target: live");
     expect(text).not.toContain("/home/me");
   });
 });

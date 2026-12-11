@@ -10,14 +10,6 @@ async fn settle() {
     }
 }
 
-fn guarded(revision: u64) -> GuardRead {
-    GuardRead {
-        label: "prod-db".into(),
-        confirm_name: Some("prod-db".into()),
-        revision,
-    }
-}
-
 fn outcome_of(status: &StatusView) -> Outcome {
     status
         .outcome
@@ -28,78 +20,29 @@ fn outcome_of(status: &StatusView) -> Outcome {
 }
 
 impl Rig {
-    fn spawn(
-        &self,
-        id: &str,
-        typed: Option<&str>,
-    ) -> tokio::task::JoinHandle<Result<StatusView, Refused>> {
+    fn spawn(&self, id: &str) -> tokio::task::JoinHandle<Result<StatusView, Refused>> {
         let installs = Arc::clone(&self.installs);
         let events = Arc::clone(&self.events);
         let web = self.web.clone();
         let id = id.to_owned();
-        let typed = typed.map(str::to_owned);
-        tokio::spawn(async move { installs.run(&web, &id, typed.as_deref(), &*events).await })
+        tokio::spawn(async move { installs.run(&web, &id, &*events).await })
     }
 }
 
 #[tokio::test]
-async fn a_guarded_host_runs_only_with_its_own_name_typed_and_a_wrong_name_burns_nothing() {
+async fn a_host_removed_from_the_saved_list_gets_no_plan() {
     let r = rig(FACTS_APT_USER).checked().await;
-    *locked(&r.guard.read) = Ok(guarded(1));
-    let plan = r.plan().await.unwrap();
-    assert_eq!(plan.confirm_name.as_deref(), Some("prod-db"));
-    for typed in [
-        None,
-        Some(""),
-        Some("prod"),
-        Some("PROD-DB"),
-        Some("prod-db2"),
-    ] {
-        let refused = r
-            .installs
-            .run(&r.web, &plan.id, typed, &*r.events)
-            .await
-            .unwrap_err();
-        assert_eq!(refused, Refusal::NameMismatch, "{typed:?}");
-    }
+    *locked(&r.hosts.0) = None;
+    assert_eq!(r.plan().await.unwrap_err().refusal, Refusal::ProbeFailed);
     assert_eq!(r.host.steps_run().len(), 0);
-    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Offered);
-    r.host.set_runtimes(Ok(TMUX_34));
-    let status = r
-        .installs
-        .run(&r.web, &plan.id, Some(" prod-db "), &*r.events)
-        .await
-        .unwrap();
-    assert!(status.ready);
+    assert_eq!(r.installs.status(&r.web).phase, PhaseName::Idle);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_guard_that_fails_or_times_out_denies() {
+#[tokio::test]
+async fn the_plan_names_the_host_by_its_saved_label() {
     let r = rig(FACTS_APT_USER).checked().await;
-    *locked(&r.guard.read) = Err(());
-    assert_eq!(
-        r.plan().await.unwrap_err().refusal,
-        Refusal::GuardUnavailable
-    );
-    r.guard.hang.store(true, Ordering::SeqCst);
-    assert_eq!(
-        r.plan().await.unwrap_err().refusal,
-        Refusal::GuardUnavailable
-    );
-    assert_eq!(r.host.steps_run().len(), 0);
-    assert_eq!(
-        r.host.probes_run(),
-        8,
-        "only the seeding check ran, never the facts read"
-    );
-    // The guard fails after the plan: the claim recomputes and runs nothing.
-    r.guard.hang.store(false, Ordering::SeqCst);
-    *locked(&r.guard.read) = Ok(guard_off());
-    let plan = r.plan().await.unwrap();
-    *locked(&r.guard.read) = Err(());
-    let refused = r.run(&plan.id).await.unwrap_err();
-    assert_eq!(refused, Refusal::GuardUnavailable);
-    assert_eq!(r.host.steps_run().len(), 0);
+    *locked(&r.hosts.0) = Some("prod-db".into());
+    assert_eq!(r.plan().await.unwrap().host_label, "prod-db");
 }
 
 #[tokio::test]
@@ -109,8 +52,8 @@ async fn an_approval_is_claimed_once_even_from_two_windows_at_once() {
     let held = Arc::clone(&gate);
     r.host.on_step(move |_| Reply::Gate(Arc::clone(&held)));
     let plan = r.plan().await.unwrap();
-    let first = r.spawn(&plan.id, None);
-    let second = r.spawn(&plan.id, None);
+    let first = r.spawn(&plan.id);
+    let second = r.spawn(&plan.id);
     settle().await;
     assert_eq!(second.await.unwrap().unwrap_err(), Refusal::PlanGone);
     for _ in 0..3 {
@@ -132,7 +75,7 @@ async fn one_install_runs_per_host_and_a_second_plan_is_refused() {
     let held = Arc::clone(&gate);
     r.host.on_step(move |_| Reply::Gate(Arc::clone(&held)));
     let plan = r.plan().await.unwrap();
-    let run = r.spawn(&plan.id, None);
+    let run = r.spawn(&plan.id);
     settle().await;
     assert_eq!(r.installs.status(&r.web).phase, PhaseName::Running);
     assert_eq!(r.plan().await.unwrap_err().refusal, Refusal::InProgress);
@@ -176,21 +119,11 @@ async fn whatever_the_approval_stood_on_changes_the_claim_runs_nothing() {
     type Change = fn(&Rig);
     const OTHER_ACCOUNT: &str = "uid\t0\t\nuser\troot\t\nos\tLinux\t\nmanager\tapt-get\t/usr/bin/apt-get\ntool\tenv\t/usr/bin/env\ntool\tsh\t/usr/bin/bash\ntool\tps\t/usr/bin/ps\ntool\tawk\t/usr/bin/mawk\ntool\tid\t/usr/bin/id\ntool\tmkfifo\t/usr/bin/mkfifo\ntool\trm\t/usr/bin/rm\npathdirs\t/usr/bin:/bin:/usr/sbin:/sbin\t\nsudo\tnone\t\n";
     const OTHER_MANAGER: &str = "uid\t1000\t\nuser\tdeploy\t\nos\tLinux\t\nmanager\tdnf\t/usr/bin/dnf\ntool\tsudo\t/usr/bin/sudo\ntool\tenv\t/usr/bin/env\ntool\tsh\t/usr/bin/bash\ntool\tps\t/usr/bin/ps\ntool\tawk\t/usr/bin/mawk\ntool\tid\t/usr/bin/id\ntool\tmkfifo\t/usr/bin/mkfifo\ntool\trm\t/usr/bin/rm\npathdirs\t/usr/bin:/bin:/usr/sbin:/sbin\t\ntool\ttrue\t/usr/bin/true\nsudo\tyes\t\n";
-    let changes: [(&str, Change, Difference); 6] = [
+    let changes: [(&str, Change, Difference); 5] = [
         (
             "account",
             |r| r.host.set_facts(OTHER_ACCOUNT),
             Difference::Account,
-        ),
-        (
-            "guard policy",
-            |r| {
-                *locked(&r.guard.read) = Ok(GuardRead {
-                    revision: 2,
-                    ..guard_off()
-                });
-            },
-            Difference::GuardPolicy,
         ),
         // A rescan between the plan and the claim moves the inventory revision.
         ("inventory", |_| {}, Difference::Inventory),
@@ -235,7 +168,7 @@ async fn cancelling_a_running_install_never_reads_as_success_and_its_late_result
     r.host.on_step(move |_| Reply::Gate(Arc::clone(&held)));
     r.host.set_runtimes(Ok(TMUX_34));
     let plan = r.plan().await.unwrap();
-    let run = r.spawn(&plan.id, None);
+    let run = r.spawn(&plan.id);
     settle().await;
     r.installs.cancel(&r.web).unwrap();
     let status = run.await.unwrap().unwrap();
@@ -358,61 +291,26 @@ async fn the_ids_of_plans_are_distinct_and_long() {
 }
 
 #[tokio::test]
-async fn a_host_marked_production_while_the_facts_are_read_runs_nothing_without_its_name() {
+async fn a_binding_edit_between_two_commands_stops_the_next_one() {
     let r = rig(FACTS_APT_USER).checked().await;
     let plan = r.plan().await.unwrap();
-    assert_eq!(plan.confirm_name, None);
-    // The policy is edited while the claim reads the host.
-    let guard = Arc::clone(&r.guard);
-    r.host
-        .during_facts(move || *locked(&guard.read) = Ok(guarded(2)));
-    // The unguarded confirmation: no name typed.
+    // The edit lands while the first command (the sudo check) runs.
+    let bind = Arc::clone(&r.bind);
+    let applied = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&applied);
+    r.host.on_step(move |_| {
+        if !flag.swap(true, Ordering::SeqCst) {
+            *locked(&bind.0) = Some("b2".into());
+        }
+        Reply::Exit(0, "")
+    });
     let status = r.run(&plan.id).await.unwrap();
     assert_eq!(
         outcome_of(&status),
-        Outcome::Rejected(Difference::GuardPolicy)
+        Outcome::Interrupted(Interruption::HostChanged)
     );
-    assert_eq!(r.host.steps_run().len(), 0);
-    // A new plan now asks for the name, and nothing runs without it.
-    let again = r.plan().await.unwrap();
-    assert_eq!(again.confirm_name.as_deref(), Some("prod-db"));
-    assert_eq!(r.run(&again.id).await.unwrap_err(), Refusal::NameMismatch);
-    assert_eq!(r.host.steps_run().len(), 0);
-}
-
-#[tokio::test]
-async fn a_policy_or_binding_edit_between_two_commands_stops_the_next_one() {
-    for name in ["guard", "binding"] {
-        let r = rig(FACTS_APT_USER).checked().await;
-        let plan = r.plan().await.unwrap();
-        // The edit lands while the first command (the sudo check) runs.
-        let guard = Arc::clone(&r.guard);
-        let bind = Arc::clone(&r.bind);
-        let applied = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&applied);
-        r.host.on_step(move |_| {
-            if !flag.swap(true, Ordering::SeqCst) {
-                if name == "guard" {
-                    *locked(&guard.read) = Ok(guarded(2));
-                } else {
-                    *locked(&bind.0) = Some("b2".into());
-                }
-            }
-            Reply::Exit(0, "")
-        });
-        let status = r.run(&plan.id).await.unwrap();
-        assert_eq!(
-            outcome_of(&status),
-            Outcome::Interrupted(Interruption::PolicyChanged),
-            "{name}"
-        );
-        assert_eq!(
-            r.host.steps_run().len(),
-            1,
-            "{name}: only the first command ran"
-        );
-        assert!(!status.ready);
-    }
+    assert_eq!(r.host.steps_run().len(), 1, "only the first command ran");
+    assert!(!status.ready);
 }
 
 #[tokio::test]
@@ -448,7 +346,7 @@ async fn nothing_changed(r: &Rig) {
     assert!(r.runs.rows().iter().all(|row| row.phase == RunPhase::Ended));
     let after = HostInstalls::new(
         Arc::clone(&r.leases) as Arc<dyn InstallLeases>,
-        Arc::clone(&r.guard) as Arc<dyn InstallGuard>,
+        Arc::clone(&r.hosts) as Arc<dyn InstallHosts>,
         Arc::clone(&r.preflight),
         Arc::clone(&r.clock) as Arc<dyn Clock>,
         Arc::clone(&r.runs) as Arc<dyn InstallRuns>,
@@ -458,36 +356,6 @@ async fn nothing_changed(r: &Rig) {
     let again = after.status(&r.web);
     assert_eq!(again.phase, PhaseName::Idle);
     assert_eq!(again.unknown_since_ms, None);
-}
-
-#[tokio::test]
-async fn a_policy_only_edit_while_the_binding_check_is_pending_stops_the_next_command() {
-    let r = rig(FACTS_APT_USER).checked().await;
-    let plan = r.plan().await.unwrap();
-    // The first command runs; the policy changes while the binding of the next gate is looked up.
-    let armed = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&armed);
-    r.host.on_step(move |_| {
-        flag.store(true, Ordering::SeqCst);
-        Reply::Exit(0, "")
-    });
-    let guard = Arc::clone(&r.guard);
-    r.bind.during_lookup(move || {
-        if armed.swap(false, Ordering::SeqCst) {
-            // The host is marked production: only the guard changes, the binding does not.
-            *locked(&guard.read) = Ok(guarded(2));
-        }
-    });
-    let status = r.run(&plan.id).await.unwrap();
-    assert_eq!(
-        outcome_of(&status),
-        Outcome::Interrupted(Interruption::PolicyChanged)
-    );
-    assert_eq!(
-        r.host.steps_run().len(),
-        1,
-        "the second command was not sent"
-    );
 }
 
 /// Starts a run whose first command waits at the adapter for its channel, and returns once the
@@ -504,7 +372,7 @@ async fn held_at_the_channel(
     let installs = Arc::clone(&r.installs);
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &plan.id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &plan.id, &*events).await });
     r.host.opening.notified().await;
     (open, run)
 }
@@ -526,22 +394,6 @@ async fn a_cancel_accepted_while_the_channel_opens_sends_no_command() {
     assert_eq!(r.host.steps_run().len(), 0, "the command was sent");
     assert_eq!(r.host.refused.load(Ordering::SeqCst), 1);
     nothing_changed(&r).await;
-}
-
-#[tokio::test]
-async fn a_host_marked_production_while_the_channel_opens_sends_no_command() {
-    let r = rig(FACTS_APT_USER).checked().await;
-    let (open, run) = held_at_the_channel(&r).await;
-    // Only the policy changes: the binding and the claim stay as they were.
-    *locked(&r.guard.read) = Ok(guarded(2));
-    release(&r, &open);
-    let status = run.await.unwrap().unwrap();
-    assert_eq!(
-        outcome_of(&status),
-        Outcome::Rejected(Difference::GuardPolicy)
-    );
-    assert_eq!(r.host.steps_run().len(), 0, "the command was sent");
-    assert_eq!(r.host.refused.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

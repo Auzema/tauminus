@@ -9,6 +9,7 @@ import { Dialog } from "@/design/Dialog.tsx";
 import {
   Copy,
   Folder,
+  FolderOpen,
   GitChanges,
   Pencil,
   Plus,
@@ -28,6 +29,7 @@ const HOME_STAYS = "Home holds This computer's shells";
 export function ProjectRowMenu({
   shell,
   project,
+  hostLabel,
   menu,
   onOpenTerminal,
   onRename,
@@ -38,6 +40,7 @@ export function ProjectRowMenu({
 }: {
   shell: Workbench;
   project: ProjectView;
+  hostLabel: string;
   menu: MenuPresentation;
   onOpenTerminal: () => void;
   onRename: () => void;
@@ -112,6 +115,20 @@ export function ProjectRowMenu({
                     ? changesReason
                     : "Git status is unavailable",
               }),
+        },
+        {
+          label: "Open in file manager",
+          icon: <FolderOpen />,
+          ...(!local
+            ? { reason: `The project folder is on ${hostLabel}` }
+            : project.path
+              ? {
+                  run: () =>
+                    void shell.projects.openFolder(project.id).catch((error: unknown) => {
+                      shell.toast(`Could not open ${project.name}: ${messageOf(error)}`);
+                    }),
+                }
+              : { reason: "The project path is unavailable" }),
         },
         {
           label: "Copy path",

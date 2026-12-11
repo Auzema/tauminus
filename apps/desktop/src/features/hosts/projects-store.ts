@@ -118,6 +118,10 @@ export class ProjectsStore {
     return true;
   }
 
+  openFolder(id: string) {
+    return this.#needClient().openFolder(id);
+  }
+
   taskWorktrees(id: string) {
     return this.#needClient().taskWorktrees(id);
   }

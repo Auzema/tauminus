@@ -1065,8 +1065,7 @@ pub const BUILTIN: &[Definition] = &[
     },
     // The tag a host row shows after the name (spec 7.4). Only a host's
     // own value counts: without one, a production host shows `prod` and
-    // others none. An empty own value removes the tag. The prod guard
-    // follows the host's production environment, never its tag.
+    // others none. An empty own value removes the tag.
     Definition {
         id: "connections.tag",
         group: "connections",

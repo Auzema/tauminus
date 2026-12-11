@@ -299,7 +299,6 @@ fn start(cli: AgentCli, args: &[&str]) -> AgentStart {
         worker_dispatch: None,
         retry_binding: None,
         checked_checkout: None,
-        guard: None,
         link: None,
         host: web(),
         cli,
@@ -525,46 +524,6 @@ async fn codex_without_verified_thread_permissions_is_refused_before_tmux_starts
     ];
     expected.extend(args);
     assert_eq!(starts[0].1.argv, expected);
-}
-
-#[tokio::test]
-async fn the_guarded_runtime_requires_codex_and_a_verified_helper() {
-    let world = world();
-    let paths = tauminus_app::ports::GuardSession {
-        socket: "/guard/broker.sock".into(),
-        spool: "/guard/denials.jsonl".into(),
-    };
-    let mut request = start(AgentCli::Codex, &[]);
-    request.guard = Some(paths);
-    let error = world.runtime.start(&request).await.unwrap_err();
-    assert!(matches!(error, AgentRuntimeError::Unavailable(reason) if reason.contains("helper")));
-    let runtime = world.runtime.with_journal(
-        Arc::new(Helpers(Mutex::new(Some("/usr/bin/tauminus-guard".into())))),
-        Watched::default(),
-    );
-    request.cli = AgentCli::OpenCode;
-    assert!(matches!(
-        runtime.start(&request).await,
-        Err(AgentRuntimeError::Unavailable(_))
-    ));
-    assert!(world.tmux.starts.lock().unwrap().is_empty());
-
-    request.cli = AgentCli::Codex;
-    world
-        .inventory
-        .found
-        .lock()
-        .unwrap()
-        .get_mut(&AgentCli::Codex)
-        .unwrap()
-        .version = Some("0.172.0".into());
-    let started = runtime.start(&request).await.unwrap();
-    let starts = world.tmux.starts.lock().unwrap();
-    assert_eq!(
-        starts[0].1.argv[0..3],
-        ["/usr/bin/tauminus-guard", "codex", "--socket"]
-    );
-    assert_eq!(started.session.as_ref(), Some(&starts[0].1.session));
 }
 
 #[tokio::test]
@@ -1005,7 +964,11 @@ async fn an_unenforceable_mode_cannot_start_resume_or_adopt_a_saved_host_process
     for resume in [None, Some(AgentRef::parse("previous").unwrap())] {
         request.resume = resume;
         let error = world.runtime.start(&request).await.unwrap_err();
-        assert!(error.to_string().contains("cannot enforce"));
+        assert!(
+            error
+                .to_string()
+                .contains("only for agents on this computer")
+        );
         assert_eq!(world.tmux.starts.lock().unwrap().len(), 1);
         assert_eq!(world.runtime.registry().entries.len(), 1);
     }

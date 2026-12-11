@@ -4,7 +4,6 @@
 import "@/app/styles.css";
 
 import { describe, expect, it } from "vitest";
-import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import {
@@ -146,23 +145,15 @@ describe("GuardHelperSection", () => {
     await expect.element(dialog).not.toMatchTextContent("No shell command");
   });
 
-  it("asks for the typed host name when the offer needs it and sends it", async () => {
+  it("installs on one click with no host name to type", async () => {
     const guard = new FakeGuard();
-    guard.setHost(HOST, { confirmName: "prod-web" });
     const { view, part } = await section(guard, "prod-web");
     await part.getByRole("button", { name: "Install helper" }).click();
     const dialog = view.getByRole("dialog", { name: "Install guard helper on prod-web" });
     const confirm = dialog.getByRole("button", { name: "Install helper" });
-    await expect.element(confirm).toHaveAttribute("aria-disabled", "true");
-    await confirm.click({ force: true });
-    const field = dialog.getByLabelText("Type prod-web to confirm");
-    await userEvent.fill(field, "prod-we");
-    await expect.element(confirm).toHaveAttribute("aria-disabled", "true");
-    expect(guard.consents).toEqual([]);
-    await userEvent.fill(field, "prod-web");
     await expect.element(confirm).not.toHaveAttribute("aria-disabled");
+    expect(dialog.getByRole("textbox").elements()).toHaveLength(0);
     await confirm.click();
-    // The fake refuses an install whose typed name is not the host's.
     await expect.element(dialog).toMatchTextContent(`Guard helper ${VERSION} is installed.`);
     expect(guard.written).toEqual([HOST]);
   });
@@ -670,7 +661,7 @@ describe("GuardHelperSection", () => {
     await part.getByRole("button", { name: "Install helper" }).click();
     const dialog = view.getByRole("dialog", { name: "Install guard helper on web" });
     await expect.element(dialog.getByRole("button", { name: "Install helper" })).toBeVisible();
-    guard.changePolicy(HOST);
+    guard.changeOffer(HOST);
     await dialog.getByRole("button", { name: "Install helper" }).click();
     await expect.element(dialog.getByRole("alert")).toMatchTextContent("no longer matches");
     expect(guard.written).toEqual([]);
@@ -732,13 +723,12 @@ describe("helperAction", () => {
     path: PATH,
     steps: [],
     lookups: [],
-    confirmRequired: false,
     digest: "d",
     update: false,
   };
   const unavailable = (
     code: string,
-    action: "install" | "update" | "retry" | null,
+    action: "install" | "update" | null,
     withOffer = true,
   ): GuardHelperStatusView["helper"] => ({
     state: "unavailable",
@@ -769,7 +759,6 @@ describe("helperAction", () => {
     expect(label(unavailable("windows-host", null, false))).toBeNull();
     expect(label(unavailable("unsafe-folder", null, false))).toBeNull();
     expect(label(unavailable("unchecked", null, false))).toBe("Check again");
-    expect(label(unavailable("needs-attention", "retry", false))).toBe("Check again");
     // An install with nothing to confirm is no install.
     expect(label(unavailable("not-installed", "install", false))).toBeNull();
     expect(label({ state: "installed", path: PATH, version: VERSION })).toBeNull();

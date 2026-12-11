@@ -145,35 +145,6 @@ fn modern_supervised_codex_refuses_native_windows_and_unusable_vendor_paths() {
     }
 }
 
-#[test]
-fn guarded_codex_matches_only_the_two_verified_releases() {
-    let req = request(AgentCli::Codex, &[]);
-    for (version, admitted) in [
-        ("0.172.0", true),
-        ("0.173.0", false),
-        ("0.174.0", true),
-        ("0.174.0-rc.1", false),
-        ("0.174.1", false),
-    ] {
-        let agent = FoundAgent {
-            executable: "/vendor/codex".into(),
-            version: Some(version.into()),
-        };
-        let plan = plan_guarded_codex(
-            &agent,
-            &req,
-            "/guard/helper",
-            "/guard/socket",
-            "/guard/spool",
-        );
-        if admitted {
-            assert_eq!(&plan.unwrap().argv[..2], ["/guard/helper", "codex"]);
-        } else {
-            assert_eq!(plan, Err(LaunchError::UnsupportedCodexVersion), "{version}");
-        }
-    }
-}
-
 #[tokio::test]
 async fn the_modern_supervised_route_cannot_grant_full_access_on_a_saved_host() {
     let agent = FoundAgent {
@@ -346,31 +317,6 @@ async fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start()
     }
 }
 
-#[test]
-fn guarded_codex_refuses_no_daemon_and_preserves_the_same_prompt_text() {
-    let found = FoundAgent {
-        executable: "/bin/codex".into(),
-        version: Some("0.172.0".into()),
-    };
-    let launch = request(AgentCli::Codex, &["--no-daemon", "--", "--no-daemon"]);
-    let error =
-        plan_guarded_codex(&found, &launch, "/bin/guard", "/tmp/socket", "/tmp/spool").unwrap_err();
-    let message = error.to_string();
-    assert!(
-        message.contains("--no-daemon") && message.contains("--remote"),
-        "{message}"
-    );
-    assert!(message.contains("preset"), "{message}");
-
-    let prompt = request(AgentCli::Codex, &["--no-alt-screen", "--", "--no-daemon"]);
-    let plan =
-        plan_guarded_codex(&found, &prompt, "/bin/guard", "/tmp/socket", "/tmp/spool").unwrap();
-    assert!(
-        plan.argv
-            .ends_with(&["--", "--no-alt-screen", "--", "--no-daemon"].map(str::to_owned))
-    );
-}
-
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires the official Linux x86-64 musl Codex 0.143.0 binary and Python 3.11+"]
@@ -409,41 +355,4 @@ async fn codex_0_143_keeps_supervised_approval_over_the_user_file() {
         .status()
         .expect("run the Codex TUI policy fixture");
     assert!(result.success(), "Codex policy fixture: {result}");
-}
-
-#[test]
-fn guarded_codex_refuses_full_access_mode() {
-    let agent = FoundAgent {
-        executable: "/bin/codex".into(),
-        version: Some("0.172.0".into()),
-    };
-    let mut launch = request(AgentCli::Codex, &[]);
-    launch.mode = AgentMode::FullAccess;
-    assert_eq!(
-        plan_guarded_codex(&agent, &launch, "/bin/guard", "/tmp/socket", "/tmp/spool"),
-        Err(LaunchError::NoRevocableMode)
-    );
-}
-
-#[test]
-fn guarded_codex_refuses_unallowlisted_args_at_plan_time() {
-    let agent = FoundAgent {
-        executable: "/bin/codex".into(),
-        version: Some("0.172.0".into()),
-    };
-    let launch = request(AgentCli::Codex, &["--add-dir", "/srv"]);
-    assert_eq!(
-        plan_guarded_codex(&agent, &launch, "/bin/guard", "/tmp/socket", "/tmp/spool"),
-        Err(LaunchError::Reserved {
-            cli: AgentCli::Codex,
-            flag: "--add-dir".into(),
-        })
-    );
-    let allowed = request(
-        AgentCli::Codex,
-        &["--no-alt-screen", "--", "--add-dir", "/srv"],
-    );
-    assert!(
-        plan_guarded_codex(&agent, &allowed, "/bin/guard", "/tmp/socket", "/tmp/spool").is_ok()
-    );
 }

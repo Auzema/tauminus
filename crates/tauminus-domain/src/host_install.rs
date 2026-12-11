@@ -205,10 +205,6 @@ pub enum Refusal {
     /// The record of earlier installs could not be read, so no install starts: one of them may
     /// still be running.
     RecordUnavailable,
-    /// The prod guard of the host could not be read in time. A guard that fails denies.
-    GuardUnavailable,
-    /// The typed host name does not match.
-    NameMismatch,
     /// Nothing to cancel.
     NothingToCancel,
     /// The install is stopping or its stop is unconfirmed: the slot is held.
@@ -244,8 +240,6 @@ impl Refusal {
             Self::NoLiveLink => "no-live-link",
             Self::ProbeFailed => "probe-failed",
             Self::RecordUnavailable => "record-unavailable",
-            Self::GuardUnavailable => "guard-unavailable",
-            Self::NameMismatch => "name-mismatch",
             Self::NothingToCancel => "nothing-to-cancel",
             Self::Stopping => "stopping",
             Self::Finishing => "finishing",
@@ -294,8 +288,6 @@ impl Refusal {
             Self::RecordUnavailable => {
                 "The record of earlier installs could not be read, so no install starts."
             }
-            Self::GuardUnavailable => "The guard of this host could not be read, so nothing runs.",
-            Self::NameMismatch => "The typed name does not match the host.",
             Self::NothingToCancel => "No install is running on this host.",
             Self::Stopping => {
                 "The install is stopping. This host stays locked for installs until the installer is confirmed gone."
@@ -329,7 +321,6 @@ impl Refusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difference {
     Account,
-    GuardPolicy,
     Inventory,
     Manager,
     Commands,
@@ -350,7 +341,6 @@ impl Difference {
     pub const fn message(self) -> &'static str {
         match self {
             Self::Account => "The account the commands run as changed.",
-            Self::GuardPolicy => "The guard policy of the host changed.",
             Self::Inventory => "The host's check changed.",
             Self::Manager => "The package manager changed.",
             Self::Commands => "The commands changed.",
@@ -376,7 +366,7 @@ pub enum FailCause {
     /// A tmux that no package manager owns was on the host when a writing step was about to
     /// run. The step did not run.
     ManagedOutside,
-    /// The guard of a writing step found the host's system directories, or a program of the
+    /// The check before a writing step found the host's system directories, or a program of the
     /// approved command, different from what the plan approved. The step did not run.
     PathChanged,
 }
@@ -404,9 +394,8 @@ pub enum Interruption {
     LinkLost,
     Deadline,
     Cancelled,
+    /// The saved host points at another login than the one the install started on.
     HostChanged,
-    /// The guard of the host or its binding changed between two commands of the plan.
-    PolicyChanged,
     /// Tauminus was closed while the install ran. Found at the next start from the stored run.
     AppClosed,
     /// The next step could not be recorded, so it was not sent. The steps before it ran.
@@ -415,12 +404,11 @@ pub enum Interruption {
 
 impl Interruption {
     /// Every interruption.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 6] = [
         Self::LinkLost,
         Self::Deadline,
         Self::Cancelled,
         Self::HostChanged,
-        Self::PolicyChanged,
         Self::AppClosed,
         Self::Unrecorded,
     ];
@@ -433,7 +421,6 @@ impl Interruption {
             Self::Deadline => "deadline",
             Self::Cancelled => "cancelled",
             Self::HostChanged => "host-changed",
-            Self::PolicyChanged => "policy-changed",
             Self::AppClosed => "app-closed",
             Self::Unrecorded => "unrecorded",
         }
@@ -451,9 +438,6 @@ impl Interruption {
             Self::Deadline => "The install did not finish in 10 minutes.",
             Self::Cancelled => "The install was cancelled.",
             Self::HostChanged => "The saved host changed during the install.",
-            Self::PolicyChanged => {
-                "The guard of the host changed during the install. The commands after that point did not run."
-            }
             Self::AppClosed => "Tauminus was closed during the install.",
             Self::Unrecorded => {
                 "The next step could not be recorded, so it was not sent. The steps before it ran."

@@ -193,7 +193,7 @@ export function HostsPanel({
   const openKeys = useSyncExternalStore(shell.runtimeTabs.subscribe, shell.runtimeTabs.getKeys);
   const ownTag = useSyncExternalStore(shell.settings.subscribeTags, shell.settings.getTagLookup);
   const tagOf = useCallback(
-    (host: HostNode) => hostTag(host.guarded, host.id === null ? undefined : ownTag(host.id)),
+    (host: HostNode) => hostTag(host.prod, host.id === null ? undefined : ownTag(host.id)),
     [ownTag],
   );
   const tabSessions = useSyncExternalStore(
@@ -984,6 +984,7 @@ export function HostsPanel({
                     key={project.id}
                     shell={shell}
                     project={project}
+                    hostLabel={host.label}
                     menu={props}
                     onOpenTerminal={() => newTerminal(project)}
                     onRename={() => setProjectDialog({ kind: "rename", project })}

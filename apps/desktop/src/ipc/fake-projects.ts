@@ -642,6 +642,17 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
     return fetched.get(owner) ?? null;
   };
 
+  const shellFolder = (id: string) => {
+    const home = id === "home" ? homeView()[0] : undefined;
+    if (id === "home" && home === undefined) return null;
+    const project =
+      home ?? stored.find((p) => p.id === id) ?? fail("not_found", `no project ${id}`);
+    if (project.host !== null) fail("not_allowed", `project ${id} is not on This computer`);
+    const problem = probe(null, project.path);
+    if (problem !== null) fail("invalid_argument", `path: ${problemMessage(problem)}`);
+    return project.path;
+  };
+
   return {
     restored: restored !== undefined,
     commandsRun: () => run,
@@ -689,15 +700,9 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       if (at >= 0) folders.splice(at, 1);
       folders.push(folder);
     },
-    shellFolder: (id) => {
-      const home = id === "home" ? homeView()[0] : undefined;
-      if (id === "home" && home === undefined) return null;
-      const project =
-        home ?? stored.find((p) => p.id === id) ?? fail("not_found", `no project ${id}`);
-      if (project.host !== null) fail("not_allowed", `project ${id} is not on This computer`);
-      const problem = probe(null, project.path);
-      if (problem !== null) fail("invalid_argument", `path: ${problemMessage(problem)}`);
-      return project.path;
+    shellFolder,
+    openFolder: async (id) => {
+      if (shellFolder(id) === null) fail("not_found", "The project folder is unavailable");
     },
     taskWorktrees: async (id) => worktrees.get(worktreeKey(find(id))) ?? [],
     worktreeSetup: async (id, expectedPath, expectedHost) => {

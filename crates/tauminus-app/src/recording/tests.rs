@@ -534,30 +534,10 @@ async fn a_recording_whose_session_ended_can_be_deleted() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one recorded launch with its fake audit, checked decision by decision"
-)]
-async fn only_the_recorded_launch_receives_durable_decisions_and_observed_tools() {
-    use crate::guard_broker::audit::{
-        AuditError, GuardAudit, GuardBatch, GuardEvent, GuardEventPhase,
-    };
-    use crate::ports::BoxFuture;
-    use crate::recording::timeline::{RecordedGuard, RecordingAgent, RecordingOrigin};
+async fn only_the_recorded_launch_receives_observed_tools() {
+    use crate::recording::timeline::{RecordingAgent, RecordingOrigin};
     use tauminus_domain::{HostId, HostRef, agent_launch::LaunchToken};
 
-    struct Audit(bool);
-    impl GuardAudit for Audit {
-        fn append(&self, _: GuardBatch) -> BoxFuture<'_, Result<(), AuditError>> {
-            Box::pin(async move {
-                if self.0 {
-                    Ok(())
-                } else {
-                    Err(AuditError::Failed)
-                }
-            })
-        }
-    }
     let (_, vault) = vault();
     vault.create(secret("fixture passphrase")).await.unwrap();
     let store = Arc::new(MemoryStore::default());
@@ -597,58 +577,11 @@ async fn only_the_recorded_launch_receives_durable_decisions_and_observed_tools(
         .start_with_origin(other_id, size(), "other".into(), None, None, origin(None))
         .await
         .unwrap();
-    let at = u64::try_from(one.started_ms).unwrap();
-    let bound = Arc::new(AtomicBool::new(true));
-    let current = Arc::clone(&bound);
-    recordings.bind_guard_stream(move |_, _| current.load(Ordering::Acquire).then_some(id));
-    let audit = RecordedGuard::new(Arc::new(Audit(true)), &recordings);
-    let broken = RecordedGuard::new(Arc::new(Audit(false)), &recordings);
-    let event = |phase, decision: &str| {
-        GuardBatch::Call(GuardEvent {
-            call_id: None,
-            phase,
-            time_ms: at,
-            host: "web".into(),
-            project: Some("project".into()),
-            session: Some("web/one".into()),
-            agent: Some(launch.as_str().into()),
-            command_class: vec![],
-            decision: decision.into(),
-            policy_revision: None,
-            decided_by: "user".into(),
-            reason: "policy".into(),
-            command: Some("fixture-private-command".into()),
-            command_sha256: None,
-        })
-    };
     let observed = Instant::now();
     recordings.tool_observed(id, &host, &other_launch, observed, "WrongLaunch");
     recordings.tool_observed(id, &HostRef::Local, &launch, observed, "WrongHost");
     recordings.tool_observed(id, &host, &launch, earlier, "EarlierCall");
     recordings.tool_observed(id, &host, &launch, observed, "Read");
-    audit
-        .append(event(GuardEventPhase::Proposal, "proposed-allow"))
-        .await
-        .unwrap();
-    assert!(
-        broken
-            .append(event(GuardEventPhase::Authorization, "authorized-deny"))
-            .await
-            .is_err()
-    );
-    audit
-        .append(event(GuardEventPhase::Authorization, "authorized-allow"))
-        .await
-        .unwrap();
-    audit
-        .append(event(GuardEventPhase::Authorization, "authorized-deny"))
-        .await
-        .unwrap();
-    bound.store(false, Ordering::Release);
-    audit
-        .append(event(GuardEventPhase::Authorization, "authorized-allow"))
-        .await
-        .unwrap();
     recordings.tool_observed(other_id, &host, &launch, observed, "WrongStream");
     recordings.stop(id).unwrap();
     recordings.stop(other_id).unwrap();
@@ -666,15 +599,7 @@ async fn only_the_recorded_launch_receives_durable_decisions_and_observed_tools(
             text
         })
         .collect();
-    assert_eq!(
-        markers,
-        [
-            "tauminus:tool:Read",
-            "tauminus:shell-call",
-            "tauminus:guard-approved",
-            "tauminus:guard-denied"
-        ]
-    );
+    assert_eq!(markers, ["tauminus:tool:Read"]);
     assert!(!cast.contains("fixture-private-command"));
     assert!(!store.text(&other.id).contains("tauminus:"));
 }

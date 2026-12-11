@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { MouseEvent } from "react";
+
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { Close, Copy, Minus, Plus, WindowMaximize } from "@/design/icons.tsx";
@@ -9,6 +11,11 @@ import type {
   EffectiveCloseBehavior,
   MinimizeBehavior,
 } from "@/features/settings-dialog/readers.ts";
+
+/** A pointer click on window chrome keeps keyboard input in the current pane. */
+function keepFocus(event: MouseEvent<HTMLButtonElement>) {
+  if (event.button === 0) event.preventDefault();
+}
 
 interface WindowControlsProps {
   minimizeBehavior: MinimizeBehavior;
@@ -78,6 +85,7 @@ export function WindowControls({
           className="tm-tl tm-tl-zoom"
           aria-label={maximizeLabel}
           data-tip={maximizeLabel}
+          onMouseDown={keepFocus}
           onClick={onToggleMaximize}
         >
           <Plus aria-hidden />
@@ -100,6 +108,7 @@ export function WindowControls({
         className={WINDOW_BUTTON}
         label={maximizeLabel}
         icon={maximized ? <Copy className="-scale-x-100" /> : <WindowMaximize />}
+        onMouseDown={keepFocus}
         onClick={onToggleMaximize}
       />
       <IconButton

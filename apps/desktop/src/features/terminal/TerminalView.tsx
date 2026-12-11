@@ -17,7 +17,6 @@ import type {
 } from "./controller.ts";
 import { BlockLayer } from "./BlockLayer.tsx";
 import { Composer } from "./Composer.tsx";
-import { GuardQuestion } from "./GuardQuestion.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
 import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
@@ -30,7 +29,7 @@ interface TerminalViewProps {
   onReview?: (retry: () => void, host: string | undefined) => void;
   /** Opens where the host's runtime is updated, for a core too old to use. */
   onFixRuntime?: (host: string | undefined) => void;
-  /** The folder of the pane's own project, for the prod guard and paste questions. */
+  /** The folder of the pane's own project, for the paste question. */
   project?: string | undefined;
   /** The tab's shown name, for paste target confirmation. */
   tab?: string | undefined;
@@ -64,7 +63,6 @@ export function TerminalView({
   );
   const liveSession = useSyncExternalStore(controller.subscribe, controller.getLiveSession);
   const prompt = useSyncExternalStore(controller.subscribe, controller.getPrompt);
-  const guardRequest = useSyncExternalStore(controller.subscribe, controller.getGuardRequest);
   const pasteRequest = useSyncExternalStore(controller.subscribe, controller.getPasteRequest);
   const recording = useSyncExternalStore(controller.subscribe, controller.getRecording);
   const taskPortConflict = useSyncExternalStore(
@@ -125,13 +123,15 @@ export function TerminalView({
         Sized by the layout alone: with size containment the terminal's own
         width cannot widen the pane, which fit would answer with more columns
         and a wider terminal, a loop that ran 30 times a second on macOS.
-        Inline, so no stylesheet can lose it. During folder repair the failed
+        FitAddon reads this host's computed width and height. Content-box keeps its
+        padding outside the grid, including the last row of a full-screen TUI.
+        During folder repair the failed
         terminal is inert so focusing its pane cannot steal the repair field's input.
       */}
       <div
         ref={hostRef}
         inert={status.kind === "failed" && status.projectFolder === true}
-        className={`terminal-host min-h-0 flex-1 ${HOST_PAD} pb-1`}
+        className={`terminal-host box-content min-h-0 flex-1 ${HOST_PAD} pb-1`}
         style={{ minWidth: 0, contain: "strict" }}
         data-testid="terminal-host"
         {...{ [PRESS_FOCUS_ATTR]: "" }}
@@ -340,15 +340,7 @@ export function TerminalView({
       )}
       {receive && <Receive controller={controller} state={receive} />}
       {prompt && <PromptDialog prompt={prompt} onAnswer={(answer) => controller.answer(answer)} />}
-      {guardRequest && (
-        <GuardQuestion
-          request={guardRequest}
-          project={project}
-          tab={tab}
-          onAnswer={(run) => controller.answerGuard(run)}
-        />
-      )}
-      {!guardRequest && pasteRequest && (
+      {pasteRequest && (
         <PasteConfirmDialog
           request={pasteRequest}
           host={controller.spec.kind === "local" ? "This computer" : controller.defaultTitle}
