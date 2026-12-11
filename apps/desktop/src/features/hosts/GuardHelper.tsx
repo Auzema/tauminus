@@ -43,7 +43,7 @@ import { messageOf } from "./hosts-store.ts";
 
 import "./guard-helper.css";
 
-export type HelperState = GuardHelperStatusView["helper"];
+type HelperState = GuardHelperStatusView["helper"];
 
 /** What the user can do about a helper, and the label of its button. */
 type HelperAction =

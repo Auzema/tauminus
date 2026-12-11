@@ -24,7 +24,6 @@ import { SessionCommandError } from "./sessions.ts";
 
 export type {
   AgentAttentionView,
-  AgentCapabilitiesView,
   AgentInputConfirmationView,
   AgentInputGateView,
   AgentInputGuardView,

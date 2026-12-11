@@ -62,7 +62,7 @@ export interface HostsState {
 const EMPTY: HostsView = { groups: [], hosts: [], order: [], revision: 0 };
 
 /** The tag that marks a production host, as the domain's `PROD_TAG` names it. */
-export const PROD_TAG = "prod";
+const PROD_TAG = "prod";
 
 /** Whether `host` carries the `prod` tag. Tags are stored in lower case. O(t). */
 export function isProd(host: Pick<HostView, "tags">): boolean {

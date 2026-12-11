@@ -35,7 +35,6 @@ export type {
   AddedProjectView,
   ForgeView,
   BrowseView,
-  GitCommittedComparisonView,
   GitCommittedFileView,
   CheckFor,
   FamilyView,
