@@ -226,14 +226,20 @@ impl Preflight {
         probe_inventory(host, family, checked_ms, exec, &mut inventory).await;
         // A failed shell check keeps the preference and last known data. A successful
         // check that proves it absent clears the preference for the next terminal.
-        if let Some(shells) = inventory.probe("shells")
+        if let Some(chosen) = inventory.default_shell.as_deref()
+            && let Some(shells) = inventory.probe("shells")
             && matches!(shells.status, CheckStatus::Found | CheckStatus::NotFound)
-            && inventory
-                .default_shell
-                .as_ref()
-                .is_some_and(|path| !shells.data.iter().any(|s| &s.path == path))
         {
-            inventory.default_shell = None;
+            inventory.default_shell = shells
+                .data
+                .iter()
+                .find(|shell| match family {
+                    OsFamily::Windows => {
+                        shell.path.split(['/', '\\']).eq(chosen.split(['/', '\\']))
+                    }
+                    OsFamily::Posix => shell.path == chosen,
+                })
+                .map(|shell| shell.path.clone());
         }
         self.still_current(host, inventory.host_binding.as_deref())
             .await?;

@@ -398,16 +398,20 @@ pub(super) fn windows(group: &str) -> String {
             "Found ([Environment]::UserName) ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) ''; $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent()); Found administrator ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator).ToString()) ''"
         }
         "shells" => {
-            r"foreach ($name in @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'bash.exe', 'zsh.exe', 'fish.exe')) {
+            r"$comspec = ([string]$env:COMSPEC).Replace('/', '\')
+foreach ($name in @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'bash.exe', 'zsh.exe', 'fish.exe')) {
   $command = Get-Command $name -All -CommandType Application -ErrorAction SilentlyContinue |
-    Where-Object { $_.Source -notmatch '(?i)\\AppData\\Local\\Microsoft\\WindowsApps\\' -and
-      !($name -eq 'bash.exe' -and $_.Source -match '(?i)\\System32\\bash.exe$') } | Select-Object -First 1
+    Where-Object {
+      $candidate = $_.Source.Replace('/', '\')
+      $candidate -notmatch '(?i)\\AppData\\Local\\Microsoft\\WindowsApps\\' -and
+        !($name -eq 'bash.exe' -and $candidate -match '(?i)\\System32\\bash.exe$')
+    } | Select-Object -First 1
   if (!$command) { continue }
   $path = $command.Source
   if ($name -eq 'cmd.exe') { $arguments = @('/d','/c','ver') }
   elseif ($name -eq 'powershell.exe') { $arguments = @('-NoProfile','-NonInteractive','-Command','$PSVersionTable.PSVersion.ToString()') }
   else { $arguments = @('--version') }
-  $login = 'no'; if ($path -eq $env:COMSPEC) { $login = 'yes' }
+  $login = 'no'; if ($path.Replace('/', '\') -eq $comspec) { $login = 'yes' }
   Emit $name $path $arguments $login
 }"
         }

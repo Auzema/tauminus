@@ -460,9 +460,7 @@ pub(super) fn label(text: &str) -> Option<String> {
 /// control, bidirectional or zero-width character.
 pub(super) fn tool_path(text: &str) -> Option<String> {
     let rooted = text.starts_with('/')
-        || (text.len() > 2
-            && text.as_bytes()[0].is_ascii_alphabetic()
-            && text[1..].starts_with(":\\"));
+        || matches!(text.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic());
     let ok = rooted
         && text.chars().count() <= 512
         && !text.chars().any(|c| c.is_control() || hides_text(c));
