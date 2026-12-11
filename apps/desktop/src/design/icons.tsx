@@ -99,9 +99,6 @@ import {
   Terminal as PhTerminal,
   Trash as PhTrash,
   User as PhUser,
-  Bell as PhBell,
-  Keyboard as PhKeyboard,
-  Palette as PhPalette,
   UserCircleDashed as PhUserCircleDashed,
   Warning as PhWarning,
   WarningCircle as PhWarningCircle,
@@ -180,10 +177,6 @@ export const Unconfirmed = adapt(PhSealQuestion);
 export const Unknown = adapt(PhUserCircleDashed);
 /** A person: the account a host signs in as. */
 export const UserMark = adapt(PhUser);
-/** Settings groups: how the app looks, what notifies, the keyboard. */
-export const PaletteMark = adapt(PhPalette);
-export const BellMark = adapt(PhBell);
-export const KeyboardMark = adapt(PhKeyboard);
 export const Search = adapt(PhMagnifyingGlass);
 export const Settings = adapt(PhGearSix);
 /** The app's own Settings in the sidebar and rail, as the reference draws it. */
