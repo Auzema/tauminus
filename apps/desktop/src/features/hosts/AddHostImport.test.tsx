@@ -962,10 +962,10 @@ describe("File or cloud", () => {
 
     await source.click();
     const direct = preview.getByRole("checkbox", {
-      name: /putty-web, web\.putty\.internal:22, SSH jump route: direct/,
+      name: /putty-web, web\.putty\.internal:22, SSH route: direct/,
     });
     const relayed = preview.getByRole("checkbox", {
-      name: /putty-web, web\.putty\.internal:22, SSH jump route: ops@relay\.example:2222/,
+      name: /putty-web, web\.putty\.internal:22, SSH route: ops@relay\.example:2222/,
     });
     await expect.element(direct).toBeChecked();
     await expect.element(direct).not.toHaveAccessibleName(/ProxyPassword/);
@@ -973,7 +973,7 @@ describe("File or cloud", () => {
     await expect
       .element(relayed)
       .toHaveAccessibleName(
-        "Item 3: putty-web, web.putty.internal:22, SSH jump route: ops@relay.example:2222 " +
+        "Item 3: putty-web, web.putty.internal:22, SSH route: ops@relay.example:2222 " +
           "(ProxyPassword omitted) (duplicate of item 1)",
       );
     await relayed.click();
@@ -997,30 +997,64 @@ describe("File or cloud", () => {
     ]);
   });
 
-  it("saves neither selected PuTTY session when one inherited SSH jump chain changes", async () => {
+  it.each([
+    {
+      change: "the inherited jumps are reordered",
+      before: { jumps: ["edge.example", "hop.example"] },
+      after: { jumps: ["hop.example", "edge.example"] },
+      beforeLabel: "edge.example → hop.example",
+      afterLabel: "hop.example → edge.example",
+    },
+    {
+      change: "the group starts using a SOCKS5 proxy",
+      before: {},
+      after: { route: { kind: "socks5" as const, host: "proxy.example", port: 1080 } },
+      beforeLabel: "direct",
+      afterLabel: "SOCKS5 proxy.example:1080",
+    },
+    {
+      change: "an HTTP CONNECT endpoint changes ahead of the same jumps",
+      before: {
+        route: { kind: "httpConnect" as const, host: "2001:db8::1", port: 8080 },
+        jumps: ["edge.example", "hop.example"],
+      },
+      after: {
+        route: { kind: "httpConnect" as const, host: "2001:db8::1", port: 8181 },
+        jumps: ["edge.example", "hop.example"],
+      },
+      beforeLabel: "HTTP CONNECT [2001:db8::1]:8080 → edge.example → hop.example",
+      afterLabel: "HTTP CONNECT [2001:db8::1]:8181 → edge.example → hop.example",
+    },
+    {
+      change: "two different proxy commands have the same preview label",
+      before: { route: { kind: "proxyCommand" as const, command: "fixture-command-before" } },
+      after: { route: { kind: "proxyCommand" as const, command: "fixture-command-after" } },
+      beforeLabel: "Proxy command",
+      afterLabel: "Proxy command",
+    },
+  ])("rechecks PuTTY when $change", async ({ before, after, beforeLabel, afterLabel }) => {
     const made = await setup();
     const group = { id: "putty", name: "PuTTY" };
-    await made.app.hosts.saveGroup({
-      ...group,
-      settings: { jumps: ["edge.example", "hop.example"] },
-    });
+    await made.app.hosts.saveGroup({ ...group, settings: before });
     await open(made, { mode: "fileOrCloud" });
     const source = page.getByRole("button", { name: "PuTTY on this computer" });
     const preview = page.getByRole("region", { name: "PuTTY import preview" });
     const apply = preview.getByRole("button", { name: "Import selected hosts" });
     await source.click();
-    const unchanged = preview.getByRole("checkbox", { name: /putty-web.*ops@relay\.example:2222/ });
-    const inherited = preview.getByRole("checkbox", {
-      name: /kitty-db.*edge\.example → hop\.example/,
+    const unchanged = preview.getByRole("checkbox", {
+      name: /putty-web.*ops@relay\.example:2222/,
     });
+    const inherited = (route: string) =>
+      preview.getByRole("checkbox", {
+        name: `Item 2: kitty-db, db.kitty.internal:22, SSH route: ${route} (private key omitted: unsupported format)`,
+        exact: true,
+      });
+    const reviewed = inherited(beforeLabel);
     await unchanged.click();
     await expect.element(unchanged).toBeChecked();
-    await expect.element(inherited).toBeChecked();
+    await expect.element(reviewed).toBeChecked();
 
-    await made.app.hosts.saveGroup({
-      ...group,
-      settings: { jumps: ["hop.example", "edge.example"] },
-    });
+    await made.app.hosts.saveGroup({ ...group, settings: after });
     await apply.click();
     await expect
       .element(page.getByRole("alert"))
@@ -1029,12 +1063,10 @@ describe("File or cloud", () => {
       );
     expect(savedHosts(made)).toEqual([]);
     await expect.element(unchanged).toBeChecked();
-    await expect.element(inherited).toBeChecked();
+    await expect.element(reviewed).toBeChecked();
 
     await source.click();
-    const updated = preview.getByRole("checkbox", {
-      name: /kitty-db.*hop\.example → edge\.example/,
-    });
+    const updated = inherited(afterLabel);
     await expect.element(updated).not.toBeChecked();
     await expect.element(unchanged).toBeChecked();
     await updated.click();

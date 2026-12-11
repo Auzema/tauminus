@@ -95,7 +95,10 @@ export function FileImportForm({
           old.port !== row.port ||
           old.identity !== row.identity ||
           (kind === "putty" &&
-            (old.jumps?.join("\0") !== row.jumps?.join("\0") ||
+            (old.transport !== row.transport ||
+              // The label hides the command, so matching labels cannot confirm the same route.
+              row.transport === "Proxy command" ||
+              old.jumps?.join("\0") !== row.jumps?.join("\0") ||
               old.keyOmitted !== row.keyOmitted ||
               old.proxyPasswordOmitted !== row.proxyPasswordOmitted)) ||
           (row.identity !== null &&
@@ -273,7 +276,7 @@ export function FileImportForm({
                       row.address &&
                       !row.problem &&
                       row.jumps &&
-                      `, SSH jump route: ${row.jumps.length ? row.jumps.join(" → ") : "direct"}`}
+                      `, SSH route: ${[row.transport, ...row.jumps].filter(Boolean).join(" → ") || "direct"}`}
                     {row.group.length > 0 && `, folder ${row.group.join("/")}`}
                     {row.folderShortened && " (source folder shortened)"}
                     {row.keyOmitted && " (private key omitted: unsupported format)"}

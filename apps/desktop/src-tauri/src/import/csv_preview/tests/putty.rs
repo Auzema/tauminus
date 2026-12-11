@@ -187,6 +187,7 @@ async fn identical_local_sessions_show_the_route_that_will_be_saved() {
         assert_eq!(row["address"], "db.example");
         assert_eq!(row["user"], "deploy");
         assert_eq!(row["port"], 2200);
+        assert_eq!(row.get("transport"), Some(&serde_json::Value::Null));
     }
     let jumped = rows
         .iter()
@@ -272,6 +273,79 @@ async fn a_changed_inherited_putty_jump_requires_a_fresh_preview_for_the_whole_s
         .await
         .unwrap();
     assert_eq!(saved.result.added, 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn inherited_putty_proxies_are_rechecked_in_full_and_shown_without_commands() {
+    use tauminus_domain::{HostName, Route};
+
+    let dir = scratch("putty-inherited-proxy");
+    let sessions = dir.join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    std::fs::write(sessions.join("inherited"), "HostName=inherited.example").unwrap();
+    std::fs::write(
+        sessions.join("fixed"),
+        "HostName=fixed.example\nProxyMethod=6\nProxyHost=fixed-hop.example",
+    )
+    .unwrap();
+    let book = book_in(&dir).await;
+    let writer = book_in(&dir).await;
+    let mut root = group("putty", "PuTTY", None, None);
+    root.settings.route = Some(Route::Direct);
+    writer
+        .edit(|inv| inv.put_group(root.clone()))
+        .await
+        .unwrap();
+    let import = CsvImport::default();
+    let mut review = preview(&dir, &import, &book, 20).await;
+    assert!(review.rows.iter().all(|row| row.transport.is_none()));
+
+    for (route, label) in [
+        (
+            Route::Socks5 {
+                host: HostName::parse("proxy.example").unwrap(),
+                port: 1080,
+            },
+            "SOCKS5 proxy.example:1080",
+        ),
+        (
+            Route::ProxyCommand("fixture-proxy synthetic-private-one %h %p".into()),
+            "Proxy command",
+        ),
+        (
+            Route::ProxyCommand("fixture-proxy synthetic-private-two %h %p".into()),
+            "Proxy command",
+        ),
+    ] {
+        root.settings.route = Some(route);
+        writer
+            .edit(|inv| inv.put_group(root.clone()))
+            .await
+            .unwrap();
+        let before = std::fs::read(dir.join("hosts.json")).unwrap();
+        let error = apply(&import, &book, review.token, vec![0, 1])
+            .await
+            .err()
+            .unwrap();
+        assert!(error.message.contains("route changed since preview"));
+        assert_eq!(std::fs::read(dir.join("hosts.json")).unwrap(), before);
+
+        review = preview(&dir, &import, &book, 20).await;
+        let public = serde_json::to_value(&review).unwrap();
+        let rows = public["rows"].as_array().unwrap();
+        let inherited = rows.iter().find(|r| r["name"] == "inherited").unwrap();
+        assert_eq!(inherited["jumps"], serde_json::json!([]));
+        assert_eq!(inherited["transport"], label);
+        let fixed = rows.iter().find(|r| r["name"] == "fixed").unwrap();
+        assert_eq!(fixed["jumps"], serde_json::json!(["fixed-hop.example"]));
+        assert_eq!(fixed.get("transport"), Some(&serde_json::Value::Null));
+        assert!(!public.to_string().contains("synthetic-private"));
+    }
+    let done = apply(&import, &book, review.token, vec![0, 1])
+        .await
+        .unwrap();
+    assert_eq!(done.result.added, 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

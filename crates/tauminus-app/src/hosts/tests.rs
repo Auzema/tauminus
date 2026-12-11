@@ -2340,6 +2340,7 @@ async fn file_import_jump_routes_resolve_the_nearest_path_including_the_default(
         .await
         .unwrap();
     assert_eq!(projected(&fallback), [vec!["fallback.example"]]);
+    assert!(fallback[0].transport_label().is_none());
 
     let root = Group {
         id: book.new_group_id().unwrap(),
@@ -2347,6 +2348,10 @@ async fn file_import_jump_routes_resolve_the_nearest_path_including_the_default(
         parent: None,
         settings: Settings {
             jumps: Some(Hop::parse_list("ops@[2001:db8::1]:2222,relay.example").unwrap()),
+            route: Some(Route::HttpConnect {
+                host: HostName::parse("2001:db8::2").unwrap(),
+                port: 3128,
+            }),
             ..Settings::default()
         },
     };
@@ -2385,6 +2390,11 @@ async fn file_import_jump_routes_resolve_the_nearest_path_including_the_default(
             vec![],
         ]
     );
+    assert_eq!(
+        rows[0].transport_label().as_deref(),
+        Some("HTTP CONNECT [2001:db8::2]:3128")
+    );
+    assert!(rows[1..].iter().all(|row| row.transport_label().is_none()));
 }
 
 #[tokio::test]

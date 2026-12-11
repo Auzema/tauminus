@@ -1839,6 +1839,7 @@ export type CsvRow = {
 	identity: string | null,
 	port: number,
 	jumps: string[],
+	transport: string | null,
 	group: string[],
 	folderAvailable: boolean,
 	folderShortened: boolean,

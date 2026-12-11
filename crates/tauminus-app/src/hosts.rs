@@ -342,6 +342,22 @@ impl FileImportRow {
         &self.path.jumps
     }
 
+    /// Credential-free description of the transport to the first hop or destination.
+    #[must_use]
+    pub fn transport_label(&self) -> Option<String> {
+        let (kind, host, port) = match self.path.transport.as_ref()? {
+            Route::Direct => return None,
+            Route::ProxyCommand(_) => return Some("Proxy command".into()),
+            Route::Socks5 { host, port } => ("SOCKS5", host, port),
+            Route::HttpConnect { host, port } => ("HTTP CONNECT", host, port),
+        };
+        Some(if host.as_str().contains(':') {
+            format!("{kind} [{host}]:{port}")
+        } else {
+            format!("{kind} {host}:{port}")
+        })
+    }
+
     /// Retain the effective path as a condition of saving this reviewed row.
     pub fn require_reviewed_path(&mut self) {
         self.check_path = true;

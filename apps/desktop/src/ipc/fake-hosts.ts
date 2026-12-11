@@ -26,6 +26,7 @@ import type {
 import { fakeHostTest } from "./fake-host-test.ts";
 import { readSeed } from "./fake-seed.ts";
 import { SessionCommandError } from "./sessions.ts";
+import { hostPort, isHostName } from "@/features/hosts/add-host.ts";
 
 /** The methods a host tries when neither it nor a group sets any. */
 export const DEFAULT_LOGIN_METHODS: HostLoginView["methods"] = [
@@ -149,6 +150,19 @@ function inheritSettings(child: SettingsSpec, parent: SettingsSpec): SettingsSpe
   return out;
 }
 
+function previewTransport(route: SettingsSpec["route"]): string | null {
+  if (!route || route.kind === "direct") return null;
+  if (route.kind === "proxyCommand") return "Proxy command";
+  if (
+    !isHostName(route.host) ||
+    !Number.isInteger(route.port) ||
+    route.port < 1 ||
+    route.port > 65_535
+  )
+    throw new Error("invalid proxy endpoint");
+  return `${route.kind === "socks5" ? "SOCKS5" : "HTTP CONNECT"} ${hostPort(route.host, route.port)}`;
+}
+
 export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly string[] } {
   let groups: GroupView[] = [];
   let hosts: Omit<HostView, "target" | "problem" | "guarded" | "forwardsAgent">[] = [];
@@ -158,7 +172,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
   let csvToken = 0;
   let fileGroup = "CSV import";
   let csvList: CsvPreview | null = null;
-  let fileSettings: SettingsSpec[] = [];
+  let fileEntries: { settings: SettingsSpec; proxyCommand: string | undefined }[] = [];
   const observeCsv = (fields: (CsvField | null)[]): CsvPreview => {
     fileGroup = "CSV import";
     const credentials = [
@@ -177,7 +191,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         locked: credentials.includes(name),
       }),
     );
-    fileSettings = [];
+    fileEntries = [];
     const rows = [
       ["web", "first.example", "ops", "2222", "prod/eu"],
       ["web", "second.example", "dev", "2200", "lab"],
@@ -189,8 +203,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       const group = get("group").split("/").filter(Boolean);
       const port = Number(get("port")) || 22;
       const settings = { user: get("user") || null, port: port === 22 ? null : port };
-      fileSettings.push(settings);
-      const { identity, user, port: savedPort, jumps } = fileLogin(group, settings);
+      const { identity, user, port: savedPort, jumps, transport } = previewLogin(group, settings);
       return {
         sourceItem: i + 1,
         address,
@@ -199,6 +212,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         user,
         port: savedPort,
         jumps,
+        transport,
         group,
         folderAvailable: true,
         folderShortened: false,
@@ -228,14 +242,14 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
     }[],
   ): CsvPreview {
     fileGroup = group;
-    fileSettings = sessions.map((session) => session.settings ?? {});
+    fileEntries = [];
     const rows = sessions.map((session, at) => {
       const folder = session.folder ?? [];
       return {
         sourceItem: at + 1,
         name: session.name,
         address: session.address,
-        ...fileLogin(folder, fileSettings[at]),
+        ...previewLogin(folder, session.settings ?? {}),
         group: folder,
         folderAvailable: true,
         folderShortened: session.folderShortened ?? false,
@@ -293,7 +307,15 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       user: login.user ?? null,
       identity: login.identity ?? null,
       jumps: [...(login.jumps ?? [])],
+      transport: previewTransport(login.route),
+      proxyCommand: login.route?.kind === "proxyCommand" ? login.route.command : undefined,
     };
+  }
+
+  function previewLogin(folder: string[], settings: SettingsSpec) {
+    const { proxyCommand, ...preview } = fileLogin(folder, settings);
+    fileEntries.push({ settings, proxyCommand });
+    return preview;
   }
 
   /** The nearest level that turns the guard on or off; else the `prod` tag. */
@@ -680,7 +702,10 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
       return observeCsv(fields);
     },
     csvDiscard: async (token) => {
-      if (csvList?.previewId === token) csvList = null;
+      if (csvList?.previewId === token) {
+        csvList = null;
+        fileEntries = [];
+      }
     },
     csvImport: async (token, chosen) => {
       if (!csvList || csvList.previewId !== token) throw new Error("this CSV preview has changed");
@@ -702,10 +727,13 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
               ? "already saved"
               : null);
         if (!reason) {
-          const login = fileLogin(row.group, fileSettings[i]);
+          const entry = fileEntries[i];
+          const login = fileLogin(row.group, entry?.settings);
           if (
             fileGroup === "PuTTY" &&
-            (login.jumps.length !== row.jumps.length ||
+            (login.transport !== row.transport ||
+              login.proxyCommand !== entry?.proxyCommand ||
+              login.jumps.length !== row.jumps.length ||
               login.jumps.some((hop, at) => hop !== row.jumps[at]))
           ) {
             throw new Error(
@@ -748,7 +776,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
             label: row.name,
             address: row.address,
             group: parent,
-            settings: fileSettings[i] ?? {},
+            settings: fileEntries[i]?.settings ?? {},
             forwards: [],
           },
           false,
@@ -769,6 +797,7 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
         }
       }
       csvList = null;
+      fileEntries = [];
       return {
         result: {
           added,
