@@ -66,9 +66,18 @@ pub(super) fn run(scenario: &str) {
     let opened = fixture.open(old).unwrap();
     assert_eq!(opened["conversation"], raw["conversation"]);
     let first = &opened["generation"];
-    if scenario == "multiline-raw"
-        || scenario.starts_with("idle-")
-        || scenario.starts_with("escaped-enter")
+    if matches!(
+        scenario,
+        "multiline-raw"
+            | "idle-empty-enter"
+            | "idle-feff-enter"
+            | "idle-ctrl-u"
+            | "idle-ctrl-a"
+            | "idle-ctrl-u-at-limit"
+            | "idle-ctrl-u-clipped"
+            | "idle-ctrl-u-second-line"
+            | "idle-ctrl-u-second-line-home"
+    ) || scenario.starts_with("escaped-enter")
     {
         fixture.check_multiline_turn(old, first);
         return;
@@ -139,7 +148,10 @@ pub(super) fn run(scenario: &str) {
             third,
             &Handoff::channels(),
         ),
-        "idle-close" => fixture.check_idle_close(fresh, third),
+        "idle-close" => {
+            fixture.check_idle_close(fresh, third);
+            eprintln!("Idle close refused the next send and kept six launches");
+        }
         "oversize" => fixture.check_oversized_history(fresh, third, &transcript),
         _ => {
             fixture.resume_before_replay(fresh, third);

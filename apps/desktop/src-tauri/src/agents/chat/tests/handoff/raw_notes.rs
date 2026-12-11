@@ -269,6 +269,15 @@ impl Handoff<'_> {
                 "idle-empty-enter" => ("", ""),
                 "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
                 "idle-ctrl-u" => ("scratch\x15", ""),
+                "idle-ctrl-u-second-line" | "idle-ctrl-u-second-line-home" => {
+                    let home = if self.scenario.ends_with("-home") {
+                        "\x01"
+                    } else {
+                        ""
+                    };
+                    long_line = format!(" \n{}\x15{home}", "x".repeat(8193));
+                    (long_line.as_str(), " \n")
+                }
                 "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped" => {
                     let length = if self.scenario == "idle-ctrl-u-at-limit" {
                         8192

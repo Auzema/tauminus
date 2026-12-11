@@ -16,11 +16,12 @@ fn has_text(symbols: &str) -> bool {
 enum LeftEdge {
     #[default]
     Start,
-    // Retain only whether any elided text is nonblank, both overall and up
-    // through its last newline. Ctrl+U preserves those earlier lines.
+    // Ctrl+U preserves earlier lines. If the clipped prefix then ends in a
+    // newline, its boundary is also a known Ctrl+A destination.
     Clipped {
         nonblank: bool,
         through_newline: Option<bool>,
+        ends_at_newline: bool,
     },
     Unknown,
 }
@@ -35,6 +36,7 @@ impl LeftEdge {
             Self::Clipped {
                 nonblank,
                 through_newline,
+                ..
             } => (nonblank, through_newline),
             Self::Unknown => return,
         };
@@ -44,6 +46,7 @@ impl LeftEdge {
         *self = Self::Clipped {
             nonblank: nonblank || has_text(symbols),
             through_newline,
+            ends_at_newline: symbols.ends_with('\n'),
         };
     }
 
@@ -51,10 +54,14 @@ impl LeftEdge {
         if let Self::Clipped {
             nonblank,
             through_newline,
+            ends_at_newline,
         } = self
         {
             match *through_newline {
-                Some(earlier_text) => *nonblank = earlier_text,
+                Some(earlier_text) => {
+                    *nonblank = earlier_text;
+                    *ends_at_newline = true;
+                }
                 None => *self = Self::Start,
             }
         }
@@ -265,7 +272,14 @@ impl vte::Perform for RawDraft {
                     self.cursor = start;
                 } else if let Some(start) = start {
                     self.cursor = start;
-                } else if matches!(self.left_edge, LeftEdge::Start) {
+                } else if matches!(
+                    self.left_edge,
+                    LeftEdge::Start
+                        | LeftEdge::Clipped {
+                            ends_at_newline: true,
+                            ..
+                        }
+                ) {
                     self.cursor = 0;
                 } else {
                     self.forget_prefix();
@@ -356,18 +370,21 @@ mod tests {
                 ("", "", 0),
                 (" \n", "", 0),
                 ("x\n", "", 1),
+                (" \n", "y\x1b[D", 1),
                 ("", "y\x1b[D", 1),
                 ("", "y\x1b[D\x15\x1b[C\x7f", 0),
             ] {
-                let mut draft = RawDraft::default();
-                let mut parser = vte::Parser::default();
-                let keys = format!("{prior}{}{suffix}\x15\r", "a".repeat(length));
-                assert_eq!(
-                    draft.keys(&mut parser, keys.as_bytes()),
-                    expected,
-                    "{length} {keys:?}"
-                );
-                assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
+                for home in ["", "\x01"] {
+                    let mut draft = RawDraft::default();
+                    let mut parser = vte::Parser::default();
+                    let keys = format!("{prior}{}{suffix}\x15{home}\r", "a".repeat(length));
+                    assert_eq!(
+                        draft.keys(&mut parser, keys.as_bytes()),
+                        expected,
+                        "length={length}, prior={prior:?}, suffix={suffix:?}, home={home:?}"
+                    );
+                    assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
+                }
             }
         }
     }
