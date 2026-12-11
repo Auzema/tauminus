@@ -931,21 +931,21 @@ export class TabController {
         return this.#app.say({ ok: false, reason: NO_ROOM[direction] });
       }
     }
-    // A plain agent's launch is single-use. Its sibling gets a shell in the same folder.
+    // The agent's launch is single-use. Split opens a shell beside it in the same place.
     const spec = this.#app.workspace.focusedSpec();
     let sibling: SessionSpec | undefined;
     if (spec?.kind === "plain-agent") {
-      const project = spec.project ?? tab?.project ?? HOME_PROJECT;
-      const place = { project, ...(spec.folder !== undefined ? { folder: spec.folder } : {}) };
+      const project = spec.project ?? HOME_PROJECT;
+      const folder = spec.folder ? { folder: spec.folder } : {};
       if (spec.hostId === null) {
-        sibling = { kind: "local", ...place };
+        sibling = { kind: "local", project, ...folder };
       } else {
         const host = this.#app.hosts
           .getSnapshot()
           .view.hosts.find((item) => item.id === spec.hostId);
         const ssh = host && plainSshSpec(host);
         if (!ssh) return this.#app.say({ ok: false, reason: "The saved SSH host is unavailable." });
-        sibling = { ...ssh, ...place };
+        sibling = { ...ssh, ...(project !== HOME_PROJECT && { project }), ...folder };
       }
     }
     // The new pane shows beside the others, so a maximised pane gives way.
