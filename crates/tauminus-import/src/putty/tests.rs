@@ -143,13 +143,38 @@ fn local_session_remembers_only_whether_a_proxy_password_was_configured() {
 #[test]
 fn malformed_saved_port_is_reported_without_echoing_its_value() {
     for field in ["PortNumber", "ProxyPort"] {
-        for value in ["private-fixture-value", "-1", "4294967296"] {
+        for value in ["private-fixture-value", "-1", "0", "65536", "4294967296"] {
             let text = format!(
                 "HostName=db.example\nProxyMethod=6\nProxyHost=relay.example\n{field}={value}"
             );
             let host = session_file("db", &text).unwrap();
             assert_eq!(host.problem, Some(format!("{field} is not a valid port")));
         }
+    }
+}
+
+#[test]
+fn saved_ports_keep_their_defaults_and_both_ends_of_the_valid_range() {
+    for (settings, port, jump) in [
+        ("", None, "relay.example"),
+        ("PortNumber=\nProxyPort= ", None, "relay.example"),
+        (
+            "PortNumber=1\nProxyPort=65535",
+            Some(1),
+            "relay.example:65535",
+        ),
+        (
+            "PortNumber=65535\nProxyPort=1",
+            Some(65535),
+            "relay.example:1",
+        ),
+    ] {
+        let text =
+            format!("HostName=db.example\nProxyMethod=6\nProxyHost=relay.example\n{settings}");
+        let host = session_file("db", &text).unwrap();
+        assert_eq!(host.problem, None, "{settings}");
+        assert_eq!(host.port, port);
+        assert_eq!(host.proxy_jump.as_deref(), Some(jump));
     }
 }
 
@@ -228,7 +253,7 @@ fn a_jump_with_no_host_and_a_port_out_of_range_are_reported() {
     let port = one(&[("HostName", t("h")), ("PortNumber", Value::Number(99_999))]);
     assert_eq!(
         port.problem.as_deref(),
-        Some("the port 99999 is out of range")
+        Some("PortNumber is not a valid port")
     );
 }
 
