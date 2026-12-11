@@ -141,6 +141,7 @@ export function SettingRow({
         kind={kind}
         value={shown}
         unit={entry.unit}
+        placeholder={entry.placeholder}
         validateText={entry.validateText}
         disabled={inherited}
         onChange={onChange}
@@ -201,11 +202,13 @@ function TextControl({
   validateText,
   value,
   unit,
+  placeholder,
   disabled,
   onChange,
 }: {
   id: string;
   describedBy: string;
+  placeholder: string | undefined;
   validateText: Entry["validateText"];
   kind: Extract<SettingView["kind"], { type: "int" | "text" }>;
   value: SettingValue;
@@ -224,6 +227,7 @@ function TextControl({
         <TextInput
           id={id}
           value={draft ?? String(value)}
+          placeholder={placeholder}
           disabled={disabled}
           inputMode={kind.type === "int" ? "numeric" : undefined}
           aria-describedby={invalid ? `${describedBy} ${errorId}` : describedBy}

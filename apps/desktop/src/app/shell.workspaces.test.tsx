@@ -744,9 +744,13 @@ describe("Workbench restore outcome", () => {
           "running",
         ),
       );
-      await expect
-        .element(view.getByText("The previous local shell ended. A new shell is running."))
-        .toBeVisible();
+      // A restored local tab runs a new shell, and says nothing about it.
+      await vi.waitFor(() =>
+        expect(made.workspace.terminal(made.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+          "running",
+        ),
+      );
+      expect(view.getByText(/previous local shell/u).query()).toBeNull();
       expect(made.workspace.activeTab?.id).toBe("kept");
       await vi.waitFor(() =>
         expect(store.saved?.tabs[0]?.tree).toMatchObject({
@@ -759,9 +763,13 @@ describe("Workbench restore outcome", () => {
       const again = shell(undefined, { ...fakeSessions, open });
       await again.savedWorkspaces.restoreWorkspace(store);
       const reopened = await render(<Root shell={again} />);
-      await expect
-        .element(reopened.getByText("The previous local shell ended. A new shell is running."))
-        .toBeVisible();
+      // A restored local tab runs a new shell, and says nothing about it.
+      await vi.waitFor(() =>
+        expect(again.workspace.terminal(again.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+          "running",
+        ),
+      );
+      expect(reopened.getByText(/previous local shell/u).query()).toBeNull();
       expect(open.mock.lastCall?.[0]).toEqual({
         kind: "local",
         project: "home",
@@ -837,9 +845,13 @@ describe("Workbench restore outcome", () => {
       await second.projects.load();
       await second.savedWorkspaces.restoreWorkspace(store);
       const next = await render(<Root shell={second} />);
-      await expect
-        .element(next.getByText("The previous local shell ended. A new shell is running."))
-        .toBeVisible();
+      // A restored local tab runs a new shell, and says nothing about it.
+      await vi.waitFor(() =>
+        expect(
+          second.workspace.terminal(second.workspace.activeTab!.focused)?.getStatus().kind,
+        ).toBe("running"),
+      );
+      expect(next.getByText(/previous local shell/u).query()).toBeNull();
       expect(open.mock.lastCall?.[0]).toEqual({
         kind: "local",
         folder: "/fixed",
@@ -1132,18 +1144,26 @@ describe("Workbench restore outcome", () => {
     const first = shell(undefined, { ...fakeSessions, open });
     await first.savedWorkspaces.restoreWorkspace(store);
     const initial = await render(<Root shell={first} />);
-    await expect
-      .element(initial.getByText("The previous local shell ended. A new shell is running."))
-      .toBeVisible();
+    // A restored local tab runs a new shell, and says nothing about it.
+    await vi.waitFor(() =>
+      expect(first.workspace.terminal(first.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+        "running",
+      ),
+    );
+    expect(initial.getByText(/previous local shell/u).query()).toBeNull();
     const firstSession = await open.mock.results[0]!.value;
     first.dispose();
     await initial.unmount();
     const second = shell(undefined, { ...fakeSessions, open });
     await second.savedWorkspaces.restoreWorkspace(store);
     const reopened = await render(<Root shell={second} />);
-    await expect
-      .element(reopened.getByText("The previous local shell ended. A new shell is running."))
-      .toBeVisible();
+    // A restored local tab runs a new shell, and says nothing about it.
+    await vi.waitFor(() =>
+      expect(second.workspace.terminal(second.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+        "running",
+      ),
+    );
+    expect(reopened.getByText(/previous local shell/u).query()).toBeNull();
     expect((await open.mock.results[1]!.value).id).not.toBe(firstSession.id);
   });
 

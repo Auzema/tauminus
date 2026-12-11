@@ -54,8 +54,8 @@ describe.each([
           onClose={() => {}}
         />,
       );
-      await screen.getByRole("button", { name: "SSH agent session runtime" }).click();
-      await screen.getByRole("option", { name: /^Persistent session \(tmux\)/u }).click();
+      await screen.getByRole("button", { name: "Default runtime" }).click();
+      await screen.getByRole("option", { name: /^tmux/u }).click();
       await screen.getByRole("button", { name: group, exact: true }).click();
 
       const check = screen.getByRole("button", { name: action, exact: true });

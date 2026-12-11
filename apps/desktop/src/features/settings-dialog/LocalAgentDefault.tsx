@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Refresh } from "@/design/icons.tsx";
 import { Button } from "@/design/index.ts";
-import { InfoTip, Pill } from "./parts.tsx";
+import { Pill } from "./parts.tsx";
 import type { AgentsClient, LaunchModeView } from "@/ipc/agents.ts";
 
 export function LocalAgentDefault({ agents }: { agents: () => Promise<AgentsClient> }) {
@@ -56,12 +56,10 @@ export function LocalAgentDefault({ agents }: { agents: () => Promise<AgentsClie
   return (
     <section aria-label="Local agent launch default" className="tm-set-row tm-set-row-center">
       <div className="tm-set-text">
-        <span className="tm-set-label tm-set-label-tip">
-          Launch mode
-          <InfoTip text="How new agent launches and resumes on This computer start. Running processes keep their launch mode." />
-        </span>
-        <p className="tm-set-meta">
-          <span>This computer</span>
+        <span className="tm-set-label">Launch mode</span>
+        <p className="tm-set-desc">
+          How new agents start on this computer. Running ones keep theirs. Closing an agent's
+          terminal ends its process.
         </p>
         {error && (
           <p role="alert" className="tm-set-error">

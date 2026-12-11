@@ -5,6 +5,10 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Button, TextInput } from "@/design/index.ts";
 import { managedServiceSettings } from "@/ipc/managed-machines.ts";
 
+const MANAGED_HELP = "Operator URL for managed VMs. Empty stops new launches.";
+/** Who the app still contacts with the field empty, on a line of its own. */
+const MANAGED_LEASES = "Operators used before are still asked about open leases at startup.";
+
 export function ManagedServiceSettings() {
   const [draft, setDraft] = useState("");
   const [ready, setReady] = useState(false);
@@ -51,28 +55,42 @@ export function ManagedServiceSettings() {
     }
   }
 
+  // One setting row, as the others on the page: label, one line, the field at the right.
   return (
-    <form aria-label="Managed VM service" onSubmit={(event) => void save(event)}>
-      <label htmlFor="managed-vm-endpoint">Managed VM service endpoint</label>
-      <p id="managed-vm-endpoint-help" className="tm-set-note">
-        Enter the base URL of your hosted or self-hosted operator. Clear this field and save to
-        prevent new managed VM launches. At startup, Tauminus can still contact previously used
-        operators to check for outstanding leases.
-      </p>
-      <TextInput
-        id="managed-vm-endpoint"
-        aria-describedby="managed-vm-endpoint-help"
-        value={draft}
-        disabled={!ready || saving}
-        onChange={(event) => {
-          setDraft(event.currentTarget.value);
-          setNotice("");
-        }}
-      />
-      <Button type="submit" disabled={!ready || saving}>
-        Save endpoint
-      </Button>
-      {notice && <output>{notice}</output>}
+    <form
+      className="tm-set-row"
+      aria-label="Managed VM service"
+      onSubmit={(event) => void save(event)}
+    >
+      <div className="tm-set-text">
+        <label className="tm-set-label" htmlFor="managed-vm-endpoint">
+          Managed VM service endpoint
+        </label>
+        <p id="managed-vm-endpoint-help" className="tm-set-desc">
+          {MANAGED_HELP}
+        </p>
+        <p className="tm-set-meta">{MANAGED_LEASES}</p>
+        {notice && <output className="tm-set-meta">{notice}</output>}
+      </div>
+      <div className="tm-set-ctl">
+        {/* A field and its own button, not the row's link-styled scope action. */}
+        <span className="tm-set-field-row">
+          <TextInput
+            id="managed-vm-endpoint"
+            aria-describedby="managed-vm-endpoint-help"
+            placeholder="https://"
+            value={draft}
+            disabled={!ready || saving}
+            onChange={(event) => {
+              setDraft(event.currentTarget.value);
+              setNotice("");
+            }}
+          />
+          <Button type="submit" disabled={!ready || saving}>
+            Save
+          </Button>
+        </span>
+      </div>
     </form>
   );
 }

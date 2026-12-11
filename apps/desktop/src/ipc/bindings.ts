@@ -340,6 +340,19 @@ export const commands = {
 	 */
 	projectBrowse: (host: string | null, path: string | null) => typedError<BrowseView, CommandError>(__TAURI_INVOKE("project_browse", { host, path })),
 	/**
+	 *  Opens the system's own folder dialog on This computer (Explorer on Windows,
+	 *  Finder on macOS, the desktop portal on Linux). It opens at `start` only
+	 *  when the guarded folder check reads it, so a typed share is never
+	 *  touched; otherwise the system chooses. `None` when it is closed without
+	 *  a choice. A saved host's folders are not on this computer, so they are
+	 *  browsed with `project_browse`. The dialog belongs to the window that
+	 *  asked, so that window waits for it.
+	 * 
+	 *  The dialog library answers a dialog that could not open as it answers
+	 *  one closed without a choice, so both come back as `None`.
+	 */
+	projectChooseLocalFolder: (start: string | null) => typedError<string | null, CommandError>(__TAURI_INVOKE("project_choose_local_folder", { start })),
+	/**
 	 *  Checks a typed folder without saving anything: valid for the host, not
 	 *  another project's, and a folder the host lists.
 	 */

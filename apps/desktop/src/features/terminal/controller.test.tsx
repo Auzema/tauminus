@@ -1218,6 +1218,22 @@ describe("TerminalController with TerminalView", () => {
     expect(before).toBeLessThanOrEqual(300);
   });
 
+  it("leaves as much room right of the text as left of it, its scrollbar in the right gutter", async () => {
+    const { sessions, controller } = setup();
+    const screen = await render(
+      <div style={{ display: "flex", width: 600, height: 300 }}>
+        <TerminalView controller={controller} className="flex-1" />
+      </div>,
+    );
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    // xterm keeps its scrollbar's width right of the last column; the host adds
+    // no padding there, so the text has about as much room on either side.
+    const host = getComputedStyle(screen.getByTestId("terminal-host").element());
+    expect(host.paddingLeft).toBe("12px");
+    expect(host.paddingRight).toBe("0px");
+  });
+
   it("answers a cursor query that arrives before the session finishes opening", async () => {
     // Windows' ConPTY asks for the cursor position at startup and holds the
     // shell until the answer comes; it can come before `open` resolves.

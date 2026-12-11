@@ -76,7 +76,7 @@ it.each([
       const [placement, spec] = newTab.mock.calls[0]!;
       expect(placement).toMatchObject({ host: hostId, kind: "agent" });
       if (spec?.kind !== "plain-agent") throw new Error("Expected the plain PTY spec");
-      expect(originOf(spec, hostId)).toEqual({ kind: "plain", label: "Plain PTY" });
+      expect(originOf(spec, hostId)).toBeUndefined();
       const events = {
         onOutput: vi.fn<SessionEvents["onOutput"]>(),
         onExit: vi.fn<SessionEvents["onExit"]>(),

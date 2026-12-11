@@ -91,7 +91,7 @@
   align-items: center;
   gap: 8px;
   min-height: var(--tm-ctl-h);
-  padding: 0 var(--tm-space-2);
+  padding: 0 var(--tm-space-3);
   border: 0;
   border-radius: var(--tm-radius-sm);
   background: transparent;
@@ -110,17 +110,6 @@
   background: var(--tm-select);
   color: var(--tm-text);
   font-weight: 500;
-}
-
-.tm-set-nav button > svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--tm-muted);
-}
-
-.tm-set-nav button[data-on] > svg {
-  color: var(--tm-accent);
 }
 
 .tm-set-nav .tm-set-trunc {
@@ -235,6 +224,11 @@
 .tm-set-rows > .tm-set-row:last-of-type {
   border-bottom: 0;
 }
+/* A row of its own after the list (the managed VM endpoint) keeps the line between. */
+.tm-set-rows + .tm-set-row {
+  border-top: 1px solid var(--tm-line);
+  border-bottom: 0;
+}
 /* Two lists in a row read as one: the line between them stays. */
 .tm-set-rows:has(+ .tm-set-rows) > .tm-set-row:last-of-type {
   border-bottom: 1px solid var(--tm-line);
@@ -337,7 +331,7 @@ fieldset.tm-set-confirm {
   align-items: flex-end;
   gap: var(--tm-space-1);
   min-width: 0;
-  max-width: min(260px, 45%);
+  max-width: min(320px, 50%);
 }
 
 .tm-set-ctl > .tm-select {
@@ -397,9 +391,11 @@ fieldset.tm-set-confirm {
 }
 
 /* Keyboard shortcuts: name, where the key goes, the key, reset. */
+/* A short field, as the reference: it filters one list, it is not the page's search. */
 .tm-kbd-search {
-  width: 100%;
-  margin-bottom: var(--tm-space-2);
+  width: 200px;
+  max-width: 100%;
+  margin: var(--tm-space-3) 0 var(--tm-space-2);
 }
 
 .tm-kbd-list {
@@ -1170,4 +1166,267 @@ button.tm-set-info {
   border: 0;
   border-radius: var(--tm-radius-sm);
   background: none;
+}
+
+/* A block after the rows, one step below them, as the reference spaces it. */
+.tm-set-block {
+  margin-top: var(--tm-space-3);
+}
+
+/* A field and its own button side by side (the managed VM endpoint). */
+.tm-set-field-row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  max-width: 100%;
+}
+.tm-set-field-row > .tm-input {
+  width: 220px;
+  max-width: 100%;
+}
+
+/* Notifications: highlight sets after the switches, one block as the reference's
+   action rows, each set one line. */
+.tm-hl {
+  margin-top: var(--tm-space-4);
+  padding-top: var(--tm-space-3);
+  border-top: 1px solid var(--tm-line);
+}
+.tm-hl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tm-space-4);
+}
+.tm-hl-head h3 {
+  margin: 0;
+}
+.tm-hl-sets {
+  display: flex;
+  flex-direction: column;
+  margin: var(--tm-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tm-hl-sets > li {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-3);
+  min-height: var(--tm-ctl-h);
+  border-top: 1px solid var(--tm-line);
+  font-size: var(--tm-fs-sm);
+}
+.tm-hl-sets .tm-set-desc {
+  margin: 0;
+}
+.tm-hl-every {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-1);
+  color: var(--tm-text2);
+  font-size: var(--tm-fs-xs);
+}
+.tm-hl > .tm-hl-head + * {
+  margin-top: var(--tm-space-3);
+}
+
+/* Host dependencies, as the reference: one line per program, its state beside the
+   name, its facts below in one dim line, its actions at the right. */
+.tm-set-inline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.tm-set-inline-label > .tm-select {
+  min-width: 140px;
+}
+.tm-set-upd-section > .tm-set-desc {
+  margin: 0;
+}
+.tm-deps {
+  display: flex;
+  flex-direction: column;
+}
+.tm-dep {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--tm-space-1) var(--tm-space-4);
+  padding: var(--tm-space-3) 0;
+  border-bottom: 1px solid var(--tm-line);
+}
+.tm-deps > .tm-dep:last-child {
+  border-bottom: 0;
+}
+.tm-dep-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px var(--tm-space-3);
+  align-items: baseline;
+  min-width: 0;
+}
+.tm-dep-main > strong {
+  font-size: var(--tm-fs-sm);
+  font-weight: 500;
+}
+.tm-dep-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-1);
+  color: var(--tm-text2);
+  font-size: var(--tm-fs-xs);
+}
+.tm-dep-state > svg {
+  width: 13px;
+  height: 13px;
+}
+.tm-dep-state[data-state="upToDate"] > svg {
+  color: var(--tm-green);
+}
+.tm-dep-state[data-state="updateAvailable"] {
+  color: var(--tm-amber);
+}
+.tm-dep-state[data-state="checkFailed"] {
+  color: var(--tm-red);
+}
+.tm-dep-meta {
+  grid-column: 1 / -1;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-2xs);
+  overflow-wrap: anywhere;
+}
+.tm-dep-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: var(--tm-space-2);
+}
+.tm-dep-why,
+.tm-dep-how {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-2xs);
+}
+.tm-dep-how {
+  padding: var(--tm-space-2);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-bg);
+  color: var(--tm-text2);
+  font-size: var(--tm-fs-xs);
+}
+
+/* Agent CLIs, as the reference lists them: name and state, then the path. */
+.tm-set-agents {
+  display: flex;
+  flex-direction: column;
+  margin: var(--tm-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tm-set-agents > li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--tm-space-2) 0;
+  border-bottom: 1px solid var(--tm-line);
+  min-width: 0;
+}
+.tm-set-agents > li:last-child {
+  border-bottom: 0;
+}
+.tm-set-agents > li > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--tm-space-3);
+}
+.tm-set-agent-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  min-width: 0;
+  font-size: var(--tm-fs-sm);
+}
+.tm-set-agent-name > svg,
+.tm-set-agent-name > img {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.tm-set-agent-name strong {
+  font-weight: 500;
+}
+.tm-set-agent-name .tm-set-desc {
+  margin: 0;
+}
+.tm-set-agents [data-tone] {
+  flex: none;
+  font-size: var(--tm-fs-xs);
+}
+.tm-set-agents [data-tone="ok"] {
+  color: var(--tm-green);
+}
+.tm-set-agents [data-tone="off"] {
+  color: var(--tm-muted);
+}
+.tm-set-agents [data-tone="bad"] {
+  color: var(--tm-red);
+}
+.tm-set-agents code {
+  display: block;
+  color: var(--tm-text2);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+}
+.tm-set-agents .tm-set-desc {
+  margin: 0;
+}
+
+/* Appearance: a sample of the interface and a terminal under the settings. */
+.tm-set-preview {
+  margin: var(--tm-space-4) 0 0;
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+}
+.tm-set-preview-ui {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-3);
+  padding: var(--tm-space-2) var(--tm-space-3);
+  border-bottom: 1px solid var(--tm-line);
+  background: var(--tm-rail);
+  font-size: var(--tm-fs-sm);
+}
+.tm-set-preview-ui > span:not(.tm-btn) {
+  margin-right: auto;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.tm-set-preview-term {
+  margin: 0;
+  padding: var(--tm-space-3);
+  background: var(--tm-pane);
+  color: var(--tm-text);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.tm-set-cursor {
+  display: inline-block;
+  width: 0.6em;
+  height: 1.1em;
+  vertical-align: text-bottom;
+  background: var(--tm-text);
+  opacity: 0.8;
+}
+.tm-set-preview > .tm-set-desc {
+  margin: 0;
+  padding: var(--tm-space-2) var(--tm-space-3);
+  border-top: 1px solid var(--tm-line);
 }

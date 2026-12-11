@@ -12,18 +12,17 @@ import { SettingsDialog } from "./SettingsDialog.tsx";
 
 const key = "agents.defaultRuntime";
 const host = { id: "ssh-1", name: "Build", ssh: true };
-const picker = "SSH agent session runtime";
-const tmux = "Persistent session (tmux)";
+const picker = "Default runtime";
+const tmux = "tmux";
 
 describe("agent session runtime", () => {
-  it("shows the local foreground runtime separately from the saved SSH default", async () => {
+  it("shows only the SSH default in App scope, with no runtime row for This computer", async () => {
     const client = fakeSettings();
     await client.set(key, "tmux");
     const view = await render(
       <SettingsDialog client={client} hosts={[host]} group="agents" onClose={() => {}} />,
     );
-    await expect.element(view.getByText("Local agent sessions")).toBeVisible();
-    await expect.element(view.getByText("Plain PTY", { exact: true })).toBeVisible();
+    expect(view.getByText("Local agent sessions").query()).toBeNull();
     await expect.element(view.getByRole("button", { name: picker })).toHaveTextContent(tmux);
     expect((await client.list()).find((v) => v.id === key)?.value).toEqual({ text: "tmux" });
   });
@@ -71,7 +70,7 @@ describe("agent session runtime", () => {
       />,
     );
     await view.getByRole("button", { name: picker }).click();
-    const option = view.getByRole("option", { name: /^Persistent session \(tmux\)/u });
+    const option = view.getByRole("option", { name: /^tmux/u });
     await expect
       .poll(() => option.element().getAttribute("aria-disabled") === "true")
       .toBe(kind !== "compatible POSIX");
@@ -84,7 +83,7 @@ describe("agent session runtime", () => {
     }
     await expect
       .element(view.getByRole("button", { name: picker }))
-      .toHaveTextContent(kind === "compatible POSIX" ? tmux : "Foreground terminal (Plain PTY)");
+      .toHaveTextContent(kind === "compatible POSIX" ? tmux : "Plain terminal");
     const saved = (await client.list(host.id)).find((v) => v.id === key);
     expect(saved?.value).toEqual({ text: kind === "compatible POSIX" ? "tmux" : "plain" });
     expect(get).toHaveBeenCalledWith(host.id);
@@ -118,7 +117,7 @@ describe("agent session runtime", () => {
       />,
     );
     const toggle = view.getByRole("button", { name: picker });
-    const option = view.getByRole("option", { name: /^Persistent session \(tmux\)/u });
+    const option = view.getByRole("option", { name: /^tmux/u });
     const rescan = view.getByRole("button", { name: "Rescan" });
 
     const expectTmuxDisabled = async (disabled: boolean) => {
@@ -183,7 +182,7 @@ describe("agent session runtime", () => {
         />,
       );
       const toggle = view.getByRole("button", { name: picker });
-      const option = view.getByRole("option", { name: /^Persistent session \(tmux\)/u });
+      const option = view.getByRole("option", { name: /^tmux/u });
       await toggle.click();
       await option.click();
       await view.getByRole("button", { name: "Rescan" }).click();
@@ -197,7 +196,7 @@ describe("agent session runtime", () => {
       }
       const selectedHost = scope === "another scope" ? other : host;
       await expect
-        .element(view.getByText("Host scope: " + selectedHost.name, { exact: true }))
+        .element(view.getByText(`Host scope for ${selectedHost.name}.`, { exact: false }))
         .toBeVisible();
       finishScan();
       await view.getByRole("button", { name: "Apply", exact: true }).click();
@@ -238,13 +237,13 @@ describe("agent session runtime", () => {
     await view.getByRole("button", { name: "Rescan" }).click();
     await view.getByRole("button", { name: "Settings scope" }).click();
     await view.getByRole("option", { name: "Host: Other" }).click();
-    await expect.element(view.getByText("Host scope: Other", { exact: true })).toBeVisible();
+    await expect.element(view.getByText("Host scope for Other.", { exact: false })).toBeVisible();
     await expect.element(view.getByRole("button", { name: "Rescan" })).toBeEnabled();
     finish(found);
     await slow;
     await view.getByRole("button", { name: picker }).click();
     await expect
-      .element(view.getByRole("option", { name: /^Persistent session \(tmux\)/u }))
+      .element(view.getByRole("option", { name: /^tmux/u }))
       .toHaveAttribute("aria-disabled", "true");
     expect(run).toHaveBeenCalledExactlyOnceWith(host.id);
   });
@@ -273,7 +272,7 @@ describe("agent session runtime", () => {
         />,
       );
       const toggle = view.getByRole("button", { name: picker });
-      const option = view.getByRole("option", { name: /^Persistent session \(tmux\)/u });
+      const option = view.getByRole("option", { name: /^tmux/u });
       const rescan = view.getByRole("button", { name: "Rescan" });
       await toggle.click();
       await expect

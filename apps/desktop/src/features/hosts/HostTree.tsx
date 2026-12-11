@@ -1358,7 +1358,7 @@ function ProjectRow({
           aria-label={`${row.open ? "Hide" : "Show"} tabs in ${project.name}`}
           aria-expanded={row.open}
           onClick={onToggle}
-          className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-hover hover:text-foreground pointer-coarse:size-10"
+          className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted hover:text-foreground pointer-coarse:size-10"
         >
           <Chevron open={row.open} />
         </button>

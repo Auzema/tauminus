@@ -98,7 +98,6 @@ const MARKS: Record<
 
 /** The origin marks: each kind its own shape, with its words as the name. */
 const ORIGIN_ICONS: Record<OriginKind, (props: IconProps) => React.ReactNode> = {
-  plain: (props) => <span {...{ title: props["aria-label"] }}>PTY</span>,
   tmux: (props) => <Layers {...props} />,
   herdr: (props) => <HerdrMark {...props} />,
   serial: (props) => <SerialMark {...props} />,

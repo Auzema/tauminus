@@ -800,6 +800,16 @@ fn profile_files(dir: &Path) -> Vec<String> {
 }
 
 fn native_app(dir: &Path) -> App<Wry> {
+    native_app_with(dir, tauri::generate_context!(test = true), |_| {})
+}
+
+/// The app as `run()` builds it, with `setup` run before the services are
+/// installed, for a check that needs its own connector or plugin there.
+fn native_app_with(
+    dir: &Path,
+    context: tauri::Context<Wry>,
+    setup: impl FnOnce(&App<Wry>) + Send + 'static,
+) -> App<Wry> {
     let paths = Paths {
         config_dir: dir.join("config"),
         local_data_dir: dir.join("local"),
@@ -812,10 +822,13 @@ fn native_app(dir: &Path) -> App<Wry> {
         .invoke_handler(crate::bounded_invoke_handler(invoke_handler()))
         .setup(move |app| {
             crate::ipc_bounds::attach(app.handle());
+            // As `run()`: the main window is not built with the app.
+            crate::lifecycle::open_main_window(app)?;
+            setup(app);
             install(app, paths);
             Ok(())
         })
-        .build(tauri::generate_context!(test = true))
+        .build(context)
         .expect("the app builds with the shipped context");
     pump(&mut app, 500);
     app

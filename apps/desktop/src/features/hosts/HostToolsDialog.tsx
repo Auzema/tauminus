@@ -29,6 +29,7 @@ import {
   TunnelMark,
 } from "@/design/icons.tsx";
 import type { InventoryView, PreflightClient } from "@/ipc/preflight.ts";
+import { factText } from "./probe-text.ts";
 
 import { AddHostDialog } from "./AddHostDialog.tsx";
 import { GuardHelperSection, loginWatch } from "./GuardHelper.tsx";
@@ -106,7 +107,7 @@ function probeText(
   nowMs: number,
 ): string {
   if (!probe) return failure ?? "Not checked";
-  const facts = probe.data.map((fact) => fact.version || fact.name).join(", ");
+  const facts = probe.data.map(factText).join(", ");
   const failed = probe.status === "failed";
   if (facts) {
     const seen =
@@ -700,11 +701,11 @@ export function HostToolsDialog({
                         Open terminal
                       </button>
                     )}
-                    {host && (
+                    {!missing && (
                       <button
                         type="button"
                         className="tm-btn"
-                        disabled={host.protocol === "telnet" || !shell.files}
+                        disabled={host?.protocol === "telnet" || !shell.files}
                         onClick={browse}
                       >
                         <FolderOpen aria-hidden="true" />

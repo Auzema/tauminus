@@ -306,6 +306,11 @@ export class ProjectsStore {
     return this.#needClient().browse(host, path);
   }
 
+  /** The system folder dialog on This computer; `null` when closed. */
+  async chooseLocalFolder(start: string | null): Promise<string | null> {
+    return this.#needClient().chooseLocalFolder(start);
+  }
+
   async checkPath(target: CheckFor, path: string): Promise<PathCheckView> {
     return this.#needClient().checkPath(target, path);
   }

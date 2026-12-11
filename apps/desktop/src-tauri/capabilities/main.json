@@ -89,6 +89,7 @@
     "allow-project-forge",
     "allow-forge-avatar",
     "allow-project-browse",
+    "allow-project-choose-local-folder",
     "allow-project-check-path",
     "allow-project-connect",
     "allow-agent-capabilities",

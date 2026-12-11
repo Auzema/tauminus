@@ -840,6 +840,9 @@ runtime reports):
   the connection or session was lost and why, and offers a new session or
   **Resume conversation** when a reference exists. The process is shown as
   Unverifiable until its host confirms what happened.
+- The exception is a plain local terminal restored after a quit. The table
+  says its process always ends there, so the tab opens a new shell in the
+  same folder and shows no notice.
 - A tab whose folder no longer exists when restored stays in place with an
   error; it never moves to the home folder by itself.
 - **Agent sleep** (optional, off by default): stops an agent session that
@@ -853,6 +856,13 @@ runtime reports):
   - **Quit** exits for good, as its own action.
 - In the tray, connections, agents, transfers and forwarding keep running.
   Restoring the window keeps tabs and panes.
+- **One app at a time:** launching Tauminus while it runs, from a shortcut or
+  another build that shares its data, opens nothing new. The running window
+  comes forward, out of the tray or the taskbar, and the second launch exits
+  before it touches the workspace file. A launch from another desktop session
+  of the same account, which cannot reach that window, finds the data folder
+  locked. It opens no window, says Tauminus is open in another session, and
+  exits.
 - **Quit** lists what it affects: local terminals and agents, forwarding,
   transfers, plain SSH sessions. Hosts with tmux or Herdr are listed as keeping
   their sessions only when connected and confirmed; a host that is offline is

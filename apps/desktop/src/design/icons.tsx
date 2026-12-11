@@ -18,6 +18,7 @@ import {
   ArrowClockwise as PhArrowClockwise,
   ArrowLeft as PhArrowLeft,
   ArrowUp as PhArrowUp,
+  ArrowUpRight as PhArrowUpRight,
   ArrowsIn as PhArrowsIn,
   ArrowsOut as PhArrowsOut,
   ArrowsInLineVertical as PhArrowsInLineVertical,
@@ -31,6 +32,7 @@ import {
   Check as PhCheck,
   CheckCircle as PhCheckCircle,
   Circle as PhCircle,
+  CircleDashed as PhCircleDashed,
   ClockCounterClockwise as PhClockCounterClockwise,
   Columns as PhColumns,
   Wrench as PhWrench,
@@ -137,6 +139,10 @@ export const ChevronDown = adapt(PhCaretDown);
 export const ChevronRight = adapt(PhCaretRight);
 export const Check = adapt(PhCheck);
 export const CheckCircle = adapt(PhCheckCircle);
+/** A dependency that is not installed, or not known yet. */
+export const NotInstalled = adapt(PhCircleDashed);
+/** A newer version is available. */
+export const UpdateAvailable = adapt(PhArrowUpRight);
 export const CommandKey = adapt(PhCommand);
 export const Copy = adapt(PhCopy);
 export const Play = adapt(PhPlay);

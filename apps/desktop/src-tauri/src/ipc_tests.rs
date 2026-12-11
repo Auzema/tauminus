@@ -85,7 +85,9 @@ pub(crate) fn app_with_builder(
     let dir = dir.canonicalize().unwrap();
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     seed(&dir.join("config"));
+    // The app puts it on the builder, with the single-instance plugin.
     let app = builder
+        .manage(crate::lifecycle::LifecycleState::default())
         .invoke_handler(crate::bounded_invoke_handler(invoke_handler()))
         .build(mock_context(noop_assets()))
         .unwrap();

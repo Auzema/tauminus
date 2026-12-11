@@ -98,11 +98,8 @@ export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSett
       )}
       {!setup ? (
         <p className="opacity-70">Reading the sync settings…</p>
-      ) : setup.kind === "locked" ? (
-        <p className="tm-set-hint">
-          {noVault ? "Create the vault to set up sync." : "Unlock the vault to set up or run sync."}
-        </p>
-      ) : setup.kind === "off" ? (
+      ) : // Locked: the card's status says what is missing, and its button opens the vault.
+      setup.kind === "locked" ? null : setup.kind === "off" ? (
         <fieldset disabled={saving}>
           <SetUp store={store} />
         </fieldset>

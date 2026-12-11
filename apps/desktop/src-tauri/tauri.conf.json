@@ -12,6 +12,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Tauminus",
         "width": 1200,
         "height": 760,

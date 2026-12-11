@@ -86,6 +86,7 @@ tauri = { workspace = true, features = ["specta", "tray-icon", "unstable"] }
 wry = { version = "=0.58.2", default-features = false }
 tauri-specta.workspace = true
 tauri-plugin-dialog.workspace = true
+tauri-plugin-single-instance.workspace = true
 tauri-plugin-notification.workspace = true
 tauri-plugin-updater.workspace = true
 # Already used for private atomic writes in tauminus-pty.

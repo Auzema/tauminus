@@ -372,6 +372,20 @@
   .tm-flyout-row.is-selected {
     background: var(--tm-select);
   }
+  /* A row with a More action fills as one, name and action alike, as the
+     reference: the row itself and its buttons stay transparent. */
+  .tm-flyout-item {
+    border-radius: var(--tm-radius-sm);
+  }
+  .tm-flyout-item:hover {
+    background: var(--tm-hover);
+  }
+  .tm-flyout-item:has(> .tm-flyout-row.is-selected) {
+    background: var(--tm-select);
+  }
+  .tm-flyout-item > .tm-flyout-row:is(:hover, .is-selected) {
+    background: transparent;
+  }
   .tm-flyout-row:focus-visible {
     outline: var(--tm-focus-ring);
     outline-offset: -1px;

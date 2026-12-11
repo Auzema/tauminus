@@ -157,6 +157,9 @@ const tabStops = () =>
     .elements()
     .filter((el) => el.tabIndex === 0);
 
+/** An element's computed fill. */
+const fill = (el: Element) => getComputedStyle(el).backgroundColor;
+
 const item = (name: string | RegExp) => page.getByRole("treeitem", { name, exact: true });
 const names = () =>
   page
@@ -612,6 +615,18 @@ describe("HostTree", () => {
     coarse = true;
     for (const query of queries) query.dispatchEvent(new Event("change"));
     await expect.poll(() => tree.element().getBoundingClientRect().height).toBe(2000 * 44);
+  });
+
+  it("keeps one fill on a project row while its Show tabs arrow is hovered", async () => {
+    await show();
+    const row = item("api").element();
+    const arrow = page.getByRole("button", { name: "Show tabs in api" });
+    await page.getByText("api", { exact: true }).hover();
+    await expect.poll(() => fill(row)).not.toBe("rgba(0, 0, 0, 0)");
+    const hovered = fill(row);
+    await arrow.hover();
+    await expect.poll(() => fill(arrow.element())).toBe("rgba(0, 0, 0, 0)");
+    expect(fill(row)).toBe(hovered);
   });
 
   it("hides the arrows at rest and shows one only on its hovered or focused row", async () => {

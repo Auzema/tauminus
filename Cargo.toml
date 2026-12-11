@@ -86,6 +86,7 @@ tauri-plugin-notification = "2.7.0"
 # The native file picker for files sent to `rz` (ADR 0026), opened from
 # Rust only: the webview is granted none of its commands.
 tauri-plugin-dialog = "2.8.3"
+tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = { version = "2.14.0", default-features = false, features = ["rustls-tls"] }
 # Opens http and https links from the terminal in the default browser.
 open = "5.4.4"

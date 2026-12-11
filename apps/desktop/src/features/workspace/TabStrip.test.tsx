@@ -2124,7 +2124,7 @@ describe("New tab launcher", () => {
       .element(page.getByRole("button", { name: "Terminal", exact: true }))
       .toHaveAttribute("aria-current", "page");
     await expect.element(page.getByRole("heading", { name: "Terminal" })).toBeVisible();
-    await expect.element(page.getByText("Host scope: web", { exact: false })).toBeVisible();
+    await expect.element(page.getByText("Host scope for web.", { exact: false })).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Settings scope" }))
       .toHaveTextContent("Host: web");

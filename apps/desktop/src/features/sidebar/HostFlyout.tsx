@@ -339,7 +339,7 @@ function FlyoutRow({
   const button = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState(false);
   return (
-    <div data-flyout-item className="group flex min-w-0 items-center">
+    <div data-flyout-item className="tm-flyout-item group flex min-w-0 items-center">
       {renaming ? (
         <TabRenameField
           className="ml-7 w-full"
@@ -376,6 +376,7 @@ function FlyoutRow({
           size="sm"
           label={`More actions for ${label}`}
           icon={<More />}
+          data-row-action
           className="shrink-0 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
           {...actions.buttonProps}
         />

@@ -513,8 +513,10 @@ test.describe("phone dialogs", () => {
     await more.getByRole("button", { name: "Settings", exact: true }).tap();
     const settings = dialogs(page).named("Settings");
     const groups = settings.getByRole("navigation", { name: "Settings groups" });
-    await groups.getByRole("button", { name: "Appearance", exact: true }).tap();
-    await expect(settings.getByRole("heading", { name: "Appearance", exact: true })).toBeVisible();
+    await groups.getByRole("button", { name: "Appearance & preferences", exact: true }).tap();
+    await expect(
+      settings.getByRole("heading", { name: "Appearance & preferences", exact: true }),
+    ).toBeVisible();
     await tapPhoneDialogBack(settings, "Back");
     await expect(groups).toBeVisible();
     await tapPhoneDialogBack(settings, "Back to More");

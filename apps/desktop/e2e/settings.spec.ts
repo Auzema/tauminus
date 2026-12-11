@@ -186,6 +186,12 @@ test.describe("Environment help", () => {
     await check.click();
     const missing = dialog.getByText("2 agents not installed", { exact: true });
     const tip = page.getByRole("tooltip");
+    // The panel follows the settings rows: scroll to it first, as a person
+    // would, since a scroll hides an open tooltip.
+    await missing.scrollIntoViewIfNeeded();
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
     await missing.hover();
     await expect(tip).toHaveText("Claude Code, Gemini CLI");
     await page.keyboard.press("Escape");

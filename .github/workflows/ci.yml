@@ -244,6 +244,15 @@ jobs:
             dbus-run-session -- cargo test "${args[@]}" --test-threads=1
           done
 
+      - name: Hand a second launch over during startup on a session bus
+        shell: bash
+        run: |
+          test_name=lifecycle::tests::a_second_launch_during_startup_finds_its_state
+          args=(--locked -p tauminus-desktop --lib --features tauri/custom-protocol "$test_name" -- --exact)
+          # Cargo also succeeds when a filter matches zero tests.
+          cargo test "${args[@]}" --list | grep -Fx "$test_name: test"
+          dbus-run-session -- cargo test "${args[@]}"
+
       - name: Check packaged updater manifest logging
         shell: bash
         run: |

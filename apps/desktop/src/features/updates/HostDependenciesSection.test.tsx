@@ -68,8 +68,11 @@ describe("Host dependencies in Settings", () => {
     expect(check).not.toHaveBeenCalled();
     expect(installs.calls).toEqual([]);
     const codex = page.getByRole("region", { name: "Codex", exact: true });
-    await codex.getByText("Open instructions").click();
+    await codex.getByRole("button", { name: "Open instructions" }).click();
     await expect.element(codex.getByText(/original installation instructions/)).toBeVisible();
+    await expect
+      .element(codex.getByRole("button", { name: "Hide instructions" }))
+      .toHaveAttribute("aria-expanded", "true");
     expect(codex.getByRole("button", { name: "Update" }).query()).toBeNull();
   });
 
@@ -300,7 +303,9 @@ describe("Host dependencies in Settings", () => {
     await button("Check dependencies").click();
     await choose("Backup");
     late.resolve(await deps.get("h1"));
-    await expect.element(tmux().getByText("Never", { exact: true })).toBeVisible();
+    // The other host was never checked: its line says no check time at all.
+    await expect.element(tmux()).toBeVisible();
+    await expect.poll(() => tmux().element().textContent).not.toContain("Checked");
     expect(tmux().getByText("3.3a", { exact: true }).query()).toBeNull();
     await screen.rerender(section(hosts.slice(0, 1)));
     await expect.element(button("Dependency host")).toHaveTextContent("Choose a host");

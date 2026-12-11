@@ -130,7 +130,7 @@ export function AppUpdateSection({
         {state.phase === "failed" && state.failed === "check" && (
           <p className="tm-set-upd-line tm-upd-err">
             <WarningCircle className="tm-upd-err" />
-            <span>{state.error ?? "Could not check for updates."}</span>
+            <span>{failure("Could not check for updates", state.error)}</span>
             <Button size="sm" onClick={() => void store.check(true)}>
               Retry
             </Button>
@@ -182,7 +182,7 @@ export function AppUpdateSection({
             {state.phase === "failed" && state.failed === "install" && (
               <p className="tm-set-upd-line tm-upd-err">
                 <WarningCircle className="tm-upd-err" />
-                <span>{state.error ?? "Download or verification failed."}</span>
+                <span>{failure("Could not install the update", state.error)}</span>
                 <Button size="sm" onClick={() => void store.download()}>
                   Retry
                 </Button>
@@ -314,4 +314,12 @@ export function AppUpdateSection({
       </output>
     </section>
   );
+}
+
+/**
+ * What failed, then the backend's reason, which is a lower-case clause
+ * ("the request to the update server failed"), never a sentence of its own.
+ */
+function failure(what: string, reason: string | undefined): string {
+  return reason ? `${what}: ${reason}.` : `${what}.`;
 }

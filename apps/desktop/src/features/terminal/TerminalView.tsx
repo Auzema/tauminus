@@ -39,8 +39,12 @@ interface TerminalViewProps {
   onZoom?: ((direction: -1 | 1) => void) | undefined;
 }
 
-/** The host's padding above and beside the cells; the completion layer copies it. */
-const HOST_PAD = "px-3 pt-2";
+/**
+ * The host's padding above and beside the cells; the completion layer copies it.
+ * None at the right: xterm keeps its scrollbar's width there (14 px) beside
+ * the last column, so the text sits as far from the right edge as from the left.
+ */
+const HOST_PAD = "pl-3 pr-0 pt-2";
 
 /** Shows a terminal. Mounting attaches it; unmounting detaches it and keeps the session. */
 export function TerminalView({
@@ -157,7 +161,6 @@ export function TerminalView({
       {status.kind === "cached" && (
         <CachedPane status={status} liveSession={liveSession} controller={controller} />
       )}
-      {controller.restoredLocal && status.kind === "running" && <RestoredShellNote />}
       {status.kind === "exited" && (
         <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-muted">
           {remote ? "Connection closed" : "Process exited"}
@@ -744,26 +747,5 @@ function CompletionList({
         </ul>
       </div>
     </div>
-  );
-}
-
-/** How long the note on a fresh local shell stays, in ms. */
-export const RESTORED_NOTE_MS = 6000;
-
-/**
- * Says once that a restored local tab runs a new shell, then goes: the
- * reference keeps no standing line under a terminal.
- */
-export function RestoredShellNote() {
-  const [shown, setShown] = useState(true);
-  useEffect(() => {
-    const timer = setTimeout(() => setShown(false), RESTORED_NOTE_MS);
-    return () => clearTimeout(timer);
-  }, []);
-  if (!shown) return null;
-  return (
-    <output className="border-t border-line px-3 py-1 text-xs text-muted">
-      The previous local shell ended. A new shell is running.
-    </output>
   );
 }

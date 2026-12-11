@@ -19,23 +19,8 @@ export function AgentRuntimeSetting({
   overridePlain: () => void;
 }) {
   const id = row.host?.id;
-  if (id === undefined) {
-    return (
-      <>
-        <div className="tm-set-row">
-          <div className="tm-set-text">
-            <span className="tm-set-label">Local agent sessions</span>
-            <p className="tm-set-desc">
-              On this computer, agents run in the foreground terminal. Closing the terminal ends the
-              agent process.
-            </p>
-          </div>
-          <span>Plain PTY</span>
-        </div>
-        <SettingRow {...row} />
-      </>
-    );
-  }
+  // App scope: the value SSH hosts inherit. This computer has no runtime to choose.
+  if (id === undefined) return <SettingRow {...row} />;
   if (ssh === false) {
     return <p className="tm-set-note">Agent sessions on saved hosts require an SSH connection.</p>;
   }

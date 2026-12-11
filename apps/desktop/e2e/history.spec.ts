@@ -233,7 +233,7 @@ test("switching command history off preserves earlier entries", async ({ page })
   const form = settings(page);
   await form.openWithShortcut();
   await form.group("History & recordings");
-  const toggle = form.dialog.getByRole("switch", { name: "Record command history" });
+  const toggle = form.dialog.getByRole("switch", { name: "Record session history" });
   await toggle.click();
   await expect(toggle).not.toBeChecked();
   await page.keyboard.press("Escape");

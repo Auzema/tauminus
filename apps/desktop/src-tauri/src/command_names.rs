@@ -99,6 +99,7 @@ const COMMANDS: &[&str] = &[
     "project_forge",
     "forge_avatar",
     "project_browse",
+    "project_choose_local_folder",
     "project_check_path",
     "project_connect",
     "agent_capabilities",
