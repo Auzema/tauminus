@@ -8,6 +8,59 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const DRAFT_WINDOW: usize = 8192;
 
+fn has_text(symbols: &str) -> bool {
+    !symbols.trim_matches([' ', '\n', '\u{feff}']).is_empty()
+}
+
+#[derive(Default)]
+enum LeftEdge {
+    #[default]
+    Start,
+    // Retain only whether any elided text is nonblank, both overall and up
+    // through its last newline. Ctrl+U preserves those earlier lines.
+    Clipped {
+        nonblank: bool,
+        through_newline: Option<bool>,
+    },
+    Unknown,
+}
+
+impl LeftEdge {
+    fn clip(&mut self, symbols: &str) {
+        if symbols.is_empty() {
+            return;
+        }
+        let (nonblank, mut through_newline) = match *self {
+            Self::Start => (false, None),
+            Self::Clipped {
+                nonblank,
+                through_newline,
+            } => (nonblank, through_newline),
+            Self::Unknown => return,
+        };
+        if let Some((lines, _)) = symbols.rsplit_once('\n') {
+            through_newline = Some(nonblank || has_text(lines));
+        }
+        *self = Self::Clipped {
+            nonblank: nonblank || has_text(symbols),
+            through_newline,
+        };
+    }
+
+    fn erase_to_line_start(&mut self) {
+        if let Self::Clipped {
+            nonblank,
+            through_newline,
+        } = self
+        {
+            match *through_newline {
+                Some(earlier_text) => *nonblank = earlier_text,
+                None => *self = Self::Start,
+            }
+        }
+    }
+}
+
 // Keep editing boundaries and literal backslashes without storing the user's text.
 // Representatives have the same Unicode grapheme-break properties as the input.
 fn edit_symbol(ch: char) -> char {
@@ -44,7 +97,7 @@ fn edit_symbol(ch: char) -> char {
 pub(super) struct RawDraft {
     symbols: String,
     cursor: usize,
-    unknown_left: bool,
+    left_edge: LeftEdge,
     unknown_right: bool,
     size: TerminalSize,
     submissions: u64,
@@ -66,7 +119,7 @@ impl RawDraft {
     pub(super) fn forget_prefix(&mut self) {
         self.symbols.clear();
         self.cursor = 0;
-        self.unknown_left = true;
+        self.left_edge = LeftEdge::Unknown;
         self.unknown_right = true;
         self.application_cursor = false;
     }
@@ -90,7 +143,7 @@ impl RawDraft {
                 .last()
                 .unwrap_or(0);
             let end = self.cursor + retained;
-            self.unknown_left |= start != 0;
+            self.left_edge.clip(&self.symbols[..start]);
             self.unknown_right |= end < self.symbols.len();
             self.symbols.truncate(end);
             self.symbols.drain(..start);
@@ -109,7 +162,7 @@ impl RawDraft {
                 self.symbols.drain(at..self.cursor);
             }
             self.cursor = at;
-        } else if self.unknown_left {
+        } else if !matches!(self.left_edge, LeftEdge::Start) {
             self.forget_prefix();
         }
     }
@@ -186,12 +239,15 @@ impl vte::Perform for RawDraft {
                 // A gap in our bounded window may still contain submitted text.
                 // Claude also treats U+FEFF as blank. Keep its editing boundary
                 // in the draft until Enter, so cursor movement still sees it.
-                let blank = self.symbols.trim_matches([' ', '\n', '\u{feff}']).is_empty();
-                if self.unknown_left || self.unknown_right || !blank {
+                let left_has_text = matches!(
+                    self.left_edge,
+                    LeftEdge::Unknown | LeftEdge::Clipped { nonblank: true, .. }
+                );
+                if left_has_text || self.unknown_right || has_text(&self.symbols) {
                     self.submissions += 1;
                     self.symbols.clear();
                     self.cursor = 0;
-                    self.unknown_left = false;
+                    self.left_edge = LeftEdge::Start;
                     self.unknown_right = false;
                 }
             }
@@ -200,14 +256,19 @@ impl vte::Perform for RawDraft {
                 // Ctrl+A moves to the beginning of the current line. Ctrl+U
                 // also removes the text between that position and the cursor.
                 let start = self.symbols[..self.cursor].rfind('\n').map(|at| at + 1);
-                if start.is_none() && self.unknown_left {
-                    self.forget_prefix();
-                } else {
-                    let start = start.unwrap_or(0);
-                    if byte == 0x15 {
-                        self.symbols.drain(start..self.cursor);
+                if byte == 0x15 {
+                    if start.is_none() {
+                        self.left_edge.erase_to_line_start();
                     }
+                    let start = start.unwrap_or(0);
+                    self.symbols.drain(start..self.cursor);
                     self.cursor = start;
+                } else if let Some(start) = start {
+                    self.cursor = start;
+                } else if matches!(self.left_edge, LeftEdge::Start) {
+                    self.cursor = 0;
+                } else {
+                    self.forget_prefix();
                 }
             }
             0x05 => {
@@ -284,6 +345,29 @@ mod tests {
                 );
                 assert!(draft.symbols.len() <= DRAFT_WINDOW);
                 assert_eq!(draft.keys(&mut parser, b"next\r"), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_u_across_clipped_input_preserves_prior_lines_and_the_suffix() {
+        for length in [DRAFT_WINDOW, DRAFT_WINDOW + 1, DRAFT_WINDOW * 3] {
+            for (prior, suffix, expected) in [
+                ("", "", 0),
+                (" \n", "", 0),
+                ("x\n", "", 1),
+                ("", "y\x1b[D", 1),
+                ("", "y\x1b[D\x15\x1b[C\x7f", 0),
+            ] {
+                let mut draft = RawDraft::default();
+                let mut parser = vte::Parser::default();
+                let keys = format!("{prior}{}{suffix}\x15\r", "a".repeat(length));
+                assert_eq!(
+                    draft.keys(&mut parser, keys.as_bytes()),
+                    expected,
+                    "{length} {keys:?}"
+                );
+                assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
             }
         }
     }

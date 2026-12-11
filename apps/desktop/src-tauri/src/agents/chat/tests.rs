@@ -531,6 +531,8 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-empty-enter",
         "idle-feff-enter",
         "idle-ctrl-u",
+        "idle-ctrl-u-at-limit",
+        "idle-ctrl-u-clipped",
         "idle-ctrl-a",
         "notes-pending-stop",
         "escaped-enter-cap-below",

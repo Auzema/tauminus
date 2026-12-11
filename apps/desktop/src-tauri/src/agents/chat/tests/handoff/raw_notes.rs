@@ -264,10 +264,20 @@ impl Handoff<'_> {
         } else if self.scenario.starts_with("idle-") {
             let stops = self.folder.join("stopped-prompts");
             let before = fs::read_to_string(&stops).unwrap();
+            let long_line;
             let (keys, draft) = match self.scenario {
                 "idle-empty-enter" => ("", ""),
                 "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
                 "idle-ctrl-u" => ("scratch\x15", ""),
+                "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped" => {
+                    let length = if self.scenario == "idle-ctrl-u-at-limit" {
+                        8192
+                    } else {
+                        8193
+                    };
+                    long_line = format!("{}\x15", "x".repeat(length));
+                    (long_line.as_str(), "")
+                }
                 "idle-ctrl-a" => ("\x01", ""),
                 _ => unreachable!(),
             };
@@ -278,7 +288,9 @@ impl Handoff<'_> {
             )
             .unwrap();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while fs::read(self.folder.join("empty-enter-seen")).ok().as_deref()
+            while fs::read(self.folder.join("empty-enter-seen"))
+                .ok()
+                .as_deref()
                 != Some(draft.as_bytes())
             {
                 assert!(
@@ -293,11 +305,34 @@ impl Handoff<'_> {
             let receipt = self.raw_receipt(&raw, &fresh);
             if receipt.is_err() {
                 assert_eq!(self.prepare_notes(), fresh);
-                assert!(fs::read(self.folder.join("raw-pastes")).unwrap_or_default().is_empty());
+                assert!(
+                    fs::read(self.folder.join("raw-pastes"))
+                        .unwrap_or_default()
+                        .is_empty()
+                );
                 assert_eq!(fs::read_to_string(&stops).unwrap(), before);
-                eprintln!("Idle note refused: case={} saved={} bytes=0", self.scenario, fresh["notes"]);
+                eprintln!(
+                    "Idle note refused: case={} saved={} bytes=0",
+                    self.scenario, fresh["notes"]
+                );
+                if matches!(
+                    self.scenario,
+                    "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped"
+                ) {
+                    self.acknowledge(session, "ordinary after line deletion");
+                    let after_control = fs::read_to_string(&stops).unwrap();
+                    let control: String =
+                        serde_json::from_str(after_control.strip_prefix(&before).unwrap()).unwrap();
+                    assert_eq!(control, "ordinary after line deletion");
+                    assert_eq!(self.prepare_notes(), fresh);
+                    eprintln!("Ordinary prompt Stop: {control}");
+                }
             }
-            assert!(receipt.expect("empty Enter leaves the note eligible").is_null());
+            assert!(
+                receipt
+                    .expect("empty Enter leaves the note eligible")
+                    .is_null()
+            );
             self.verify_guarded_paste(&raw, &fresh, &mut wire, &Value::Null);
             assert_eq!(self.consume_notes(&fresh["notes"]), 1);
             assert!(self.prepare_notes().is_null());
@@ -324,6 +359,17 @@ impl Handoff<'_> {
                 "Raw Stop witness {}",
                 json!({"case":self.scenario,"stops":after.strip_prefix(&before),"wire":wire,"consumed":fresh["notes"]})
             );
+            if matches!(
+                self.scenario,
+                "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped"
+            ) {
+                self.acknowledge(session, "ordinary after line deletion");
+                let after_control = fs::read_to_string(&stops).unwrap();
+                let control: String =
+                    serde_json::from_str(after_control.strip_prefix(&after).unwrap()).unwrap();
+                assert_eq!(control, "ordinary after line deletion");
+                eprintln!("Ordinary prompt Stop: {control}");
+            }
         } else {
             self.acknowledge(session, multiline);
         }
@@ -353,7 +399,6 @@ impl Handoff<'_> {
         self.save_note(None, 1, "note retained until Stop");
         let note = self.prepare_notes();
         assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
-        fs::write(self.folder.join("capture-pastes"), []).unwrap();
         call(
             &self.app,
             "session_write",
@@ -362,12 +407,18 @@ impl Handoff<'_> {
         .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !self.folder.join("note-turn-pending").exists() {
-            assert!(std::time::Instant::now() < deadline, "missing ordinary turn");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing ordinary turn"
+            );
             std::thread::yield_now();
         }
         let frame = format!(
             "\x1b[200~{}\x1b[201~",
-            note["payload"].as_str().unwrap().trim_end_matches(['\r', '\n'])
+            note["payload"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches(['\r', '\n'])
         );
         assert!(self.raw_receipt(&raw, &note).is_err());
         assert!(self.write_note(&raw, &frame, &Value::Null).is_err());
@@ -381,7 +432,10 @@ impl Handoff<'_> {
         let observed = self.folder.join("pending-pane");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !observed.exists() {
-            assert!(std::time::Instant::now() < deadline, "missing PTY read barrier");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing PTY read barrier"
+            );
             std::thread::yield_now();
         }
         assert_eq!(fs::read(observed).unwrap(), MARKER.as_bytes());
@@ -395,7 +449,25 @@ impl Handoff<'_> {
         assert_eq!(wire, frame);
         assert_eq!(self.consume_notes(&note["notes"]), 1);
         assert!(self.prepare_notes().is_null());
-        eprintln!("Post-Stop delivery: wire={wire:?} consumed={}", note["notes"]);
+        let body = note["payload"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(['\r', '\n']);
+        call(
+            &self.app,
+            "session_write",
+            json!({"id":raw["session"],"data":"post-delivery marker\r"}),
+        )
+        .unwrap();
+        self.wait_for_ack(&format!("{body}post-delivery marker"));
+        assert_eq!(
+            fs::read(self.folder.join("raw-pastes")).unwrap(),
+            frame.as_bytes()
+        );
+        eprintln!(
+            "Post-Stop delivery: wire={wire:?} consumed={}",
+            note["notes"]
+        );
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
     }
 

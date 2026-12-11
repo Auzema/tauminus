@@ -404,7 +404,11 @@ mod tests {
         input.acknowledge();
         let idle = input.raw_turn().unwrap();
         record(keys);
-        assert_eq!(input.0.lock().unwrap().pending_stops, 0, "idle after {keys:?}");
+        assert_eq!(
+            input.0.lock().unwrap().pending_stops,
+            0,
+            "idle after {keys:?}"
+        );
         assert_eq!(input.with_raw_turn(idle, || ()), Some(()));
         record("ordinary\r");
         record(keys);
