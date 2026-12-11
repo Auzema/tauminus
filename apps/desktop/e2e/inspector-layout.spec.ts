@@ -16,6 +16,11 @@ for (const width of [200, 248, 360]) {
       String(width),
     );
     const panel = page.getByRole("region", { name: "Project Inspector" });
+    await Promise.all(
+      ["Files", "Changes", "Ports"].map((name) =>
+        expect(panel.getByRole("tab", { name, exact: true })).toHaveCSS("border-radius", "6px"),
+      ),
+    );
     const filter = panel.getByRole("textbox", { name: /Filter files/ });
     expect((await filter.boundingBox())?.width).toBeGreaterThanOrEqual(80);
     await filter.tap();

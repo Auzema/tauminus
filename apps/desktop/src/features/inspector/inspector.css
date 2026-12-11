@@ -133,7 +133,7 @@
   flex: 1;
   height: 28px;
   padding: 0 9px;
-  border-radius: var(--tm-radius-md);
+  border-radius: var(--tm-radius);
   font-size: var(--tm-fs-sm);
   color: var(--tm-muted);
   text-align: center;

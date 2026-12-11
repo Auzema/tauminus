@@ -1872,6 +1872,7 @@ describe("the row menu", () => {
       // Focus on the row brings the button in.
       row.querySelector<HTMLElement>("button")!.focus();
       expect(getComputedStyle(holder).opacity).toBe("1");
+      expect(getComputedStyle(holder).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     }
   });
 
