@@ -111,6 +111,22 @@ function relativeTime(changedMs: number | null, now: number): string {
 
 type InventorySession = SessionInventoryView["sessions"][number];
 
+/** The Agents list and Needs input show the same name for a session. */
+export function agentSessionName(
+  shell: Workbench,
+  row: AgentRowView,
+  listed: InventorySession | undefined,
+  plainNames: ReadonlyMap<string, string>,
+): string {
+  const key = row.key;
+  return (
+    listed?.name ??
+    plainNames.get(agentKeyId(key)) ??
+    (key.hostId === null ? undefined : shell.runtimeTabs.openTab(key.hostId, key)?.name) ??
+    key.runtimeId
+  );
+}
+
 function listedSession(inventory: InventorySnapshot | undefined, row: AgentRowView) {
   const { hostId, instance, runtimeId } = row.key;
   return hostId === null
@@ -426,11 +442,10 @@ function AgentRow({
       (hostId === null ? undefined : shell.runtimeTabs.openTab(hostId, key)?.id) ??
       shell.agentActivity.plainAgentPane(row.key)?.tab.id,
   );
-  const tabName = useSyncExternalStore(
-    shell.tabNames.subscribe,
-    () => tabId && shell.tabNames.nameOf(tabId),
+  const plainNames = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getAgentNames);
+  const session = useSyncExternalStore(subscribeTabs, () =>
+    agentSessionName(shell, row, listed, plainNames),
   );
-  const session = listed?.name ?? (tabName || row.key.runtimeId);
   const activate = () => open({ row, session, place });
   const nameParts = [session, `${cli}, ${place}`, statusLabel(row)];
   if (row.unseen) nameParts.push("Not opened yet");
