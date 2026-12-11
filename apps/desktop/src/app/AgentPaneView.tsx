@@ -46,16 +46,28 @@ function WorkspacePane({ shell, paneId, controller, children }: Props & { shell:
     runtime ? (shell.agentSessions?.subscribe ?? noSubscribe) : noSubscribe,
     () => runtime && (!!spec.conversation || !!paneAgent(shell, paneId, "target")),
   );
-  if (spec.kind !== "plain-agent" && !known) return children;
+  const agent = spec.kind === "plain-agent" || known;
+  const state = useSyncExternalStore(agent ? shell.chat.subscribe : noSubscribe, () =>
+    agent ? shell.chat.snapshot(paneId) : undefined,
+  );
   return (
-    <AgentPane shell={shell} paneId={paneId} controller={controller}>
-      {children}
-    </AgentPane>
+    <>
+      {agent && <AgentPane shell={shell} paneId={paneId} controller={controller} state={state} />}
+      {/* Keep the terminal mounted when discovery adds the agent controls to a running pane. */}
+      {state?.view !== "chat" && children}
+    </>
   );
 }
 
-function AgentPane({ shell, paneId, controller, children }: Props & { shell: Workbench }) {
-  const state = useSyncExternalStore(shell.chat.subscribe, () => shell.chat.snapshot(paneId));
+function AgentPane({
+  shell,
+  paneId,
+  controller,
+  state,
+}: Omit<Props, "children"> & {
+  shell: Workbench;
+  state: ReturnType<Workbench["chat"]["snapshot"]>;
+}) {
   const spec = useSyncExternalStore(controller.subscribe, () => controller.spec);
   const status = useSyncExternalStore(controller.subscribe, () => controller.getStatus().kind);
   const [checked, setChecked] = useState<{
@@ -151,17 +163,14 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
           </Suspense>
         </div>
       ) : (
-        <>
-          {state?.status === "failed" && (
-            <div>
-              <p role="alert">{state.error || "Could not switch agent views."}</p>
-              <Button size="sm" disabled={pending} onClick={() => void shell.chat.retry(paneId)}>
-                Retry chat
-              </Button>
-            </div>
-          )}
-          {children}
-        </>
+        state?.status === "failed" && (
+          <div>
+            <p role="alert">{state.error || "Could not switch agent views."}</p>
+            <Button size="sm" disabled={pending} onClick={() => void shell.chat.retry(paneId)}>
+              Retry chat
+            </Button>
+          </div>
+        )
       )}
     </>
   );
