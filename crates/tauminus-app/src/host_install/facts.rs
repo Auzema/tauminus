@@ -1712,7 +1712,6 @@ mod tests {
     }
 
     use super::*;
-    use crate::ports::ExecRequest;
     use std::collections::BTreeSet;
     use std::fmt::Write as _;
 
@@ -4449,7 +4448,9 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         let sourced_with = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(sourced_with, "", "the file was read by a privileged shell");
         // The control: without `env -i` the same shell does read the file.
-        let mut argv = idle_request(false, "tok", "", "", &elevated, true).argv;
+        let mut argv = idle_request(false, "tok", "", "", &elevated, true)
+            .argv
+            .clone();
         let at = argv.iter().position(|w| w == "-i").unwrap();
         argv.drain(at - 1..=at + 1);
         let _ = std::process::Command::new(&argv[0])
@@ -5156,11 +5157,9 @@ query"#;
         let wired = crate::preflight::wire_argv(&request.argv);
         assert_eq!(wired[..6], request.argv[..6]);
         assert!(wired[6].starts_with("eval \"$(printf %b '"));
-        let command = crate::host_access::remote_command(&ExecRequest {
-            argv: wired,
-            ..request
-        })
-        .unwrap();
+        let mut request = request;
+        request.argv = wired;
+        let command = crate::host_access::remote_command(&request).unwrap();
         assert!(
             command.starts_with(
                 "/bin/sh -c 'exec \"$@\" 2>/dev/null' sh '/usr/bin/env' '/usr/bin/env' '-i' "
@@ -5235,11 +5234,9 @@ query"#;
             .output()
             .unwrap();
         // SSH: the wrapper's text is what the login shell gets.
-        let command = crate::host_access::remote_command(&ExecRequest {
-            argv: crate::preflight::wire_argv(&request.argv),
-            ..probe_request(token)
-        })
-        .unwrap();
+        let mut wired = probe_request(token);
+        wired.argv = crate::preflight::wire_argv(&request.argv);
+        let command = crate::host_access::remote_command(&wired).unwrap();
         let ssh = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(&command)
@@ -5290,11 +5287,9 @@ query"#;
             .env("PATH", path)
             .output()
             .unwrap();
-        let command = crate::host_access::remote_command(&ExecRequest {
-            argv: crate::preflight::wire_argv(&request.argv),
-            ..probe_request(token)
-        })
-        .unwrap();
+        let mut wired = probe_request(token);
+        wired.argv = crate::preflight::wire_argv(&request.argv);
+        let command = crate::host_access::remote_command(&wired).unwrap();
         let ssh = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(&command)

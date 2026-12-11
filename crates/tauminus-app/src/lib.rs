@@ -8,6 +8,7 @@
 //! commands. Nothing in this crate knows about Tauri or a specific transport
 //! library.
 
+pub mod agent_tokens;
 pub mod agents;
 pub mod avatars;
 pub mod clipboard;
@@ -74,7 +75,8 @@ pub use forwards::{
     RuleState, StartError, Ticket,
 };
 pub use git_changes::{
-    CachedGitStatus, CommitResult, GitChanges, GitError, ProjectScopeFence, PushResult,
+    CachedGitStatus, CommitResult, CommittedComparison, CommittedEntry, CommittedFile,
+    CommittedPreview, GitChanges, GitError, MAX_COMMITTED_FILES, ProjectScopeFence, PushResult,
     ScopeFenceGuard,
 };
 pub use host_access::{
@@ -98,7 +100,7 @@ pub use project_files::{
 pub use projects::{
     AddedProject, BROWSE_LIMIT, Browse, BrowsedFolder, ForgeLookup, GitInfo,
     OrchestratedTaskWorktree, OrchestrationCheckout, PathRefusal, ProjectEntry, ProjectMark,
-    Projects, ProjectsError, TaskWorktree, TaskWorktreeError,
+    Projects, ProjectsError, TaskCheckout, TaskWorktree, TaskWorktreeError,
 };
 pub use serial::SerialSessions;
 pub use session::{

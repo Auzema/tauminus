@@ -1439,6 +1439,11 @@ actions**; there is no "Update all".
 - A **worktree** per task, on this computer or on a remote host, with its own
   branch and folder. The user chooses the agent and the host for each
   worktree. A project can declare setup commands that run in a new worktree.
+  For a local project, each repeated `tauminus.worktreeSetup` value in the repository's
+  local Git config is a JSON argument array, for example `["/usr/bin/make","setup"]`.
+  Each starts with an absolute executable path. The desktop displays the exact arguments
+  and destination before creation. Choose Create and run setup, Create without setup,
+  or Cancel. Setup stops at the first failed command and keeps the checkout.
 - A worktree is created on the user's action, from New tab, from the palette,
   from an issue (section 29), or by an agent through the `tauminus` command
   below. It shows in the tree under its project.

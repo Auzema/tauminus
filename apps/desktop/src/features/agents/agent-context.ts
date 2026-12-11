@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { TaskCheckoutSelection } from "@/ipc/projects.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import type { AgentInputConfirmationView } from "@/ipc/index.ts";
 import type { UserSendOutcome } from "@/features/terminal/auto-input.ts";
@@ -56,13 +57,26 @@ export class AgentContext {
     target: ProjectAgentTarget,
     payload: string,
     confirmed?: AgentInputConfirmationView,
+    source?: {
+      checkout: TaskCheckoutSelection;
+      sourceProblem: () => string | undefined;
+      verifySource: () => Promise<string | undefined>;
+    },
   ): Promise<UserSendOutcome> {
-    if (
-      target.sessionId === undefined ||
-      this.#app.workspace.terminal(target.paneId)?.sessionId !== target.sessionId
-    ) {
-      return Promise.resolve({ ok: false, reason: "The selected agent session changed." });
-    }
-    return this.#app.diffNotes.send(project, target.paneId, payload, [], confirmed, true);
+    const current = () =>
+      target.sessionId !== undefined &&
+      this.#app.workspace.terminal(target.paneId)?.sessionId === target.sessionId;
+    const changed = { ok: false, reason: "The selected agent session changed." } as const;
+    if (!current()) return changed;
+    const outcome = await this.#app.diffNotes.send(
+      project,
+      target.paneId,
+      payload,
+      [],
+      confirmed,
+      true,
+      source ? { ...source, target } : undefined,
+    );
+    return !outcome.ok && !current() ? changed : outcome;
   }
 }

@@ -311,6 +311,91 @@ impl From<FileDiff> for GitDiffView {
     }
 }
 
+/// One changed file of a committed comparison. The listing carries no file content.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitCommittedEntryView {
+    path: String,
+    stats: GitDiffStatsView,
+    /// Why the file has no preview, such as a protected name or a name that is not UTF-8.
+    unavailable: Option<String>,
+}
+
+/// Committed task changes from one listing read. Previews load one file at a time.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitCommittedComparisonView {
+    merge_base: String,
+    head: String,
+    files: Vec<GitCommittedEntryView>,
+    /// Changed files Git listed, including those omitted from `files`. A lower bound when
+    /// `total_known` is false.
+    total_files: u32,
+    /// False when the listing reached its byte limit: more changed files exist than counted.
+    total_known: bool,
+    /// `files` omits changed files past the listing limit.
+    truncated: bool,
+}
+
+impl From<tauminus_app::CommittedComparison> for GitCommittedComparisonView {
+    fn from(comparison: tauminus_app::CommittedComparison) -> Self {
+        Self {
+            merge_base: comparison.merge_base,
+            head: comparison.head,
+            files: comparison
+                .files
+                .into_iter()
+                .map(|entry| GitCommittedEntryView {
+                    path: entry.path,
+                    stats: entry.stats.into(),
+                    unavailable: entry.unavailable,
+                })
+                .collect(),
+            total_files: u32::try_from(comparison.total_files).unwrap_or(u32::MAX),
+            total_known: comparison.total_known,
+            truncated: comparison.truncated,
+        }
+    }
+}
+
+/// The preview of one committed file.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum GitCommittedPreviewView {
+    Diff { file: GitDiffView },
+    Unavailable { reason: String },
+}
+
+/// One committed file with the merge base and head it was read against.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GitCommittedFileView {
+    merge_base: String,
+    head: String,
+    preview: GitCommittedPreviewView,
+}
+
+impl From<tauminus_app::CommittedFile> for GitCommittedFileView {
+    fn from(file: tauminus_app::CommittedFile) -> Self {
+        Self {
+            merge_base: file.merge_base,
+            head: file.head,
+            preview: match file.preview {
+                tauminus_app::CommittedPreview::Diff(diff) => {
+                    GitCommittedPreviewView::Diff { file: diff.into() }
+                }
+                tauminus_app::CommittedPreview::Unavailable(reason) => {
+                    GitCommittedPreviewView::Unavailable { reason }
+                }
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GitCommitView {
@@ -458,6 +543,20 @@ pub(crate) async fn git_commit(
     })
 }
 
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn git_pull_request_text(
+    projects: State<'_, ProjectsState>,
+    git: State<'_, Arc<GitChanges>>,
+    project_id: String,
+    base: String,
+) -> Result<String, CommandError> {
+    let (id, scope) = resolve_project(&projects, &project_id)?;
+    git.pull_request_text(&id, &scope, &base)
+        .await
+        .map_err(CommandError::from)
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GitPushView {
@@ -503,6 +602,26 @@ pub(crate) async fn git_rollback(
         .rollback(&id, &scope, &paths)
         .await
         .map_err(CommandError::from)
+}
+
+/// The files a commit of `tree` (from `git_select_commit_tree`) changes
+/// against `parent`, the reviewed HEAD (`null` on an unborn branch), for the
+/// commit draft to name. Fails when HEAD moved since. Read only.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn git_commit_tree_changes(
+    projects: State<'_, ProjectsState>,
+    git: State<'_, Arc<GitChanges>>,
+    project_id: String,
+    tree: String,
+    parent: Option<String>,
+) -> Result<Vec<GitStatusEntryView>, CommandError> {
+    let (id, scope) = resolve_project(&projects, &project_id)?;
+    let entries = git
+        .commit_tree_changes(&id, &scope, &tree, parent.as_deref())
+        .await
+        .map_err(CommandError::from)?;
+    Ok(entries.into_iter().map(Into::into).collect())
 }
 
 /// The last commit's message, for an amend to start from.

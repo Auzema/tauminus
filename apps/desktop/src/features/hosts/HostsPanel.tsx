@@ -218,8 +218,25 @@ export function HostsPanel({
   };
   const toggleRegion = () => setRegion(!regionOpen);
   const [taskProject, setTaskProject] = useState<ProjectView>();
-  const [selectedTask, setSelectedTask] = useState<TaskWorktreeView>();
+  const [selectedTask, setSelectedTask] = useState<{
+    project: ProjectView;
+    task: TaskWorktreeView;
+  }>();
   const taskTrees = useTaskWorktrees(shell, projects.projects);
+  if (
+    selectedTask &&
+    !taskTrees
+      .get(selectedTask.project.id)
+      ?.some(
+        (task) =>
+          task.path === selectedTask.task.path &&
+          task.branch === selectedTask.task.branch &&
+          task.identity === selectedTask.task.identity,
+      )
+  )
+    setSelectedTask(undefined);
+  const openTask = (project: ProjectView, task: TaskWorktreeView) =>
+    setSelectedTask({ project, task });
   const [showMachines, setShowMachines] = useState(false);
   const [removing, setRemoving] = useState<{ project: ProjectView; host: string }>();
   const [sessionDialog, setSessionDialog] = useState<{
@@ -880,7 +897,7 @@ export function HostsPanel({
               projects={treeProjects}
               tabs={tabRefs}
               worktrees={taskTrees}
-              onOpenWorktree={setSelectedTask}
+              onOpenWorktree={openTask}
               tree={shell.tree}
               avatars={shell.avatars}
               sessionTabs={sessionTabs}
@@ -1110,7 +1127,7 @@ export function HostsPanel({
             projects={treeProjects}
             tabs={tabRefs}
             worktrees={taskTrees}
-            onOpenWorktree={setSelectedTask}
+            onOpenWorktree={openTask}
             sessionTabs={sessionTabs}
             projectsReady={projectsReady}
             inspector={inspector}
@@ -1140,7 +1157,17 @@ export function HostsPanel({
       )}
       {hostReconnect.prompt}
       {selectedTask && (
-        <TaskWorktreeDetails task={selectedTask} onClose={() => setSelectedTask(undefined)} />
+        <TaskWorktreeDetails
+          key={JSON.stringify([
+            selectedTask.project.id,
+            selectedTask.task.path,
+            selectedTask.task.identity,
+          ])}
+          shell={shell}
+          project={selectedTask.project}
+          task={selectedTask.task}
+          onClose={() => setSelectedTask(undefined)}
+        />
       )}
       {taskProject && (
         <TaskWorktreesDialog

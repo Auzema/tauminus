@@ -183,19 +183,21 @@ const _: () = assert!(2 * MAX_ARG_BYTES + 3 * MAX_ARGS + PLAN_ROOM <= PROCESS_LI
 /// fixed sentence and the exception's message, never the fields. It
 /// travels with the fields, so no command line carries its size.
 const SCRIPT: &str = r#"try {
+    $receipt = $null
     if ($null -ne $p.folder) {
         Set-Location -LiteralPath $p.folder
         [Environment]::CurrentDirectory = (Get-Location).ProviderPath
     }
     foreach ($pair in $p.env) { [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'Process') }
-    if ($p.mode -eq 'script') {
-        $words = @($p.args)
-        & $p.program @words
-        exit $LASTEXITCODE
-    }
+    $scriptFile = if ($p.mode -eq 'script') { $p.program }
     $program = $p.program
     $line = $p.line
     $folder = [Environment]::CurrentDirectory
+    if ($taskPipeName -and $folder.StartsWith('\\?\UNC\', 'OrdinalIgnoreCase')) {
+        $folder = '\\' + $folder.Substring(8)
+    } elseif ($taskPipeName -and $folder -match '^\\\\\?\\[a-z]:\\') {
+        $folder = $folder.Substring(4)
+    }
     $cmd = [IO.Path]::Combine([Environment]::SystemDirectory, 'cmd.exe')
     $letter = ''
     $held = $null
@@ -265,12 +267,11 @@ const SCRIPT: &str = r#"try {
                 } else {
                     $companion = [IO.Path]::ChangeExtension($p.program, '.ps1')
                     if ([IO.File]::Exists($companion) -and [string](Get-ExecutionPolicy) -notin 'Restricted', 'Undefined') {
-                        $words = @($p.args)
-                        & $companion @words
-                        exit $LASTEXITCODE
+                        $scriptFile = $companion
+                    } else {
+                        [Console]::Error.WriteLine('NO_DRIVE')
+                        exit 1
                     }
-                    [Console]::Error.WriteLine('NO_DRIVE')
-                    exit 1
                 }
                 if ($p.stop) {
                     try {
@@ -282,13 +283,52 @@ const SCRIPT: &str = r#"try {
             }
         }
     }
+    $scriptRead = $null
     try {
+        if ($taskPipeName -and ($scriptFile -or $program -eq $cmd)) {
+            $source = if ($scriptFile) { $scriptFile } else { $p.program }
+            if (-not [IO.Path]::IsPathRooted($source)) {
+                $localFile = [IO.Path]::Combine([Environment]::CurrentDirectory, $source)
+                if ([IO.File]::Exists($localFile)) { $source = $localFile }
+                else { $source = (Get-Command -Name $source -CommandType Application,ExternalScript -ErrorAction Stop).Path }
+            }
+            # cmd reads a batch file as it runs; keep its selected input readable.
+            if (-not $scriptFile) { $scriptRead = [IO.File]::Open($source, 'Open', 'Read', 'Read') }
+        }
         $start = New-Object Diagnostics.ProcessStartInfo
         $start.UseShellExecute = $false
         $start.WorkingDirectory = $folder
         $start.FileName = $program
         $start.Arguments = $line
+        if ($scriptFile) {
+            $words = @($p.args)
+            if (-not $taskPipeName) {
+                & $scriptFile @words
+                exit $LASTEXITCODE
+            }
+            # Give the selected script its own interpreter. Pass its arguments as
+            # fields so empty strings and quoting retain PowerShell's array semantics.
+            if (-not [IO.File]::Exists($scriptFile)) { exit 1 }
+            $start.FileName = [IO.Path]::Combine($PSHOME, 'powershell.exe')
+            $start.Arguments = '-NoLogo -NoProfile -EncodedCommand TASK_SCRIPT'
+            $start.EnvironmentVariables['TAUMINUS_TASK_FILE'] = $source
+            $start.EnvironmentVariables['TAUMINUS_TASK_RECEIPT'] = $taskPipeName
+            $start.EnvironmentVariables['TAUMINUS_TASK_COUNT'] = [string]$words.Count
+            for ($i = 0; $i -lt $words.Count; $i++) {
+                $start.EnvironmentVariables["TAUMINUS_TASK_ARG_$i"] = '.' + $words[$i]
+            }
+        }
+        if ($taskPipeName -and -not $scriptFile) {
+            $receipt = [IO.Pipes.NamedPipeClientStream]::new('.', $taskPipeName, 'InOut', 'None', 'Identification')
+            $receipt.Connect(30000)
+            $pathBytes = [Text.Encoding]::UTF8.GetBytes($start.WorkingDirectory)
+            $length = [BitConverter]::GetBytes([int]$pathBytes.Length)
+            $receipt.Write($length, 0, 4)
+            $receipt.Write($pathBytes, 0, $pathBytes.Length)
+            if ($receipt.ReadByte() -ne 1) { exit 97 }
+        }
         $process = [Diagnostics.Process]::Start($start)
+        if ($receipt) { $receipt.WriteByte(1); $receipt.Dispose() }
         if ($stop) {
             $exited = New-Object Threading.ManualResetEvent($false)
             $exited.SafeWaitHandle = New-Object Microsoft.Win32.SafeHandles.SafeWaitHandle($process.Handle, $false)
@@ -304,6 +344,7 @@ const SCRIPT: &str = r#"try {
         $process.WaitForExit()
         $code = $process.ExitCode
     } finally {
+        if ($scriptRead) { $scriptRead.Dispose() }
         if ($letter) {
             [Environment]::CurrentDirectory = [Environment]::SystemDirectory
             $ours = $false
@@ -391,9 +432,10 @@ pub(super) fn windows_word(value: &str) -> String {
 /// any ASCII symbol outside a known safe set is quoted, `"` doubles, and each
 /// `%` becomes `%%cd:~,%`, which cmd.exe reads as `%` followed by an empty
 /// substring of `%cd%`, so no `%name%` expands. O(n).
-fn batch_word(line: &mut String, word: &str) {
+fn batch_word(line: &mut String, word: &str, always_quote: bool) {
     const UNQUOTED: &str = r"#$*+-./:?@\_";
-    let quote = word.is_empty()
+    let quote = always_quote
+        || word.is_empty()
         || word.ends_with('\\')
         || word.chars().any(|c| {
             (c.is_ascii() && !(c.is_ascii_alphanumeric() || UNQUOTED.contains(c))) || c.is_control()
@@ -430,7 +472,8 @@ fn batch_line(script: &str, args: &[String]) -> Result<String, CommandError> {
             "The batch launcher's path cannot be passed to cmd.exe.",
         ));
     }
-    let mut line = format!("/e:ON /v:OFF /d /c \"\"{script}\"");
+    let mut line = String::from("/e:ON /v:OFF /d /c \"");
+    batch_word(&mut line, script, true);
     for arg in args {
         // cmd.exe ends a command at a line break.
         if arg.contains(['\r', '\n']) {
@@ -439,7 +482,7 @@ fn batch_line(script: &str, args: &[String]) -> Result<String, CommandError> {
             ));
         }
         line.push(' ');
-        batch_word(&mut line, arg);
+        batch_word(&mut line, arg, false);
     }
     line.push('"');
     Ok(line)
@@ -576,20 +619,205 @@ fn powershell(flags: &str, script: &str) -> String {
     )
 }
 
-/// The `-EncodedCommand` of a local launch, which reads its fields and
-/// its script from the variables of [`local_env`].
+/// The encoded local launcher reads the launch fields from its environment.
 pub(super) fn local_command() -> String {
     encode(LOCAL_FIELDS)
+}
+
+// BY_HANDLE_FILE_INFORMATION contains thirteen DWORDs. Read the same volume and file
+// index as the native directory guard, including for folders on a mounted volume.
+#[cfg(windows)]
+const TASK_FILE_ID: &str = concat!(
+    "[DllImport(\"kernel32.dll\",CharSet=CharSet.Unicode)] static extern Microsoft.Win32.SafeHandles.SafeFileHandle ",
+    "CreateFileW(string path,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template); ",
+    "[DllImport(\"kernel32.dll\")] static extern bool GetFileInformationByHandle(",
+    "Microsoft.Win32.SafeHandles.SafeFileHandle file,[Out] uint[] info); ",
+    "public static string Id(string path,bool directory) { ",
+    "using (var h=CreateFileW(System.IO.Path.GetFullPath(path),128,7,IntPtr.Zero,3,directory?0x02000000u:0x00200000u,IntPtr.Zero)) { ",
+    "var m=new uint[13]; if(h.IsInvalid || !GetFileInformationByHandle(h,m) || ((m[0]&16)!=0)!=directory || (!directory && (m[0]&1024)!=0)) return null; ",
+    "return m[7].ToString(System.Globalization.CultureInfo.InvariantCulture)+\":\"+(((ulong)m[11]<<32)|m[12]).ToString(System.Globalization.CultureInfo.InvariantCulture); } }",
+);
+
+/// Check the checkout in the wrapper that requests admission for the actual program.
+#[cfg(windows)]
+fn task_command(pin: &tauminus_app::ports::TaskAgentPin, pipe: &str) -> String {
+    let [directory, link, admin, common] = pin.file_ids();
+    let head = pin.symbolic_head.replace('\'', "''");
+    let selectors = tauminus_app::project_git::REPOSITORY_SELECTORS.join(" ");
+    encode(&format!(
+        r"$ErrorActionPreference = 'Stop'
+$taskPipeName = '{pipe}'
+try {{
+    foreach ($name in '{selectors}'.Split(' ')) {{ [Environment]::SetEnvironmentVariable($name, $null, 'Process') }}
+    Add-Type -Namespace Tauminus -Name TaskFile -MemberDefinition '{TASK_FILE_ID}'
+    $cwd = [Environment]::CurrentDirectory
+    if ($cwd.StartsWith('\\?\UNC\', 'OrdinalIgnoreCase')) {{ $cwd = '\\' + $cwd.Substring(8) }}
+    elseif ($cwd -match '^\\\\\?\\[a-z]:\\') {{ $cwd = $cwd.Substring(4) }}
+    if ([Tauminus.TaskFile]::Id($cwd, $true) -cne '{directory}' -or [Tauminus.TaskFile]::Id([IO.Path]::Combine($cwd, '.git'), $false) -cne '{link}') {{ exit 97 }}
+    $encoding = [Console]::OutputEncoding
+    try {{
+        [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $m = @(& git.exe -C $cwd -c core.quotepath=false rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir --symbolic-full-name HEAD 2>$null)
+    }} finally {{ [Console]::OutputEncoding = $encoding }}
+    if ($LASTEXITCODE -ne 0 -or $m.Count -ne 4 -or $m[3] -cne '{head}' -or [Tauminus.TaskFile]::Id($m[0], $true) -cne '{directory}' -or [Tauminus.TaskFile]::Id($m[1], $true) -cne '{admin}' -or [Tauminus.TaskFile]::Id($m[2], $true) -cne '{common}') {{ exit 97 }}
+}} catch {{ exit 97 }}
+{LOCAL_FIELDS}"
+    ))
 }
 
 /// [`SCRIPT`] with its limits, the drive API, the stop pipe's rights and
 /// the refusal filled in.
 fn script() -> String {
     SCRIPT
+        .replace("TASK_SCRIPT", &encode(TASK_SCRIPT))
         .replace("SHIM_BYTES", &SHIM_BYTES.to_string())
         .replace("DRIVE_API", DRIVE_API)
         .replace("STOP_ACCESS", &STOP_ACCESS.to_string())
         .replace("NO_DRIVE", NO_DRIVE)
+}
+
+const TASK_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$file = $env:TAUMINUS_TASK_FILE
+$count = [int]$env:TAUMINUS_TASK_COUNT
+$pipeName = $env:TAUMINUS_TASK_RECEIPT
+Remove-Item Env:TAUMINUS_TASK_FILE,Env:TAUMINUS_TASK_COUNT,Env:TAUMINUS_TASK_RECEIPT
+$words = @(for ($i = 0; $i -lt $count; $i++) {
+    $key = "TAUMINUS_TASK_ARG_$i"
+    [Environment]::GetEnvironmentVariable($key).Substring(1)
+    [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+})
+$receipt = [IO.Pipes.NamedPipeClientStream]::new('.', $pipeName, 'InOut', 'None', 'Identification')
+try {
+    $receipt.Connect(30000)
+    $cwd = [Text.Encoding]::UTF8.GetBytes([Environment]::CurrentDirectory)
+    $size = [BitConverter]::GetBytes([int]$cwd.Length)
+    $receipt.Write($size, 0, 4)
+    $receipt.Write($cwd, 0, $cwd.Length)
+    if ($receipt.ReadByte() -ne 1) { exit 97 }
+    # The receiving interpreter checks execution policy and resolves the actual script here.
+    $command = { & $file @words }.GetSteppablePipeline([Management.Automation.CommandOrigin]::Runspace)
+    $receipt.WriteByte(1)
+} finally { $receipt.Dispose() }
+try {
+    $command.Begin($false)
+    $command.Process()
+    $command.End()
+} finally { $command.Dispose() }
+exit $LASTEXITCODE"#;
+
+#[cfg(windows)]
+pub(super) fn task_start_receipt(
+    process: &mut tauminus_domain::LocalShell,
+    pin: &tauminus_app::ports::TaskAgentPin,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeServer, CommandError> {
+    let name = launch_pipe();
+    let command = process
+        .args
+        .last_mut()
+        .ok_or_else(|| launch_error("Missing task launcher."))?;
+    *command = task_command(pin, &name);
+    tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(true)
+        .max_instances(1)
+        .reject_remote_clients(true)
+        .create(format!(r"\\.\pipe\{name}"))
+        .map_err(launch_error)
+}
+
+#[cfg(windows)]
+pub(super) async fn confirm_task_start(
+    mut receipt: tokio::net::windows::named_pipe::NamedPipeServer,
+    mut stream: tauminus_app::ports::TerminalStream,
+    pin: &tauminus_app::ports::TaskAgentPin,
+) -> Result<tauminus_app::ports::TerminalStream, CommandError> {
+    use std::time::Duration;
+    use tauminus_app::ports::{TerminalEvent, TerminalInput};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut prefix = Vec::new();
+    let mut exited = false;
+    let acknowledgment =
+        tokio::time::timeout(Duration::from_millis(PIPE_TIMEOUT_MS.into()), async {
+            // The new ConPTY can request its initial cursor before PowerShell runs.
+            // Its renderer only receives a session after the child is admitted.
+            {
+                let mut connected = std::pin::pin!(receipt.connect());
+                let mut answered = false;
+                loop {
+                    tokio::select! {
+                        biased;
+                        result = &mut connected => { result?; break; }
+                        event = stream.events.recv() => {
+                            let chunk = match event {
+                                Some(TerminalEvent::Output(chunk)) => chunk,
+                                Some(TerminalEvent::Exited { .. }) | None => {
+                                    exited = true;
+                                    return Err(std::io::Error::other("The task launcher exited before connecting."));
+                                }
+                                Some(TerminalEvent::Drawn) => continue,
+                                Some(TerminalEvent::Closed | TerminalEvent::Lost) => {
+                                    return Err(std::io::Error::other("The task terminal closed before connecting."));
+                                }
+                            };
+                            let from = prefix.len().saturating_sub(3);
+                            if prefix.len() + chunk.len() > 64 * 1024 {
+                                return Err(std::io::Error::other("Excessive task launcher startup output."));
+                            }
+                            prefix.extend(chunk);
+                            if !answered && let Some(index) = prefix[from..].windows(4).position(|w| w == b"\x1b[6n") {
+                                prefix.drain(from + index..from + index + 4);
+                                stream.input.send(TerminalInput::Data(b"\x1b[1;1R".to_vec())).await
+                                    .map_err(|_| std::io::Error::other("The task terminal closed."))?;
+                                answered = true;
+                            }
+                        }
+                    }
+                }
+            }
+            // Network batch launchers can select a drive letter. Admit the actual
+            // ProcessStartInfo cwd, retaining its handles through the child's start.
+            let length = receipt.read_u32_le().await? as usize;
+            if !(1..=4 * 32767).contains(&length) {
+                return Err(std::io::Error::other("Invalid task working directory."));
+            }
+            let mut bytes = vec![0; length];
+            receipt.read_exact(&mut bytes).await?;
+            let folder = std::str::from_utf8(&bytes).map_err(std::io::Error::other)?;
+            let (_cwd, _held) =
+                tauminus_pty::hold_task_agent_directory(std::path::Path::new(folder), pin)?;
+            receipt.write_u8(1).await?;
+            receipt.read_u8().await
+        })
+        .await;
+    if matches!(acknowledgment, Ok(Ok(1))) {
+        if !prefix.is_empty() {
+            let (send, events) = tokio::sync::mpsc::channel(stream.events.max_capacity());
+            let mut remaining = std::mem::replace(&mut stream.events, events);
+            tokio::spawn(async move {
+                if send.send(TerminalEvent::Output(prefix)).await.is_ok() {
+                    while let Some(event) = remaining.recv().await {
+                        if send.send(event).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        return Ok(stream);
+    }
+    drop(receipt);
+    stream.terminator.kill();
+    // Keep the caller's registration handles until the wrapper has exited. A
+    // timed-out wrapper must not resume a delayed start after refusal.
+    if !exited {
+        while let Some(event) = stream.events.recv().await {
+            if matches!(event, tauminus_app::ports::TerminalEvent::Exited { .. }) {
+                break;
+            }
+        }
+    }
+    Err(launch_error(
+        "The Windows launcher did not confirm that the selected task program started.",
+    ))
 }
 
 /// Removes legacy launch files older than
@@ -653,6 +881,7 @@ pub(super) fn local_env(
         }
         Target::Batch { line } => {
             put("MODE", "batch");
+            put("PROGRAM", &plan.argv[0]);
             put("LINE", &line);
         }
         Target::Process { program, line } => {
@@ -961,7 +1190,7 @@ mod tests {
     fn batch_words_are_quoted_as_the_standard_library_does() {
         let word = |text: &str| {
             let mut line = String::new();
-            batch_word(&mut line, text);
+            batch_word(&mut line, text, false);
             line
         };
         assert_eq!(word("--model"), "--model");
@@ -1679,10 +1908,10 @@ mod tests {
         let policy = mapped
             .find("[IO.File]::Exists($companion) -and [string](Get-ExecutionPolicy) -notin 'Restricted', 'Undefined'")
             .unwrap();
-        let run = mapped.find("& $companion @words").unwrap();
+        let run = mapped.find("$scriptFile = $companion").unwrap();
         let refuse = mapped
             .find(&format!(
-                "[Console]::Error.WriteLine('{NO_DRIVE}')\n                    exit 1"
+                "[Console]::Error.WriteLine('{NO_DRIVE}')\n                        exit 1"
             ))
             .unwrap();
         let pipe = mapped.find("if ($p.stop) {").unwrap();
@@ -1911,6 +2140,172 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn fixture_git(dir: &std::path::Path, args: &[&str]) -> std::process::ExitStatus {
+        std::process::Command::new("git.exe")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    fn init_task_repo(dir: &std::path::Path, branch: &str) {
+        assert!(fixture_git(dir, &["init", "-b", branch]).success());
+        assert!(
+            fixture_git(
+                dir,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    "fixture",
+                ]
+            )
+            .success()
+        );
+    }
+
+    #[cfg(windows)]
+    fn init_task_worktree(root: &std::path::Path, tree: &std::path::Path) {
+        std::fs::create_dir(root).unwrap();
+        init_task_repo(root, "main");
+        assert!(
+            fixture_git(
+                root,
+                &[
+                    "worktree",
+                    "add",
+                    "-b",
+                    "task/selected",
+                    tree.to_str().unwrap()
+                ]
+            )
+            .success()
+        );
+    }
+
+    #[cfg(windows)]
+    async fn fixture_task_pin(
+        root: &std::path::Path,
+        tree: &std::path::Path,
+    ) -> tauminus_app::ports::TaskAgentPin {
+        use tauminus_app::ports::{HostExec as _, PathPin, TaskAgentPin, sha256_hex};
+        use tauminus_domain::HostRef;
+        let host = tauminus_pty::LocalHost::new();
+        let bound = host.bind(&HostRef::Local, false).await.unwrap();
+        let id = async |p: &std::path::Path| {
+            bound
+                .dir_identity(p.to_str().unwrap())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let admin = root.join(".git/worktrees/task");
+        let head = admin.join("HEAD");
+        let snapshot = bound
+            .inspect_file(head.to_str().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        TaskAgentPin {
+            posix_git: None,
+            symbolic_head: "refs/heads/task/selected".into(),
+            directory: id(tree).await,
+            git_link: bound
+                .inspect_file(tree.join(".git").to_str().unwrap())
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            git_dir: id(&admin).await,
+            common_dir: id(&root.join(".git")).await,
+            connection: None,
+            registration: vec![PathPin::FileSnapshot {
+                path: head.to_str().unwrap().into(),
+                id: snapshot.id,
+                sha256: sha256_hex(&snapshot.bytes),
+            }],
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_task_checks_its_branch_before_starting_the_program() {
+        use std::io::Write as _;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("repo");
+        let tree = folder.path().join("task");
+        init_task_worktree(&root, &tree);
+        let gitfile = tree.join(".git");
+        let pin = tauri::async_runtime::block_on(fixture_task_pin(&root, &tree));
+        let config = folder.path().join("agent.gitconfig");
+        std::fs::write(&config, "[credential]\n\thelper = fixture-helper\n").unwrap();
+        let run = |args: &[&str]| {
+            std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-EncodedCommand",
+                    &task_command(&pin, ""),
+                ])
+                .envs(local_env(&plan("git.exe", args), None).unwrap())
+                .env("Git_Dir", root.join(".git"))
+                .env("GIT_WORK_TREE", &root)
+                .env("GIT_INDEX_FILE", root.join(".git/index"))
+                .env("GIT_CONFIG_GLOBAL", &config)
+                .current_dir(&tree)
+                .output()
+                .unwrap()
+        };
+        assert!(fixture_git(&tree, &["switch", "-c", "other"]).success());
+        let context = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-path",
+            "index",
+            "--symbolic-full-name",
+            "HEAD",
+        ];
+        assert_eq!(run(&context).status.code(), Some(97));
+        assert!(fixture_git(&tree, &["switch", "task/selected"]).success());
+        let original = std::fs::read(&gitfile).unwrap();
+        let write_link = |bytes: &[u8]| {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&gitfile)
+                .unwrap();
+            file.set_len(0).unwrap();
+            file.write_all(bytes).unwrap();
+        };
+        let peer = folder.path().join("peer");
+        std::fs::create_dir(&peer).unwrap();
+        init_task_repo(&peer, "task/selected");
+        write_link(format!("gitdir: {}\n", peer.join(".git").display()).as_bytes());
+        assert_eq!(run(&context).status.code(), Some(97));
+        write_link(&original);
+        let output = run(&context);
+        assert!(output.status.success());
+        let expected = std::process::Command::new("git.exe")
+            .args(context)
+            .current_dir(&tree)
+            .output()
+            .unwrap();
+        assert!(expected.status.success());
+        assert_eq!(output.stdout, expected.stdout);
+        let credential = run(&["config", "--get", "credential.helper"]);
+        assert!(credential.status.success());
+        assert_eq!(
+            String::from_utf8(credential.stdout).unwrap().trim_end(),
+            "fixture-helper"
+        );
+    }
+
+    #[cfg(windows)]
     fn remote_shell(command: &str) -> std::process::Command {
         use std::os::windows::process::CommandExt as _;
         let mut shell = std::process::Command::new("cmd.exe");
@@ -1971,6 +2366,151 @@ mod tests {
         }
         assert!(!present());
         assert!(run_remote(&launch, &std::env::temp_dir()).success());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_selected_network_batch_agent_starts_in_its_confirmed_directory() {
+        use tauminus_app::ports::TerminalEvent;
+        use tauminus_domain::{HostRef, OsFamily, TerminalSize};
+        let temp = tempfile::tempdir().unwrap();
+        if !unc(temp.path()).is_dir() {
+            eprintln!("requires access to the local drive share");
+            return;
+        }
+        let root = temp.path().join("repo");
+        let path = temp.path().join("task");
+        init_task_worktree(&root, &path);
+        let share = unc(&path);
+        let folder = share.to_str().unwrap();
+        let head = root
+            .join(".git")
+            .join("worktrees")
+            .join("task")
+            .join("HEAD");
+        let script = temp.path().join("report %TAUMINUS_BATCH_LABEL%.cmd");
+        std::fs::write(
+            &script,
+            b"@echo off\r\ncd > selected-cwd\r\ntype \"%TAUMINUS_FIXTURE_HEAD%\" > received-head\r\n",
+        )
+        .unwrap();
+        let pin = fixture_task_pin(&root, &share).await;
+        // Git for Windows requires explicit trust for this loopback administrative share.
+        let config = temp.path().join("gitconfig");
+        std::fs::write(
+            &config,
+            format!(
+                "[safe]\n\tdirectory = %(prefix)/{}\n",
+                folder.replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let shells = tauminus_app::LocalShells::new(
+            std::sync::Arc::new(tauminus_pty::NativePtyLauncher),
+            std::sync::Arc::new(tauminus_app::SessionManager::new(Default::default())),
+        );
+        let launcher = || {
+            let mut launch = super::super::start_of(
+                plan(script.to_str().unwrap(), &[]),
+                &HostRef::Local,
+                OsFamily::Windows,
+                Some(folder),
+            )
+            .unwrap();
+            let super::super::Start::Local(process, _) = &mut launch else {
+                unreachable!()
+            };
+            process
+                .env
+                .push(("GIT_CONFIG_GLOBAL".into(), config.display().to_string()));
+            process
+                .env
+                .push(("TAUMINUS_FIXTURE_HEAD".into(), head.display().to_string()));
+            process
+                .env
+                .push(("TAUMINUS_BATCH_LABEL".into(), "fixture".into()));
+            launch
+        };
+        let preflight = crate::preflight::PreflightState(None, None);
+        let size = TerminalSize::new(80, 24).unwrap();
+        let mut first = launcher();
+        let super::super::Start::Local(process, _) = &mut first else {
+            unreachable!()
+        };
+        let ready = temp.path().join("before-start");
+        let release = temp.path().join("release-start");
+        process
+            .env
+            .push(("TEST_BEFORE_START".into(), ready.display().to_string()));
+        process
+            .env
+            .push(("TEST_RELEASE_START".into(), release.display().to_string()));
+        let (_, wrapper) = process
+            .env
+            .iter_mut()
+            .find(|(key, _)| key == "TAUMINUS_LAUNCH_SCRIPT")
+            .unwrap();
+        let start_child = "$process = [Diagnostics.Process]::Start($start)";
+        *wrapper = wrapper.replace(start_child, &format!(
+            "[IO.File]::WriteAllText($env:TEST_BEFORE_START, 'ready')\nwhile (-not [IO.File]::Exists($env:TEST_RELEASE_START)) {{ Start-Sleep -Milliseconds 10 }}\n{start_child}"
+        ));
+        let enter = first.open(
+            &shells,
+            &preflight,
+            &HostRef::Local,
+            None,
+            Some(pin.clone()),
+            size,
+        );
+        let change_branch = async {
+            let deadline = std::time::Duration::from_secs(15);
+            tokio::time::timeout(deadline, async {
+                while !ready.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("wrapper reached the executable handoff");
+            let change = std::fs::write(&head, b"ref: refs/heads/other\n");
+            std::fs::write(&release, b"go").unwrap();
+            assert!(
+                change.is_err(),
+                "registration must remain held until the child starts"
+            );
+        };
+        let (opened, ()) = tokio::join!(enter, change_branch);
+        let (mut stream, _) = opened.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            while let Some(event) = stream.events.recv().await {
+                if let TerminalEvent::Exited { code } = event {
+                    assert_eq!(code, Some(0));
+                    return;
+                }
+            }
+            panic!("missing foreground process exit")
+        })
+        .await
+        .unwrap();
+        let actual = std::fs::read_to_string(path.join("selected-cwd")).unwrap();
+        assert!(
+            actual.trim_end().trim_end_matches('\\').ends_with(r"\task"),
+            "actual cwd {actual}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.join("received-head"))
+                .unwrap()
+                .trim_end(),
+            format!("ref: {}", pin.symbolic_head)
+        );
+        std::fs::remove_file(path.join("received-head")).unwrap();
+        std::fs::write(&head, b"ref: refs/heads/other\n").unwrap();
+        assert!(
+            launcher()
+                .open(&shells, &preflight, &HostRef::Local, None, Some(pin), size)
+                .await
+                .is_err()
+        );
+        assert!(!path.join("received-head").exists());
     }
 
     #[cfg(windows)]

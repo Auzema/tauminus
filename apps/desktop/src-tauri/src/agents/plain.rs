@@ -12,8 +12,8 @@ use tauminus_app::ports::AgentRuntimeError;
 use tauminus_app::{LocalShells, PlainStaging, SessionManager};
 use tauminus_domain::agent_launch::AgentCli;
 use tauminus_domain::{HostRef, LocalShell, OsFamily, SessionKind, SessionMeta, TerminalSize};
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Manager as _, State};
 
 use super::{
     AgentKeyView, AgentStartView, AgentsState, HostGuards, PreflightInventory, guarded_start,
@@ -161,6 +161,7 @@ impl Start {
         preflight: &crate::preflight::PreflightState,
         host: &HostRef,
         link: Option<&tauminus_app::ports::AgentLink>,
+        checkout: Option<tauminus_app::ports::TaskAgentPin>,
         size: TerminalSize,
     ) -> Result<(tauminus_app::ports::TerminalStream, SessionMeta), CommandError> {
         if link.is_some_and(tauminus_app::ports::AgentLink::retired) {
@@ -170,7 +171,33 @@ impl Start {
             Self::Local(process, stop) => {
                 let local = shells.clone();
                 let mut stream = tauri::async_runtime::spawn_blocking(move || {
-                    local.launch_agent(&process, size)
+                    #[cfg(windows)]
+                    let (process, admission) = if let Some(pin) = checkout {
+                        let mut process = process;
+                        let folder = process
+                            .cwd
+                            .as_deref()
+                            .ok_or_else(|| launch_error("Missing task folder."))?;
+                        let (cwd, guards) = tauminus_pty::hold_task_agent_directory(folder, &pin)
+                            .map_err(launch_error)?;
+                        process.cwd = Some(cwd);
+                        let receipt = windows::task_start_receipt(&mut process, &pin)?;
+                        (process, Some((guards, receipt, pin)))
+                    } else {
+                        (process, None)
+                    };
+                    #[cfg(not(windows))]
+                    let _ = checkout;
+                    let stream = local
+                        .launch_agent(&process, size)
+                        .map_err(CommandError::from)?;
+                    #[cfg(windows)]
+                    if let Some((_guards, receipt, pin)) = admission {
+                        return tauri::async_runtime::block_on(windows::confirm_task_start(
+                            receipt, stream, &pin,
+                        ));
+                    }
+                    Ok::<_, CommandError>(stream)
                 })
                 .await
                 .map_err(launch_error)??;
@@ -200,12 +227,13 @@ impl Start {
 #[specta::specta]
 #[expect(
     clippy::too_many_arguments,
-    reason = "Tauri injects separate services and terminal channels"
+    clippy::too_many_lines,
+    reason = "Tauri injects separate services and terminal channels, and the open checks each before the launch"
 )]
-pub(crate) async fn agent_open_plain(
+pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     agents: State<'_, AgentsState>,
     sessions: State<'_, Arc<SessionManager>>,
-    shells: State<'_, LocalShells>,
     preflight: State<'_, crate::preflight::PreflightState>,
     hosts: State<'_, crate::hosts::Hosts>,
     links: State<'_, Arc<crate::host_links::SavedLinks>>,
@@ -214,6 +242,8 @@ pub(crate) async fn agent_open_plain(
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
 ) -> Result<PlainAgentOpened, CommandError> {
+    let shells = app.state::<LocalShells>();
+    let selection = request.task_checkout.clone();
     let mut request: StartRequest = request.try_into()?;
     if request.orchestration.is_some() {
         return Err(CommandError::new(
@@ -222,7 +252,7 @@ pub(crate) async fn agent_open_plain(
         ));
     }
     let host = request.host.clone();
-    let link = super::launch_link(&hosts, &links, &host).await?;
+    let mut link = super::launch_link(&hosts, &links, &host).await?;
     let size = TerminalSize::try_from(size)?;
     check_plain_host(&agents, &hosts, &host, request.cli).await?;
     request.mode = super::resolved_host_mode(agents.state_store.as_ref(), &host).await;
@@ -262,11 +292,36 @@ pub(crate) async fn agent_open_plain(
         .map_err(launch_error)?;
     // Every size limit is checked before a session slot is taken.
     let launch_mode = plan.mode;
+    let selected = if let Some(selection) = selection {
+        Some(
+            selection
+                .agent_target(&app.state::<crate::projects::ProjectsState>(), &request)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let pin = selected.as_ref().map(|(_, pin)| pin.clone());
+    if let Some(link) = &mut link {
+        link.1.clone_from(&pin);
+    }
+    let mut plan = plan;
+    if let Some(pin) = &pin
+        && family == OsFamily::Posix
+    {
+        plan.argv = pin.posix_argv(&plan.argv);
+    }
+    if pin.is_some() && family == OsFamily::Windows && host != HostRef::Local {
+        return Err(launch_error("Remote Windows task agents are unavailable."));
+    }
+    // Local command planning uses the selected folder to classify network batch
+    // launchers. The wrapper inherits the cwd opened under the registration handles.
     let launch = start_of(plan, &host, family, request.folder.as_deref())?;
     let session_slot = sessions.reserve()?;
     let (stream, mut meta) = launch
-        .open(&shells, &preflight, &host, link.as_ref(), size)
+        .open(&shells, &preflight, &host, link.as_ref(), pin, size)
         .await?;
+    drop(selected);
     meta.agent = true;
     let (sink, handle) = agents.sessions.sink(ChannelSink {
         output: on_output,

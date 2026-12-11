@@ -1861,7 +1861,7 @@ async fn old_watcher_cleanup_during_a_restored_start_preserves_its_lost_reply_fo
     let old = sessions.watch_link(id.clone(), old_status);
     let (_restored_sender, restored_status) = tokio::sync::watch::channel(LinkStatus::Idle);
     let (_lifetime, restored_lifetime) = tokio::sync::watch::channel(());
-    let restored = AgentLink(restored_lifetime);
+    let restored = AgentLink(restored_lifetime, None);
     *tmux.hold_starts.lock().unwrap() = true;
     *tmux.lose_reply.lock().unwrap() = true;
     *tmux.lookup_fails.lock().unwrap() = true;
@@ -1899,12 +1899,12 @@ async fn a_restored_link_cannot_adopt_a_previous_incarnations_attempt() {
     let (old, old_status) = tokio::sync::watch::channel(());
     let (_new, new_status) = tokio::sync::watch::channel(());
     let mut request = start(AgentCli::Codex, &[]);
-    request.link = Some(AgentLink(old_status));
+    request.link = Some(AgentLink(old_status, None));
     *world.tmux.lose_reply.lock().unwrap() = true;
     *world.tmux.lookup_fails.lock().unwrap() = true;
     assert!(world.runtime.start(&request).await.is_err());
     let retired = request.clone();
-    request.link = Some(AgentLink(new_status));
+    request.link = Some(AgentLink(new_status, None));
     *world.tmux.lose_reply.lock().unwrap() = false;
     *world.tmux.lookup_fails.lock().unwrap() = false;
     let started = world.runtime.start(&request).await.unwrap();

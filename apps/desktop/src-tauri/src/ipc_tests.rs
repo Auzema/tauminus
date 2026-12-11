@@ -16,10 +16,12 @@ use tauri::{App, Manager as _, WebviewWindow, WebviewWindowBuilder};
 
 use crate::{Paths, install, invoke_handler};
 
+mod agent_tokens;
 mod broadcast;
 #[cfg(target_os = "linux")]
 mod clipboard;
 mod diff_note_delivery;
+#[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
 mod git_sync;
 mod herdr_attach;
@@ -40,10 +42,20 @@ mod task_worktrees;
 mod transfer_recovery;
 mod workbench;
 
-pub(crate) struct Scratch(std::path::PathBuf);
+/// A scratch folder, removed when dropped. For a mock desktop it also holds the
+/// desktop's command history and waits for its background open and prune first: SQLCipher
+/// frees its state in an exit handler, and a test process that exits while a blocking
+/// thread is inside it dies with SIGSEGV after its assertions.
+pub(crate) struct Scratch(
+    std::path::PathBuf,
+    Option<Arc<tauminus_app::history::History>>,
+);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if let Some(history) = self.1.take() {
+            tauri::async_runtime::block_on(history.settle());
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -80,7 +92,9 @@ pub(crate) fn app_with_builder(
     // In place of the system's dialog, which the mock runtime has not.
     let consent = Arc::new(TestConsent::default());
     tauri::Manager::manage(&app, Arc::clone(&consent));
-    tauri::Manager::manage::<crate::secrets::Consent>(&app, consent);
+    tauri::Manager::manage::<crate::secrets::Consent>(&app, consent.clone());
+    // The agent token copy asks the same test dialog.
+    tauri::Manager::manage::<crate::agent_tokens::CopyConsentState>(&app, consent);
     // The system ssh reads the OS user's home even when the mock desktop has another home.
     let home = dir.join("home");
     app.manage(crate::hosts::SshConfig(Some(
@@ -96,7 +110,10 @@ pub(crate) fn app_with_builder(
             downloads: Some(dir.join("downloads")),
         },
     );
-    (app, Scratch(dir))
+    let history = app
+        .try_state::<Arc<tauminus_app::history::History>>()
+        .map(|history| Arc::clone(history.inner()));
+    (app, Scratch(dir, history))
 }
 
 #[test]
@@ -522,6 +539,12 @@ fn history_storage_returns_the_configured_directory_after_install() {
 struct TestConsent {
     allow: std::sync::atomic::AtomicBool,
     asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl tauminus_app::agent_tokens::CopyConsent for TestConsent {
+    fn confirm(&self, question: String) -> tauminus_app::ports::BoxFuture<'_, bool> {
+        crate::secrets::ReferenceConsent::approve(self, question)
+    }
 }
 
 impl crate::secrets::ReferenceConsent for TestConsent {
@@ -2033,7 +2056,7 @@ fn an_unreadable_host_file_is_reported_and_left_alone() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("config")).unwrap();
     std::fs::write(dir.join("config/hosts.json"), "{ not json").unwrap();
-    let _cleanup = Scratch(dir.clone());
+    let _cleanup = Scratch(dir.clone(), None);
     let app = mock_builder()
         .invoke_handler(invoke_handler())
         .build(mock_context(noop_assets()))
@@ -2081,7 +2104,7 @@ fn a_host_saved_with_an_ipv6_address_new_input_refuses_lists_and_can_be_correcte
         ]}"#,
     )
     .unwrap();
-    let _cleanup = Scratch(dir.clone());
+    let _cleanup = Scratch(dir.clone(), None);
     let app = mock_builder()
         .invoke_handler(invoke_handler())
         .build(mock_context(noop_assets()))
@@ -2392,7 +2415,7 @@ fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     let shared = std::env::temp_dir().join(format!("tauminus-ipc-shared-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&shared);
     std::fs::create_dir_all(&shared).unwrap();
-    let _shared = Scratch(shared.clone());
+    let _shared = Scratch(shared.clone(), None);
     let target = json!({"kind": "folder", "address": shared.to_string_lossy()});
     for app in [&a, &b] {
         app.manage(canaries.clone());
@@ -2620,7 +2643,7 @@ fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     let shared = std::env::temp_dir().join(format!("tauminus-ipc-ids-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&shared);
     std::fs::create_dir_all(&shared).unwrap();
-    let _shared = Scratch(shared.clone());
+    let _shared = Scratch(shared.clone(), None);
     let target = json!({"kind": "folder", "address": shared.to_string_lossy()});
     for (device, password) in [(&a, SYNC_MASTER_A), (&b, SYNC_MASTER_B)] {
         assert!(device.manage(canaries.clone()));
@@ -3146,6 +3169,7 @@ fn ssh_project_folder_is_resolved_from_the_selected_saved_host() {
 
     let dir = Scratch(
         std::env::temp_dir().join(format!("tauminus-300-ssh-project-{}", std::process::id())),
+        None,
     );
     let config = dir.0.join("config");
     std::fs::create_dir_all(&config).unwrap();
@@ -3242,7 +3266,7 @@ fn home_opens_a_shell_when_the_projects_cannot_be_read() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("config")).unwrap();
     std::fs::write(dir.join("config/projects.json"), "{ not json").unwrap();
-    let _cleanup = Scratch(dir.clone());
+    let _cleanup = Scratch(dir.clone(), None);
     let app = projects_with(&dir, Some(dir.join("home")));
     assert!(matches!(
         &*tauri::Manager::state::<crate::projects::ProjectsState>(&app),
@@ -3265,7 +3289,7 @@ fn home_opens_a_shell_when_the_projects_cannot_be_read() {
 fn home_opens_a_shell_when_no_home_folder_is_known() {
     let dir = std::env::temp_dir().join(format!("tauminus-ipc-nohome-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let _cleanup = Scratch(dir.clone());
+    let _cleanup = Scratch(dir.clone(), None);
     let app = projects_with(&dir, None);
     assert!(matches!(
         &*tauri::Manager::state::<crate::projects::ProjectsState>(&app),
@@ -3468,7 +3492,7 @@ fn unreadable_settings_turn_avatars_off() {
     std::fs::create_dir_all(dir.join("home/.ssh")).unwrap();
     std::fs::write(dir.join("home/.ssh/config"), "# empty\n").unwrap();
     std::fs::write(dir.join("config/settings.json"), "{ not json").unwrap();
-    let scratch = Scratch(dir.clone());
+    let scratch = Scratch(dir.clone(), None);
     let app = mock_builder()
         .invoke_handler(invoke_handler())
         .build(mock_context(noop_assets()))
@@ -4478,6 +4502,215 @@ fn reviewed_commit_retry_pushes_one_tree_and_leaves_the_other_hunk_unstaged() {
     assert_eq!(std::fs::read(file).unwrap(), work.as_bytes());
 }
 
+/// Previews the commit of `stage` and lists what it changes against HEAD,
+/// checking that neither call writes the repository's index.
+fn draft_changes(
+    app: &App<tauri::test::MockRuntime>,
+    root: &std::path::Path,
+    project: &str,
+    stage: &[&str],
+) -> Vec<(String, Option<String>, String)> {
+    let shown = call(
+        app,
+        "git_status",
+        json!({"projectId": project, "trigger": "manual"}),
+    )
+    .unwrap();
+    let index = std::fs::read(root.join(".git/index")).unwrap();
+    let staged = run_test_git(root, &["diff", "--cached", "--name-status"]);
+    let trees = call(
+        app,
+        "git_select_commit_tree",
+        json!({"projectId": project, "review": shown["branch"],
+            "selection": {"stage": stage, "unstage": [], "statusId": shown["reviewId"], "expected": null}}),
+    )
+    .unwrap();
+    let changes = call(
+        app,
+        "git_commit_tree_changes",
+        json!({"projectId": project, "tree": trees["after"], "parent": shown["branch"]["oid"]}),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(
+        run_test_git(root, &["diff", "--cached", "--name-status"]),
+        staged
+    );
+    let mut out: Vec<_> = changes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry["staged"], true);
+            assert_eq!(entry["exactPath"], true);
+            (
+                entry["path"].as_str().unwrap().to_owned(),
+                entry["origPath"].as_str().map(str::to_owned),
+                entry["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn commit_draft_names_only_files_the_proposed_tree_changes() {
+    let (app, scratch) = app("git-draft-tree");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    run_test_git(&root, &["config", "core.autocrlf", "false"]);
+    for path in ["a.txt", "b.txt"] {
+        std::fs::write(root.join(path), "base\n").unwrap();
+    }
+    run_test_git(&root, &["add", "a.txt", "b.txt"]);
+    run_test_git(&root, &["commit", "-qm", "fixture"]);
+    let project = git_test_project(&app, &root);
+    for path in ["a.txt", "b.txt"] {
+        std::fs::write(root.join(path), "staged\n").unwrap();
+    }
+    run_test_git(&root, &["add", "a.txt", "b.txt"]);
+    // The working copy of a.txt goes back to HEAD; its staged edit stays.
+    std::fs::write(root.join("a.txt"), "base\n").unwrap();
+    // a.txt is fully checked, so the commit takes its working copy.
+    assert_eq!(
+        draft_changes(&app, &root, &project, &["a.txt"]),
+        [("b.txt".to_owned(), None, "modified".to_owned())]
+    );
+    // Left alone, a.txt goes in with its staged part.
+    assert_eq!(
+        draft_changes(&app, &root, &project, &[]),
+        [
+            ("a.txt".to_owned(), None, "modified".to_owned()),
+            ("b.txt".to_owned(), None, "modified".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn commit_draft_refuses_a_tree_compared_with_a_newer_head() {
+    let (app, scratch) = app("git-draft-moved");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    run_test_git(&root, &["config", "core.autocrlf", "false"]);
+    for path in ["b.txt", "c.txt"] {
+        std::fs::write(root.join(path), "base\n").unwrap();
+    }
+    run_test_git(&root, &["add", "b.txt", "c.txt"]);
+    run_test_git(&root, &["commit", "-qm", "fixture"]);
+    let project = git_test_project(&app, &root);
+    std::fs::write(root.join("b.txt"), "selected\n").unwrap();
+    let shown = call(
+        &app,
+        "git_status",
+        json!({"projectId": project, "trigger": "manual"}),
+    )
+    .unwrap();
+    let trees = call(
+        &app,
+        "git_select_commit_tree",
+        json!({"projectId": project, "review": shown["branch"],
+            "selection": {"stage": ["b.txt"], "unstage": [], "statusId": shown["reviewId"], "expected": null}}),
+    )
+    .unwrap();
+    // Another terminal commits c.txt between the preview and the comparison.
+    std::fs::write(root.join("c.txt"), "elsewhere\n").unwrap();
+    run_test_git(&root, &["commit", "-qm", "c only", "--", "c.txt"]);
+    let compare = || {
+        call(
+            &app,
+            "git_commit_tree_changes",
+            json!({"projectId": project, "tree": trees["after"], "parent": shown["branch"]["oid"]}),
+        )
+    };
+    let moved = compare().unwrap_err();
+    assert_eq!(moved["code"], "unavailable", "{moved}");
+    assert_eq!(
+        moved["message"], "The branch moved. Refresh and draft again.",
+        "{moved}"
+    );
+    // Back on the reviewed commit, the same tree names only b.txt.
+    run_test_git(&root, &["reset", "-q", "--soft", "HEAD~1"]);
+    let same = compare().unwrap();
+    assert_eq!(same.as_array().unwrap().len(), 1, "{same}");
+    assert_eq!(same[0]["path"], "b.txt");
+    assert_eq!(same[0]["state"], "modified");
+}
+
+#[test]
+fn commit_draft_compares_an_unborn_branch_with_the_empty_tree() {
+    let (app, scratch) = app("git-draft-unborn");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    run_test_git(&root, &["config", "core.autocrlf", "false"]);
+    let project = git_test_project(&app, &root);
+    std::fs::write(root.join("staged.txt"), "staged\n").unwrap();
+    run_test_git(&root, &["add", "staged.txt"]);
+    std::fs::write(root.join("first.txt"), "hello\n").unwrap();
+    assert_eq!(
+        draft_changes(&app, &root, &project, &["first.txt"]),
+        [
+            ("first.txt".to_owned(), None, "added".to_owned()),
+            ("staged.txt".to_owned(), None, "added".to_owned()),
+        ]
+    );
+    // A parent that is not HEAD is refused on an unborn branch too.
+    let shown = call(
+        &app,
+        "git_status",
+        json!({"projectId": project, "trigger": "manual"}),
+    )
+    .unwrap();
+    assert!(shown["branch"]["oid"].is_null(), "{shown}");
+    let moved = call(
+        &app,
+        "git_commit_tree_changes",
+        json!({"projectId": project, "tree": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "parent": "4b825dc642cb6eb9a060e54bf8d69288fbee4904"}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        moved["message"],
+        "The branch moved. Refresh and draft again."
+    );
+}
+
+#[test]
+fn commit_draft_names_added_deleted_and_renamed_files() {
+    let (app, scratch) = app("git-draft-kinds");
+    let root = scratch.0.join("repo");
+    init_test_git(&root);
+    run_test_git(&root, &["config", "core.autocrlf", "false"]);
+    let body = "one\ntwo\nthree\nfour\nfive\nsix\n";
+    std::fs::write(root.join("old.txt"), body).unwrap();
+    std::fs::write(root.join("gone.txt"), "bye\n").unwrap();
+    run_test_git(&root, &["add", "old.txt", "gone.txt"]);
+    run_test_git(&root, &["commit", "-qm", "fixture"]);
+    let project = git_test_project(&app, &root);
+    run_test_git(&root, &["mv", "old.txt", "moved.txt"]);
+    run_test_git(&root, &["rm", "-q", "gone.txt"]);
+    std::fs::write(root.join("new.txt"), "hello\n").unwrap();
+    assert_eq!(
+        draft_changes(&app, &root, &project, &["new.txt"]),
+        [
+            ("gone.txt".to_owned(), None, "deleted".to_owned()),
+            (
+                "moved.txt".to_owned(),
+                Some("old.txt".to_owned()),
+                "renamed".to_owned()
+            ),
+            ("new.txt".to_owned(), None, "added".to_owned()),
+        ]
+    );
+    let bad = call(
+        &app,
+        "git_commit_tree_changes",
+        json!({"projectId": project, "tree": "HEAD", "parent": null}),
+    )
+    .unwrap_err();
+    assert_eq!(bad["code"], "invalid_argument", "{bad}");
+}
+
 #[test]
 fn git_commit_selection_refuses_external_staging_and_preserves_the_reviewed_tree() {
     let (app, scratch) = app("git-selected-tree");
@@ -4751,6 +4984,66 @@ fn git_ipc_round_trips_unborn_index_diffs_and_commit() {
     );
 }
 
+#[test]
+fn pull_request_text_tracks_only_committed_branch_changes() {
+    let Some((app, scratch)) = app_with_saved_credentials(
+        "git-pr-draft",
+        pull_request_text_tracks_only_committed_branch_changes,
+    ) else {
+        return;
+    };
+    let root = scratch.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    for args in [
+        &["init", "-b", "main"][..],
+        &["config", "user.name", "Tauminus test"],
+        &["config", "user.email", "tauminus@example.test"],
+        &["config", "commit.gpgSign", "false"],
+        &["commit", "--allow-empty", "-m", "base"],
+        &["switch", "-c", "topic"],
+    ] {
+        run_test_git(&root, args);
+    }
+    let id = git_test_project(&app, &root);
+    let draft = |base: &str| {
+        call(
+            &app,
+            "git_pull_request_text",
+            json!({"projectId":id,"base":base}),
+        )
+    };
+    assert!(draft("main").is_err());
+    std::fs::write(root.join("included.txt"), "new line\n").unwrap();
+    run_test_git(&root, &["add", "included.txt"]);
+    run_test_git(&root, &["commit", "-m", "add included"]);
+    run_test_git(&root, &["switch", "main"]);
+    std::fs::write(root.join("base-only.txt"), "unrelated\n").unwrap();
+    run_test_git(&root, &["add", "base-only.txt"]);
+    run_test_git(&root, &["commit", "-m", "advance base"]);
+    run_test_git(&root, &["switch", "topic"]);
+    std::fs::write(root.join("staged-only.txt"), "private\n").unwrap();
+    run_test_git(&root, &["add", "staged-only.txt"]);
+    let before = run_test_git(&root, &["status", "--porcelain"]);
+    let result = draft("main").unwrap();
+    let text = result.as_str().unwrap();
+    assert!(text.contains("included.txt  (+1, -0)"));
+    assert!(
+        !text.contains("staged-only") && !text.contains("base-only") && !text.contains("private")
+    );
+    run_test_git(&root, &["update-ref", "refs/remotes/origin/main", "main"]);
+    run_test_git(&root, &["pack-refs", "--all", "--prune"]);
+    let remote = draft("refs/remotes/origin/main").unwrap();
+    let remote = remote.as_str().unwrap();
+    assert!(remote.contains("Base: refs/remotes/origin/main"));
+    assert!(remote.contains("included.txt  (+1, -0)"));
+    assert!(!remote.contains("staged-only") && !remote.contains("base-only"));
+    assert!(draft("main~1").is_err());
+    assert!(draft("missing").is_err());
+    assert_eq!(before, run_test_git(&root, &["status", "--porcelain"]));
+    run_test_git(&root, &["checkout", "--detach"]);
+    assert!(draft("main").is_err());
+}
+
 fn git_test_review(root: &std::path::Path) -> Value {
     let raw = run_test_git(
         root,
@@ -4920,8 +5213,12 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
 
 pub(crate) fn init_test_git(root: &std::path::Path) {
     std::fs::create_dir_all(root).unwrap();
+    run_test_git(root, &["init", "--quiet", "-b", "main"]);
+    configure_test_git(root);
+}
+
+fn configure_test_git(root: &std::path::Path) {
     for args in [
-        &["init", "--quiet", "-b", "main"][..],
         &["config", "user.name", "Tauminus test"],
         &["config", "user.email", "tauminus@example.test"],
         &["config", "commit.gpgSign", "false"],
@@ -6370,6 +6667,7 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
         json!([{
             "id":id, "name":"imported", "user":"fixture-user", "hasPassword":true,
             "hasKey":true, "publicKey":PUBLIC, "certificateValidity":null, "sync":false,
+            "deviceOnly":false,
             "references":{"passwordRef":null,"privateKeyRef":null,"passphraseRef":null}
         }])
     );

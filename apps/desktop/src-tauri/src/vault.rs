@@ -28,7 +28,9 @@ impl From<VaultError> for CommandError {
             | VaultError::WrongPasswordAttempts(_)
             | VaultError::PasswordCooldown => ErrorCode::WrongPassword,
             VaultError::Missing | VaultError::NoSuchIdentity(_) => ErrorCode::NotFound,
-            VaultError::Exists | VaultError::Invalid(_) => ErrorCode::InvalidArgument,
+            VaultError::Exists | VaultError::Invalid(_) | VaultError::DeviceOnly => {
+                ErrorCode::InvalidArgument
+            }
             VaultError::KeychainUnavailable(_)
             | VaultError::Presence(PresenceError::Unavailable(_)) => ErrorCode::Unavailable,
             VaultError::Corrupt(_) | VaultError::Io(_) | VaultError::Conflict => {
@@ -99,6 +101,10 @@ impl From<VaultStatus> for VaultStatusSpec {
 /// An identity as the view sees it: no secret, only whether one is stored.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts the view shows, not a state machine"
+)]
 pub(crate) struct IdentityView {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -109,6 +115,9 @@ pub(crate) struct IdentityView {
     pub(crate) certificate_validity: Option<[String; 2]>,
     /// This device shares it through sync.
     pub(crate) sync: bool,
+    /// It held an agent token copied to a host: it stays on this device, and
+    /// sharing through sync cannot be turned on.
+    pub(crate) device_only: bool,
     /// Where a password manager holds a secret: names only.
     pub(crate) references: crate::secrets::SecretRefsView,
 }
@@ -135,6 +144,7 @@ impl From<IdentitySummary> for IdentityView {
             has_key: summary.has_key,
             public_key: summary.public_key,
             sync: summary.sync,
+            device_only: summary.device_only,
             references: summary.references.into(),
         }
     }

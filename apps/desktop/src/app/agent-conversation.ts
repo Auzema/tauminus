@@ -46,6 +46,7 @@ export function plainAgentSpec(
     hostLabel,
     project: request.projectId ?? HOME_PROJECT,
     ...(request.folder ? { folder: request.folder } : {}),
+    ...(request.taskCheckout ? { taskCheckout: request.taskCheckout } : {}),
     hasRequest: () => pending !== undefined,
     ...(conversation ? { conversation } : {}),
     takeRequest() {

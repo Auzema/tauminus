@@ -408,6 +408,7 @@ function Unlocked({
                         held("key", item.hasKey, item.references.privateKey),
                         held("passphrase", false, item.references.passphrase),
                         item.sync ? "shared through sync" : undefined,
+                        item.deviceOnly ? "agent token, this device only" : undefined,
                         assignments ? used || "Not used" : "Host assignments unavailable",
                       ]
                         .filter(Boolean)
@@ -496,6 +497,8 @@ function IdentityForm({
   const keyGone = (removeKey && !refs.privateKey) || generate !== null;
   const sent = keyGone ? setReferences({ ...refs, passphrase: null }) : refs;
   const reads = hasReferences(sent);
+  // A record that held a copied agent token never syncs; the vault refuses it too.
+  const deviceOnly = identity?.deviceOnly ?? false;
   const changed = !sameReferences(sent, was);
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -518,19 +521,21 @@ function IdentityForm({
         passphrase: refs.passphrase ? null : removeKey ? "" : passphrase || null,
         // Unchanged references are left out, so saving asks nothing.
         references: changed ? sent : null,
-        sync: shared && !reads,
+        sync: shared && !reads && !deviceOnly,
       })
       .then(onDone)
       .catch((failure: unknown) => setError(messageOf(failure)))
       .finally(() => setSaving(false));
   };
-  const syncNote = reads
-    ? identity?.sync
-      ? "It reads a password manager, so it stops syncing. The other devices keep the password and key they already have: change them on the target."
-      : "It reads a password manager, so it stays on this device. Other devices sign in to the manager themselves."
-    : shared
-      ? "Its password and key go to every device that syncs, sealed with the sync key. Stopping later does not take them back from the other devices or the target: change the password and key then."
-      : "Kept on this device only. Hosts that use it still sync, and log in elsewhere only where this identity is too.";
+  const syncNote = deviceOnly
+    ? "It held an agent token copied to a host. Agent tokens never sync, so it stays on this device."
+    : reads
+      ? identity?.sync
+        ? "It reads a password manager, so it stops syncing. The other devices keep the password and key they already have: change them on the target."
+        : "It reads a password manager, so it stays on this device. Other devices sign in to the manager themselves."
+      : shared
+        ? "Its password and key go to every device that syncs, sealed with the sync key. Stopping later does not take them back from the other devices or the target: change the password and key then."
+        : "Kept on this device only. Hosts that use it still sync, and log in elsewhere only where this identity is too.";
   const form = (
     <form
       id={formId}
@@ -665,8 +670,8 @@ function IdentityForm({
           <input
             type="checkbox"
             className="tm-checkbox"
-            checked={shared && !reads}
-            disabled={reads}
+            checked={shared && !reads && !deviceOnly}
+            disabled={reads || deviceOnly}
             onChange={(e) => setShared(e.target.checked)}
           />
           Share through sync

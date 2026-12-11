@@ -484,7 +484,7 @@ impl SshHosts {
             Ok(Place::Unreported) => return Probe::Inconclusive,
             Err(()) => return Probe::Failed,
         };
-        let request =
+        let mut request =
             ExecRequest::new(vec![path, "version".into()]).limited(VERSION_OUTPUT, PROBE_TIMEOUT);
         let Ok(command) = super::remote_command(&request) else {
             return Probe::Inconclusive;
@@ -494,7 +494,7 @@ impl SshHosts {
             OpenClass::Regular,
             &link.connection,
             &command,
-            &request,
+            &mut request,
             None,
             None,
         )

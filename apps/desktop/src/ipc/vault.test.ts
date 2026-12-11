@@ -24,6 +24,7 @@ it("returns each password-manager reference to its own editor slot", async () =>
     publicKey: null,
     certificateValidity: null,
     sync: false,
+    deviceOnly: false,
   };
   using listed = vi.spyOn(commands, "identitiesList").mockResolvedValue({
     status: "ok",

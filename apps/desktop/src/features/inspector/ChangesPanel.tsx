@@ -21,6 +21,7 @@ import {
   Folder,
   GitBranch,
   GroupByFolder,
+  Pencil,
   Refresh,
   ShowDiff,
   Undo,
@@ -38,6 +39,8 @@ import { onGitRefresh, notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 
 import { gitRoot } from "./git-root.ts";
+import { draftIncludedMessage, draftRequest } from "./staged-message.ts";
+import { PullRequestDraft } from "./PullRequestDraft.tsx";
 import { FileIcon } from "./FileIcon.tsx";
 import {
   type ChangeRow,
@@ -193,6 +196,48 @@ export function ChangesPanel({
   const scroller = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
   const mutation = useRef(false);
+  /**
+   * The boxes when Draft commit message was asked for, until the draft is
+   * written. Each fresh status starts the draft again and only the newest
+   * run writes; typing, Amend or another request drops it.
+   */
+  const draftRequested = useRef<{ boxes: ReadonlyMap<string, boolean>; run?: number }>(undefined);
+  /**
+   * Drafts from the tree the commit would record: the backend previews the
+   * index plan on a private index and lists what that tree changes against
+   * HEAD, so a file whose staged and working edits cancel is left out.
+   */
+  const writeDraft = useCallback(
+    async (next: GitStatusView, ticket: number) => {
+      const request = draftRequested.current;
+      if (!request) return;
+      request.run = ticket;
+      const current = () =>
+        mounted.current && draftRequested.current === request && request.run === ticket;
+      try {
+        const { plan, counted } = draftRequest(next, request.boxes);
+        const trees = await git.selectCommitTree(
+          project,
+          plan.stage,
+          plan.unstage,
+          next.reviewId,
+          next.branch,
+          null,
+        );
+        const changed = await git.commitTreeChanges(project, trees.after, next.branch.oid);
+        if (!current()) return;
+        // Formatting can refuse an empty change; the catch must still see this request.
+        const text = draftIncludedMessage(changed, counted);
+        draftRequested.current = undefined;
+        setMessage(text);
+      } catch (cause) {
+        if (!current()) return;
+        draftRequested.current = undefined;
+        setError(reason(cause));
+      }
+    },
+    [git, project],
+  );
   const refresh = useCallback(
     async (trigger: GitRefreshTriggerSpec, announce = false) => {
       const ticket = ++generation.current;
@@ -206,9 +251,11 @@ export function ChangesPanel({
           if (announce && !next.stale)
             notifyGitRefresh(project, trigger, { statusAlreadyRead: true });
           setError("");
+          void writeDraft(next, ticket);
         }
       } catch (e) {
         if (mounted.current && ticket === generation.current) {
+          draftRequested.current = undefined;
           setStatus(undefined);
           onUnavailable(reason(e));
           const plain = e instanceof Error && "code" in e && e.code === "not_a_repository";
@@ -219,7 +266,7 @@ export function ChangesPanel({
         if (mounted.current && ticket === generation.current) setLoading(false);
       }
     },
-    [git, project, onUnavailable],
+    [git, project, onUnavailable, writeDraft],
   );
   useEffect(() => {
     mounted.current = true;
@@ -272,6 +319,19 @@ export function ChangesPanel({
         : conflicts
           ? "Resolve conflicts before committing"
           : "");
+  const draftReason = message
+    ? "Clear the message to draft a new one"
+    : stagedNameReason ||
+      (!included
+        ? "Select at least one file to draft from"
+        : conflicts
+          ? "Resolve conflicts before drafting"
+          : "");
+  const draft = () => {
+    if (locked || draftReason) return;
+    draftRequested.current = { boxes: picked };
+    void refresh("manual");
+  };
   const current = rows.find((r) => r.key === selected);
   const currentIndex = current ? rows.indexOf(current) : -1;
   const shownFile = current?.kind === "file" ? current.change : undefined;
@@ -381,6 +441,8 @@ export function ChangesPanel({
   // Amend starts from the last commit's message when nothing is typed yet,
   // and unticking it takes back a message it filled in and nobody changed.
   const toggleAmend = (on: boolean) => {
+    // Amend starts its own message; a draft still reading the status yields to it.
+    draftRequested.current = undefined;
     setAmend(on);
     if (!on) {
       if (prefilled.current !== undefined && message === prefilled.current) setMessage("");
@@ -667,6 +729,12 @@ export function ChangesPanel({
                 )}
               </div>
             )}
+            {status.branch.name && status.branch.oid && !status.stale && (
+              <PullRequestDraft
+                key={JSON.stringify([project, projectRoot, status.branch.name, status.branch.oid])}
+                compare={(base) => git.pullRequestText(project, base)}
+              />
+            )}
             {!!rows.length && (
               <div role="tree" aria-label="Changes" aria-multiselectable="false">
                 <WindowedRows
@@ -812,6 +880,14 @@ export function ChangesPanel({
                   ? `${plural(included, "file")} included`
                   : "No files included"}
             </span>
+            <IconButton
+              size="sm"
+              label="Draft commit message"
+              icon={<Pencil />}
+              disabled={locked || !!draftReason}
+              {...(draftReason && { reason: draftReason })}
+              onClick={draft}
+            />
           </div>
           <textarea
             className="changes-message"
@@ -822,7 +898,10 @@ export function ChangesPanel({
             value={message}
             disabled={busy}
             readOnly={!!submission}
-            onChange={(e) => setMessage(e.target.value)}
+            onChange={(e) => {
+              draftRequested.current = undefined;
+              setMessage(e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault();

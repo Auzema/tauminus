@@ -1531,6 +1531,7 @@ describe("File or cloud", () => {
       certificateValidity: null,
       publicKey: null,
       sync: false,
+      deviceOnly: false,
       references: {},
     };
     await made.app.hosts.saveGroup({

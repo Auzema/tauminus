@@ -19,6 +19,22 @@ export interface CastHeader {
 
 export const OUTPUT = 0;
 export const RESIZE = 1;
+const MARKER = 2;
+export const TIMELINE_PAGE = 100;
+
+export interface AgentMarker {
+  readonly event: number;
+  readonly time: number;
+  readonly label: string;
+}
+
+function markerLabel(data: string): string | undefined {
+  if (data === "tauminus:guard-approved") return "Guard approved";
+  if (data === "tauminus:guard-denied") return "Guard denied";
+  if (data === "tauminus:shell-call") return "Shell tool call";
+  const tool = /^tauminus:tool:([a-zA-Z0-9_.-]{1,128})$/u.exec(data);
+  return tool ? "Tool call: " + tool[1] : undefined;
+}
 
 export class Cast {
   readonly header: CastHeader;
@@ -33,6 +49,7 @@ export class Cast {
   /** Output bytes before each event, as the cast holds them; for checkpoints. */
   readonly before: Float64Array;
   readonly bytes: Uint8Array;
+  readonly markerIndices: readonly number[];
 
   private constructor(
     header: CastHeader,
@@ -45,6 +62,7 @@ export class Cast {
       before: Float64Array;
     },
     bytes: Uint8Array,
+    markerIndices: number[],
   ) {
     this.header = header;
     this.count = count;
@@ -54,6 +72,7 @@ export class Cast {
     this.ends = arrays.ends;
     this.before = arrays.before;
     this.bytes = bytes;
+    this.markerIndices = markerIndices;
   }
 
   /** Seconds from the start to the last event. */
@@ -75,6 +94,7 @@ export class Cast {
     let starts = new Uint32Array(capacity);
     let ends = new Uint32Array(capacity);
     let before = new Float64Array(capacity);
+    const markers: number[] = [];
     let count = 0;
     let output = 0;
     let line = at + 1;
@@ -90,6 +110,23 @@ export class Cast {
           starts = growOffsets(starts, capacity);
           ends = growOffsets(ends, capacity);
           before = growFloats(before, capacity);
+        }
+        if (event.kind === MARKER) {
+          // Native markers are small. A damaged or foreign marker cannot become a decision.
+          let label: string | undefined;
+          if (end - line < 256) {
+            try {
+              const data: unknown = JSON.parse(decoder.decode(bytes.subarray(line, end)));
+              if (Array.isArray(data) && typeof data[2] === "string") label = markerLabel(data[2]);
+            } catch {
+              // A torn final line has no marker.
+            }
+          }
+          if (!label) {
+            line = end + 1;
+            continue;
+          }
+          markers.push(count);
         }
         times[count] = event.time;
         kinds[count] = event.kind;
@@ -112,7 +149,17 @@ export class Cast {
         before: before.subarray(0, count),
       },
       bytes,
+      markers,
     );
+  }
+
+  timeline(offset: number): AgentMarker[] {
+    const decoder = new TextDecoder();
+    return this.markerIndices.slice(offset, offset + TIMELINE_PAGE).map((index) => ({
+      event: index,
+      time: this.times[index] ?? 0,
+      label: markerLabel(this.data(index, decoder))!,
+    }));
   }
 
   /** The first event after `seconds`: events before it have happened. O(log n). */
@@ -224,6 +271,7 @@ function scanEvent(
   if (bytes[at] !== 0x22 || bytes[at + 2] !== 0x22) return undefined;
   const kind = bytes[at + 1];
   if (kind === 0x6f) return { time, kind: OUTPUT };
+  if (kind === 0x6d) return { time, kind: MARKER };
   if (kind === 0x72) return { time, kind: RESIZE };
   return undefined;
 }

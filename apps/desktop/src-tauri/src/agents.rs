@@ -1768,6 +1768,8 @@ pub(crate) struct WorkerSpawnView {
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AgentStartView {
+    #[serde(default)]
+    pub(crate) task_checkout: Option<crate::projects::TaskCheckoutSelection>,
     /// The saved host; `null` for this computer.
     pub(crate) host_id: Option<String>,
     /// `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`.
@@ -1974,12 +1976,28 @@ pub(crate) async fn agent_start<R: tauri::Runtime>(
     links: State<'_, Arc<crate::host_links::SavedLinks>>,
     request: AgentStartView,
 ) -> Result<AgentStartResultView, CommandError> {
+    let selection = request.task_checkout.clone();
     let mut request: StartRequest = request.try_into()?;
     let host = request.host.clone();
-    let link = launch_link(&hosts, &links, &host).await?;
+    let mut link = launch_link(&hosts, &links, &host).await?;
     let store = state_db.store.as_ref().ok();
     request.mode = resolved_host_mode(store, &host).await;
     let requested_access = request.orchestration.is_some();
+    if requested_access && selection.is_some() {
+        return Err(CommandError::new(
+            ErrorCode::NotAllowed,
+            "Worktree and worker access starts from the project's own checkout. Start the agent from the project instead of a task checkout.",
+        ));
+    }
+    let selected = if let Some(selection) = selection {
+        let (guard, pin) = selection.agent_target(&projects, &request).await?;
+        link.as_mut()
+            .ok_or_else(|| crate::projects::invalid("Task tmux launch needs a saved host."))?
+            .1 = Some(pin);
+        Some(guard)
+    } else {
+        None
+    };
     let checked = if requested_access {
         Some(
             consent::approve_parent(&app, &agents, projects.projects()?, &mut request, store)
@@ -1994,6 +2012,7 @@ pub(crate) async fn agent_start<R: tauri::Runtime>(
     // host making the session and the record being made would otherwise
     // leave a session running that the list does not show.
     let started = tauri::async_runtime::spawn(async move {
+        let _selected = selected;
         if let Some(checked) = checked {
             let ticket = tauminus_agents::runtime::run_channel_ticket()?;
             let (parent, receiver) = sessions

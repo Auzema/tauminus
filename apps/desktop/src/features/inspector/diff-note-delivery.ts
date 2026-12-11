@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { TaskCheckoutSelection } from "@/ipc/projects.ts";
+import { TaskLineDrafts } from "../hosts/task-line-drafts.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import type { WorkbenchOptions } from "@/app/window-state.ts";
 import { statusWord, type ListedAgent } from "@/features/agents/agents-list.ts";
@@ -8,6 +10,7 @@ import { isRelocatedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts
 import { AUTHENTICATION_PROMPT, type UserSendOutcome } from "@/features/terminal/auto-input.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { asPaste, defusePaste } from "@/features/terminal/paste.ts";
+import { agentKeyId } from "@/ipc/agents.ts";
 import { paneIds, type PaneId } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, type Tab } from "@/features/workspace/workspace.ts";
 import {
@@ -22,6 +25,7 @@ import {
 export interface ProjectAgentTarget {
   readonly paneId: PaneId;
   readonly tabId: string;
+  readonly agentKey?: string;
   readonly sessionId: number | undefined;
   readonly title: string;
   readonly hostLabel: string;
@@ -30,6 +34,7 @@ export interface ProjectAgentTarget {
 }
 
 export class DiffNoteDelivery {
+  readonly taskDrafts = new TaskLineDrafts();
   readonly client: DiffNotesClient | undefined;
   readonly #app: Workbench;
   readonly #gate: AgentsClient["gateUserSend"];
@@ -51,6 +56,7 @@ export class DiffNoteDelivery {
   targets(
     projectId: string,
     snapshot = this.#app.agentSessions?.getSnapshot(),
+    checkout?: TaskCheckoutSelection,
   ): ProjectAgentTarget[] {
     const targetProject = this.resolveTargetProject(projectId);
     if (!targetProject) return [];
@@ -78,6 +84,7 @@ export class DiffNoteDelivery {
             targetProject,
             row,
             snapshot?.loaded === true,
+            checkout,
           )
         ) {
           continue;
@@ -94,6 +101,7 @@ export class DiffNoteDelivery {
         out.push({
           paneId,
           tabId: tab.id,
+          ...(row ? { agentKey: agentKeyId(row.key) } : {}),
           sessionId: controller.sessionId,
           title,
           hostLabel,
@@ -120,6 +128,12 @@ export class DiffNoteDelivery {
     sentNotes: readonly DiffNoteVersionSpec[],
     confirmed?: AgentInputConfirmationView,
     offerConfirmation = false,
+    context?: {
+      sourceProblem: () => string | undefined;
+      verifySource: () => Promise<string | undefined>;
+      checkout: TaskCheckoutSelection;
+      target: ProjectAgentTarget;
+    },
   ): Promise<UserSendOutcome> {
     if (payload.length === 0) {
       return { ok: false, reason: "No notes to send" };
@@ -130,6 +144,8 @@ export class DiffNoteDelivery {
       return { ok: false, reason: "No notes to send" };
     }
     const verifyTarget = (): string | undefined => {
+      const problem = context?.sourceProblem();
+      if (problem) return problem;
       const targetProject = this.resolveTargetProject(projectId);
       if (!targetProject) {
         return "Target session is not an agent in this project";
@@ -139,6 +155,13 @@ export class DiffNoteDelivery {
         .getSnapshot()
         .tabs.find((tab) => paneIds(tab.root).includes(targetPaneId));
       const paneController = this.#app.workspace.terminal(targetPaneId);
+      const row = paneAgent(this.#app, targetPaneId, "target", snapshot?.rows);
+      if (
+        context &&
+        (paneController?.sessionId !== context.target.sessionId ||
+          (row ? agentKeyId(row.key) : undefined) !== context.target.agentKey)
+      )
+        return "The selected agent session changed.";
       if (
         !owner ||
         !paneController ||
@@ -148,8 +171,9 @@ export class DiffNoteDelivery {
           paneController,
           projectId,
           targetProject,
-          paneAgent(this.#app, targetPaneId, "target", snapshot?.rows),
+          row,
           snapshot?.loaded === true,
+          context?.checkout,
         )
       ) {
         return "Target session is not an agent in this project";
@@ -182,6 +206,7 @@ export class DiffNoteDelivery {
       guards,
       confirmed,
       offerConfirmation,
+      context?.verifySource,
     );
     if (outcome.ok && this.client && sentNotes.length > 0) {
       try {
@@ -231,8 +256,33 @@ export class DiffNoteDelivery {
     targetProject: { readonly host: string | null; readonly path: string | undefined },
     row: ListedAgent | undefined,
     loaded: boolean,
+    checkout?: TaskCheckoutSelection,
   ): boolean {
     if (tab.kind === "diff" || tab.kind === "preview") return false;
+    if (checkout) {
+      const spec = controller.spec;
+      const admitted =
+        spec.kind === "plain-agent" && spec.key
+          ? spec.taskCheckout
+          : spec.kind === "runtime" &&
+              row &&
+              !row.stale &&
+              row.pane != null &&
+              row.pane === controller.tmuxPane
+            ? this.#app.runtimeTabs.taskCheckoutFor(paneId, row.key)
+            : undefined;
+      if (
+        !admitted ||
+        admitted.projectId !== projectId ||
+        admitted.projectPath !== targetProject.path ||
+        admitted.identity !== checkout.identity ||
+        admitted.branch !== checkout.branch ||
+        admitted.path !== checkout.path ||
+        controller.sessionId === undefined ||
+        controller.getStatus().kind !== "running"
+      )
+        return false;
+    }
     // The tab describes the new placement, while the verified tmux pane still owns its agent.
     if (isRelocatedAgentPane(controller, row, tab.project)) {
       return row.key.hostId === targetProject.host && (row.projectId ?? HOME_PROJECT) === projectId;
@@ -240,7 +290,8 @@ export class DiffNoteDelivery {
     if (
       tab.folder !== undefined &&
       targetProject.path !== undefined &&
-      tab.folder !== targetProject.path
+      tab.folder !== targetProject.path &&
+      tab.folder !== checkout?.path
     ) {
       return false;
     }
@@ -253,7 +304,8 @@ export class DiffNoteDelivery {
       if (
         spec.folder !== undefined &&
         targetProject.path !== undefined &&
-        spec.folder !== targetProject.path
+        spec.folder !== targetProject.path &&
+        spec.folder !== checkout?.path
       ) {
         return false;
       }

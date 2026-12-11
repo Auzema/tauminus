@@ -11,6 +11,7 @@ import type {
   GitDiffView,
   GitPushView,
   GitRefreshTriggerSpec,
+  GitStatusEntryView,
   GitStatusView,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
@@ -55,6 +56,16 @@ export interface GitClient {
     review: GitBranchView,
     expectedTree?: string,
   ): Promise<GitCommitView>;
+  /**
+   * The files a commit of `tree` (from `selectCommitTree`) changes against
+   * `parent`, the reviewed HEAD (null on an unborn branch), renames found.
+   * Fails when HEAD moved since. Read only; the index is not touched.
+   */
+  commitTreeChanges(
+    projectId: string,
+    tree: string,
+    parent: string | null,
+  ): Promise<GitStatusEntryView[]>;
   /** Pushes the branch to its upstream; never forced. */
   push(projectId: string, review: GitBranchView): Promise<GitPushView>;
   /** Returns tracked files to HEAD; their local changes are lost. */
@@ -67,6 +78,7 @@ export interface GitClient {
    * never reported.
    */
   ignored(projectId: string, paths: readonly string[]): Promise<string[]>;
+  pullRequestText(projectId: string, base: string): Promise<string>;
 }
 
 type Result<T> = Promise<{ status: "ok"; data: T } | { status: "error"; error: CommandError }>;
@@ -96,9 +108,12 @@ export const tauriGit: GitClient = {
     ),
   commit: (projectId, message, amend, review, expectedTree) =>
     unwrap(commands.gitCommit(projectId, message, amend, review, expectedTree ?? null)),
+  commitTreeChanges: (projectId, tree, parent) =>
+    unwrap(commands.gitCommitTreeChanges(projectId, tree, parent)),
   push: (projectId, review) => unwrap(commands.gitPush(projectId, review)),
   rollback: (projectId, paths, review) =>
     unwrap(commands.gitRollback(projectId, [...paths], review)).then(() => {}),
   headMessage: (projectId) => unwrap(commands.gitHeadMessage(projectId)),
   ignored: (projectId, paths) => unwrap(commands.gitIgnored(projectId, [...paths])),
+  pullRequestText: (projectId, base) => unwrap(commands.gitPullRequestText(projectId, base)),
 };

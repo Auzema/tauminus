@@ -133,7 +133,27 @@ impl GitSnapshotDir {
         Ok(snapshot)
     }
 
+    pub(super) fn transport(common: &Path, sha256: bool) -> Result<Self, ExecError> {
+        let snapshot =
+            Self::create_at(&std::env::temp_dir(), "tm-transport").map_err(setup_failed)?;
+        let bare = snapshot.path();
+        fs::create_dir(bare.join("refs")).map_err(setup_failed)?;
+        write_readonly(&bare.join("HEAD"), b"ref: refs/heads/unused\n")?;
+        let config: &[u8] = if sha256 {
+            b"[core]\nrepositoryformatversion=1\nbare=true\n[extensions]\nobjectformat=sha256\n"
+        } else {
+            b"[core]\nrepositoryformatversion=0\nbare=true\n"
+        };
+        write_readonly(&bare.join("config"), config)?;
+        link_directories(common, bare, &["objects"])?;
+        Ok(snapshot)
+    }
+
     pub(super) fn create_at(parent: &Path, prefix: &str) -> io::Result<Self> {
+        Self::create_private_path(parent, prefix).map(Self)
+    }
+
+    pub(super) fn create_private_path(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let pid = std::process::id();
         #[cfg(unix)]
@@ -148,7 +168,7 @@ impl GitSnapshotDir {
             #[cfg(windows)]
             let created = crate::local_fs::create_private_directory(&path);
             match created {
-                Ok(()) => return Ok(Self(path)),
+                Ok(()) => return Ok(path),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
                 Err(error) => return Err(error),
             }
@@ -394,7 +414,7 @@ fn copy_policy(pin: &PathPin, destination: &Path, default: Option<&[u8]>) -> Res
             }
             default.map_or(Ok(()), |bytes| write_readonly(destination, bytes))
         }
-        PathPin::Dir { .. } => Err(changed()),
+        PathPin::Dir { .. } | PathPin::RemoteGitConfig { .. } => Err(changed()),
     }
 }
 

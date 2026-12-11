@@ -82,6 +82,7 @@ export type SessionSpec =
       hostLabel: string;
       project?: string;
       folder?: string;
+      taskCheckout?: NonNullable<AgentStartView["taskCheckout"]>;
       hasRequest?: () => boolean;
       takeRequest?: () => AgentStartView | undefined;
       key?: AgentKeyView;

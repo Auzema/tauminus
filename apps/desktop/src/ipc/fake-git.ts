@@ -55,8 +55,16 @@ function changedIndex(): SessionCommandError {
 }
 
 export class FakeGitClient implements GitClient {
+  async pullRequestText(projectId: string, base: string): Promise<string> {
+    const branch = this.#project(projectId).branch.name;
+    if (base === branch || !branch) throw invalid("No branch comparison is available");
+    return `## Summary\n\nCompare ${branch} with ${base}.\n`;
+  }
+
   readonly #projects = new Map<string, GitStatusView>();
   readonly #tracked = new Map<string, Set<string>>();
+  /** What each previewed commit tree changes against HEAD: its staged entries. */
+  readonly #trees = new Map<string, GitStatusEntryView[]>();
   /** The last commit message per project, for an amend. */
   #revision = 0;
   readonly #last = new Map<string, string>();
@@ -297,7 +305,35 @@ export class FakeGitClient implements GitClient {
     )
       throw changedIndex();
     if (expected) Object.assign(status, selected);
+    this.#trees.set(
+      trees.after,
+      selected.entries.filter(({ staged }) => staged),
+    );
     return trees;
+  }
+
+  /** The fake's tree is its staged entries, each one a change against HEAD. */
+  commitTreeChanges(
+    projectId: string,
+    tree: string,
+    parent: string | null,
+  ): Promise<GitStatusEntryView[]> {
+    return Promise.resolve().then(() => {
+      if (this.#project(projectId).branch.oid !== parent)
+        throw new SessionCommandError({
+          code: "unavailable",
+          message: "The branch moved. Refresh and draft again.",
+        });
+      const entries = this.#trees.get(tree);
+      if (!entries) throw invalid("Unknown commit tree");
+      return entries.map(({ path, origPath, state, exactPath }) => ({
+        path,
+        origPath,
+        state,
+        staged: true,
+        exactPath,
+      }));
+    });
   }
 
   commit(

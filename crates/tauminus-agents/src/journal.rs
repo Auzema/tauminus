@@ -318,9 +318,7 @@ struct EventLine {
     event: String,
     #[serde(default)]
     kind: Option<String>,
-    // Read so a line with it parses; the tool is for Explain status later.
     #[serde(default)]
-    #[expect(dead_code, reason = "the tool name is kept for Explain status (M5-11)")]
     tool: Option<String>,
 }
 
@@ -378,6 +376,8 @@ pub struct Decoder {
     skipped: u64,
     /// The next line is the stream's start line.
     at_start: bool,
+    /// Old journal lines cannot establish that a tool ran during a new recording.
+    caught_up: bool,
     /// This reader's epoch (see [`Watched::next_epoch`]).
     epoch: u64,
     /// The first start line of this reader was read: the reader has opened.
@@ -411,6 +411,7 @@ impl Decoder {
             skipping: false,
             skipped: 0,
             at_start: true,
+            caught_up: false,
             epoch,
             opened: false,
             open_is_a_break: false,
@@ -446,6 +447,7 @@ impl Decoder {
     /// A new stream starts from [`position`](Self::position): a partial line
     /// of the last stream is read again from there.
     pub fn begin(&mut self) {
+        self.caught_up = false;
         self.partial.clear();
         self.skipping = false;
         self.skipped = 0;
@@ -504,6 +506,7 @@ impl Decoder {
     /// told, so the first well-formed line of each launch is its new baseline, and
     /// the restart is counted, marked in what is kept and passed on.
     fn restart(&mut self, out: &mut Vec<JournalItem>) {
+        self.caught_up = false;
         self.at_start = false;
         self.position = None;
         self.last.clear();
@@ -551,6 +554,7 @@ impl Decoder {
         }
         if line == CAUGHT_UP {
             if let Some(position) = self.position {
+                self.caught_up = true;
                 out.push(JournalItem::CaughtUp { position });
             }
             return;
@@ -634,6 +638,17 @@ impl Decoder {
         ) else {
             return;
         };
+        if self.caught_up
+            && event.event == "PreToolUse"
+            && let Some(name) = event.tool
+        {
+            out.push(JournalItem::ToolCall {
+                agent: agent.clone(),
+                name,
+                observed: std::time::Instant::now(),
+                restart: self.identity(),
+            });
+        }
         out.push(JournalItem::Evidence {
             agent,
             evidence: Evidence::Hook(

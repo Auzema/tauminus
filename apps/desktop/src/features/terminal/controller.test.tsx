@@ -688,6 +688,161 @@ describe("TerminalController with TerminalView", () => {
     await vi.waitFor(() => expect(controller.getActivity()).toBe(expected));
   });
 
+  it("reports database and service contention from failed task output without exposing identifiers", async () => {
+    const verify = vi.fn<(port: number) => Promise<boolean>>();
+    const { sessions, controller } = setup({
+      spec: { kind: "local", project: "notes" },
+      taskPortChecker: (path: string) =>
+        path === "/task" ? { branch: "task/db", identity: "checkout", verify } : undefined,
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const send = async (text: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(text));
+      await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    };
+    const sendCommand = (message: string, status: number) =>
+      send(
+        "\x1b]7;file://localhost/task\x07\x1b]133;A\x07$ \x1b]133;B\x07run\r\n\x1b]133;C\x07" +
+          message +
+          "\r\n\x1b]133;D;" +
+          status +
+          "\x07",
+      );
+    const database = "Error in 2nd command line argument: database is locked";
+    await sendCommand(database, 0);
+    await sendCommand("Example: " + database, 1);
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+    await sendCommand(database, 1);
+    await expect
+      .element(view.getByText("Output in task/db reported a SQLite database lock."))
+      .toBeVisible();
+    await sendCommand(
+      'docker: Error response from daemon: Conflict. The container name "/private-fixture" is already in use by container "' +
+        "b".repeat(64) +
+        '". You have to remove (or rename) that container to be able to reuse that name.',
+      1,
+    );
+    await expect
+      .element(view.getByText("Output in task/db reported a container name already in use."))
+      .toBeVisible();
+    expect(controller.getTaskPortConflict()).not.toContain("private-fixture");
+    await send("\x1b]7;file://localhost/another\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("verifies a failed task bind from marked output without publishing console text or repeat warnings", async () => {
+    const verify = vi.fn<(port: number) => Promise<boolean>>().mockResolvedValue(true);
+    const taskPortChecker = (folder: string) =>
+      folder === "/task" ? { branch: "task/web", identity: "checkout-1", verify } : undefined;
+    const { sessions, controller } = setup({
+      spec: { kind: "local", project: "notes" },
+      taskPortChecker,
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const closed = "\x1b]133;D;";
+    const cwd = "\x1b]7;file://localhost/task\x07";
+    const prompt = (attrs = "") => cwd + "\x1b]133;A" + attrs + "\x07$ \x1b]133;B" + attrs + "\x07";
+    const opened = prompt() + "start\r\n\x1b]133;C\x07";
+    const diagnostic = "Error: listen EADDRINUSE: address already in use 127.0.0.1:3000";
+    const send = async (chunk: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(chunk));
+      await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    };
+    await send(
+      opened + "Example: " + diagnostic + " token=synthetic-private-value\r\n" + closed + "1\x07",
+    );
+    await send(opened + diagnostic + "\r\n" + closed + "0\x07");
+    expect(verify).not.toHaveBeenCalled();
+    // Logs can quote a real bind error while cat fails for a different reason.
+    const aid = ";aid=395";
+    await send(
+      prompt(aid) +
+        "cat prior-server.log missing-file\r\n\x1b]133;C" +
+        aid +
+        "\x07" +
+        diagnostic +
+        "\r\n" +
+        diagnostic +
+        "\r\ncat: missing-file: No such file or directory\r\n" +
+        closed +
+        "1" +
+        aid +
+        "\x07",
+    );
+    await vi.waitFor(() => expect(verify.mock.calls).toEqual([[3000]]));
+    const notice = view.getByText(
+      "Output in task/web mentioned a bind error. A local check found 127.0.0.1:3000 in use.",
+      { exact: true },
+    );
+    await expect.element(notice).toBeVisible();
+    expect(controller.getTaskPortConflict()).not.toContain("synthetic");
+    await send(opened + diagnostic + "\r\n" + closed + "1\x07");
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(2));
+    expect(notice.elements()).toHaveLength(1);
+    verify.mockResolvedValueOnce(false);
+    await send(opened + diagnostic + "\r\n" + closed + "1\x07");
+    await expect.element(notice).not.toBeInTheDocument();
+    let resolveLate!: (busy: boolean) => void;
+    verify.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    await send(opened + diagnostic + "\r\n" + closed + "1\x07");
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(4));
+    await send("\x1b]7;file://localhost/other\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    resolveLate(true);
+    await Promise.resolve();
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "a new command with an iTerm2 identifier",
+      "\x1b]7;file://localhost/task\x07\x1b]133;A;aid=395\x07$ \x1b]133;B;aid=395\x07sleep 2\r\n\x1b]133;C;aid=395\x07",
+    ],
+    [
+      "a foreign prompt at the same path",
+      "\x1b]7;file://remote.example/task\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    ],
+  ])("discards a pending task port result after %s", async (_description, next) => {
+    let resolveCheck!: (busy: boolean) => void;
+    const verify = vi.fn<(port: number) => Promise<boolean>>().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
+    const { sessions, controller } = setup({
+      spec: { kind: "local", project: "notes" },
+      taskPortChecker: (folder: string) =>
+        folder === "/task" ? { branch: "task/web", identity: "checkout-1", verify } : undefined,
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const send = async (chunk: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(chunk));
+      await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    };
+    await send(
+      "\x1b]7;file://localhost/task\x07\x1b]133;A\x07$ \x1b]133;B\x07go run .\r\n\x1b]133;C\x07" +
+        "listen tcp 0.0.0.0:3000: bind: address already in use\r\n\x1b]133;D;1\x07",
+    );
+    expect(verify.mock.calls).toEqual([[3000]]);
+    await send(next);
+    resolveCheck(true);
+    await Promise.resolve();
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+    await expect.element(view.getByText(/A local check found/u)).not.toBeInTheDocument();
+  });
+
   it("emits command completion from a hidden pane only on a shell end marker", async () => {
     const ended = vi.fn<() => void>();
     const { sessions, controller } = setup({ onCommandEnded: ended });

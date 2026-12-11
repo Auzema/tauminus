@@ -21,6 +21,7 @@ declare global {
     m7Rollback: Repository["rollback"];
     m7HeadMessage: Repository["headMessage"];
     m7Ignored: Repository["ignored"];
+    m7PullRequestText: Repository["pullRequestText"];
     m7Saved: Repository["saved"];
   }
 }
@@ -155,6 +156,11 @@ export async function demoRepository(page: Page, root: string, original: string)
         },
       };
     },
+    pullRequestText: async (project, base) => {
+      verify(project);
+      if (base !== "main") throw Error("Base branch not found in this checkout");
+      throw Error("This branch has no committed changes relative to the base");
+    },
     stage: async (project, paths, review) => {
       await verifyReview(review);
       verify(project, paths);
@@ -234,6 +240,7 @@ export async function demoRepository(page: Page, root: string, original: string)
     page.exposeFunction("m7Rollback", repo.rollback),
     page.exposeFunction("m7HeadMessage", repo.headMessage),
     page.exposeFunction("m7Ignored", repo.ignored),
+    page.exposeFunction("m7PullRequestText", repo.pullRequestText),
     page.exposeFunction("m7Saved", repo.saved),
   ]);
   await page.addInitScript(() => {
@@ -248,6 +255,7 @@ export async function demoRepository(page: Page, root: string, original: string)
       rollback: (...args) => window.m7Rollback(...args),
       headMessage: (...args) => window.m7HeadMessage(...args),
       ignored: (...args) => window.m7Ignored(...args),
+      pullRequestText: (...args) => window.m7PullRequestText(...args),
       saved: (...args) => window.m7Saved(...args),
     };
   });

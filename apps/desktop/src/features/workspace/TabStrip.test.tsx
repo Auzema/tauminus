@@ -1681,7 +1681,10 @@ describe("New tab launcher", () => {
     await dialog.getByRole("button", { name: "Create worktree" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(await otherWindow.taskWorktrees(notes.id)).toEqual([
-      { branch: "task/other-window", path: "/home/me/moved-task-other-window" },
+      expect.objectContaining({
+        branch: "task/other-window",
+        path: "/home/me/moved-task-other-window",
+      }),
     ]);
     await otherWindow.remove(notes.id);
     await openLauncher();
@@ -1819,7 +1822,10 @@ describe("New tab launcher", () => {
       .element(page.getByRole("treeitem", { name: "task/from-new-tab", exact: true }))
       .toBeVisible();
     expect(await app.projects.taskWorktrees(notes.id)).toEqual([
-      { branch: "task/from-new-tab", path: "/home/me/notes-task-from-new-tab" },
+      expect.objectContaining({
+        branch: "task/from-new-tab",
+        path: "/home/me/notes-task-from-new-tab",
+      }),
     ]);
     expect(await app.projects.taskWorktrees(archive.id)).toEqual([]);
     expect(app.workspace.getSnapshot().tabs).toHaveLength(2);
@@ -1849,20 +1855,18 @@ describe("New tab launcher", () => {
     await dialog.getByRole("button", { name: "Create worktree" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(await app.projects.taskWorktrees(added.id)).toEqual([
-      { branch: "task/fresh", path: "/home/me/moved-task-fresh" },
+      expect.objectContaining({ branch: "task/fresh", path: "/home/me/moved-task-fresh" }),
     ]);
   });
 
-  it("explains why a remote project's New tab cannot create a worktree", async () => {
+  it("opens the selected saved host project from New tab", async () => {
     const { app, api } = await setup();
     open(app, api, 1);
     await show(app);
     await openLauncher();
-    const action = page.getByRole("menuitem", { name: "Create task worktree…" });
-    await expect.element(action).toHaveAttribute("aria-disabled", "true");
-    expect(rowDescription(action.element())).toBe(
-      "Select a saved local project other than Home to create a task worktree.",
-    );
+    const action = page.getByRole("menuitem", { name: /Create task worktree/ });
+    await action.click();
+    expect(app.getState().launcherWorktree).toEqual(api);
     expect(await app.projects.taskWorktrees(api.id)).toEqual([]);
   });
 
@@ -1942,7 +1946,7 @@ describe("New tab launcher", () => {
     await userEvent.keyboard("{ArrowDown}");
     expect(focusedRow()).toBe("Create task worktree…");
     expect(rowDescription(document.activeElement!)).toBe(
-      "Select a saved local project other than Home to create a task worktree.",
+      "Select a saved project other than Home to create a task worktree.",
     );
     await userEvent.keyboard("{Enter}");
     expect(launcher()).not.toBeNull();

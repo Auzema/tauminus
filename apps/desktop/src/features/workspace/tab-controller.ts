@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import type {
   AgentStartView,
   AnswerSpec,
@@ -858,6 +859,31 @@ export class TabController {
     return this.newLocalTerminal(shell);
   }
 
+  openTaskAgentPicker(opener: HTMLElement, project: ProjectView, task: TaskWorktreeView): void {
+    const current = this.#currentProject(project);
+    if (!task.identity || !current || current.path !== project.path) {
+      this.#app.hosts.notify("The selected checkout changed. Reopen Task worktrees.");
+      return;
+    }
+    const rect = opener.getBoundingClientRect();
+    this.#app.setState({
+      ...this.#state,
+      tabLauncher: {
+        at: { x: rect.left + 16, y: rect.bottom + 2, opener },
+        target: { kind: "project", project },
+        menuId: undefined,
+        fromStrip: false,
+        taskCheckout: {
+          projectId: project.id,
+          projectPath: project.path,
+          branch: task.branch,
+          path: task.path,
+          identity: task.identity,
+        },
+      },
+    });
+  }
+
   openTabLauncher(opener: HTMLElement, project?: ProjectView, menuId?: string): void {
     if (this.#state.tabLauncher?.at.opener === opener) {
       this.closeTabLauncher(true);
@@ -912,8 +938,8 @@ export class TabController {
   /** Worktree creation uses the project and path named when New tab opened. */
   launcherWorktreeReason({ target, worktreeUnavailable }: TabLauncher): string | undefined {
     if (worktreeUnavailable) return worktreeUnavailable;
-    if (target.kind !== "project" || target.project.host !== null || target.project.home) {
-      return "Select a saved local project other than Home to create a task worktree.";
+    if (target.kind !== "project" || target.project.home) {
+      return "Select a saved project other than Home to create a task worktree.";
     }
     const current = this.#currentProject(target.project);
     if (!current || current.path !== target.project.path) {

@@ -1768,6 +1768,10 @@ impl HostBook {
         Ok((ids, group_ids))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "main's import admission, from the folder checks to the saved inventory"
+    )]
     async fn add_entries(
         &self,
         group: &str,

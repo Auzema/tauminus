@@ -190,6 +190,7 @@ fn invalid(message: impl Into<String>) -> CommandError {
 #[specta::specta]
 pub(crate) async fn recording_start(
     recordings: State<'_, Arc<Recordings>>,
+    agents: State<'_, crate::agents::AgentsState>,
     session: SessionHandle,
     size: GridSize,
     title: String,
@@ -214,13 +215,17 @@ pub(crate) async fn recording_start(
         return Err(invalid("invalid recording scope"));
     }
     let meta = recordings
-        .start_scoped(
+        .start_with_origin(
             session.into(),
             size.try_into()?,
             title,
             host,
             initial,
-            (project, session_key),
+            tauminus_app::recording::timeline::RecordingOrigin {
+                project,
+                session: session_key,
+                agent: agents.sessions.recording_agent(session.into()),
+            },
         )
         .await?;
     Ok(meta.into())

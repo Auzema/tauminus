@@ -67,6 +67,10 @@ export function TerminalView({
   const guardRequest = useSyncExternalStore(controller.subscribe, controller.getGuardRequest);
   const pasteRequest = useSyncExternalStore(controller.subscribe, controller.getPasteRequest);
   const recording = useSyncExternalStore(controller.subscribe, controller.getRecording);
+  const taskPortConflict = useSyncExternalStore(
+    controller.subscribe,
+    controller.getTaskPortConflict,
+  );
   const fill = useSyncExternalStore(controller.subscribe, controller.getFill);
   const completion = useSyncExternalStore(controller.subscribe, controller.getCompletion);
   const receive = useSyncExternalStore(controller.subscribe, controller.getZmodem);
@@ -112,6 +116,11 @@ export function TerminalView({
       className={`relative flex flex-col ${className ?? ""}`}
       style={{ minWidth: 0 }}
     >
+      {taskPortConflict && (
+        <output className="border-b border-line bg-surface-1 px-3 py-1.5 text-xs">
+          {taskPortConflict}
+        </output>
+      )}
       {/*
         Sized by the layout alone: with size containment the terminal's own
         width cannot widen the pane, which fit would answer with more columns

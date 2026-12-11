@@ -51,7 +51,14 @@ impl Projects {
         let root = &checkout.path;
         let repo = worktree_repository(bound.as_ref(), root, &checked.pins, None).await?;
         let tree = self
-            .create_in_checkout(root, name, &bound, Some((&repo, &mut checked.pins)), None)
+            .create_in_checkout(
+                root,
+                name,
+                bound.as_ref(),
+                Some((&repo, &mut checked.pins)),
+                None,
+                &[],
+            )
             .await?;
         if !commands.is_empty() {
             run_reviewed_setup(bound.as_ref(), &tree, &checked.pins, &commands)

@@ -284,6 +284,8 @@ export class Workbench {
         options.initialLayoutClass,
       );
     this.runtimeTabs = new RuntimeTabs({
+      refreshAgentCheckout: (host, selection) =>
+        this.projects.refreshAgentCheckout(host, selection),
       workspace: this.workspace,
       client: this.runtime,
       notify: (message) => this.hosts.notify(message),
