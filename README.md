@@ -53,7 +53,7 @@ platform and performance checks. See the [roadmap](docs/roadmap.md) and
 | M3 Hosts and connections | Add an SSH host step by step and keep working through a network drop |
 | M4 Runtimes and session discovery | See and attach the tmux and Herdr sessions of a host |
 | M5 Agents and the Agents list | Start agents on any host and follow their true status in one list |
-| M6 Guarded hosts and agent safety | Run agents supervised or, after a native dialog, with full access (the guard is deferred to #814) |
+| M6 Guarded hosts and agent safety | Run agents on saved SSH hosts in supervised mode only. On This computer, enabling full access as the default for new launches requires confirmation in a native dialog (the guard is deferred to #814) |
 | M7 Files, editor and Git | Browse and edit files, review diffs, stage and commit |
 | M8 Transfers, tunnels and preview | Move files between hosts, open tunnels, preview web apps |
 | M9 Host tools, Settings and updates | Manage hosts, keys and settings, and update in place |
