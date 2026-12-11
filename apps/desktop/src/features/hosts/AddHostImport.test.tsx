@@ -137,7 +137,7 @@ describe("Add host modes", () => {
       .not.toBeInTheDocument();
     await userEvent.keyboard("{End}");
     await expect.element(tab("File or cloud")).toHaveAttribute("aria-selected", "true");
-    await expect.element(page.getByRole("button", { name: "List" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "List hosts" })).toBeVisible();
     await userEvent.keyboard("{Home}");
     await expect
       .element(page.getByRole("textbox", { name: "Quick connect" }))
@@ -628,7 +628,7 @@ describe("An import under way", () => {
       }),
     });
     await open(made, { mode: "fileOrCloud" });
-    await page.getByRole("button", { name: "List" }).click();
+    await page.getByRole("button", { name: "List hosts" }).click();
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await expect.poll(() => release.go).toBeDefined();
     await expect.element(tab("Create connection")).toHaveAttribute("aria-disabled", "true");
@@ -664,7 +664,7 @@ describe("An import under way", () => {
     await open(made);
     await page.getByRole("textbox", { name: "Quick connect" }).fill("vinh@build.internal");
     await tab("File or cloud").click();
-    await page.getByRole("button", { name: "List" }).click();
+    await page.getByRole("button", { name: "List hosts" }).click();
     await expect.element(page.getByText("web-1 203.0.113.7 (nyc3)")).toBeVisible();
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await expect.element(page.getByText("Discard unsaved input?")).toBeVisible();
@@ -1503,7 +1503,7 @@ describe("File or cloud", () => {
       }),
     });
     const first = await open(made, { mode: "fileOrCloud" });
-    await page.getByRole("button", { name: "List" }).click();
+    await page.getByRole("button", { name: "List hosts" }).click();
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await expect.poll(() => saves).toBe(1);
     await expect.element(page.getByText(/You can close this dialog/)).toBeVisible();
@@ -1550,8 +1550,8 @@ describe("File or cloud", () => {
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "Provider" }).click();
     await page.getByRole("option", { name: "DigitalOcean (doctl)" }).click();
-    await expect.element(page.getByText(/^Context \(blank/)).toBeVisible();
-    await page.getByRole("button", { name: "List" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Context" })).toBeVisible();
+    await page.getByRole("button", { name: "List hosts" }).click();
     await expect.element(page.getByText("Ran /usr/local/bin/doctl for b6fc48a1.")).toBeVisible();
     const lists = page.getByRole("region", { name: "What the import would do" });
     await expect.element(lists.getByText("web-1 203.0.113.7 (nyc3)")).toBeVisible();
@@ -1576,7 +1576,7 @@ describe("File or cloud", () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("textbox", { name: /^Profile/ }).fill("broken");
-    await page.getByRole("button", { name: "List" }).click();
+    await page.getByRole("button", { name: "List hosts" }).click();
     await expect.element(page.getByText(/Unable to authenticate you/)).toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Import", exact: true }))
@@ -1586,7 +1586,7 @@ describe("File or cloud", () => {
   it("drops a preview once what is asked changes", async () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
-    await page.getByRole("button", { name: "List" }).click();
+    await page.getByRole("button", { name: "List hosts" }).click();
     await expect.element(page.getByText("web-1 203.0.113.7 (nyc3)")).toBeVisible();
     await page.getByRole("textbox", { name: /^Profile/ }).fill("staging");
     await expect

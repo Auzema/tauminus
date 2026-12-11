@@ -433,6 +433,43 @@ mod windows {
     use super::*;
     use tauminus_app::ports::TestOutcome;
 
+    /// What a command typed in the shell runs shows as its foreground,
+    /// which is how a plain shell running `claude` gets Claude Code's mark.
+    #[tokio::test]
+    async fn an_ordinary_child_reports_activity_without_a_program_name() {
+        let mut handle = NativePtyLauncher
+            .launch(
+                &shell("cmd.exe", &["/D", "/Q", "/C", "ping -n 30 127.0.0.1 >NUL"]),
+                TerminalSize::default(),
+            )
+            .unwrap();
+        let terminator = Arc::new(handle.terminator);
+        let seen = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                if let Ok(Some(TerminalEvent::Output(chunk))) =
+                    tokio::time::timeout(Duration::from_millis(100), handle.events.recv()).await
+                    && chunk.windows(4).any(|w| w == b"\x1b[6n")
+                {
+                    let _ = handle
+                        .input
+                        .send(TerminalInput::Data(b"\x1b[1;1R".to_vec()))
+                        .await;
+                }
+                let probe = Arc::clone(&terminator);
+                let state = tokio::task::spawn_blocking(move || probe.foreground())
+                    .await
+                    .unwrap();
+                if state != Foreground::Idle {
+                    return state;
+                }
+            }
+        })
+        .await
+        .expect("ping shows in front of the shell");
+        assert_eq!(seen, Foreground::Running);
+        terminator.kill();
+    }
+
     #[tokio::test]
     async fn an_idle_conpty_accepts_guarded_input() {
         let mut handle = NativePtyLauncher

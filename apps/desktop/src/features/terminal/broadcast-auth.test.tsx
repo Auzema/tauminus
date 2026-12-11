@@ -82,6 +82,19 @@ async function twoPanes(
 function broadcastTab(app: Workbench) {
   expect(app.commands.run("broadcast.tab")).toEqual({ status: "ran" });
 }
+/** Waits until a pane's grid keeps its size for 100 ms. */
+async function settled(pane: { terminal: { cols: number; rows: number } }): Promise<void> {
+  const size = () => `${pane.terminal.cols}x${pane.terminal.rows}`;
+  await vi.waitFor(
+    async () => {
+      const before = size();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(size()).toBe(before);
+    },
+    { timeout: 5000 },
+  );
+}
+
 const write = (
   pane: { terminal: { write: (s: string, done: () => void) => void } },
   text: string,
@@ -288,6 +301,8 @@ describe("broadcast at authentication prompts", () => {
     const [left, right] = paneIds(app.workspace.activeTab!.root);
     app.workspace.focusPane(left!);
     await write(one, "\r\n\x1b]133;A\x07$ \x1b]133;B\x07git sta");
+    // The first marked prompt gives the command input its strip once.
+    await settled(one);
     expect(await one.complete()).toBe(true);
     const entry = one.getCompletion()!.items.findIndex((item) => item.name === "status");
     expect(entry).toBeGreaterThanOrEqual(0);

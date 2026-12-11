@@ -21,6 +21,7 @@ import type {
   TriggersClient,
 } from "@/ipc/index.ts";
 
+import { Select } from "@/design/Select.tsx";
 import { HighlightFields } from "@/features/hosts/HostEditForm.tsx";
 import { inheritedHighlightSets } from "@/features/hosts/host-edit.ts";
 import { type HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
@@ -437,11 +438,13 @@ function RuleEditor({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-3 text-xs">
-        <select
+        <Select
           aria-label={`${label} action`}
+          className="h-7 w-auto min-w-0 text-xs"
           value={action.kind}
-          onChange={(e) => {
-            const kind = ACTIONS.find((a) => a.kind === e.target.value)?.kind;
+          options={ACTIONS.map((a) => ({ value: a.kind, label: a.label }))}
+          onChange={(value) => {
+            const kind = ACTIONS.find((a) => a.kind === value)?.kind;
             if (kind)
               onChange({
                 ...rule,
@@ -449,14 +452,7 @@ function RuleEditor({
                 action: actionOf(kind, action),
               });
           }}
-          className="tm-input w-auto min-h-7 py-0.5 text-xs"
-        >
-          {ACTIONS.map((a) => (
-            <option key={a.kind} value={a.kind}>
-              {a.label}
-            </option>
-          ))}
-        </select>
+        />
         {action.kind === "highlight" && (
           <>
             <ColourPicker
@@ -535,23 +531,19 @@ function ColourPicker({
   return (
     <span className="flex items-center gap-1">
       {children}
-      <select
+      <Select
         aria-label={label}
+        className="h-7 w-auto min-w-0 text-xs"
         value={custom ? "custom" : (value ?? "")}
-        onChange={(e) => {
-          const chosen = e.target.value;
+        options={[
+          { value: "", label: "None" },
+          ...PALETTE_NAMES.map((name, index) => ({ value: String(index), label: name })),
+          { value: "custom", label: "Exact…" },
+        ]}
+        onChange={(chosen) => {
           onChange(chosen === "" ? null : chosen === "custom" ? "#ff8800" : chosen);
         }}
-        className="tm-input w-auto min-h-7 py-0.5 text-xs"
-      >
-        <option value="">None</option>
-        {PALETTE_NAMES.map((name, index) => (
-          <option key={name} value={String(index)}>
-            {name}
-          </option>
-        ))}
-        <option value="custom">Exact…</option>
-      </select>
+      />
       {custom && (
         <input
           type="color"

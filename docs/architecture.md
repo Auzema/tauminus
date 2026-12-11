@@ -216,7 +216,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `glib-sys@0.22.11` | FFI bindings to libglib-2.0 | MIT | Active · 2026-12-07 | 67,054 |
 | `glob@0.3.4` | Support for matching file paths against Unix shell style patterns | MIT OR Apache-2.0 | Active · 2026-10-08 | 23,511 |
 | `gobject-sys@0.22.9` | FFI bindings to libgobject-2.0 | MIT | Active · 2026-12-07 | 22,055 |
-| `gtk@0.19.0` | Rust bindings for the GTK+ 3 library | MIT | Active · 2026-12-01 | 415,169 |
+| `gtk@0.19.0` | GTK 3 bindings, used directly for the Linux window resize border | MIT | Active · 2026-12-01 | 415,169 |
 | `gtk-sys@0.19.0` | FFI bindings to libgtk-3 | MIT | Active · 2026-12-01 | 141,077 |
 | `gtk3-macros@0.19.0` | proc-macro crate for the GTK 3 library Rust bindings | MIT | Active · 2026-12-01 | 6,829 |
 | `html5ever@0.40.1` | High-performance browser-grade HTML5 parser | MIT OR Apache-2.0 | Active · 2026-11-17 | 86,221 |
@@ -1165,6 +1165,9 @@ Keyboard shortcuts and palette actions use the command registry in
 `app/commands.ts`, which checks availability before calling a handler.
 `Root.tsx` fills the header, sidebar, work area, Inspector and status bar in
 `Frame.tsx` and mounts feature dialogs when their controllers open them.
+The main window has no native title bar (`decorations: false`): the header
+holds the window buttons and is the drag region (`data-tauri-drag-region`;
+`capabilities/window.json` grants the drag and double-click maximise commands).
 `design/primitives.css` styles the shared controls with colours from
 `design/tokens.css`.
 

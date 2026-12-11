@@ -3,6 +3,7 @@
 
 import { expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
+import { choose, expectPicked, picker } from "@/design/select-testing.ts";
 import { render } from "vitest-browser-react";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
@@ -341,7 +342,7 @@ it.each([
   await source.getByTitle(literalName, { exact: true }).click({ modifiers: ["Control"] });
   await page.getByRole("button", { name: "Copy selected to Destination" }).click();
   const dialog = page.getByRole("dialog", { name: "Resolve name conflicts" });
-  const choose = async (raw: string, choice: "Replace" | "Skip") => {
+  const decide = async (raw: string, choice: "Replace" | "Skip") => {
     const label = labels.get(raw)!;
     const row = dialog.getByRole("listitem").filter({ hasText: label });
     await expect.element(row.getByText(label, { exact: true })).toBeVisible();
@@ -350,8 +351,8 @@ it.each([
       .getByRole("radio", { name: choice, exact: true })
       .click();
   };
-  await choose(replace, "Replace");
-  await choose(skip, "Skip");
+  await decide(replace, "Replace");
+  await decide(skip, "Skip");
   await dialog.getByRole("button", { name: "Continue" }).click();
   await expect
     .poll(() => copy.mock.calls.map(([spec]) => spec))
@@ -780,14 +781,14 @@ it("keeps completion and cancellation history until the mounted queue expands at
       ["notes.txt", "completed"],
       ["app.log", "cancelled"],
     ]);
-    await dest.getByRole("combobox").selectOptions("idle");
+    await choose(picker(dest, "Destination host"), "idle");
     await summary.click();
     const list = page.getByRole("list", { name: "Transfers" });
     await expect.element(list.getByText(warning, { exact: false })).toBeVisible();
     expect(ack.mock.calls).toEqual([[retained.map(({ id, revision }) => ({ id, revision }))]]);
     expect(await client.transfers()).toEqual([]);
     await list.getByRole("button", { name: "Reveal notes.txt in destination" }).click();
-    await expect.element(dest.getByRole("combobox")).toHaveValue("db");
+    await expectPicked(picker(dest, "Destination host"), "db");
     await dest.getByRole("button", { name: "Connect to browse" }).click();
     await expect
       .element(dest.getByRole("row").filter({ hasText: "notes.txt" }))
@@ -900,7 +901,7 @@ it.each(["switch hosts", "unmount"] as const)(
     const { client, dest, page, session, upload, close, seal, cleanup, continueQueueing } =
       await startFolderCopy();
     if (action === "switch hosts") {
-      await dest.getByRole("combobox").selectOptions("idle");
+      await choose(picker(dest, "Destination host"), "idle");
       await dest.getByRole("button", { name: "Connect to browse" }).click();
       await dest.getByRole("button", { name: "Refresh" }).click();
     } else {
@@ -952,10 +953,10 @@ it.each(["cancel", "restart"] as const)(
     const cancel = reopened.getByRole("button", { name: "Cancel group" });
     await expect.element(cancel).toBeVisible();
     await expect.element(dest.getByRole("alert")).toHaveTextContent("Permission denied by db");
-    await dest.getByRole("combobox").selectOptions("idle");
+    await choose(picker(dest, "Destination host"), "idle");
     await dest.getByRole("button", { name: "Connect to browse" }).click();
     await expect.element(dest.getByRole("alert")).not.toBeInTheDocument();
-    await dest.getByRole("combobox").selectOptions("db");
+    await choose(picker(dest, "Destination host"), "db");
     await dest.getByRole("button", { name: "Connect to browse" }).click();
     await expect.element(dest.getByRole("alert")).toHaveTextContent("Permission denied by db");
     const original = (await client.transfers()).map((row) => row.id);
@@ -1092,7 +1093,7 @@ it("keeps the queue and a destination failure visible after selecting a disconne
   await dest.getByRole("button", { name: "Connect to browse" }).click();
   await source.getByRole("row").filter({ hasText: "notes.txt" }).click();
   await page.getByRole("button", { name: "Copy selected to Destination" }).click();
-  await source.getByRole("combobox").selectOptions("idle");
+  await choose(picker(source, "Source host"), "idle");
   await expect.element(source.getByText("No listing is cached for this host.")).toBeVisible();
   await page.getByRole("button", { name: /^Transfers / }).click();
   await expect.element(page.getByRole("button", { name: "Retry notes.txt" })).toBeVisible();
@@ -1169,7 +1170,7 @@ it("keeps a tab stop after scrolling and resets the virtual list on host change"
   await expect.element(source.getByRole("row").filter({ hasText: "item-200" })).toBeVisible();
   const tab = source.element().querySelector<HTMLElement>("tr[data-row][tabindex='0']");
   expect(tab).not.toBeNull();
-  await source.getByRole("combobox").selectOptions("db");
+  await choose(picker(source, "Source host"), "db");
   await source.getByRole("button", { name: "Connect to browse" }).click();
   await expect.element(source.getByRole("row").filter({ hasText: "app.log" })).toBeVisible();
 });
@@ -1285,21 +1286,21 @@ it("keeps the compact review on Cancel and completes it after Skip all", async (
 
 it("enqueues the same reviewed files and destination through compact steps and desktop panes", async () => {
   const phone = await transferForm(true);
-  await phone.view.getByRole("combobox", { name: "Source host" }).selectOptions("idle");
+  await choose(picker(phone.view, "Source host"), "idle");
   await expect
     .element(phone.button("Next: destination"))
     .toHaveAccessibleDescription("Connect the source to continue");
-  await phone.view.getByRole("combobox", { name: "Source host" }).selectOptions("");
+  await choose(picker(phone.view, "Source host"), "");
   await phone.button("Next: destination").click();
   await expect
     .element(phone.button("Next: files"))
     .toHaveAccessibleDescription("Connect the destination to continue");
-  const destinationHost = phone.view.getByRole("combobox", { name: "Destination host" });
-  await destinationHost.selectOptions("");
+  const destinationHost = picker(phone.view, "Destination host");
+  await choose(destinationHost, "");
   await expect
     .element(phone.button("Next: files"))
     .toHaveAccessibleDescription("Choose a destination other than the source folder");
-  await destinationHost.selectOptions("db");
+  await choose(destinationHost, "db");
   await phone.button("Connect to browse").click();
   await phone.button("New folder").click();
   const folder = phone.view.getByRole("dialog", { name: "New folder" });
@@ -1469,7 +1470,7 @@ it("offers confirmed deletion only for an SSH destination", async () => {
   const dest = page.getByRole("region", { name: "Destination", exact: true });
   await dest.getByRole("row").filter({ hasText: "notes.txt" }).click();
   await userEvent.keyboard("{Delete}");
-  await dest.getByText("Row actions").click();
+  await dest.getByRole("button", { name: "Row actions" }).click();
   await expect.element(dest.getByRole("button", { name: "Rename" })).toBeVisible();
   await expect
     .element(dest.getByRole("button", { name: "Delete", exact: true }))
@@ -1479,11 +1480,11 @@ it("offers confirmed deletion only for an SSH destination", async () => {
     .not.toBeInTheDocument();
   expect(localChange).not.toHaveBeenCalled();
 
-  await dest.getByRole("combobox").selectOptions("db");
+  await choose(picker(dest, "Destination host"), "db");
   await dest.getByRole("button", { name: "Connect to browse" }).click();
   const remoteFile = dest.getByRole("row").filter({ hasText: "app.log" });
   await remoteFile.click();
-  await dest.getByText("Row actions").click();
+  await dest.getByRole("button", { name: "Row actions" }).click();
   await dest.getByRole("button", { name: "Delete", exact: true }).click();
   await expect.element(dest.getByText("Delete the file /home/ops/app.log on db?")).toBeVisible();
   expect(remoteChange).not.toHaveBeenCalled();
@@ -1538,7 +1539,7 @@ it.each(["Permissions", "Rename", "Delete", "New folder"])(
       await pane.getByRole("button", { name: action, exact: true }).click();
       await pane.getByLabelText("New folder name").fill("output");
     } else {
-      await pane.getByText("Row actions").click();
+      await pane.getByRole("button", { name: "Row actions" }).click();
       await pane.getByRole("group").getByRole("button", { name: action, exact: true }).click();
     }
     const form = pane.getByRole("form", {
@@ -1608,11 +1609,11 @@ it("preserves a permission change made in the other pane when applying the origi
   );
   const source = view.getByRole("region", { name: "Source", exact: true });
   const dest = view.getByRole("region", { name: "Destination", exact: true });
-  await source.getByRole("combobox").selectOptions("db");
+  await choose(picker(source, "Source host"), "db");
   const openPermissions = async (pane: typeof source) => {
     await pane.getByRole("button", { name: "Connect to browse" }).click();
     await pane.getByRole("row").filter({ hasText: "app.log" }).click();
-    await pane.getByText("Row actions").click();
+    await pane.getByRole("button", { name: "Row actions" }).click();
     await pane.getByRole("group").getByRole("button", { name: "Permissions", exact: true }).click();
   };
   await openPermissions(source);

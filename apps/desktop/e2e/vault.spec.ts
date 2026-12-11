@@ -3,10 +3,29 @@
 
 // The vault against the in-memory one in `src/ipc/fake-vault.ts`.
 
-import { type Page, expect, test } from "@playwright/test";
+import { type Locator, type Page, expect, test } from "@playwright/test";
 import { dialogs, frame, settings } from "./pages/index.ts";
 
 const vault = (page: Page) => dialogs(page).vault;
+
+/** Picks an option of the app-drawn dropdown named `name`: by its text, or `{ value }`. */
+async function pick(scope: Locator, name: string, option: string | { value: string }) {
+  await scope.getByRole("button", { name, exact: true }).click();
+  const list = scope.page().getByRole("listbox");
+  await (
+    typeof option === "string"
+      ? list.getByRole("option", { name: option, exact: true })
+      : list.locator(`[role=option][data-value="${option.value}"]`)
+  ).click();
+}
+
+/** The option texts the dropdown named `name` offers; it is opened and closed again. */
+async function optionTexts(scope: Locator, name: string) {
+  await scope.getByRole("button", { name, exact: true }).click();
+  const texts = await scope.page().getByRole("listbox").getByRole("option").allInnerTexts();
+  await scope.page().keyboard.press("Escape");
+  return texts;
+}
 
 async function createVault(page: Page) {
   await frame(page).sidebarAction("Vault");
@@ -46,7 +65,9 @@ test("stores an identity, locks, and unlocks again", async ({ page }) => {
   // A stored secret never comes back to the view.
   await list.getByRole("button", { name: /^Deploy/ }).click();
   await vault(page).getByRole("button", { name: "Rename or edit" }).click();
-  await expect(vault(page).getByLabel("Password (stored; type to replace)")).toHaveValue("");
+  const stored = vault(page).getByLabel("Password", { exact: true });
+  await expect(stored).toHaveValue("");
+  await expect(stored).toHaveAttribute("placeholder", "Stored · type to replace");
   await vault(page).getByLabel("Remove the stored password").check();
   await vault(page).getByRole("button", { name: "Save" }).click();
   await expect(list).toContainText("deploy");
@@ -74,7 +95,7 @@ test("a host picks an identity, and keeps it while the vault is locked", async (
   // Deploy holds no key, so Add host does not offer it; Edit host takes any identity.
   await frame(page).addHost({ name: "web", address: "web.test" });
   const editor = await frame(page).editHost("web");
-  await editor.getByLabel("Identity from the vault").selectOption({ label: "Deploy" });
+  await pick(editor, "Identity from the vault", "Deploy");
   await editor.getByRole("button", { name: "Save" }).click();
   await frame(page).closeHostTools();
 
@@ -83,7 +104,7 @@ test("a host picks an identity, and keeps it while the vault is locked", async (
   await page.keyboard.press("Enter");
   await expect(
     (await frame(page).editHost("web")).getByLabel("Identity from the vault"),
-  ).toHaveValue("identity1");
+  ).toHaveAttribute("data-value", "identity1");
 });
 
 test("a host that needs the vault unlocks it and connects", async ({ page }) => {
@@ -142,8 +163,8 @@ test("generates a key, shows its public half, and installs it on a host", async 
   await vault(page).getByRole("button", { name: "Generate key" }).click();
   const form = vault(page).getByRole("form", { name: "New identity" });
   await form.getByLabel("Name").fill("Deploy");
-  await form.getByRole("combobox", { name: /^Key( \(one is stored\))?$/ }).selectOption("ed25519");
-  await expect(form.getByLabel("Private key (OpenSSH)")).toHaveCount(0);
+  await pick(form, "Key", { value: "ed25519" });
+  await expect(form.getByLabel("Private key", { exact: true })).toHaveCount(0);
   await form.getByRole("button", { name: "Save" }).click();
   const list = vault(page).getByRole("list", { name: "Identities" });
   await expect(list).toContainText("key");
@@ -153,7 +174,7 @@ test("generates a key, shows its public half, and installs it on a host", async 
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA tauminus-Deploy",
     ),
   ).toBeVisible();
-  await vault(page).getByLabel("Host to install the key on").selectOption({ label: "web" });
+  await pick(vault(page), "Host to install the key on", "web");
   await vault(page).getByRole("button", { name: "Install on host" }).click();
   await vault(page).getByRole("button", { name: "Trust once" }).click();
   // Enter in the prompt answers it; it must not submit the identity form.
@@ -167,13 +188,13 @@ test("removing the key wins over a generate choice", async ({ page }) => {
   await vault(page).getByRole("button", { name: "Import key" }).click();
   const form = vault(page).getByRole("form", { name: "New identity" });
   await form.getByLabel("Name").fill("Deploy");
-  await form.getByRole("combobox", { name: /^Key( \(one is stored\))?$/ }).selectOption("ed25519");
+  await pick(form, "Key", { value: "ed25519" });
   await form.getByRole("button", { name: "Save" }).click();
   const list = vault(page).getByRole("list", { name: "Identities" });
   await list.getByRole("button", { name: /^Deploy/ }).click();
   await vault(page).getByRole("button", { name: "Rename or edit" }).click();
   const edit = vault(page).getByRole("form", { name: "Edit Deploy" });
-  await edit.getByRole("combobox", { name: /^Key( \(one is stored\))?$/ }).selectOption("rsa3072");
+  await pick(edit, "Key", { value: "rsa3072" });
   await edit.getByLabel("Remove the stored key and its passphrase").check();
   await edit.getByRole("button", { name: "Save" }).click();
   await expect(list).toContainText("Username");
@@ -221,10 +242,10 @@ test("a password from 1Password replaces the stored one and keeps the identity h
   await form.getByLabel("Name").fill("Deploy");
   await form.getByLabel("Password", { exact: true }).fill("hunter2");
   await form.getByLabel("Share through sync").check();
-  await form.getByLabel("Password from").selectOption("1Password");
+  await pick(form, "Password from", "1Password");
   // The vault's own field goes; the manager's takes its place.
   await expect(form.getByLabel("Password", { exact: true })).toHaveCount(0);
-  await expect(form).toContainText("asks you, in a system dialog");
+  await expect(form).toContainText("Saving asks to allow each new password manager reference.");
   await expect(form.getByLabel("Share through sync")).toBeDisabled();
   await expect(form.getByLabel("Share through sync")).not.toBeChecked();
   await expect(form).toContainText("It reads a password manager, so it stays on this device.");
@@ -240,14 +261,17 @@ test("a password from 1Password replaces the stored one and keeps the identity h
   await list.getByRole("button", { name: /^Deploy/ }).click();
   await vault(page).getByRole("button", { name: "Rename or edit" }).click();
   const edit = vault(page).getByRole("form", { name: "Edit Deploy" });
-  await expect(edit.getByLabel("Password from")).toHaveValue("onePassword");
+  await expect(edit.getByRole("button", { name: "Password from", exact: true })).toHaveAttribute(
+    "data-value",
+    "onePassword",
+  );
   await expect(edit.getByLabel("Secret reference")).toHaveValue("op://Ops/db/password");
-  await expect(edit).not.toContainText("asks you, in a system dialog");
+  await expect(edit).not.toContainText("Saving asks to allow");
 
   // Back to this vault: the reference goes, nothing is stored, and
   // nothing new needs a yes.
-  await edit.getByLabel("Password from").selectOption("This vault");
-  await expect(edit).not.toContainText("asks you, in a system dialog");
+  await pick(edit, "Password from", "This vault");
+  await expect(edit).not.toContainText("Saving asks to allow");
   await expect(edit.getByLabel("Password", { exact: true })).toHaveValue("");
   await expect(edit.getByLabel("Remove the stored password")).toHaveCount(0);
   await edit.getByRole("button", { name: "Save" }).click();
@@ -261,19 +285,18 @@ test("a key comes from 1Password or Vault, and its passphrase from any manager",
   await vault(page).getByRole("button", { name: "Import key" }).click();
   const form = vault(page).getByRole("form", { name: "New identity" });
   await form.getByLabel("Name").fill("Ops");
-  const keyFrom = form.getByLabel("Private key from");
-  await expect(keyFrom.getByRole("option")).toHaveText([
+  expect(await optionTexts(form, "Private key from")).toEqual([
     "This vault",
     "1Password",
     "HashiCorp Vault",
   ]);
-  await expect(form.getByLabel("Key passphrase from").getByRole("option")).toHaveText([
+  expect(await optionTexts(form, "Key passphrase from")).toEqual([
     "This vault",
     "1Password",
     "Bitwarden",
     "HashiCorp Vault",
   ]);
-  await keyFrom.selectOption("HashiCorp Vault");
+  await pick(form, "Private key from", "HashiCorp Vault");
   await expect(form.getByLabel("Key", { exact: true })).toHaveCount(0);
   const key = form.getByRole("group", { name: "Private key source" });
   await expect(key.getByLabel("KV mount")).toHaveValue("secret");
@@ -282,14 +305,14 @@ test("a key comes from 1Password or Vault, and its passphrase from any manager",
   await key.getByLabel("Secret path").fill("ssh/ops");
   await key.getByLabel("Field").fill("private_key");
   // A passphrase from Vault starts at the key's secret, with its own field.
-  await form.getByLabel("Key passphrase from").selectOption("HashiCorp Vault");
+  await pick(form, "Key passphrase from", "HashiCorp Vault");
   const passphrase = form.getByRole("group", { name: "Key passphrase source" });
   await expect(passphrase.getByLabel("Vault address")).toHaveValue(
     "https://vault.example.com:8200",
   );
   await expect(passphrase.getByLabel("Secret path")).toHaveValue("ssh/ops");
   await expect(passphrase.getByLabel("Field")).toHaveValue("");
-  await form.getByLabel("Key passphrase from").selectOption("Bitwarden");
+  await pick(form, "Key passphrase from", "Bitwarden");
   await form
     .getByRole("group", { name: "Key passphrase source" })
     .getByLabel("Item id")
@@ -310,8 +333,8 @@ test("a removed or generated key takes its passphrase reference with it", async 
   await vault(page).getByRole("button", { name: "Import key" }).click();
   const form = vault(page).getByRole("form", { name: "New identity" });
   await form.getByLabel("Name").fill("Ops");
-  await form.getByLabel("Private key (OpenSSH)").fill("-----BEGIN OPENSSH PRIVATE KEY-----");
-  await form.getByLabel("Key passphrase from").selectOption("1Password");
+  await form.getByLabel("Private key", { exact: true }).fill("-----BEGIN OPENSSH PRIVATE KEY-----");
+  await pick(form, "Key passphrase from", "1Password");
   await form.getByLabel("Secret reference").fill("op://Ops/key/passphrase");
   await form.getByRole("button", { name: "Save" }).click();
   const list = vault(page).getByRole("list", { name: "Identities" });
@@ -332,11 +355,11 @@ test("a removed or generated key takes its passphrase reference with it", async 
   await list.getByRole("button", { name: /^Ops/ }).click();
   await vault(page).getByRole("button", { name: "Rename or edit" }).click();
   edit = vault(page).getByRole("form", { name: "Edit Ops" });
-  await edit.getByLabel("Key passphrase from").selectOption("1Password");
+  await pick(edit, "Key passphrase from", "1Password");
   await edit.getByLabel("Secret reference").fill("op://Ops/key/passphrase");
-  await edit.getByRole("combobox", { name: /^Key( \(one is stored\))?$/ }).selectOption("ed25519");
+  await pick(edit, "Key", { value: "ed25519" });
   await expect(edit.getByLabel("Key passphrase from")).toHaveCount(0);
-  await expect(edit).not.toContainText("asks you, in a system dialog");
+  await expect(edit).not.toContainText("Saving asks to allow");
   await edit.getByRole("button", { name: "Save" }).click();
   await expect(list).toContainText("Ops");
   await expect(list).toContainText("key");
@@ -357,7 +380,7 @@ test("a shared identity that starts reading a manager says what the others keep"
   await list.getByRole("button", { name: /^Deploy/ }).click();
   await vault(page).getByRole("button", { name: "Rename or edit" }).click();
   const edit = vault(page).getByRole("form", { name: "Edit Deploy" });
-  await edit.getByLabel("Password from").selectOption("Bitwarden");
+  await pick(edit, "Password from", "Bitwarden");
   await expect(edit).toContainText("so it stops syncing. The other devices keep the password");
   await edit.getByLabel("Item id").fill("2f2a3b4c-0000-4000-8000-000000000001");
   await edit.getByRole("button", { name: "Save" }).click();
@@ -373,7 +396,7 @@ test("a key moved from the vault to a manager keeps the passphrase set beside it
   await vault(page).getByRole("button", { name: "Import key" }).click();
   const form = vault(page).getByRole("form", { name: "New identity" });
   await form.getByLabel("Name").fill("Ops");
-  await form.getByLabel("Private key (OpenSSH)").fill("-----BEGIN OPENSSH PRIVATE KEY-----");
+  await form.getByLabel("Private key", { exact: true }).fill("-----BEGIN OPENSSH PRIVATE KEY-----");
   await form.getByRole("button", { name: "Save" }).click();
   const list = vault(page).getByRole("list", { name: "Identities" });
   await list.getByRole("button", { name: /^Ops/ }).click();
@@ -381,12 +404,12 @@ test("a key moved from the vault to a manager keeps the passphrase set beside it
   const edit = vault(page).getByRole("form", { name: "Edit Ops" });
   await edit.getByLabel("Remove the stored key and its passphrase").check();
   await expect(edit.getByLabel("Key passphrase from")).toHaveCount(0);
-  await edit.getByLabel("Private key from").selectOption("1Password");
+  await pick(edit, "Private key from", "1Password");
   await edit
     .getByRole("group", { name: "Private key source" })
     .getByLabel("Secret reference")
     .fill("op://Ops/key/private key");
-  await edit.getByLabel("Key passphrase from").selectOption("Bitwarden");
+  await pick(edit, "Key passphrase from", "Bitwarden");
   await edit.getByLabel("Item id").fill("2f2a3b4c-0000-4000-8000-000000000001");
   await edit.getByRole("button", { name: "Save" }).click();
   await expect(list).toContainText("key from 1Password · passphrase from Bitwarden");
@@ -435,7 +458,7 @@ test("assigns an identity and names the host before deletion", async ({ page }) 
   await add.getByRole("button", { name: "Save host", exact: true }).click();
   await expect(add).toHaveCount(0);
   await createVault(page);
-  await vault(page).getByLabel("Target host").selectOption({ label: "build" });
+  await pick(vault(page), "Target host", "build");
   await vault(page).getByRole("button", { name: "Generate key" }).click();
   await vault(page).getByLabel("Name", { exact: true }).fill("Release key");
   await vault(page).getByRole("button", { name: "Save" }).click();
@@ -459,7 +482,10 @@ test("assigns an identity and names the host before deletion", async ({ page }) 
   await expect(vault(page).getByRole("heading", { name: "Release key" })).toBeVisible();
   await vault(page).getByRole("button", { name: "Close" }).click();
   const editor = await ui.editHost("build");
-  await expect(editor.getByLabel("Identity from the vault")).toHaveValue("identity1");
+  await expect(editor.getByLabel("Identity from the vault")).toHaveAttribute(
+    "data-value",
+    "identity1",
+  );
 });
 
 test("deletion includes a host that inherits the Connections default identity", async ({

@@ -9,104 +9,366 @@
   font-size: 12px;
   overflow: hidden;
 }
+/* Files, Changes and Ports share the row equally as pills on the chrome's
+   surface, as the reference has: no line under them, the selected one filled. */
 .inspector-tabs {
   display: flex;
-  border-bottom: 1px solid var(--color-line);
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 4px 8px;
   flex-shrink: 0;
 }
+/* Project services, after the reference's Ports panel: a quiet title row,
+   an empty state, one block per service, and a full-width Add forward. */
 .inspector-ports {
   overflow-wrap: anywhere;
+}
+.inspector-ports .ports-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.inspector-ports .ports-title h3 {
+  font: inherit;
+  margin: 0;
+}
+.inspector-ports .ports-where {
+  margin: 2px 0 0;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+.inspector-ports .ports-empty {
+  padding: 28px 6px 10px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}
+.inspector-ports .ports-empty strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--tm-text);
+  font-weight: 500;
 }
 .inspector-ports ul {
   list-style: none;
   padding: 0;
+  margin: 16px 0 0;
 }
-.inspector-ports li {
-  border-block-start: 1px solid var(--color-line);
-  padding-block: 8px;
+.inspector-ports ul:empty {
+  display: none;
 }
-.inspector-ports li > div {
-  font-family: var(--font-mono);
-}
-.inspector-ports li > button {
-  margin-inline-start: 6px;
-}
-.inspector-tabs button {
-  padding: 9px 12px;
-  border-bottom: 2px solid transparent;
-}
-.inspector-tabs button[aria-selected="true"] {
-  border-color: var(--color-foreground);
-  font-weight: 600;
-}
-.inspector-head {
-  padding: 10px 12px;
+.inspector-ports .ports-service {
+  display: block;
+  padding: 0 0 15px;
+  margin-bottom: 15px;
   border-bottom: 1px solid var(--color-line);
-  flex-shrink: 0;
 }
-.inspector-head nav {
+.inspector-ports .ports-service-title {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+  font-weight: 500;
 }
-.inspector-head p {
-  opacity: 0.7;
-  margin-top: 5px;
+.inspector-ports .ports-service-title svg {
+  color: var(--tm-muted);
 }
-.inspector-tools {
+.inspector-ports .ports-route {
+  color: var(--tm-muted);
+  font: var(--tm-fs-xs) / 1.6 var(--font-mono);
+}
+.inspector-ports .ports-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 8px;
+  align-items: center;
+  gap: 5px;
+  margin-top: 9px;
 }
-.inspector-filter,
-.inspector-path input {
-  min-width: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 4px;
-  padding: 6px;
-  background: transparent;
+.inspector-ports .ports-actions > span {
+  margin-right: auto;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
 }
-.inspector-filter {
-  margin: 0 8px 8px;
+.inspector-ports .ports-actions > span[data-state="on"] {
+  color: var(--tm-green);
 }
-.inspector-path {
+.inspector-ports .ports-actions > span[data-state="error"] {
+  color: var(--tm-red);
+}
+.inspector-ports .ports-service [role="alert"] {
+  margin: 6px 0 0;
+  color: var(--tm-red);
+  font-size: var(--tm-fs-xs);
+}
+.inspector-ports .ports-wide {
+  width: 100%;
+  margin-top: 18px;
+  justify-content: center;
+}
+.inspector-ports .ports-wide + .ports-reason {
+  margin: 6px 0 0;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+  text-align: center;
+}
+.inspector-ports .ports-reason + .ports-wide,
+.inspector-ports .ports-wide + .ports-wide {
+  margin-top: 8px;
+}
+.inspector-ports ul[aria-label="Listening ports"] li {
   display: flex;
-  gap: 4px;
-  margin: 0 8px 8px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--color-line);
+  font-family: var(--font-mono);
+  font-size: var(--tm-fs-xs);
 }
-.inspector-path input {
-  width: 0;
+.inspector-ports ul[aria-label="Listening ports"] li > button {
+  margin-left: auto;
+}
+.inspector-tabs button {
   flex: 1;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--tm-radius-md);
+  font-size: var(--tm-fs-sm);
+  color: var(--tm-muted);
+  text-align: center;
+}
+.inspector-tabs button:hover:not(:disabled, [aria-disabled="true"]) {
+  color: var(--tm-text);
+}
+.inspector-tabs button:disabled,
+.inspector-tabs button[aria-disabled="true"] {
+  color: var(--tm-dim);
+}
+.inspector-tabs button[aria-selected="true"] {
+  background: var(--tm-elev);
+  color: var(--tm-text);
+}
+/* Files bar: the filter, then the tree's tools, on one row. */
+.inspector-tools {
+  display: flex;
+  /* A dock too narrow for an 80 px filter beside the tools (touch-sized
+     buttons) moves the tools to a second row. */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-1);
+  min-height: 36px;
+  padding: 6px 6px 6px var(--tm-space-2);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.inspector-tool-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.inspector-tool-row .tm-icon-btn:not(:hover, [aria-pressed="true"], [aria-disabled="true"]) {
+  color: var(--tm-muted);
+}
+.inspector-tool-row .tm-icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+@media (pointer: fine) {
+  .inspector-tool-row .tm-icon-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--tm-radius-sm);
+  }
+}
+/* The project folder as the tree's first row: its name, then its path dimmed. */
+.inspector-root {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 0 6px;
+  font-size: 13px;
+  text-align: left;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.tm-phone-frame .inspector-root {
+  margin-top: 0;
+}
+.inspector-root:hover {
+  background: var(--tm-hover);
+}
+.inspector-root:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--tm-muted);
+}
+.inspector-root > svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--tm-fi-folder);
+}
+.inspector-root > svg:first-child {
+  width: 11px;
+  height: 11px;
+  margin: 0 1.5px;
+  color: var(--tm-dim);
+  transition: transform var(--tm-dur-fast) var(--tm-ease);
+}
+.inspector-root > svg.open {
+  transform: rotate(90deg);
+}
+.inspector-root-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--tm-text);
+}
+/* Notes under the root row sit at the level of its children. */
+.inspector-tree > .inspector-note {
+  padding-left: 22px;
+}
+.inspector-root-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--tm-fs-sm);
+  color: var(--tm-dim);
+}
+.inspector-search {
+  display: flex;
+  flex: 1 1 80px;
+  align-items: center;
+  gap: var(--tm-space-1);
+  min-width: 80px;
+  height: var(--tm-ctl-h-sm);
+  padding: 0 var(--tm-space-2);
+  border: 1px solid transparent;
+  border-radius: var(--tm-radius-sm);
+  /* Filled instead of bordered, as the reference's fields. */
+  background: var(--tm-fill);
+  color: var(--tm-dim);
+}
+/* Focus without colour: the fill deepens a little. */
+.inspector-search:focus-within {
+  background: color-mix(in oklch, var(--tm-text) 11%, transparent);
+}
+@media (forced-colors: active) {
+  .inspector-search:has(input:focus-visible) {
+    outline: 2px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+.inspector-search svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.inspector-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: var(--tm-text);
+  font-size: var(--tm-fs-sm);
+}
+.inspector-search input::placeholder {
+  color: var(--tm-dim);
 }
 .inspector-tree {
+  position: relative;
   overflow: auto;
   min-height: 0;
   flex: 1;
 }
+/* The virtualizer supplies the row height for the current frame. */
 .inspector-row {
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
   position: relative;
-  padding-right: 8px;
+  padding-right: 6px;
+  font-size: 13px;
+  color: var(--tm-text2);
   cursor: default;
+  user-select: none;
+}
+.inspector-row:hover {
+  background: var(--tm-hover);
 }
 .inspector-row[aria-selected="true"] {
-  background: color-mix(in srgb, currentColor 9%, transparent);
+  background: var(--tm-select);
+  color: var(--tm-text);
+}
+/* The file open in the editor, softer than the selection; a file open in
+   another tab keeps its name brighter. */
+.inspector-row.is-open:not([aria-selected="true"]) {
+  background: color-mix(in oklch, var(--tm-select) 55%, transparent);
+}
+.inspector-row.is-tabbed .inspector-name:not([class*="vcs-"]) {
+  color: var(--tm-text);
+}
+.inspector-row.hidden-file .inspector-name {
+  opacity: 0.72;
+}
+.inspector-unsaved {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--tm-text);
 }
 .inspector-row:focus-visible {
-  outline: 1px solid currentColor;
-  outline-offset: -1px;
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--tm-muted);
 }
 .inspector-row svg {
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
+  color: var(--tm-muted);
+}
+.inspector-row svg.inspector-folder {
+  color: var(--tm-fi-folder);
+}
+.inspector-file-icon[data-tone="ts"] {
+  color: var(--tm-fi-ts);
+}
+.inspector-file-icon[data-tone="js"] {
+  color: var(--tm-fi-js);
+}
+.inspector-file-icon[data-tone="rs"] {
+  color: var(--tm-fi-rs);
+}
+.inspector-file-icon[data-tone="py"] {
+  color: var(--tm-fi-py);
+}
+.inspector-file-icon[data-tone="json"] {
+  color: var(--tm-fi-json);
+}
+.inspector-file-icon[data-tone="key"] {
+  color: var(--tm-fi-key);
+}
+.inspector-file-icon[data-tone="md"] {
+  color: var(--tm-fi-md);
+}
+.inspector-file-icon[data-tone="cfg"] {
+  color: var(--tm-fi-cfg);
+}
+.inspector-file-icon[data-tone="sh"] {
+  color: var(--tm-fi-sh);
 }
 .inspector-name {
   overflow: hidden;
@@ -115,8 +377,17 @@
   flex: 1;
 }
 .inspector-chevron {
+  display: inline-grid;
+  place-items: center;
   width: 14px;
+  height: 22px;
   flex-shrink: 0;
+}
+.inspector-row .inspector-chevron svg {
+  width: 11px;
+  height: 11px;
+  color: var(--tm-dim);
+  transition: transform var(--tm-dur-fast) var(--tm-ease);
 }
 .inspector-guide {
   position: absolute;
@@ -126,7 +397,26 @@
   pointer-events: none;
 }
 .inspector-row > button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--tm-radius-sm);
+  background: none;
+  color: var(--tm-dim);
   opacity: 0;
+}
+.inspector-row > button:hover {
+  background: var(--tm-pressed);
+  color: var(--tm-text);
+}
+.inspector-row > button svg {
+  width: 13px;
+  height: 13px;
+  color: inherit;
 }
 .inspector-row:hover > button,
 .inspector-row:focus-within > button {
@@ -228,13 +518,11 @@ output.inspector-note {
   min-height: 56px;
 }
 
-.inspector-name-edit,
-.inspector-metadata {
+.inspector-name-edit {
   padding: 4px 8px;
   font-size: 12px;
 }
-.inspector-name-edit label,
-.inspector-metadata {
+.inspector-name-edit label {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -251,13 +539,6 @@ output.inspector-note {
   display: block;
 }
 
-.inspector-metadata {
-  flex: 0 0 26px;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  white-space: nowrap;
-}
-
 .inspector-row .inspector-name-edit {
   flex: 1;
   min-width: 0;
@@ -271,48 +552,305 @@ output.inspector-note {
   padding: 2px 6px;
 }
 
+/* Changes: a tool row, groups of files with include boxes, the commit box at the end. */
 .changes-panel {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  font-size: 12px;
+  min-height: 0;
+  flex: 1;
+  font-size: var(--tm-fs-sm);
 }
-.changes-panel header,
-.changes-panel .change-row,
-.changes-panel footer {
+.changes-bar {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  min-height: 36px;
+  padding: 6px 8px 6px 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.changes-bar .tm-icon-btn:not(:hover, [aria-disabled="true"], :disabled) {
+  color: var(--tm-muted);
+}
+.changes-bar .tm-icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+.changes-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  min-width: 0;
+  color: var(--tm-muted);
+}
+.changes-branch > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-branch svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+.changes-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0 12px;
+}
+.changes-note {
+  display: block;
+  padding: 6px 12px;
+  color: var(--tm-muted);
+}
+/* A folder without Git, as the reference words and spaces it. */
+.changes-empty {
+  padding: 28px 12px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+  overflow-wrap: anywhere;
+}
+.changes-empty strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--tm-text);
+  font-weight: 500;
+}
+.changes-empty p {
+  margin: 0;
+}
+/* Git state colours, as the reference sets them: the name carries the
+   colour, the row's accessible name carries the word. */
+.vcs-modified,
+.vcs-renamed {
+  color: var(--tm-git-m);
+}
+.vcs-added {
+  color: var(--tm-git-a);
+}
+.vcs-untracked,
+.vcs-unversioned {
+  color: var(--tm-git-new);
+}
+.vcs-deleted {
+  color: var(--tm-git-d);
+  text-decoration: line-through;
+}
+.vcs-conflicted {
+  color: var(--tm-red);
+}
+/* Ignored by Git: the name dims and the icon fades; no other state shows. */
+.inspector-row.vcs-ignored .inspector-name {
+  color: var(--tm-git-ignored);
+}
+.inspector-row.vcs-ignored > svg {
+  opacity: 0.6;
+}
+.changes-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.changes-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--tm-line);
+}
+.changes-ahead {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--tm-text2);
+}
+/* One tree: list headers, folders when grouped by directory, files. */
+.change-row {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.changes-panel header strong,
-.changes-panel header button:first-child,
-.change-row button {
-  flex: 1;
-  text-align: left;
+  height: 24px;
   min-width: 0;
+  padding-right: 8px;
+  font-size: 13px;
+  color: var(--tm-text2);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  outline: none;
+}
+.change-row:hover {
+  background: var(--tm-hover);
+}
+.change-row.is-open:not([aria-selected="true"]) {
+  background: color-mix(in oklch, var(--tm-select) 55%, transparent);
+}
+.change-row[aria-selected="true"] {
+  background: var(--tm-select);
+  color: var(--tm-text);
+}
+.change-row:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--tm-muted);
+}
+.change-chevron {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 24px;
+  flex-shrink: 0;
+  margin-right: -2px;
+  color: var(--tm-dim);
+}
+.change-chevron svg {
+  width: 11px;
+  height: 11px;
+  transition: transform var(--tm-dur-fast) var(--tm-ease);
+}
+.change-chevron svg.open {
+  transform: rotate(90deg);
+}
+.change-row input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.change-row > svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  color: var(--tm-muted);
+}
+.change-group-name {
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--tm-text);
+}
+.change-group-name.cg-conflicts {
+  color: var(--tm-red);
+}
+.change-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.change-meta {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--tm-dim);
+}
+@media (pointer: coarse) {
+  .change-row {
+    height: 40px;
+  }
+}
+.changes-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px 10px;
+  border-top: 1px solid var(--color-line);
+  flex-shrink: 0;
+}
+/* Amend on the left, the count on the right, as in the reference. */
+.changes-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 24px;
+  font-size: var(--tm-fs-sm);
+  color: var(--tm-muted);
+}
+.changes-commit-meta {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--tm-dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-commit textarea {
+  min-height: 84px;
+  max-height: 40vh;
+  padding: 6px 8px;
+  border-color: var(--tm-line);
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-pane);
+  font-size: var(--tm-fs-md);
+  line-height: 18px;
+  resize: vertical;
+}
+.changes-commit textarea:hover {
+  border-color: var(--tm-line-strong);
+}
+.changes-commit textarea::placeholder {
+  color: var(--tm-dim);
+}
+.changes-commit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.changes-commit-actions .tm-btn {
+  height: 28px;
+  padding: 0 var(--tm-space-3);
+  border-color: var(--tm-line-strong);
+  font-size: var(--tm-fs-md);
+  font-weight: 400;
+}
+/* A button that cannot run yet is a flat grey block, as in the reference. */
+.changes-commit-actions .tm-btn:disabled,
+.changes-commit-actions .tm-btn[aria-disabled="true"] {
+  border-color: transparent;
+  background: var(--tm-hover);
+  color: var(--tm-dim);
+  opacity: 1;
+}
+.changes-amend {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tm-text2);
+  cursor: pointer;
+}
+.changes-amend:has(:disabled) {
+  color: var(--tm-dim);
+  cursor: default;
+}
+.changes-commit-reason {
+  min-width: 0;
+  color: var(--tm-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.changes-clean {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  padding-bottom: 8px;
+}
+.changes-clean .tm-btn {
+  margin-left: 12px;
+}
+.changes-confirm-list {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--tm-muted);
   overflow-wrap: anywhere;
 }
-.changes-panel section header {
-  border-block-end: 1px solid var(--color-line);
-  padding-block: 5px;
-}
-.change-row {
-  min-height: 28px;
-}
-.change-row small,
-.changes-panel footer small {
-  opacity: 0.75;
-}
-.changes-panel footer {
-  flex-wrap: wrap;
-  margin-top: auto;
-}
-.changes-panel textarea {
+.changes-commit-row small {
   min-width: 0;
-  flex: 1;
-  border: 1px solid var(--color-line);
-  padding: 6px;
+  color: var(--tm-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .git-diff-tab {
   height: 100%;

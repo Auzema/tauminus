@@ -101,6 +101,55 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2021 Hercules Labs Inc. (Fig)", "2026 Tauminus contributors"]
 SPDX-License-Identifier = "MIT"
 
+# Vendor marks of operating systems, agent CLIs and Git forges, kept as
+# their sources publish them. They are their owners' trademarks, shown
+# only to say which system, CLI or forge a row refers to. Sources are in
+# apps/desktop/src/design/brand.ts. windows.svg and powershell.svg are
+# drawn here and keep the default annotation.
+[[annotations]]
+path = [
+  "apps/desktop/public/logos/alpinelinux.svg",
+  "apps/desktop/public/logos/apple.svg",
+  "apps/desktop/public/logos/bitbucket.svg",
+  "apps/desktop/public/logos/debian.svg",
+  "apps/desktop/public/logos/github.svg",
+  "apps/desktop/public/logos/gitlab.svg",
+  "apps/desktop/public/logos/raspberrypi.svg",
+  "apps/desktop/public/logos/ubuntu.svg",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "Simple Icons Collaborators"
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = [
+  "apps/desktop/public/logos/claude.svg",
+  "apps/desktop/public/logos/codex.svg",
+  "apps/desktop/public/logos/cursor.svg",
+  "apps/desktop/public/logos/hermes.svg",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2023 LobeHub"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["apps/desktop/public/logos/opencode.svg"]
+precedence = "override"
+SPDX-FileCopyrightText = "2025 opencode"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["apps/desktop/public/logos/omp.svg"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2025 Mario Zechner", "2025-2026 Can Bölük"]
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["apps/desktop/public/logos/pi.svg"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Earendil Inc."
+SPDX-License-Identifier = "MIT"
+
 # The bundled fonts' notice carries the fonts' own license.
 [[annotations]]
 path = ["apps/desktop/public/THIRD-PARTY-NOTICES.txt"]

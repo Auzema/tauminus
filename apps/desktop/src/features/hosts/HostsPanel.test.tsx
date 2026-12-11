@@ -583,6 +583,30 @@ describe("phone terminal with a saved host", () => {
 });
 
 describe("HostsPanel", () => {
+  it("draws no line beside the sidebar, and Edit Tag… opens the host's Connections & hosts", async () => {
+    const { app, web } = await setup({ prod: true, settings: true });
+    await show(app);
+    const aside = page.getByRole("complementary", { name: "Hosts" }).element();
+    expect(getComputedStyle(aside).borderRightWidth).toBe("0px");
+    const tag = () => item("web").element().querySelector<HTMLElement>(".tm-host-tag");
+    await expect.poll(() => tag()?.textContent).toBe("prod");
+    await item("web").getByRole("button", { name: "More actions for web" }).click();
+    const labels = page
+      .getByRole("menuitem")
+      .elements()
+      .map((el) => document.getElementById(el.getAttribute("aria-labelledby") ?? "")?.textContent);
+    expect(labels.indexOf("Edit Tag\u2026")).toBe(labels.indexOf("Host settings") - 1);
+    await page.getByRole("menuitem", { name: "Edit Tag\u2026" }).click();
+    expect(app.settings.controller.request).toMatchObject({ group: "connections", host: web.id });
+    // What the dialog saves reaches the row through the hub.
+    const client = app.settings.client!;
+    app.settings.take(await client.override(web.id, "connections.tag", "live"), web.id);
+    app.settings.take(await client.override(web.id, "connections.tagColor", "green"), web.id);
+    await expect
+      .poll(() => [tag()?.textContent, tag()?.dataset["color"]])
+      .toEqual(["live", "green"]);
+  });
+
   it("uses the same host commands for a phone menu button and long press, while allowing accessible reordering", async () => {
     const { app } = await setup({ alpha: true });
     const view = await show(app);
@@ -919,6 +943,23 @@ describe("HostsPanel", () => {
     await expect.element(row).toHaveAttribute("aria-current", "page");
   });
 
+  it("opens a collapsed Hosts region to reveal the active tab", async () => {
+    const { app, api } = await setup();
+    expect(app.tabs.newTerminalIn(api).ok).toBe(true);
+    await show(app);
+    const head = page.getByRole("button", { name: "Hosts", exact: true });
+    await head.click();
+    await expect.element(head).toHaveAttribute("aria-expanded", "false");
+    // Closed, the tree is hidden from sight and from the accessibility tree.
+    expect(page.getByRole("tree").query()).toBeNull();
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Reveal active tab" }).click();
+    await expect.element(head).toHaveAttribute("aria-expanded", "true");
+    const row = page.getByRole("treeitem").last();
+    await expect.element(row).toBeVisible();
+    await expect.element(row).toHaveAttribute("aria-current", "page");
+  });
+
   it("says why Reveal active tab is unavailable with no tab open", async () => {
     const { app } = await setup({ tabs: false });
     await show(app);
@@ -1013,6 +1054,8 @@ describe("HostsPanel", () => {
     const { app, web } = await setup();
     const connected: HostView[] = [];
     await show(app, connected);
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     await userEvent.type(page.getByRole("searchbox", { name: "Search hosts" }), "web");
     await expect.poll(names).toEqual(["web", "api"]);
     await userEvent.keyboard("{Enter}");
@@ -1025,6 +1068,8 @@ describe("HostsPanel", () => {
     const { app, web } = await setup({ alpha: true });
     const connected: HostView[] = [];
     await show(app, connected);
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     const search = page.getByRole("searchbox", { name: "Search hosts" }).element();
     if (!(search instanceof HTMLInputElement)) throw new Error("no search box");
     /** Types `text` and presses Enter before the deferred search renders. */
@@ -1660,6 +1705,8 @@ describe("HostsPanel", () => {
   it("clears the search to reveal a tab on a host it hides", async () => {
     const { app } = await setup();
     await show(app);
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     const search = page.getByRole("searchbox", { name: "Search hosts" });
     await userEvent.type(search, "web");
     await expect.poll(names).toEqual(["web", "api"]);
@@ -1727,6 +1774,8 @@ describe("HostsPanel", () => {
       .toHaveTextContent("Moved alpha to position 3 of 3");
 
     // Typing in search disables keyboard reorder.
+    await page.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     const search = page.getByRole("searchbox", { name: "Search hosts" });
     await userEvent.type(search, "a");
     await expect.poll(names).toEqual(["alpha", "Add project"]);

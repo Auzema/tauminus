@@ -74,7 +74,8 @@ pub use forwards::{
     RuleState, StartError, Ticket,
 };
 pub use git_changes::{
-    CachedGitStatus, CommitResult, GitChanges, GitError, ProjectScopeFence, ScopeFenceGuard,
+    CachedGitStatus, CommitResult, GitChanges, GitError, ProjectScopeFence, PushResult,
+    ScopeFenceGuard,
 };
 pub use host_access::{
     BookLogins, HostLoginError, LoginSource, PlainStaging, Routed, SshBroker, SshHosts,

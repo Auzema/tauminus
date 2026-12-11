@@ -22,6 +22,12 @@ import {
   paneReceivingSpace,
   renamePane,
   resizeSplit,
+  swapPanes,
+  flipSplit,
+  arrange,
+  layoutChoiceOf,
+  nextLayout,
+  type LayoutChoice,
   splitPane,
   templatePanes,
   toTemplate,
@@ -48,6 +54,19 @@ type TabKind = "terminal" | "agent" | "preview" | "diff";
 export const HOME_PROJECT = "home";
 
 export const PREVIEW_SPLIT_REASON = "A web preview tab cannot be split.";
+
+/**
+ * Why the focused pane of `tab` cannot be split, given what that pane was
+ * opened with; undefined when it can. O(1).
+ */
+export function splitReason(tab: Tab, spec: { kind: string } | undefined): string | undefined {
+  if (tab.kind === "preview") return PREVIEW_SPLIT_REASON;
+  if (tab.diff) return "A diff tab cannot be split.";
+  // A session's tab shows its windows itself; a split would attach it twice.
+  if (spec?.kind === "runtime" || spec?.kind === "runtime-new")
+    return "A tmux tab shows its windows itself: open another with New tmux window";
+  return undefined;
+}
 
 /** Where a tab belongs: a host (`null` for This computer), a project and a kind. */
 export interface Placement {
@@ -79,6 +98,61 @@ export interface Tab extends Placement {
   readonly name?: string;
   /** The tab that was active when this one opened: the one shown again when it closes. */
   readonly opener?: string;
+  /** Pinned: first in its strip, with no Close button, and bulk closes leave it. */
+  readonly pinned?: boolean;
+}
+
+/**
+ * Why tab `source`'s panes cannot join tab `target`, or undefined when they
+ * can: both are terminal tabs of one strip, other tabs, that can split, and
+ * together hold at most `MAX_PANES_PER_TAB` panes. O(p).
+ */
+export function mergeReason(
+  source: Tab | undefined,
+  target: Tab | undefined,
+  specOf: (tab: Tab) => { kind: string } | undefined,
+): string | undefined {
+  if (!target) return "No active tab in this project";
+  if (!source) return "No such tab";
+  if (source.id === target.id) return "Already the active tab";
+  if (placeGroup(source) !== placeGroup(target)) return "No active tab in this project";
+  const own = splitReason(source, specOf(source));
+  if (own) return own;
+  if (splitReason(target, specOf(target))) return "The active tab is not a terminal or agent tab";
+  if (countPanes(source.root) + countPanes(target.root) > MAX_PANES_PER_TAB)
+    return `A tab holds at most ${String(MAX_PANES_PER_TAB)} panes`;
+  return undefined;
+}
+
+/** A spec's kind, for a reason that depends on it; the workspace does not know its specs' type. */
+function kindOf(spec: unknown): { kind: string } | undefined {
+  return typeof spec === "object" &&
+    spec !== null &&
+    "kind" in spec &&
+    typeof spec.kind === "string"
+    ? { kind: spec.kind }
+    : undefined;
+}
+
+/** `a` and `b` side by side (`row`) or stacked (`column`), halves, as one canonical tree. */
+function canonicalJoin(a: LayoutNode, b: LayoutNode, direction: Direction, id: string): LayoutNode {
+  const children: LayoutNode[] = [];
+  const sizes: number[] = [];
+  for (const [node, share] of [
+    [a, 50],
+    [b, 50],
+  ] as const) {
+    if (node.kind === "split" && node.direction === direction) {
+      node.children.forEach((child, i) => {
+        children.push(child);
+        sizes.push(((node.sizes[i] ?? 0) * share) / 100);
+      });
+    } else {
+      children.push(node);
+      sizes.push(share);
+    }
+  }
+  return { kind: "split", id, direction, children, sizes };
 }
 
 /** Tabs a strip shows together: the same host and project. O(1). */
@@ -286,6 +360,11 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   get paneCount(): number {
     return this.#terminals.size + this.#background.size;
+  }
+
+  /** What a pane was opened with. O(1). */
+  specOf(paneId: string): S | undefined {
+    return this.#terminals.get(paneId)?.spec;
   }
 
   /** What the focused pane of the active tab was opened with. O(1). */
@@ -520,6 +599,67 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     this.moveTab(tabId, this.#snapshot.tabs.indexOf(target));
   }
 
+  /**
+   * Pins a tab, or unpins it. Pinned tabs come first in their strip, in the
+   * order they were pinned; unpinning puts the tab right after them. O(t).
+   */
+  togglePin(tabId: string): void {
+    const tab = this.#byId.get(tabId);
+    if (!tab) return;
+    const { pinned: _was, ...rest } = tab;
+    const next: Tab = tab.pinned ? rest : { ...rest, pinned: true };
+    const group = this.#group(tab);
+    const others = this.#snapshot.tabs.filter((t) => t.id !== tabId);
+    // After the group's last pinned tab, else before its first tab.
+    let at = -1;
+    others.forEach((t, i) => {
+      if (this.#group(t) === group && t.pinned) at = i;
+    });
+    if (at < 0) at = others.findIndex((t) => this.#group(t) === group) - 1;
+    const tabs = [...others];
+    tabs.splice(Math.max(0, at + 1), 0, next);
+    this.#update({ ...this.#snapshot, tabs });
+  }
+
+  /**
+   * Split and Move: the panes of tab `sourceId` join tab `targetId` to the
+   * right of (`row`) or below (`column`) its panes, and the source tab goes
+   * away. No session ends; focus stays on the source's focused pane. Says
+   * why when it cannot. O(t + p).
+   */
+  mergeTab(sourceId: string, targetId: string, direction: Direction): Opened {
+    const source = this.#byId.get(sourceId);
+    const target = this.#byId.get(targetId);
+    const why = mergeReason(source, target, (tab) => kindOf(this.specOf(tab.focused)));
+    if (why || !source || !target) return { ok: false, reason: why ?? "No such tab" };
+    const root: LayoutNode = canonicalJoin(target.root, source.root, direction, this.#id("split"));
+    this.#layoutRevision++;
+    const merged: Tab = { ...target, root, focused: source.focused };
+    this.#update({
+      tabs: this.#snapshot.tabs
+        .filter((t) => t.id !== sourceId)
+        .map((t) => (t.id === targetId ? merged : t)),
+      activeTabId: targetId,
+    });
+    this.terminal(source.focused)?.focus();
+    return { ok: true };
+  }
+
+  /** The name the user gave a pane, if any. */
+  paneName(paneId: PaneId): string | undefined {
+    return this.#paneNames.get(paneId);
+  }
+
+  /** Names a pane; a blank name gives it back its title. */
+  renamePane(paneId: PaneId, name: string): void {
+    if (!this.#tabOf(paneId)) return;
+    const given = tabName(name);
+    if ((this.#paneNames.get(paneId) ?? "") === given) return;
+    if (given) this.#paneNames.set(paneId, given);
+    else this.#paneNames.delete(paneId);
+    this.#update({ ...this.#snapshot });
+  }
+
   /** Moves the active tab `delta` places among the tabs of its group. O(t). */
   moveActiveTab(delta: number): void {
     const active = this.activeTab;
@@ -638,7 +778,8 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     });
   }
 
-  focusPane(paneId: PaneId): void {
+  /** A control inside the pane can select it while keeping keyboard focus. */
+  focusPane(paneId: PaneId, { focusTerminal = true }: { focusTerminal?: boolean } = {}): void {
     const tab = this.#tabOf(paneId);
     if (!tab) return;
     if (tab.focused !== paneId || this.#snapshot.activeTabId !== tab.id) {
@@ -647,7 +788,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
         activeTabId: tab.id,
       });
     }
-    this.terminal(paneId)?.focus();
+    if (focusTerminal) this.terminal(paneId)?.focus();
   }
 
   /** Moves focus to the pane on `side` of the focused one, if there is one. */
@@ -656,6 +797,69 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (!tab) return;
     const next = neighbor(tab.root, tab.focused, side);
     if (next) this.focusPane(next);
+  }
+
+  /**
+   * Swaps the focused pane with the one on `side`, so a pane can be moved
+   * around its tab; it keeps focus in its new place. O(n).
+   */
+  movePane(side: Side): void {
+    const tab = this.activeTab;
+    if (!tab) return;
+    const other = neighbor(tab.root, tab.focused, side);
+    if (!other) return;
+    this.#layoutRevision++;
+    this.#replaceTab({ ...tab, root: swapPanes(tab.root, tab.focused, other) });
+    this.terminal(tab.focused)?.focus();
+  }
+
+  /** Turns the focused pane's split the other way, as the reference's Change split layout. */
+  flipLayout(): void {
+    const tab = this.activeTab;
+    if (!tab) return;
+    const root = flipSplit(tab.root, tab.focused);
+    if (root === tab.root) return;
+    this.#layoutRevision++;
+    this.#replaceTab({ ...tab, root });
+  }
+
+  /**
+   * Arranges every pane of the active tab as `choice` of the layout menu
+   * (Side by Side, Stacked, Grid, Main and Side). Panes keep their sessions
+   * and focus; a choice that does not fit the pane count changes nothing.
+   * Single is the window's maximise, not a layout. O(n).
+   */
+  arrange(choice: Exclude<LayoutChoice, "single">): void {
+    const tab = this.activeTab;
+    if (!tab) return;
+    const root = arrange(tab.root, choice, () => this.#id("split"));
+    if (root === tab.root) return;
+    this.#layoutRevision++;
+    this.#replaceTab({ ...tab, root });
+    this.terminal(tab.focused)?.focus();
+  }
+
+  /** The active tab in the next layout that fits; false with one pane. */
+  cycleLayout(): boolean {
+    const tab = this.activeTab;
+    const next = tab && nextLayout(tab.root);
+    if (!next) return false;
+    this.arrange(next);
+    return true;
+  }
+
+  /**
+   * Equalize Sizes: every split of the active tab back to equal shares, and
+   * Main and Side back to its 60% main pane. Panes and sessions stay.
+   */
+  equalize(): void {
+    const tab = this.activeTab;
+    if (!tab) return;
+    if (layoutChoiceOf(tab.root) === "main") {
+      this.arrange("main");
+      return;
+    }
+    this.balance();
   }
 
   /** Gives every pane of a split in the active tab the same share. */
@@ -923,6 +1127,8 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
       : this.#byId;
     for (const listener of this.#listeners) listener();
   }
+
+  readonly #paneNames = new Map<PaneId, string>();
 
   #id(prefix: string): string {
     const id = `${prefix}-${this.#nextId}`;

@@ -11,6 +11,7 @@ import { type Page, expect, test } from "@playwright/test";
 
 import { type ScenarioName, bootScenario } from "./fixtures/index.ts";
 import { phoneNav, runPhoneDemo } from "./fixtures/phone-demo.ts";
+import { commandInput } from "./pages/command-input.ts";
 import { dialogs, frame, palette } from "./pages/index.ts";
 
 const OUT = process.env["TAUMINUS_SCREENS"];
@@ -55,10 +56,9 @@ export const SCREENS: readonly Screen[] = [
     scenario: "first-launch",
     open: async (page) => {
       await page.keyboard.type("integrate\n");
+      await commandInput(page).ready();
       await page.keyboard.type("git checkou");
       await expect(frame(page).focusedScreen).toContainText("$ git checkou");
-      await page.keyboard.press("Control+Shift+Space");
-      await expect(page.getByTestId("completion")).toBeVisible();
     },
   },
   { name: "add-host", scenario: "ten-hosts", open: addHost },
@@ -130,6 +130,13 @@ export const SCREENS: readonly Screen[] = [
 async function shot(page: Page, name: string): Promise<void> {
   // Let transitions settle so the image shows the resting state.
   await page.waitForTimeout(250);
+  if (name.startsWith("completion-")) {
+    // A resize closes the cell-anchored list. Open it at the capture size.
+    await frame(page).terminalInput.press("Control+Shift+Space");
+    const checkout = page.getByTestId("completion").getByRole("button", { name: /^checkout/u });
+    await expect(checkout).toBeVisible();
+    await expect(checkout).toBeInViewport({ ratio: 1 });
+  }
   await page.screenshot({ path: `${OUT}/${name}.png` });
 }
 

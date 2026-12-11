@@ -14,6 +14,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { cx, uniqueKeys } from "./cx.ts";
+import { Check } from "./icons.tsx";
 import { composing, FOCUSABLE, LAYER_ATTR, PRESS_FOCUS_ATTR } from "./focus.ts";
 import { clampToWindow } from "./position.ts";
 import { describedBy } from "./reason.tsx";
@@ -30,6 +31,11 @@ export interface MenuItem {
   danger?: boolean;
   /** Text at the right edge, such as a shortcut. */
   hint?: string;
+  /**
+   * One choice of a set, such as a layout: a radio item, checked when it is
+   * the current one, with a check mark at the right edge.
+   */
+  checked?: boolean;
 }
 /** A group's title. The items after it, up to the next title or separator, are the group. */
 interface MenuHeading {
@@ -52,9 +58,11 @@ export interface MenuProps {
   refocusOnOutside?: boolean;
   /** Shown above the items, such as where a launcher opens; it describes the menu. */
   head?: ReactNode;
+  /** `end`: `x` is the menu's right edge, for a button at the right of a bar. */
+  align?: "start" | "end";
 }
 
-const ITEM = '[role="menuitem"]';
+const ITEM = '[role^="menuitem"]';
 const PRESS_FOCUSABLE = `:is(${FOCUSABLE},[tabindex],[contenteditable]:not([contenteditable="false"]),summary,[${PRESS_FOCUS_ATTR}]):not(:disabled)`;
 const pressesRestoringFocus = new WeakSet<PointerEvent>();
 
@@ -84,6 +92,7 @@ export function Menu({
   refocusOnOutside = false,
   focusDisabled = false,
   head,
+  align = "start",
 }: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const lastAnchor = useRef<{ x: number; y: number }>(undefined);
@@ -107,7 +116,7 @@ export function Menu({
     // transform, which getBoundingClientRect would include.
     const used = getComputedStyle(el);
     const at = clampToWindow(
-      x,
+      align === "end" ? x - parseFloat(used.width) : x,
       y,
       { w: parseFloat(used.width), h: parseFloat(used.height) },
       { w: window.innerWidth, h: window.innerHeight },
@@ -170,7 +179,8 @@ export function Menu({
       <button
         key={keys[i]}
         type="button"
-        role="menuitem"
+        role={it.checked === undefined ? "menuitem" : "menuitemradio"}
+        aria-checked={it.checked}
         className={cx("tm-menu-item", it.danger && "tm-menu-danger")}
         aria-expanded={it.expanded}
         aria-disabled={off || undefined}
@@ -188,17 +198,21 @@ export function Menu({
         }}
       >
         {it.icon}
-        <span
-          id={`${baseId}-l${i}`}
-          className={focusDisabled ? "max-w-[65%] shrink-0 wrap-break-word" : undefined}
-        >
+        <span id={`${baseId}-l${i}`} className="shrink-0 whitespace-nowrap">
           {it.label}
         </span>
         {reason || it.hint ? (
-          <span className={cx("tm-menu-note", focusDisabled && "min-w-0 wrap-anywhere")}>
-            {reason ? <small id={`${baseId}-${i}`}>{reason}</small> : null}
+          <span className="tm-menu-note">
+            {reason ? (
+              <small id={`${baseId}-${i}`} data-tip={reason}>
+                {reason}
+              </small>
+            ) : null}
             {it.hint ? <small id={`${baseId}-h${i}`}>{it.hint}</small> : null}
           </span>
+        ) : null}
+        {it.checked ? (
+          <Check aria-hidden className="ml-auto size-3.5 shrink-0 text-foreground" />
         ) : null}
       </button>
     );

@@ -121,6 +121,19 @@ export function focusFellBack(): boolean {
   return active === null || active === document.body || active.matches("main, [role='main']");
 }
 
+/** A window caption press keeps the current dialog field and its selection. */
+export function useKeepFocusOnCaptionPress(enabled = true): void {
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const keepFocus = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest("[data-tauri-drag-region]"))
+        e.preventDefault();
+    };
+    document.addEventListener("mousedown", keepFocus);
+    return () => document.removeEventListener("mousedown", keepFocus);
+  }, [enabled]);
+}
+
 interface ModalFocusOptions {
   /** Escape was pressed in the innermost layer, also when focus had fallen to the page body. */
   onEscape: () => void;
@@ -142,6 +155,7 @@ export function useModalFocus(
 ): void {
   const [opener] = useState(captureOpener);
   const escape = useEffectEvent(onEscape);
+  useKeepFocusOnCaptionPress();
   useEffect(() => {
     const root = ref.current;
     if (!root) return undefined;

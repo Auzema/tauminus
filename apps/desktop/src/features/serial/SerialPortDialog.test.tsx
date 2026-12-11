@@ -3,7 +3,7 @@
 
 import { expect, it, vi } from "vitest";
 import "@/app/styles.css";
-import { page as browserPage, userEvent } from "vitest/browser";
+import { type Locator, page as browserPage, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import type { SerialSpec } from "@/ipc/index.ts";
 import { SerialPortDialog } from "./SerialPortDialog.tsx";
@@ -52,12 +52,12 @@ it("keeps early edits across enumeration and refresh and accepts reverted defaul
   await expect.element(attached.getByText("COM2", { exact: true })).toBeVisible();
   await expect.element(port).toHaveValue("COM9");
   await port.fill("COM1");
-  const flow = page.getByRole("combobox", { name: "Flow control" });
-  await flow.selectOptions("hardware");
+  const flow = page.getByRole("button", { name: "Flow control" });
+  await choose(flow, "hardware");
   await page.getByRole("button", { name: "Close" }).click();
   expect(close).not.toHaveBeenCalled();
   await page.getByRole("button", { name: "Keep editing" }).click();
-  await flow.selectOptions("none");
+  await choose(flow, "none");
   await page.getByRole("button", { name: "Cancel" }).click();
   expect(close).toHaveBeenCalledOnce();
 });
@@ -67,17 +67,19 @@ it("offers only supported line speeds from 300 to 2,000,000 baud", async () => {
   const page = await render(
     <SerialPortDialog client={{ ports }} onOpen={open} onClose={() => {}} />,
   );
-  const speed = page.getByRole("combobox", { name: "Speed (baud)" });
+  const speed = page.getByRole("button", { name: "Speed (baud)" });
   await expect.element(page.getByRole("combobox", { name: "Port" })).toHaveValue("COM1");
-  expect(Array.from(speed.element().querySelectorAll("option"), (o) => o.value)).toEqual([
-    "300",
-    "115200",
-    "2000000",
-  ]);
-  await speed.selectOptions("300");
+  await speed.click();
+  expect(
+    Array.from(document.querySelectorAll('[role="listbox"] [role="option"]'), (o) =>
+      o.getAttribute("data-value"),
+    ),
+  ).toEqual(["300", "115200", "2000000"]);
+  await userEvent.keyboard("{Escape}");
+  await choose(speed, "300");
   await page.getByRole("button", { name: "Open", exact: true }).click();
   expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ path: "COM1", baud: 300 }));
-  await speed.selectOptions("2000000");
+  await choose(speed, "2000000");
   await page.getByRole("button", { name: "Open", exact: true }).click();
   expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ path: "COM1", baud: 2000000 }));
 });
@@ -115,3 +117,16 @@ it("opens a typed port from the compact footer and rejects a blank path", async 
     await browserPage.viewport(1280, 900);
   }
 });
+
+/** Picks `value` in an app-drawn Select as a user does: open it, click the option. */
+async function choose(trigger: Locator, value: string) {
+  await trigger.click();
+  const option = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLElement>(
+      `[role="listbox"] [data-value="${CSS.escape(value)}"]`,
+    );
+    if (!found) throw new Error(`No option ${value}`);
+    return found;
+  });
+  await userEvent.click(option);
+}

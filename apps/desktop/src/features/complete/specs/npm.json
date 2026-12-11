@@ -1,1 +1,1559 @@
-{"n":["npm"],"d":"Node package manager","s":[{"n":["install","i","add"],"d":"Install a package and its dependencies","o":[{"n":["-P","--save-prod"],"d":"Package will appear in your `dependencies`. This is the default unless `-D` or `-O` are present"},{"n":["-D","--save-dev"],"d":"Package will appear in your `devDependencies`"},{"n":["-O","--save-optional"],"d":"Package will appear in your `optionalDependencies`"},{"n":["--no-save"],"d":"Prevents saving to `dependencies`"},{"n":["-E","--save-exact"],"d":"Saved dependencies will be configured with an exact version rather than using npm's default semver range operator"},{"n":["-B","--save-bundle"],"d":"Saved dependencies will also be added to your bundleDependencies list"},{"n":["-g","--global"],"d":"Operates in 'global' mode, so that packages are installed into the prefix folder instead of the current working directo…"},{"n":["--global-style"],"d":"Causes npm to install the package into your local node_modules folder with the same layout it uses with the global node…"},{"n":["--legacy-bundling"],"d":"Causes npm to install the package such that versions of npm prior to 1.4, such as the one included with node 0.8, can i…"},{"n":["--legacy-peer-deps"],"d":"Bypass peerDependency auto-installation. Emulate install behavior of NPM v4 through v6"},{"n":["--strict-peer-deps"],"d":"If set to true, and --legacy-peer-deps is not set, then any conflicting peerDependencies will be treated as an install …"},{"n":["--no-package-lock"],"d":"Ignores package-lock.json files when installing"},{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--verbose"],"d":"Show extra information","a":[{"n":"verbose"}]},{"n":["--omit"],"d":"Dependency types to omit from the installation tree on disk","a":[{"n":"Package type","s":[{"n":"dev"},{"n":"optional"},{"n":"peer"}]}],"r":1},{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--no-audit"],"d":"Submit audit reports alongside the current npm command to the default registry and all registries configured for scopes"},{"n":["--no-bin-links"],"d":"Tells npm to not create symlinks (or .cmd shims on Windows) for package executables"},{"n":["--no-fund"],"d":"Hides the message at the end of each npm install acknowledging the number of dependencies looking for funding"},{"n":["--dry-run"],"d":"Indicates that you don't want npm to make any changes and that it should only report what it would have done"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"package","o":1,"v":1}]},{"n":["run","run-script"],"d":"Run arbitrary package scripts","o":[{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--if-present"],"d":"Npm will not exit with an error code when run-script is invoked for a script that isn't defined in the scripts section …"},{"n":["--silent"]},{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--script-shell"],"d":"The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands","a":[{"n":"script-shell"}]},{"n":["--"],"a":[{"n":"args","v":1}]}],"a":[{"n":"script","d":"Script to run from your package.json"}]},{"n":["init"],"d":"Trigger the initialization","o":[{"n":["-y","--yes"],"d":"Automatically answer 'yes' to any prompts that npm might print on the command line"},{"n":["-w"],"d":"Create the folders and boilerplate expected while also adding a reference to your project workspaces property","a":[{"n":"dir"}]}]},{"n":["access"],"d":"Set access controls on private packages"},{"n":["adduser","login"],"d":"Add a registry user account","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--scope"],"d":"Associate an operation with a scope for a scoped registry","a":[{"n":"scope","d":"Scope name"}]}]},{"n":["audit"],"d":"Run a security audit","s":[{"n":["fix"],"d":"If the fix argument is provided, then remediations will be applied to the package tree","o":[{"n":["--dry-run"],"d":"Indicates that you don't want npm to make any changes and that it should only report what it would have done"},{"n":["-f","--force"],"d":"Removes various protections against unfortunate side effects, common mistakes, unnecessary performance degradation, and…"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}]}],"o":[{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--audit-level"],"d":"The minimum level of vulnerability for npm audit to exit with a non-zero exit code","a":[{"n":"audit","s":[{"n":"info"},{"n":"low"},{"n":"moderate"},{"n":"high"},{"n":"critical"},{"n":"none"}]}]},{"n":["--package-lock-only"],"d":"Current operation will only use the package-lock.json, ignoring node_modules"},{"n":["--json"],"d":"Show output in json format"},{"n":["--omit"],"d":"Dependency types to omit from the installation tree on disk","a":[{"n":"Package type","s":[{"n":"dev"},{"n":"optional"},{"n":"peer"}]}],"r":1}]},{"n":["bin"],"d":"Print the folder where npm will install executables","o":[{"n":["-g","--global"],"d":"Operates in 'global' mode, so that packages are installed into the prefix folder instead of the current working directo…"}]},{"n":["bugs","issues"],"d":"Report bugs for a package in a web browser","o":[{"n":["--no-browser"],"d":"Display in command line instead of browser"},{"n":["--browser"],"d":"The browser that is called by the npm bugs command to open websites","a":[{"n":"browser"}]},{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]}],"a":[{"n":"package","o":1,"v":1}]},{"n":["cache"],"d":"Manipulates packages cache","s":[{"n":["add"],"d":"Add the specified packages to the local cache"},{"n":["clean"],"d":"Delete all data out of the cache folder"},{"n":["verify"],"d":"Verify the contents of the cache folder, garbage collecting any unneeded data, and verifying the integrity of the cache…"}],"o":[{"n":["--cache"],"d":"The location of npm's cache directory","a":[{"n":"cache"}]}]},{"n":["ci","clean-install","install-clean"],"d":"Install a project with a clean slate","o":[{"n":["--audit"],"d":"When \"true\" submit audit reports alongside the current npm command to the default registry and all registries configure…","a":[{"n":"audit","s":[{"n":"true"},{"n":"false"}]}]},{"n":["--no-audit"],"d":"Do not submit audit reports alongside the current npm command"},{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--script-shell"],"d":"The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands","a":[{"n":"script-shell"}]},{"n":["--verbose"],"d":"Show extra information","a":[{"n":"verbose"}]},{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]}]},{"n":["cit"],"d":"Install a project with a clean slate and run tests"},{"n":["clean-install-test"],"d":"Install a project with a clean slate and run tests"},{"n":["completion"],"d":"Tab completion for npm"},{"n":["config","c"],"d":"Manage the npm configuration files","s":[{"n":["set"],"d":"Sets the config key to the value","o":[{"n":["-g","--global"],"d":"Sets it globally"}],"a":[{"n":"key"},{"n":"value"}]},{"n":["get"],"d":"Echo the config value to stdout","a":[{"n":"key"}]},{"n":["list"],"d":"Show all the config settings","o":[{"n":["-g"],"d":"Lists globally installed packages"},{"n":["-l"],"d":"Also shows defaults"},{"n":["--json"],"d":"Show output in json format"}]},{"n":["delete"],"d":"Deletes the key from all configuration files","a":[{"n":"key"}]},{"n":["edit"],"d":"Opens the config file in an editor","o":[{"n":["--global"],"d":"Edits the global config"}]}]},{"n":["create"],"d":"Create a package.json file"},{"n":["dedupe","ddp"],"d":"Reduce duplication in the package tree"},{"n":["deprecate"],"d":"Deprecate a version of a package","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]}]},{"n":["dist-tag"],"d":"Modify package distribution tags"},{"n":["docs","home"],"d":"Open documentation for a package in a web browser","o":[{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--no-browser"],"d":"Display in command line instead of browser"},{"n":["--browser"],"d":"The browser that is called by the npm docs command to open websites","a":[{"n":"browser"}]}],"a":[{"n":"package","o":1,"v":1}]},{"n":["doctor"],"d":"Check your npm environment","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]}]},{"n":["edit"],"d":"Edit an installed package","o":[{"n":["--editor"],"d":"The command to run for npm edit or npm config edit"}]},{"n":["explore"],"d":"Browse an installed package","a":[{"n":"package"}]},{"n":["fund"],"d":"Retrieve funding information"},{"n":["get"],"d":"Echo the config value to stdout"},{"n":["help"],"d":"Get help on npm","o":[{"n":["--viewer"],"d":"The program to use to view help content","a":[{"n":"viewer"}]}],"a":[{"n":"term","d":"Terms to search for","v":1}]},{"n":["help-search"],"d":"Search npm help documentation","o":[{"n":["-l","--long"],"d":"Show extended information"}],"a":[{"n":"text","d":"Text to search for"}]},{"n":["hook"],"d":"Manage registry hooks"},{"n":["install-ci-test"],"d":"Install a project with a clean slate and run tests"},{"n":["install-test"],"d":"Install package(s) and run tests"},{"n":["it"],"d":"Install package(s) and run tests"},{"n":["link"],"d":"Symlink a package folder","a":[{"n":"path","t":"f"}]},{"n":["ln"],"d":"Symlink a package folder"},{"n":["logout"],"d":"Log out of the registry","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--scope"],"d":"Associate an operation with a scope for a scoped registry","a":[{"n":"scope","d":"Scope name"}]}]},{"n":["ls","list"],"d":"List installed packages","o":[{"n":["-a","-all"],"d":"Show all outdated or installed packages"},{"n":["--json"],"d":"Show output in json format"},{"n":["-l","--long"],"d":"Show extended information"},{"n":["-p","--parseable"],"d":"Output parseable results from commands that write to standard output"},{"n":["--depth"],"d":"The depth to go when recursing packages","a":[{"n":"depth"}]},{"n":["--link"],"d":"Limits output to only those packages that are linked"},{"n":["--package-lock-only"],"d":"Current operation will only use the package-lock.json, ignoring node_modules"},{"n":["--no-unicode"],"d":"Uses unicode characters in the tree output"},{"n":["-g","--global"],"d":"Operates in 'global' mode, so that packages are installed into the prefix folder instead of the current working directo…"},{"n":["--omit"],"d":"Dependency types to omit from the installation tree on disk","a":[{"n":"Package type","s":[{"n":"dev"},{"n":"optional"},{"n":"peer"}]}],"r":1},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"[@scope]/pkg","v":1}]},{"n":["org"],"d":"Manage orgs","s":[{"n":["set"],"d":"Add a user to an org or manage roles","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"orgname","d":"Organization name"},{"n":"username","d":"User name"},{"n":"role","s":[{"n":"developer"},{"n":"admin"},{"n":"owner"}],"o":1}]},{"n":["rm"],"d":"Remove a user from an org","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"orgname","d":"Organization name"},{"n":"username","d":"User name"}]},{"n":["ls"],"d":"List users in an org or see what roles a particular user has in an org","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]},{"n":["--json"],"d":"Show output in json format"},{"n":["-p","--parseable"],"d":"Output parseable results from commands that write to standard output"}],"a":[{"n":"orgname","d":"Organization name"},{"n":"username","d":"User name","o":1}]}]},{"n":["outdated"],"d":"Check for outdated packages","o":[{"n":["-a","-all"],"d":"Show all outdated or installed packages"},{"n":["--json"],"d":"Show output in json format"},{"n":["-l","--long"],"d":"Show extended information"},{"n":["-p","--parseable"],"d":"Output parseable results from commands that write to standard output"},{"n":["-g"],"d":"Checks globally"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"[<@scope>/]<pkg>","o":1,"v":1}]},{"n":["owner","author"],"d":"Manage package owners","s":[{"n":["ls"],"d":"List all the users who have access to modify a package and push new versions. Handy when you need to know who to bug fo…","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]}],"a":[{"n":"[@scope/]pkg"}]},{"n":["add"],"d":"Add a new user as a maintainer of a package. This user is enabled to modify metadata, publish new versions, and add oth…","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"user"},{"n":"[@scope/]pkg"}]},{"n":["rm"],"d":"Remove a user from the package owner list. This immediately revokes their privileges","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"user"},{"n":"[@scope/]pkg"}]}]},{"n":["pack"],"d":"Create a tarball from a package","o":[{"n":["--json"],"d":"Show output in json format"},{"n":["--dry-run"],"d":"Indicates that you don't want npm to make any changes and that it should only report what it would have done"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--pack-destination"],"d":"Directory in which npm pack will save tarballs","a":[{"n":"pack-destination","t":"d"}]}],"a":[{"n":"[<@scope>/]<pkg>"}]},{"n":["ping"],"d":"Ping npm registry","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]}]},{"n":["pkg"],"d":"Manages your package.json","s":[{"n":["get"],"d":"Retrieves a value key, defined in your package.json file. It is possible to get multiple values and values for child fi…","o":[{"n":["--json"],"d":"Show output in json format"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"field","d":"Name of the field to get. You can view child fields by separating them with a period","v":1}]},{"n":["set"],"d":"Sets a value in your package.json based on the field value. It is possible to set multiple values and values for child …","o":[{"n":["--json"],"d":"Show output in json format"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["-f","--force"],"d":"Removes various protections against unfortunate side effects, common mistakes, unnecessary performance degradation, and…"}],"a":[{"n":"field","d":"Name of the field to set. You can set child fields by separating them with a period","v":1}]},{"n":["delete"],"d":"Deletes a key from your package.json","o":[{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["-f","--force"],"d":"Removes various protections against unfortunate side effects, common mistakes, unnecessary performance degradation, and…"}],"a":[{"n":"key","d":"Name of the key to delete. You can delete child fields by separating them with a period","v":1}]}]},{"n":["prefix"],"d":"Display prefix","o":[{"n":["-g","--global"],"d":"Print the global prefix to standard out"}]},{"n":["profile"],"d":"Change settings on your registry profile","s":[{"n":["get"],"d":"Display all of the properties of your profile, or one or more specific properties","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--json"],"d":"Show output in json format"},{"n":["-p","--parseable"],"d":"Output parseable results from commands that write to standard output"},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"property","d":"Property name","o":1}]},{"n":["set"],"d":"Set the value of a profile property","s":[{"n":["password"],"d":"Change your password. This is interactive, you'll be prompted for your current password and a new password"}],"o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--json"],"d":"Show output in json format"},{"n":["-p","--parseable"],"d":"Output parseable results from commands that write to standard output"},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"property","d":"Property name","s":[{"n":"email"},{"n":"fullname"},{"n":"homepage"},{"n":"freenode"},{"n":"twitter"},{"n":"github"}]},{"n":"value","d":"Property value"}]},{"n":["enable-2fa"],"d":"Enables two-factor authentication","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"mode","d":"Mode for two-factor authentication. Defaults to auth-and-writes mode","s":[{"n":"auth-only","d":"Require an OTP when logging in or making changes to your account's authentication"},{"n":"auth-and-writes","d":"Requires an OTP at all the times auth-only does, and also requires one when publishing a module, setting the latest dis…"}],"o":1}]},{"n":["disable-2fa"],"d":"Disables two-factor authentication","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}]}]},{"n":["prune"],"d":"Remove extraneous packages","o":[{"n":["--omit"],"d":"Dependency types to omit from the installation tree on disk","a":[{"n":"Package type","s":[{"n":"dev"},{"n":"optional"},{"n":"peer"}]}],"r":1},{"n":["--dry-run"],"d":"Indicates that you don't want npm to make any changes and that it should only report what it would have done"},{"n":["--json"],"d":"Show output in json format"},{"n":["--production"],"d":"Remove the packages specified in your devDependencies"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"[<@scope>/]<pkg>","o":1}]},{"n":["publish"],"d":"Publish a package","o":[{"n":["--tag"],"d":"Registers the published package with the given tag","a":[{"n":"tag"}]},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--access"],"d":"Sets scoped package to be publicly viewable if set to 'public'","a":[{"s":[{"n":"restricted"},{"n":"public"}]}]},{"n":["--dry-run"],"d":"Indicates that you don't want npm to make any changes and that it should only report what it would have done"},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"tarball|folder","d":"A url or file path to a gzipped tar archive containing a single folder with a package.json file inside | A folder conta…","o":1,"t":"d"}]},{"n":["rebuild","rb"],"d":"Rebuild a package","o":[{"n":["-g","--global"],"d":"Operates in 'global' mode, so that packages are installed into the prefix folder instead of the current working directo…"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--no-bin-links"],"d":"Tells npm to not create symlinks (or .cmd shims on Windows) for package executables"}],"a":[{"n":"[<@scope>/]<pkg>[@<version>]"}]},{"n":["repo"],"d":"Open package repository page in the browser","o":[{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--no-browser"],"d":"Display in command line instead of browser"},{"n":["--browser"],"d":"The browser that is called by the npm repo command to open websites","a":[{"n":"browser"}]}],"a":[{"n":"package","o":1,"v":1}]},{"n":["restart"],"d":"Restart a package","o":[{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--script-shell"],"d":"The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands","a":[{"n":"script-shell"}]},{"n":["--"],"a":[{"n":"arg","d":"Arguments to be passed to the restart script"}]}]},{"n":["root"],"d":"Display npm root","o":[{"n":["-g","--global"],"d":"Print the effective global node_modules folder to standard out"}]},{"n":["search","s","se","find"],"d":"Search for packages","o":[{"n":["-l","--long"],"d":"Show extended information"},{"n":["--json"],"d":"Show output in json format"},{"n":["--color"],"d":"Show colors","a":[{"n":"always","d":"Always show colors","s":[{"n":"always"}]}]},{"n":["--no-color"],"d":"Do not show colors"},{"n":["-p","--parseable"],"d":"Output parseable results from commands that write to standard output"},{"n":["--no-description"],"d":"Do not show descriptions"},{"n":["--searchopts"],"d":"Space-separated options that are always passed to search","a":[{"n":"searchopts"}]},{"n":["--searchexclude"],"d":"Space-separated options that limit the results from search","a":[{"n":"searchexclude"}]},{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--prefer-online"],"d":"If true, staleness checks for cached data will be forced, making the CLI look for updates immediately even for fresh pa…"},{"n":["--prefer-offline"],"d":"If true, staleness checks for cached data will be bypassed, but missing data will be requested from the server"},{"n":["--offline"],"d":"Force offline mode: no network requests will be done during install"}],"a":[{"n":"search terms","v":1}]},{"n":["set"],"d":"Sets the config key to the value"},{"n":["set-script"],"d":"Set tasks in the scripts section of package.json","o":[{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"script","d":"Name of the task to be added to the scripts section of package.json"},{"n":"command","d":"Command to run when script is called"}]},{"n":["shrinkwrap"],"d":"Lock down dependency versions for publication"},{"n":["star"],"d":"Mark your favorite packages","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--no-unicode"],"d":"Do not use unicode characters in the tree output"}],"a":[{"n":"pkg","d":"Package to mark as favorite"}]},{"n":["stars"],"d":"View packages marked as favorites","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]}],"a":[{"n":"user","d":"View packages marked as favorites by <user>","o":1}]},{"n":["start"],"d":"Start a package","o":[{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--script-shell"],"d":"The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands","a":[{"n":"script-shell"}]},{"n":["--"],"a":[{"n":"arg","d":"Arguments to be passed to the start script"}]}]},{"n":["stop"],"d":"Stop a package","o":[{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--script-shell"],"d":"The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands","a":[{"n":"script-shell"}]},{"n":["--"],"a":[{"n":"arg","d":"Arguments to be passed to the stop script"}]}]},{"n":["team"],"d":"Manage organization teams and team memberships","s":[{"n":["create"],"o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"scope:team"}]},{"n":["destroy"],"o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"scope:team"}]},{"n":["add"],"o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"scope:team"},{"n":"user"}]},{"n":["rm"],"o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}],"a":[{"n":"scope:team"},{"n":"user"}]},{"n":["ls"],"o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--json"],"d":"Show output in json format"},{"n":["-p","--parseable"],"d":"Output parseable results from commands that write to standard output"}],"a":[{"n":"scope|scope:team"}]}]},{"n":["test","tst","t"],"d":"Test a package","o":[{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--script-shell"],"d":"The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands","a":[{"n":"script-shell"}]}]},{"n":["token"],"d":"Manage your authentication tokens","s":[{"n":["list"],"d":"Shows a table of all active authentication tokens","o":[{"n":["--json"],"d":"Show output in json format"},{"n":["-p","--parseable"],"d":"Output parseable results from commands that write to standard output"}]},{"n":["create"],"d":"Create a new authentication token","o":[{"n":["--read-only"],"d":"This is used to mark a token as unable to publish when configuring limited access tokens with the npm token create comm…"},{"n":["--cidr"],"d":"This is a list of CIDR address to be used when configuring limited access tokens with the npm token create command","a":[{"n":"cidr"}],"r":1}]},{"n":["revoke"],"d":"Immediately removes an authentication token from the registry. You will no longer be able to use it","a":[{"n":"idtoken"}]}],"o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]}]},{"n":["uninstall"],"d":"Uninstall a package","o":[{"n":["-S","--save"],"d":"Package will be removed from your dependencies"},{"n":["-D","--save-dev"],"d":"Package will appear in your `devDependencies`"},{"n":["-O","--save-optional"],"d":"Package will appear in your `optionalDependencies`"},{"n":["--no-save"],"d":"Prevents saving to `dependencies`"},{"n":["-g"],"d":"Uninstall global package"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"package","v":1}]},{"n":["r","rm"],"d":"Uninstall a package","o":[{"n":["-S","--save"],"d":"Package will be removed from your dependencies"},{"n":["-D","--save-dev"],"d":"Package will appear in your `devDependencies`"},{"n":["-O","--save-optional"],"d":"Package will appear in your `optionalDependencies`"},{"n":["--no-save"],"d":"Prevents saving to `dependencies`"},{"n":["-g"],"d":"Uninstall global package"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"package","v":1}]},{"n":["un"],"d":"Uninstall a package","o":[{"n":["-S","--save"],"d":"Package will be removed from your dependencies"},{"n":["-D","--save-dev"],"d":"Package will appear in your `devDependencies`"},{"n":["-O","--save-optional"],"d":"Package will appear in your `optionalDependencies`"},{"n":["--no-save"],"d":"Prevents saving to `dependencies`"},{"n":["-g"],"d":"Uninstall global package"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"package","v":1}]},{"n":["remove"],"d":"Uninstall a package","o":[{"n":["-S","--save"],"d":"Package will be removed from your dependencies"},{"n":["-D","--save-dev"],"d":"Package will appear in your `devDependencies`"},{"n":["-O","--save-optional"],"d":"Package will appear in your `optionalDependencies`"},{"n":["--no-save"],"d":"Prevents saving to `dependencies`"},{"n":["-g"],"d":"Uninstall global package"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"package","v":1}]},{"n":["unlink"],"d":"Uninstall a package","o":[{"n":["-S","--save"],"d":"Package will be removed from your dependencies"},{"n":["-D","--save-dev"],"d":"Package will appear in your `devDependencies`"},{"n":["-O","--save-optional"],"d":"Package will appear in your `optionalDependencies`"},{"n":["--no-save"],"d":"Prevents saving to `dependencies`"},{"n":["-g"],"d":"Uninstall global package"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"package","v":1}]},{"n":["unpublish"],"d":"Remove a package from the registry","o":[{"n":["--dry-run"],"d":"Indicates that you don't want npm to make any changes and that it should only report what it would have done"},{"n":["-f","--force"],"d":"Allow unpublishing all versions of a published package. Removes various protections against unfortunate side effects, c…"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}],"a":[{"n":"[<@scope>/]<pkg>[@<version>]"}]},{"n":["unstar"],"d":"Remove an item from your favorite packages","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]},{"n":["--otp"],"d":"One-time password from a two-factor authenticator","a":[{"n":"otp"}]},{"n":["--no-unicode"],"d":"Do not use unicode characters in the tree output"}],"a":[{"n":"pkg","d":"Package to unmark as favorite"}]},{"n":["update","upgrade","up"],"d":"Update a package","o":[{"n":["-g"],"d":"Update global package"},{"n":["--global-style"],"d":"Causes npm to install the package into your local node_modules folder with the same layout it uses with the global node…"},{"n":["--legacy-bundling"],"d":"Causes npm to install the package such that versions of npm prior to 1.4, such as the one included with node 0.8, can i…"},{"n":["--strict-peer-deps"],"d":"If set to true, and --legacy-peer-deps is not set, then any conflicting peerDependencies will be treated as an install …"},{"n":["--no-package-lock"],"d":"Ignores package-lock.json files when installing"},{"n":["--omit"],"d":"Dependency types to omit from the installation tree on disk","a":[{"n":"Package type","s":[{"n":"dev"},{"n":"optional"},{"n":"peer"}]}],"r":1},{"n":["--ignore-scripts"],"d":"If true, npm does not run scripts specified in package.json files"},{"n":["--no-audit"],"d":"Submit audit reports alongside the current npm command to the default registry and all registries configured for scopes"},{"n":["--no-bin-links"],"d":"Tells npm to not create symlinks (or .cmd shims on Windows) for package executables"},{"n":["--no-fund"],"d":"Hides the message at the end of each npm install acknowledging the number of dependencies looking for funding"},{"n":["--save"],"d":"Update the semver values of direct dependencies in your project package.json"},{"n":["--dry-run"],"d":"Indicates that you don't want npm to make any changes and that it should only report what it would have done"},{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"}]},{"n":["version"],"d":"Bump a package version","o":[{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--json"],"d":"Show output in json format"},{"n":["--allow-same-version"],"d":"Prevents throwing an error when npm version is used to set the new version to the same value as the current version"},{"n":["--no-commit-hooks"],"d":"Do not run git commit hooks when using the npm version command"},{"n":["--no-git-tag-version"],"d":"Do not tag the commit when using the npm version command"},{"n":["--preid"],"d":"The \"prerelease identifier\" to use as a prefix for the \"prerelease\" part of a semver. Like the rc in 1.2.0-rc.8","a":[{"n":"prerelease-id"}]},{"n":["--sign-git-tag"],"d":"If set to true, then the npm version command will tag the version using -s to add a signature"}]},{"n":["view","v","info","show"],"d":"View registry info","o":[{"n":["-w","--workspace"],"d":"Enable running a command in the context of the configured workspaces of the current project","a":[{"n":"workspace","v":1}]},{"n":["-ws","--workspaces"],"d":"Enable running a command in the context of all the configured workspaces"},{"n":["--json"],"d":"Show output in json format"}]},{"n":["whoami"],"d":"Display npm username","o":[{"n":["--registry"],"d":"The base URL of the npm registry","a":[{"n":"registry"}]}]}]}
+{
+  "n": ["npm"],
+  "d": "Node package manager",
+  "s": [
+    {
+      "n": ["install", "i", "add"],
+      "d": "Install a package and its dependencies",
+      "o": [
+        {
+          "n": ["-P", "--save-prod"],
+          "d": "Package will appear in your `dependencies`. This is the default unless `-D` or `-O` are present"
+        },
+        { "n": ["-D", "--save-dev"], "d": "Package will appear in your `devDependencies`" },
+        {
+          "n": ["-O", "--save-optional"],
+          "d": "Package will appear in your `optionalDependencies`"
+        },
+        { "n": ["--no-save"], "d": "Prevents saving to `dependencies`" },
+        {
+          "n": ["-E", "--save-exact"],
+          "d": "Saved dependencies will be configured with an exact version rather than using npm's default semver range operator"
+        },
+        {
+          "n": ["-B", "--save-bundle"],
+          "d": "Saved dependencies will also be added to your bundleDependencies list"
+        },
+        {
+          "n": ["-g", "--global"],
+          "d": "Operates in 'global' mode, so that packages are installed into the prefix folder instead of the current working directo…"
+        },
+        {
+          "n": ["--global-style"],
+          "d": "Causes npm to install the package into your local node_modules folder with the same layout it uses with the global node…"
+        },
+        {
+          "n": ["--legacy-bundling"],
+          "d": "Causes npm to install the package such that versions of npm prior to 1.4, such as the one included with node 0.8, can i…"
+        },
+        {
+          "n": ["--legacy-peer-deps"],
+          "d": "Bypass peerDependency auto-installation. Emulate install behavior of NPM v4 through v6"
+        },
+        {
+          "n": ["--strict-peer-deps"],
+          "d": "If set to true, and --legacy-peer-deps is not set, then any conflicting peerDependencies will be treated as an install …"
+        },
+        { "n": ["--no-package-lock"], "d": "Ignores package-lock.json files when installing" },
+        {
+          "n": ["--registry"],
+          "d": "The base URL of the npm registry",
+          "a": [{ "n": "registry" }]
+        },
+        { "n": ["--verbose"], "d": "Show extra information", "a": [{ "n": "verbose" }] },
+        {
+          "n": ["--omit"],
+          "d": "Dependency types to omit from the installation tree on disk",
+          "a": [
+            { "n": "Package type", "s": [{ "n": "dev" }, { "n": "optional" }, { "n": "peer" }] }
+          ],
+          "r": 1
+        },
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--no-audit"],
+          "d": "Submit audit reports alongside the current npm command to the default registry and all registries configured for scopes"
+        },
+        {
+          "n": ["--no-bin-links"],
+          "d": "Tells npm to not create symlinks (or .cmd shims on Windows) for package executables"
+        },
+        {
+          "n": ["--no-fund"],
+          "d": "Hides the message at the end of each npm install acknowledging the number of dependencies looking for funding"
+        },
+        {
+          "n": ["--dry-run"],
+          "d": "Indicates that you don't want npm to make any changes and that it should only report what it would have done"
+        },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "package", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["run", "run-script"],
+      "d": "Run arbitrary package scripts",
+      "o": [
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        {
+          "n": ["--if-present"],
+          "d": "Npm will not exit with an error code when run-script is invoked for a script that isn't defined in the scripts section …"
+        },
+        { "n": ["--silent"] },
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--script-shell"],
+          "d": "The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands",
+          "a": [{ "n": "script-shell" }]
+        },
+        { "n": ["--"], "a": [{ "n": "args", "v": 1 }] }
+      ],
+      "a": [{ "n": "script", "d": "Script to run from your package.json" }]
+    },
+    {
+      "n": ["init"],
+      "d": "Trigger the initialization",
+      "o": [
+        {
+          "n": ["-y", "--yes"],
+          "d": "Automatically answer 'yes' to any prompts that npm might print on the command line"
+        },
+        {
+          "n": ["-w"],
+          "d": "Create the folders and boilerplate expected while also adding a reference to your project workspaces property",
+          "a": [{ "n": "dir" }]
+        }
+      ]
+    },
+    { "n": ["access"], "d": "Set access controls on private packages" },
+    {
+      "n": ["adduser", "login"],
+      "d": "Add a registry user account",
+      "o": [
+        {
+          "n": ["--registry"],
+          "d": "The base URL of the npm registry",
+          "a": [{ "n": "registry" }]
+        },
+        {
+          "n": ["--scope"],
+          "d": "Associate an operation with a scope for a scoped registry",
+          "a": [{ "n": "scope", "d": "Scope name" }]
+        }
+      ]
+    },
+    {
+      "n": ["audit"],
+      "d": "Run a security audit",
+      "s": [
+        {
+          "n": ["fix"],
+          "d": "If the fix argument is provided, then remediations will be applied to the package tree",
+          "o": [
+            {
+              "n": ["--dry-run"],
+              "d": "Indicates that you don't want npm to make any changes and that it should only report what it would have done"
+            },
+            {
+              "n": ["-f", "--force"],
+              "d": "Removes various protections against unfortunate side effects, common mistakes, unnecessary performance degradation, and…"
+            },
+            {
+              "n": ["-w", "--workspace"],
+              "d": "Enable running a command in the context of the configured workspaces of the current project",
+              "a": [{ "n": "workspace", "v": 1 }]
+            },
+            {
+              "n": ["-ws", "--workspaces"],
+              "d": "Enable running a command in the context of all the configured workspaces"
+            }
+          ]
+        }
+      ],
+      "o": [
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        {
+          "n": ["--audit-level"],
+          "d": "The minimum level of vulnerability for npm audit to exit with a non-zero exit code",
+          "a": [
+            {
+              "n": "audit",
+              "s": [
+                { "n": "info" },
+                { "n": "low" },
+                { "n": "moderate" },
+                { "n": "high" },
+                { "n": "critical" },
+                { "n": "none" }
+              ]
+            }
+          ]
+        },
+        {
+          "n": ["--package-lock-only"],
+          "d": "Current operation will only use the package-lock.json, ignoring node_modules"
+        },
+        { "n": ["--json"], "d": "Show output in json format" },
+        {
+          "n": ["--omit"],
+          "d": "Dependency types to omit from the installation tree on disk",
+          "a": [
+            { "n": "Package type", "s": [{ "n": "dev" }, { "n": "optional" }, { "n": "peer" }] }
+          ],
+          "r": 1
+        }
+      ]
+    },
+    {
+      "n": ["bin"],
+      "d": "Print the folder where npm will install executables",
+      "o": [
+        {
+          "n": ["-g", "--global"],
+          "d": "Operates in 'global' mode, so that packages are installed into the prefix folder instead of the current working directo…"
+        }
+      ]
+    },
+    {
+      "n": ["bugs", "issues"],
+      "d": "Report bugs for a package in a web browser",
+      "o": [
+        { "n": ["--no-browser"], "d": "Display in command line instead of browser" },
+        {
+          "n": ["--browser"],
+          "d": "The browser that is called by the npm bugs command to open websites",
+          "a": [{ "n": "browser" }]
+        },
+        { "n": ["--registry"], "d": "The base URL of the npm registry", "a": [{ "n": "registry" }] }
+      ],
+      "a": [{ "n": "package", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["cache"],
+      "d": "Manipulates packages cache",
+      "s": [
+        { "n": ["add"], "d": "Add the specified packages to the local cache" },
+        { "n": ["clean"], "d": "Delete all data out of the cache folder" },
+        {
+          "n": ["verify"],
+          "d": "Verify the contents of the cache folder, garbage collecting any unneeded data, and verifying the integrity of the cache…"
+        }
+      ],
+      "o": [
+        { "n": ["--cache"], "d": "The location of npm's cache directory", "a": [{ "n": "cache" }] }
+      ]
+    },
+    {
+      "n": ["ci", "clean-install", "install-clean"],
+      "d": "Install a project with a clean slate",
+      "o": [
+        {
+          "n": ["--audit"],
+          "d": "When \"true\" submit audit reports alongside the current npm command to the default registry and all registries configure…",
+          "a": [{ "n": "audit", "s": [{ "n": "true" }, { "n": "false" }] }]
+        },
+        {
+          "n": ["--no-audit"],
+          "d": "Do not submit audit reports alongside the current npm command"
+        },
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--script-shell"],
+          "d": "The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands",
+          "a": [{ "n": "script-shell" }]
+        },
+        { "n": ["--verbose"], "d": "Show extra information", "a": [{ "n": "verbose" }] },
+        { "n": ["--registry"], "d": "The base URL of the npm registry", "a": [{ "n": "registry" }] }
+      ]
+    },
+    { "n": ["cit"], "d": "Install a project with a clean slate and run tests" },
+    { "n": ["clean-install-test"], "d": "Install a project with a clean slate and run tests" },
+    { "n": ["completion"], "d": "Tab completion for npm" },
+    {
+      "n": ["config", "c"],
+      "d": "Manage the npm configuration files",
+      "s": [
+        {
+          "n": ["set"],
+          "d": "Sets the config key to the value",
+          "o": [{ "n": ["-g", "--global"], "d": "Sets it globally" }],
+          "a": [{ "n": "key" }, { "n": "value" }]
+        },
+        { "n": ["get"], "d": "Echo the config value to stdout", "a": [{ "n": "key" }] },
+        {
+          "n": ["list"],
+          "d": "Show all the config settings",
+          "o": [
+            { "n": ["-g"], "d": "Lists globally installed packages" },
+            { "n": ["-l"], "d": "Also shows defaults" },
+            { "n": ["--json"], "d": "Show output in json format" }
+          ]
+        },
+        {
+          "n": ["delete"],
+          "d": "Deletes the key from all configuration files",
+          "a": [{ "n": "key" }]
+        },
+        {
+          "n": ["edit"],
+          "d": "Opens the config file in an editor",
+          "o": [{ "n": ["--global"], "d": "Edits the global config" }]
+        }
+      ]
+    },
+    { "n": ["create"], "d": "Create a package.json file" },
+    { "n": ["dedupe", "ddp"], "d": "Reduce duplication in the package tree" },
+    {
+      "n": ["deprecate"],
+      "d": "Deprecate a version of a package",
+      "o": [
+        { "n": ["--registry"], "d": "The base URL of the npm registry", "a": [{ "n": "registry" }] }
+      ]
+    },
+    { "n": ["dist-tag"], "d": "Modify package distribution tags" },
+    {
+      "n": ["docs", "home"],
+      "d": "Open documentation for a package in a web browser",
+      "o": [
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        {
+          "n": ["--registry"],
+          "d": "The base URL of the npm registry",
+          "a": [{ "n": "registry" }]
+        },
+        { "n": ["--no-browser"], "d": "Display in command line instead of browser" },
+        {
+          "n": ["--browser"],
+          "d": "The browser that is called by the npm docs command to open websites",
+          "a": [{ "n": "browser" }]
+        }
+      ],
+      "a": [{ "n": "package", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["doctor"],
+      "d": "Check your npm environment",
+      "o": [
+        { "n": ["--registry"], "d": "The base URL of the npm registry", "a": [{ "n": "registry" }] }
+      ]
+    },
+    {
+      "n": ["edit"],
+      "d": "Edit an installed package",
+      "o": [{ "n": ["--editor"], "d": "The command to run for npm edit or npm config edit" }]
+    },
+    { "n": ["explore"], "d": "Browse an installed package", "a": [{ "n": "package" }] },
+    { "n": ["fund"], "d": "Retrieve funding information" },
+    { "n": ["get"], "d": "Echo the config value to stdout" },
+    {
+      "n": ["help"],
+      "d": "Get help on npm",
+      "o": [
+        {
+          "n": ["--viewer"],
+          "d": "The program to use to view help content",
+          "a": [{ "n": "viewer" }]
+        }
+      ],
+      "a": [{ "n": "term", "d": "Terms to search for", "v": 1 }]
+    },
+    {
+      "n": ["help-search"],
+      "d": "Search npm help documentation",
+      "o": [{ "n": ["-l", "--long"], "d": "Show extended information" }],
+      "a": [{ "n": "text", "d": "Text to search for" }]
+    },
+    { "n": ["hook"], "d": "Manage registry hooks" },
+    { "n": ["install-ci-test"], "d": "Install a project with a clean slate and run tests" },
+    { "n": ["install-test"], "d": "Install package(s) and run tests" },
+    { "n": ["it"], "d": "Install package(s) and run tests" },
+    { "n": ["link"], "d": "Symlink a package folder", "a": [{ "n": "path", "t": "f" }] },
+    { "n": ["ln"], "d": "Symlink a package folder" },
+    {
+      "n": ["logout"],
+      "d": "Log out of the registry",
+      "o": [
+        {
+          "n": ["--registry"],
+          "d": "The base URL of the npm registry",
+          "a": [{ "n": "registry" }]
+        },
+        {
+          "n": ["--scope"],
+          "d": "Associate an operation with a scope for a scoped registry",
+          "a": [{ "n": "scope", "d": "Scope name" }]
+        }
+      ]
+    },
+    {
+      "n": ["ls", "list"],
+      "d": "List installed packages",
+      "o": [
+        { "n": ["-a", "-all"], "d": "Show all outdated or installed packages" },
+        { "n": ["--json"], "d": "Show output in json format" },
+        { "n": ["-l", "--long"], "d": "Show extended information" },
+        {
+          "n": ["-p", "--parseable"],
+          "d": "Output parseable results from commands that write to standard output"
+        },
+        {
+          "n": ["--depth"],
+          "d": "The depth to go when recursing packages",
+          "a": [{ "n": "depth" }]
+        },
+        { "n": ["--link"], "d": "Limits output to only those packages that are linked" },
+        {
+          "n": ["--package-lock-only"],
+          "d": "Current operation will only use the package-lock.json, ignoring node_modules"
+        },
+        { "n": ["--no-unicode"], "d": "Uses unicode characters in the tree output" },
+        {
+          "n": ["-g", "--global"],
+          "d": "Operates in 'global' mode, so that packages are installed into the prefix folder instead of the current working directo…"
+        },
+        {
+          "n": ["--omit"],
+          "d": "Dependency types to omit from the installation tree on disk",
+          "a": [
+            { "n": "Package type", "s": [{ "n": "dev" }, { "n": "optional" }, { "n": "peer" }] }
+          ],
+          "r": 1
+        },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "[@scope]/pkg", "v": 1 }]
+    },
+    {
+      "n": ["org"],
+      "d": "Manage orgs",
+      "s": [
+        {
+          "n": ["set"],
+          "d": "Add a user to an org or manage roles",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [
+            { "n": "orgname", "d": "Organization name" },
+            { "n": "username", "d": "User name" },
+            { "n": "role", "s": [{ "n": "developer" }, { "n": "admin" }, { "n": "owner" }], "o": 1 }
+          ]
+        },
+        {
+          "n": ["rm"],
+          "d": "Remove a user from an org",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [
+            { "n": "orgname", "d": "Organization name" },
+            { "n": "username", "d": "User name" }
+          ]
+        },
+        {
+          "n": ["ls"],
+          "d": "List users in an org or see what roles a particular user has in an org",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            },
+            { "n": ["--json"], "d": "Show output in json format" },
+            {
+              "n": ["-p", "--parseable"],
+              "d": "Output parseable results from commands that write to standard output"
+            }
+          ],
+          "a": [
+            { "n": "orgname", "d": "Organization name" },
+            { "n": "username", "d": "User name", "o": 1 }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["outdated"],
+      "d": "Check for outdated packages",
+      "o": [
+        { "n": ["-a", "-all"], "d": "Show all outdated or installed packages" },
+        { "n": ["--json"], "d": "Show output in json format" },
+        { "n": ["-l", "--long"], "d": "Show extended information" },
+        {
+          "n": ["-p", "--parseable"],
+          "d": "Output parseable results from commands that write to standard output"
+        },
+        { "n": ["-g"], "d": "Checks globally" },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "[<@scope>/]<pkg>", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["owner", "author"],
+      "d": "Manage package owners",
+      "s": [
+        {
+          "n": ["ls"],
+          "d": "List all the users who have access to modify a package and push new versions. Handy when you need to know who to bug fo…",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            }
+          ],
+          "a": [{ "n": "[@scope/]pkg" }]
+        },
+        {
+          "n": ["add"],
+          "d": "Add a new user as a maintainer of a package. This user is enabled to modify metadata, publish new versions, and add oth…",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [{ "n": "user" }, { "n": "[@scope/]pkg" }]
+        },
+        {
+          "n": ["rm"],
+          "d": "Remove a user from the package owner list. This immediately revokes their privileges",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [{ "n": "user" }, { "n": "[@scope/]pkg" }]
+        }
+      ]
+    },
+    {
+      "n": ["pack"],
+      "d": "Create a tarball from a package",
+      "o": [
+        { "n": ["--json"], "d": "Show output in json format" },
+        {
+          "n": ["--dry-run"],
+          "d": "Indicates that you don't want npm to make any changes and that it should only report what it would have done"
+        },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        {
+          "n": ["--pack-destination"],
+          "d": "Directory in which npm pack will save tarballs",
+          "a": [{ "n": "pack-destination", "t": "d" }]
+        }
+      ],
+      "a": [{ "n": "[<@scope>/]<pkg>" }]
+    },
+    {
+      "n": ["ping"],
+      "d": "Ping npm registry",
+      "o": [
+        { "n": ["--registry"], "d": "The base URL of the npm registry", "a": [{ "n": "registry" }] }
+      ]
+    },
+    {
+      "n": ["pkg"],
+      "d": "Manages your package.json",
+      "s": [
+        {
+          "n": ["get"],
+          "d": "Retrieves a value key, defined in your package.json file. It is possible to get multiple values and values for child fi…",
+          "o": [
+            { "n": ["--json"], "d": "Show output in json format" },
+            {
+              "n": ["-w", "--workspace"],
+              "d": "Enable running a command in the context of the configured workspaces of the current project",
+              "a": [{ "n": "workspace", "v": 1 }]
+            },
+            {
+              "n": ["-ws", "--workspaces"],
+              "d": "Enable running a command in the context of all the configured workspaces"
+            }
+          ],
+          "a": [
+            {
+              "n": "field",
+              "d": "Name of the field to get. You can view child fields by separating them with a period",
+              "v": 1
+            }
+          ]
+        },
+        {
+          "n": ["set"],
+          "d": "Sets a value in your package.json based on the field value. It is possible to set multiple values and values for child …",
+          "o": [
+            { "n": ["--json"], "d": "Show output in json format" },
+            {
+              "n": ["-w", "--workspace"],
+              "d": "Enable running a command in the context of the configured workspaces of the current project",
+              "a": [{ "n": "workspace", "v": 1 }]
+            },
+            {
+              "n": ["-ws", "--workspaces"],
+              "d": "Enable running a command in the context of all the configured workspaces"
+            },
+            {
+              "n": ["-f", "--force"],
+              "d": "Removes various protections against unfortunate side effects, common mistakes, unnecessary performance degradation, and…"
+            }
+          ],
+          "a": [
+            {
+              "n": "field",
+              "d": "Name of the field to set. You can set child fields by separating them with a period",
+              "v": 1
+            }
+          ]
+        },
+        {
+          "n": ["delete"],
+          "d": "Deletes a key from your package.json",
+          "o": [
+            {
+              "n": ["-w", "--workspace"],
+              "d": "Enable running a command in the context of the configured workspaces of the current project",
+              "a": [{ "n": "workspace", "v": 1 }]
+            },
+            {
+              "n": ["-ws", "--workspaces"],
+              "d": "Enable running a command in the context of all the configured workspaces"
+            },
+            {
+              "n": ["-f", "--force"],
+              "d": "Removes various protections against unfortunate side effects, common mistakes, unnecessary performance degradation, and…"
+            }
+          ],
+          "a": [
+            {
+              "n": "key",
+              "d": "Name of the key to delete. You can delete child fields by separating them with a period",
+              "v": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["prefix"],
+      "d": "Display prefix",
+      "o": [{ "n": ["-g", "--global"], "d": "Print the global prefix to standard out" }]
+    },
+    {
+      "n": ["profile"],
+      "d": "Change settings on your registry profile",
+      "s": [
+        {
+          "n": ["get"],
+          "d": "Display all of the properties of your profile, or one or more specific properties",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            { "n": ["--json"], "d": "Show output in json format" },
+            {
+              "n": ["-p", "--parseable"],
+              "d": "Output parseable results from commands that write to standard output"
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [{ "n": "property", "d": "Property name", "o": 1 }]
+        },
+        {
+          "n": ["set"],
+          "d": "Set the value of a profile property",
+          "s": [
+            {
+              "n": ["password"],
+              "d": "Change your password. This is interactive, you'll be prompted for your current password and a new password"
+            }
+          ],
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            { "n": ["--json"], "d": "Show output in json format" },
+            {
+              "n": ["-p", "--parseable"],
+              "d": "Output parseable results from commands that write to standard output"
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [
+            {
+              "n": "property",
+              "d": "Property name",
+              "s": [
+                { "n": "email" },
+                { "n": "fullname" },
+                { "n": "homepage" },
+                { "n": "freenode" },
+                { "n": "twitter" },
+                { "n": "github" }
+              ]
+            },
+            { "n": "value", "d": "Property value" }
+          ]
+        },
+        {
+          "n": ["enable-2fa"],
+          "d": "Enables two-factor authentication",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [
+            {
+              "n": "mode",
+              "d": "Mode for two-factor authentication. Defaults to auth-and-writes mode",
+              "s": [
+                {
+                  "n": "auth-only",
+                  "d": "Require an OTP when logging in or making changes to your account's authentication"
+                },
+                {
+                  "n": "auth-and-writes",
+                  "d": "Requires an OTP at all the times auth-only does, and also requires one when publishing a module, setting the latest dis…"
+                }
+              ],
+              "o": 1
+            }
+          ]
+        },
+        {
+          "n": ["disable-2fa"],
+          "d": "Disables two-factor authentication",
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["prune"],
+      "d": "Remove extraneous packages",
+      "o": [
+        {
+          "n": ["--omit"],
+          "d": "Dependency types to omit from the installation tree on disk",
+          "a": [
+            { "n": "Package type", "s": [{ "n": "dev" }, { "n": "optional" }, { "n": "peer" }] }
+          ],
+          "r": 1
+        },
+        {
+          "n": ["--dry-run"],
+          "d": "Indicates that you don't want npm to make any changes and that it should only report what it would have done"
+        },
+        { "n": ["--json"], "d": "Show output in json format" },
+        { "n": ["--production"], "d": "Remove the packages specified in your devDependencies" },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "[<@scope>/]<pkg>", "o": 1 }]
+    },
+    {
+      "n": ["publish"],
+      "d": "Publish a package",
+      "o": [
+        {
+          "n": ["--tag"],
+          "d": "Registers the published package with the given tag",
+          "a": [{ "n": "tag" }]
+        },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        {
+          "n": ["--access"],
+          "d": "Sets scoped package to be publicly viewable if set to 'public'",
+          "a": [{ "s": [{ "n": "restricted" }, { "n": "public" }] }]
+        },
+        {
+          "n": ["--dry-run"],
+          "d": "Indicates that you don't want npm to make any changes and that it should only report what it would have done"
+        },
+        {
+          "n": ["--otp"],
+          "d": "One-time password from a two-factor authenticator",
+          "a": [{ "n": "otp" }]
+        }
+      ],
+      "a": [
+        {
+          "n": "tarball|folder",
+          "d": "A url or file path to a gzipped tar archive containing a single folder with a package.json file inside | A folder conta…",
+          "o": 1,
+          "t": "d"
+        }
+      ]
+    },
+    {
+      "n": ["rebuild", "rb"],
+      "d": "Rebuild a package",
+      "o": [
+        {
+          "n": ["-g", "--global"],
+          "d": "Operates in 'global' mode, so that packages are installed into the prefix folder instead of the current working directo…"
+        },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--no-bin-links"],
+          "d": "Tells npm to not create symlinks (or .cmd shims on Windows) for package executables"
+        }
+      ],
+      "a": [{ "n": "[<@scope>/]<pkg>[@<version>]" }]
+    },
+    {
+      "n": ["repo"],
+      "d": "Open package repository page in the browser",
+      "o": [
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        { "n": ["--no-browser"], "d": "Display in command line instead of browser" },
+        {
+          "n": ["--browser"],
+          "d": "The browser that is called by the npm repo command to open websites",
+          "a": [{ "n": "browser" }]
+        }
+      ],
+      "a": [{ "n": "package", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["restart"],
+      "d": "Restart a package",
+      "o": [
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--script-shell"],
+          "d": "The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands",
+          "a": [{ "n": "script-shell" }]
+        },
+        { "n": ["--"], "a": [{ "n": "arg", "d": "Arguments to be passed to the restart script" }] }
+      ]
+    },
+    {
+      "n": ["root"],
+      "d": "Display npm root",
+      "o": [
+        {
+          "n": ["-g", "--global"],
+          "d": "Print the effective global node_modules folder to standard out"
+        }
+      ]
+    },
+    {
+      "n": ["search", "s", "se", "find"],
+      "d": "Search for packages",
+      "o": [
+        { "n": ["-l", "--long"], "d": "Show extended information" },
+        { "n": ["--json"], "d": "Show output in json format" },
+        {
+          "n": ["--color"],
+          "d": "Show colors",
+          "a": [{ "n": "always", "d": "Always show colors", "s": [{ "n": "always" }] }]
+        },
+        { "n": ["--no-color"], "d": "Do not show colors" },
+        {
+          "n": ["-p", "--parseable"],
+          "d": "Output parseable results from commands that write to standard output"
+        },
+        { "n": ["--no-description"], "d": "Do not show descriptions" },
+        {
+          "n": ["--searchopts"],
+          "d": "Space-separated options that are always passed to search",
+          "a": [{ "n": "searchopts" }]
+        },
+        {
+          "n": ["--searchexclude"],
+          "d": "Space-separated options that limit the results from search",
+          "a": [{ "n": "searchexclude" }]
+        },
+        {
+          "n": ["--registry"],
+          "d": "The base URL of the npm registry",
+          "a": [{ "n": "registry" }]
+        },
+        {
+          "n": ["--prefer-online"],
+          "d": "If true, staleness checks for cached data will be forced, making the CLI look for updates immediately even for fresh pa…"
+        },
+        {
+          "n": ["--prefer-offline"],
+          "d": "If true, staleness checks for cached data will be bypassed, but missing data will be requested from the server"
+        },
+        {
+          "n": ["--offline"],
+          "d": "Force offline mode: no network requests will be done during install"
+        }
+      ],
+      "a": [{ "n": "search terms", "v": 1 }]
+    },
+    { "n": ["set"], "d": "Sets the config key to the value" },
+    {
+      "n": ["set-script"],
+      "d": "Set tasks in the scripts section of package.json",
+      "o": [
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [
+        {
+          "n": "script",
+          "d": "Name of the task to be added to the scripts section of package.json"
+        },
+        { "n": "command", "d": "Command to run when script is called" }
+      ]
+    },
+    { "n": ["shrinkwrap"], "d": "Lock down dependency versions for publication" },
+    {
+      "n": ["star"],
+      "d": "Mark your favorite packages",
+      "o": [
+        {
+          "n": ["--registry"],
+          "d": "The base URL of the npm registry",
+          "a": [{ "n": "registry" }]
+        },
+        { "n": ["--no-unicode"], "d": "Do not use unicode characters in the tree output" }
+      ],
+      "a": [{ "n": "pkg", "d": "Package to mark as favorite" }]
+    },
+    {
+      "n": ["stars"],
+      "d": "View packages marked as favorites",
+      "o": [
+        { "n": ["--registry"], "d": "The base URL of the npm registry", "a": [{ "n": "registry" }] }
+      ],
+      "a": [{ "n": "user", "d": "View packages marked as favorites by <user>", "o": 1 }]
+    },
+    {
+      "n": ["start"],
+      "d": "Start a package",
+      "o": [
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--script-shell"],
+          "d": "The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands",
+          "a": [{ "n": "script-shell" }]
+        },
+        { "n": ["--"], "a": [{ "n": "arg", "d": "Arguments to be passed to the start script" }] }
+      ]
+    },
+    {
+      "n": ["stop"],
+      "d": "Stop a package",
+      "o": [
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--script-shell"],
+          "d": "The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands",
+          "a": [{ "n": "script-shell" }]
+        },
+        { "n": ["--"], "a": [{ "n": "arg", "d": "Arguments to be passed to the stop script" }] }
+      ]
+    },
+    {
+      "n": ["team"],
+      "d": "Manage organization teams and team memberships",
+      "s": [
+        {
+          "n": ["create"],
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [{ "n": "scope:team" }]
+        },
+        {
+          "n": ["destroy"],
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [{ "n": "scope:team" }]
+        },
+        {
+          "n": ["add"],
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [{ "n": "scope:team" }, { "n": "user" }]
+        },
+        {
+          "n": ["rm"],
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            {
+              "n": ["--otp"],
+              "d": "One-time password from a two-factor authenticator",
+              "a": [{ "n": "otp" }]
+            }
+          ],
+          "a": [{ "n": "scope:team" }, { "n": "user" }]
+        },
+        {
+          "n": ["ls"],
+          "o": [
+            {
+              "n": ["--registry"],
+              "d": "The base URL of the npm registry",
+              "a": [{ "n": "registry" }]
+            },
+            { "n": ["--json"], "d": "Show output in json format" },
+            {
+              "n": ["-p", "--parseable"],
+              "d": "Output parseable results from commands that write to standard output"
+            }
+          ],
+          "a": [{ "n": "scope|scope:team" }]
+        }
+      ]
+    },
+    {
+      "n": ["test", "tst", "t"],
+      "d": "Test a package",
+      "o": [
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--script-shell"],
+          "d": "The shell to use for scripts run with the npm exec, npm run and npm init <pkg> commands",
+          "a": [{ "n": "script-shell" }]
+        }
+      ]
+    },
+    {
+      "n": ["token"],
+      "d": "Manage your authentication tokens",
+      "s": [
+        {
+          "n": ["list"],
+          "d": "Shows a table of all active authentication tokens",
+          "o": [
+            { "n": ["--json"], "d": "Show output in json format" },
+            {
+              "n": ["-p", "--parseable"],
+              "d": "Output parseable results from commands that write to standard output"
+            }
+          ]
+        },
+        {
+          "n": ["create"],
+          "d": "Create a new authentication token",
+          "o": [
+            {
+              "n": ["--read-only"],
+              "d": "This is used to mark a token as unable to publish when configuring limited access tokens with the npm token create comm…"
+            },
+            {
+              "n": ["--cidr"],
+              "d": "This is a list of CIDR address to be used when configuring limited access tokens with the npm token create command",
+              "a": [{ "n": "cidr" }],
+              "r": 1
+            }
+          ]
+        },
+        {
+          "n": ["revoke"],
+          "d": "Immediately removes an authentication token from the registry. You will no longer be able to use it",
+          "a": [{ "n": "idtoken" }]
+        }
+      ],
+      "o": [
+        {
+          "n": ["--registry"],
+          "d": "The base URL of the npm registry",
+          "a": [{ "n": "registry" }]
+        },
+        {
+          "n": ["--otp"],
+          "d": "One-time password from a two-factor authenticator",
+          "a": [{ "n": "otp" }]
+        }
+      ]
+    },
+    {
+      "n": ["uninstall"],
+      "d": "Uninstall a package",
+      "o": [
+        { "n": ["-S", "--save"], "d": "Package will be removed from your dependencies" },
+        { "n": ["-D", "--save-dev"], "d": "Package will appear in your `devDependencies`" },
+        {
+          "n": ["-O", "--save-optional"],
+          "d": "Package will appear in your `optionalDependencies`"
+        },
+        { "n": ["--no-save"], "d": "Prevents saving to `dependencies`" },
+        { "n": ["-g"], "d": "Uninstall global package" },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "package", "v": 1 }]
+    },
+    {
+      "n": ["r", "rm"],
+      "d": "Uninstall a package",
+      "o": [
+        { "n": ["-S", "--save"], "d": "Package will be removed from your dependencies" },
+        { "n": ["-D", "--save-dev"], "d": "Package will appear in your `devDependencies`" },
+        {
+          "n": ["-O", "--save-optional"],
+          "d": "Package will appear in your `optionalDependencies`"
+        },
+        { "n": ["--no-save"], "d": "Prevents saving to `dependencies`" },
+        { "n": ["-g"], "d": "Uninstall global package" },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "package", "v": 1 }]
+    },
+    {
+      "n": ["un"],
+      "d": "Uninstall a package",
+      "o": [
+        { "n": ["-S", "--save"], "d": "Package will be removed from your dependencies" },
+        { "n": ["-D", "--save-dev"], "d": "Package will appear in your `devDependencies`" },
+        {
+          "n": ["-O", "--save-optional"],
+          "d": "Package will appear in your `optionalDependencies`"
+        },
+        { "n": ["--no-save"], "d": "Prevents saving to `dependencies`" },
+        { "n": ["-g"], "d": "Uninstall global package" },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "package", "v": 1 }]
+    },
+    {
+      "n": ["remove"],
+      "d": "Uninstall a package",
+      "o": [
+        { "n": ["-S", "--save"], "d": "Package will be removed from your dependencies" },
+        { "n": ["-D", "--save-dev"], "d": "Package will appear in your `devDependencies`" },
+        {
+          "n": ["-O", "--save-optional"],
+          "d": "Package will appear in your `optionalDependencies`"
+        },
+        { "n": ["--no-save"], "d": "Prevents saving to `dependencies`" },
+        { "n": ["-g"], "d": "Uninstall global package" },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "package", "v": 1 }]
+    },
+    {
+      "n": ["unlink"],
+      "d": "Uninstall a package",
+      "o": [
+        { "n": ["-S", "--save"], "d": "Package will be removed from your dependencies" },
+        { "n": ["-D", "--save-dev"], "d": "Package will appear in your `devDependencies`" },
+        {
+          "n": ["-O", "--save-optional"],
+          "d": "Package will appear in your `optionalDependencies`"
+        },
+        { "n": ["--no-save"], "d": "Prevents saving to `dependencies`" },
+        { "n": ["-g"], "d": "Uninstall global package" },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "package", "v": 1 }]
+    },
+    {
+      "n": ["unpublish"],
+      "d": "Remove a package from the registry",
+      "o": [
+        {
+          "n": ["--dry-run"],
+          "d": "Indicates that you don't want npm to make any changes and that it should only report what it would have done"
+        },
+        {
+          "n": ["-f", "--force"],
+          "d": "Allow unpublishing all versions of a published package. Removes various protections against unfortunate side effects, c…"
+        },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ],
+      "a": [{ "n": "[<@scope>/]<pkg>[@<version>]" }]
+    },
+    {
+      "n": ["unstar"],
+      "d": "Remove an item from your favorite packages",
+      "o": [
+        {
+          "n": ["--registry"],
+          "d": "The base URL of the npm registry",
+          "a": [{ "n": "registry" }]
+        },
+        {
+          "n": ["--otp"],
+          "d": "One-time password from a two-factor authenticator",
+          "a": [{ "n": "otp" }]
+        },
+        { "n": ["--no-unicode"], "d": "Do not use unicode characters in the tree output" }
+      ],
+      "a": [{ "n": "pkg", "d": "Package to unmark as favorite" }]
+    },
+    {
+      "n": ["update", "upgrade", "up"],
+      "d": "Update a package",
+      "o": [
+        { "n": ["-g"], "d": "Update global package" },
+        {
+          "n": ["--global-style"],
+          "d": "Causes npm to install the package into your local node_modules folder with the same layout it uses with the global node…"
+        },
+        {
+          "n": ["--legacy-bundling"],
+          "d": "Causes npm to install the package such that versions of npm prior to 1.4, such as the one included with node 0.8, can i…"
+        },
+        {
+          "n": ["--strict-peer-deps"],
+          "d": "If set to true, and --legacy-peer-deps is not set, then any conflicting peerDependencies will be treated as an install …"
+        },
+        { "n": ["--no-package-lock"], "d": "Ignores package-lock.json files when installing" },
+        {
+          "n": ["--omit"],
+          "d": "Dependency types to omit from the installation tree on disk",
+          "a": [
+            { "n": "Package type", "s": [{ "n": "dev" }, { "n": "optional" }, { "n": "peer" }] }
+          ],
+          "r": 1
+        },
+        {
+          "n": ["--ignore-scripts"],
+          "d": "If true, npm does not run scripts specified in package.json files"
+        },
+        {
+          "n": ["--no-audit"],
+          "d": "Submit audit reports alongside the current npm command to the default registry and all registries configured for scopes"
+        },
+        {
+          "n": ["--no-bin-links"],
+          "d": "Tells npm to not create symlinks (or .cmd shims on Windows) for package executables"
+        },
+        {
+          "n": ["--no-fund"],
+          "d": "Hides the message at the end of each npm install acknowledging the number of dependencies looking for funding"
+        },
+        {
+          "n": ["--save"],
+          "d": "Update the semver values of direct dependencies in your project package.json"
+        },
+        {
+          "n": ["--dry-run"],
+          "d": "Indicates that you don't want npm to make any changes and that it should only report what it would have done"
+        },
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        }
+      ]
+    },
+    {
+      "n": ["version"],
+      "d": "Bump a package version",
+      "o": [
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        { "n": ["--json"], "d": "Show output in json format" },
+        {
+          "n": ["--allow-same-version"],
+          "d": "Prevents throwing an error when npm version is used to set the new version to the same value as the current version"
+        },
+        {
+          "n": ["--no-commit-hooks"],
+          "d": "Do not run git commit hooks when using the npm version command"
+        },
+        {
+          "n": ["--no-git-tag-version"],
+          "d": "Do not tag the commit when using the npm version command"
+        },
+        {
+          "n": ["--preid"],
+          "d": "The \"prerelease identifier\" to use as a prefix for the \"prerelease\" part of a semver. Like the rc in 1.2.0-rc.8",
+          "a": [{ "n": "prerelease-id" }]
+        },
+        {
+          "n": ["--sign-git-tag"],
+          "d": "If set to true, then the npm version command will tag the version using -s to add a signature"
+        }
+      ]
+    },
+    {
+      "n": ["view", "v", "info", "show"],
+      "d": "View registry info",
+      "o": [
+        {
+          "n": ["-w", "--workspace"],
+          "d": "Enable running a command in the context of the configured workspaces of the current project",
+          "a": [{ "n": "workspace", "v": 1 }]
+        },
+        {
+          "n": ["-ws", "--workspaces"],
+          "d": "Enable running a command in the context of all the configured workspaces"
+        },
+        { "n": ["--json"], "d": "Show output in json format" }
+      ]
+    },
+    {
+      "n": ["whoami"],
+      "d": "Display npm username",
+      "o": [
+        { "n": ["--registry"], "d": "The base URL of the npm registry", "a": [{ "n": "registry" }] }
+      ]
+    }
+  ]
+}

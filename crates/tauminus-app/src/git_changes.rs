@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use tauminus_domain::git_status::{
     DiffContent, DiffScope, DiffStats, EMPTY_TREE_SHA1, EMPTY_TREE_SHA256, FileDiff,
-    GIT_TIMEOUT_MS, GitFileState, GitMessageError, GitParseError, GitPathError, GitStatus,
-    GitStatusEntry, MAX_COMMIT_MESSAGE_BYTES, MAX_DIFF_BYTES, MAX_STATUS_BYTES, MAX_STATUS_ENTRIES,
-    MAX_STDERR_BYTES, REFRESH_DEBOUNCE_MS, RefreshDirective, RefreshSchedule, RefreshTrigger,
-    cap_stderr, is_not_a_repository, parse_diff_with_numstat, parse_status,
+    GIT_TIMEOUT_MS, GitBranch, GitFileState, GitMessageError, GitParseError, GitPathError,
+    GitStatus, GitStatusEntry, MAX_COMMIT_MESSAGE_BYTES, MAX_DIFF_BYTES, MAX_STATUS_BYTES,
+    MAX_STATUS_ENTRIES, MAX_STDERR_BYTES, REFRESH_DEBOUNCE_MS, RefreshDirective, RefreshSchedule,
+    RefreshTrigger, cap_stderr, is_not_a_repository, parse_diff_with_numstat, parse_status,
     validate_commit_message, validate_repo_path,
 };
 use tauminus_domain::{HostPath, HostRef, OsFamily, ProjectId};
@@ -30,6 +30,10 @@ use crate::ports::{
 use crate::project_files::ProjectScope;
 
 const SMALL_OUTPUT: usize = 16 * 1024;
+/// A push talks to the network, so it gets longer than a local Git command.
+const PUSH_TIMEOUT_MS: u64 = 120_000;
+/// Deleted files one roll back checks, one host round trip per path and folder.
+const MAX_ROLLBACK_DELETED: usize = 200;
 const MAX_BATCH_BYTES: usize = 6 * 1024;
 const MAX_BATCH_PATHS: usize = 128;
 
@@ -68,6 +72,8 @@ pub enum GitError {
     NotARepository,
     #[error("there are no staged changes to commit")]
     NothingStaged,
+    #[error("there are no commits to push")]
+    NothingToPush,
     #[error("Git {0} is in progress")]
     OperationInProgress(&'static str),
     #[error("enter a commit message")]
@@ -80,6 +86,8 @@ pub enum GitError {
     FileNotFound,
     #[error("select between 1 and 20,000 file paths")]
     InvalidSelection,
+    #[error("{0}")]
+    CommitUnconfirmed(Box<Self>),
     #[error("Git did not finish in time")]
     TimedOut,
     #[error("{0}")]
@@ -114,8 +122,17 @@ impl From<ExecError> for GitError {
     }
 }
 
+/// What a push sent: the commits of `branch` now on `upstream`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushResult {
+    pub branch: String,
+    pub upstream: String,
+    pub commits: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitResult {
+    pub oid: String,
     pub summary: String,
     pub branch: Option<String>,
     pub file_count: Option<u32>,
@@ -124,6 +141,8 @@ pub struct CommitResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedGitStatus {
     pub status: Arc<GitStatus>,
+    /// Digest of the exact porcelain v2 records shown in the inspector.
+    pub review_id: String,
     pub stale: bool,
 }
 
@@ -137,6 +156,8 @@ type StatusResult = Result<CachedGitStatus, GitError>;
 struct Cache {
     repo: Option<RepoIdentity>,
     pending_commit: Option<UncertainCommit>,
+    // A reviewed commit can succeed even if the renderer never receives its reply.
+    last_reviewed_commit: Option<UncertainCommit>,
     last_status: Option<StatusSnapshot>,
     refresh: RefreshSchedule,
     pending: Option<watch::Sender<Option<StatusResult>>>,
@@ -144,6 +165,16 @@ struct Cache {
     counts_pending: bool,
     offline_epoch: u64,
     retired: bool,
+}
+
+impl Cache {
+    fn finish_commit(&mut self, published: bool) {
+        if let Some(attempt) = self.pending_commit.take()
+            && published
+        {
+            self.last_reviewed_commit = attempt.tree.is_some().then_some(attempt);
+        }
+    }
 }
 
 struct StatusSnapshot {
@@ -220,6 +251,7 @@ impl ProjectGitState {
 
     fn observe_error(&self, error: &GitError) {
         match error {
+            GitError::CommitUnconfirmed(cause) => self.observe_error(cause),
             GitError::Unreachable(_) | GitError::TimedOut => self.mark_stale(),
             GitError::NotARepository | GitError::ScopeChanged(_) => self.invalidate_repository(),
             _ => (),
@@ -233,6 +265,7 @@ impl ProjectGitState {
         cache.refresh.clear_pending();
         cache.last_status = None;
         cache.pending_commit = None;
+        cache.last_reviewed_commit = None;
         if let Some(pending) = cache.pending.take() {
             pending.send_replace(Some(Err(GitError::Unavailable(
                 "project scope changed".into(),
@@ -356,7 +389,10 @@ impl ProjectRegistry {
                 return true;
             }
             let cache = state.cache();
-            cache.last_status.is_some() || cache.pending_commit.is_some() || cache.worker_active
+            cache.last_status.is_some()
+                || cache.pending_commit.is_some()
+                || cache.last_reviewed_commit.is_some()
+                || cache.worker_active
         });
         self.operations
             .retain(|_, operation| operation.strong_count() > 0);
@@ -367,7 +403,10 @@ impl ProjectRegistry {
 
 /// Git state belongs to the project. A scheduled refresh or mutation owns
 /// its host lease independently of its caller.
+#[derive(Clone)]
 pub struct GitChanges {
+    review: Option<GitBranch>,
+    commit_tree: Option<String>,
     exec: Arc<dyn HostExec>,
     debounce: Duration,
     projects: Arc<Mutex<ProjectRegistry>>,
@@ -386,11 +425,29 @@ impl GitChanges {
     #[must_use]
     pub fn new(exec: Arc<dyn HostExec>) -> Self {
         Self {
+            review: None,
+            commit_tree: None,
             exec,
             debounce: Duration::from_millis(REFRESH_DEBOUNCE_MS),
             projects: Arc::default(),
             scope_lookup: Arc::default(),
         }
+    }
+
+    /// Bind subsequent mutations to the branch snapshot shown by the Changes panel.
+    #[must_use]
+    pub fn reviewed(&self, branch: GitBranch) -> Self {
+        Self {
+            review: Some(branch),
+            ..self.clone()
+        }
+    }
+
+    /// Binds commit and amend to the immutable tree that was confirmed.
+    #[must_use]
+    pub fn with_commit_tree(mut self, tree: Option<String>) -> Self {
+        self.commit_tree = tree;
+        self
     }
 
     /// Verify a disposable checkout using the same sealed policy as the Changes panel.
@@ -609,6 +666,73 @@ impl GitChanges {
         result.map_err(public_error)
     }
 
+    /// The last commit's message, for an amend to start from; `None` before
+    /// the first commit.
+    ///
+    /// # Errors
+    /// Returns an error when Git cannot read it.
+    pub async fn head_message(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+    ) -> Result<Option<String>, GitError> {
+        let state = self.project(id, scope)?;
+        let _operation = state.operation.lock().await;
+        state.check_scope()?;
+        let result = async {
+            GitHost::inspect(&*self.exec, &state, false)
+                .await?
+                .head_message()
+                .await
+        }
+        .await;
+        if let Err(error) = &result {
+            state.observe_error(error);
+        }
+        result.map_err(public_error)
+    }
+
+    /// Which of `paths` (repository-relative, as status reports them) Git
+    /// ignores, so the Files tree can dim them. Asked for the entries of
+    /// one listed folder at a time, at most 2,000; tracked
+    /// files are never reported. Read only: the index is not touched.
+    ///
+    /// # Errors
+    /// Returns an error for invalid paths or when Git cannot answer.
+    pub async fn ignored(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        paths: &[String],
+    ) -> Result<Vec<String>, GitError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        if paths.len() > MAX_IGNORE_QUERY {
+            return Err(GitError::InvalidSelection);
+        }
+        let mut paths = paths
+            .iter()
+            .map(|path| operand(scope.root.family(), path))
+            .collect::<Result<Vec<_>, _>>()?;
+        paths.sort_unstable();
+        paths.dedup();
+        let state = self.project(id, scope)?;
+        let _operation = state.operation.lock().await;
+        state.check_scope()?;
+        let result = async {
+            GitHost::inspect(&*self.exec, &state, false)
+                .await?
+                .ignored(&paths)
+                .await
+        }
+        .await;
+        if let Err(error) = &result {
+            state.observe_error(error);
+        }
+        result.map_err(public_error)
+    }
+
     /// # Errors
     /// Returns an error for invalid paths or a failed Git index update.
     pub async fn stage(
@@ -641,21 +765,51 @@ impl GitChanges {
         if paths.is_empty() || paths.len() > MAX_STATUS_ENTRIES {
             return Err(GitError::InvalidSelection);
         }
-        let mut paths = paths
-            .iter()
-            .map(|path| operand(scope.root.family(), path))
-            .collect::<Result<Vec<_>, _>>()?;
-        paths.sort_unstable();
-        paths.dedup();
-        if paths.iter().map(|path| path.len() + 1).sum::<usize>() > MAX_STATUS_BYTES {
+        let paths = index_operands(scope.root.family(), paths)?;
+        let state = self.project(id, scope)?;
+        let exec = Arc::clone(&self.exec);
+        let review = self.review.clone();
+        mutate(state, move |state, cancel| async move {
+            GitHost::inspect(&*exec, &state, false)
+                .await?
+                .update_index(&paths, operation, review.as_ref(), cancel)
+                .await
+        })
+        .await
+    }
+
+    /// Prepares the selected tree for confirmation or applies that same selection.
+    /// The host compares both sides of an apply while holding the index lock.
+    ///
+    /// # Errors
+    /// Returns an error when the reviewed status, branch, index or selected content changed.
+    pub async fn select_commit_tree(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        stage: &[String],
+        unstage: &[String],
+        status_id: String,
+        expected: Option<(String, String)>,
+    ) -> Result<(String, String), GitError> {
+        let Some(review) = self.review.clone() else {
+            return Err(changed_review());
+        };
+        if !valid_oid(&status_id, 64)
+            || stage.len().saturating_add(unstage.len()) > MAX_STATUS_ENTRIES
+        {
+            return Err(GitError::InvalidSelection);
+        }
+        let stage = index_operands(scope.root.family(), stage)?;
+        let unstage = index_operands(scope.root.family(), unstage)?;
+        if stage.iter().any(|p| unstage.binary_search(p).is_ok()) {
             return Err(GitError::InvalidSelection);
         }
         let state = self.project(id, scope)?;
         let exec = Arc::clone(&self.exec);
         mutate(state, move |state, cancel| async move {
-            GitHost::inspect(&*exec, &state, false)
-                .await?
-                .update_index(&paths, operation, cancel)
+            let host = GitHost::inspect(&*exec, &state, false).await?;
+            host.select_commit_tree(&stage, &unstage, &review, &status_id, expected, cancel)
                 .await
         })
         .await
@@ -669,18 +823,126 @@ impl GitChanges {
         scope: &ProjectScope,
         message: &str,
     ) -> Result<CommitResult, GitError> {
+        self.commit_as(id, scope, message, false).await
+    }
+
+    /// Replaces the last commit with one of what is staged and `message`.
+    ///
+    /// # Errors
+    /// As [`Self::commit`], and when there is no commit yet or the last
+    /// commit is already on the branch's upstream, which would need a force push.
+    pub async fn amend(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        message: &str,
+    ) -> Result<CommitResult, GitError> {
+        self.commit_as(id, scope, message, true).await
+    }
+
+    /// Pushes the current branch's commits to its configured upstream, never
+    /// forced.
+    ///
+    /// # Errors
+    /// Returns an error for a detached HEAD, a branch without an upstream, a
+    /// branch behind its upstream, nothing to push, or a failed push.
+    pub async fn push(&self, id: &ProjectId, scope: &ProjectScope) -> Result<PushResult, GitError> {
+        let state = self.project(id, scope)?;
+        let exec = Arc::clone(&self.exec);
+        let review = self.review.clone();
+        mutate(state, move |state, cancel| async move {
+            let pushed = GitHost::inspect(&*exec, &state, false)
+                .await?
+                .push(review.as_ref(), cancel)
+                .await?;
+            if state
+                .cache()
+                .last_reviewed_commit
+                .as_ref()
+                .is_some_and(|last| last.result.branch.as_deref() == Some(&pushed.branch))
+            {
+                state.cache().last_reviewed_commit = None;
+            }
+            Ok(pushed)
+        })
+        .await
+    }
+
+    /// Returns tracked files to their version in HEAD, in the index and the
+    /// working tree. Their local changes are lost.
+    ///
+    /// # Errors
+    /// Returns an error for invalid paths, a path that is untracked, added,
+    /// renamed or in conflict, or a failed Git command.
+    pub async fn rollback(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        paths: &[String],
+    ) -> Result<(), GitError> {
+        if paths.is_empty() || paths.len() > MAX_STATUS_ENTRIES {
+            return Err(GitError::InvalidSelection);
+        }
+        let mut paths = paths
+            .iter()
+            .map(|path| operand(scope.root.family(), path))
+            .collect::<Result<Vec<_>, _>>()?;
+        paths.sort_unstable();
+        paths.dedup();
+        if paths.iter().map(|path| path.len() + 1).sum::<usize>() > MAX_STATUS_BYTES {
+            return Err(GitError::InvalidSelection);
+        }
+        let state = self.project(id, scope)?;
+        let exec = Arc::clone(&self.exec);
+        let review = self.review.clone();
+        mutate(state, move |state, cancel| async move {
+            GitHost::inspect(&*exec, &state, false)
+                .await?
+                .rollback(&paths, review.as_ref(), cancel)
+                .await
+        })
+        .await
+    }
+
+    async fn commit_as(
+        &self,
+        id: &ProjectId,
+        scope: &ProjectScope,
+        message: &str,
+        amend: bool,
+    ) -> Result<CommitResult, GitError> {
         validate_commit_message(message).map_err(|error| match error {
             GitMessageError::Empty => GitError::EmptyCommitMessage,
             GitMessageError::Invalid => GitError::InvalidCommitMessage,
         })?;
         let state = self.project(id, scope)?;
         let exec = Arc::clone(&self.exec);
+        let review = self.review.clone();
         let message = message.to_owned();
+        let tree = self.commit_tree.clone();
         mutate(state, move |state, cancel| async move {
-            GitHost::inspect(&*exec, &state, false)
-                .await?
-                .commit(&message, cancel)
-                .await
+            let review = review.as_ref();
+            let tree = tree.as_deref();
+            let outcome = async {
+                GitHost::inspect(&*exec, &state, false)
+                    .await?
+                    .commit(&message, amend, review, tree, cancel)
+                    .await
+            }
+            .await;
+            outcome.map_err(|error| {
+                let cache = state.cache();
+                if tree.is_some()
+                    && [&cache.pending_commit, &cache.last_reviewed_commit]
+                        .into_iter()
+                        .flatten()
+                        .any(|attempt| attempt.matches(&message, amend, review, tree))
+                {
+                    GitError::CommitUnconfirmed(Box::new(error))
+                } else {
+                    error
+                }
+            })
         })
         .await
     }
@@ -762,6 +1024,20 @@ impl ProjectScopeFence for GitChanges {
     }
 }
 
+/// Paths a Files tree asks about at once: the entries of one folder.
+pub(crate) const MAX_IGNORE_QUERY: usize = 2_000;
+
+/// `check-ignore -z` output: each path ends with a NUL. A path that is not
+/// UTF-8 cannot have come from the view and is dropped.
+fn parse_ignored(stdout: &[u8]) -> Vec<String> {
+    stdout
+        .split(|&byte| byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn operand(family: OsFamily, path: &str) -> Result<String, GitPathError> {
     validate_repo_path(family, path)?;
     Ok(if family == OsFamily::Windows {
@@ -769,6 +1045,19 @@ fn operand(family: OsFamily, path: &str) -> Result<String, GitPathError> {
     } else {
         path.to_owned()
     })
+}
+
+fn index_operands(family: OsFamily, paths: &[String]) -> Result<Vec<String>, GitError> {
+    let mut paths = paths
+        .iter()
+        .map(|path| operand(family, path))
+        .collect::<Result<Vec<_>, _>>()?;
+    paths.sort_unstable();
+    paths.dedup();
+    if paths.iter().map(|path| path.len() + 1).sum::<usize>() > MAX_STATUS_BYTES {
+        return Err(GitError::InvalidSelection);
+    }
+    Ok(paths)
 }
 
 async fn mutate<T, F>(
@@ -887,7 +1176,7 @@ async fn refresh(
     let result = async {
         state.check_scope()?;
         let git = GitHost::inspect(exec, state, passive).await?;
-        let mut status = git.read_status().await?;
+        let (mut status, review_id) = git.read_status().await?;
         if with_counts {
             // Keep partial results if an optional count reaches the refresh budget.
             if let Ok(Err(
@@ -904,11 +1193,11 @@ async fn refresh(
                 return Err(error);
             }
         }
-        Ok(status)
+        Ok((status, review_id))
     }
     .await;
     match result {
-        Ok(status) => {
+        Ok((status, review_id)) => {
             state.check_scope()?;
             let mut projects = projects.lock().unwrap_or_else(PoisonError::into_inner);
             let mut cache = state.cache();
@@ -924,6 +1213,7 @@ async fn refresh(
             }
             let result = CachedGitStatus {
                 status: Arc::new(status),
+                review_id,
                 stale: false,
             };
             projects.store_locked(&mut cache, result.clone());
@@ -982,15 +1272,42 @@ enum CommitTarget {
 struct GitWriteDispatch {
     pins: Vec<PathPin>,
     index_transaction: Option<GitIndexTransaction>,
+    /// Replaces the local command timeout, for a command that uses the network.
+    timeout: Option<Duration>,
+    /// Added to the command's environment.
+    env: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
 struct UncertainCommit {
+    review: Option<GitBranch>,
+    tree: Option<String>,
     repo: RepoIdentity,
     target: CommitTarget,
+    /// It replaces the commit it was made over instead of following it.
+    amend: bool,
     expected_oid: String,
     message: String,
     result: CommitResult,
+}
+
+impl UncertainCommit {
+    fn matches(
+        &self,
+        message: &str,
+        amend: bool,
+        review: Option<&GitBranch>,
+        tree: Option<&str>,
+    ) -> bool {
+        self.message == message
+            && self.amend == amend
+            && self.tree.as_deref() == tree
+            && match (review, self.review.as_ref()) {
+                (Some(current), Some(previous)) => check_review(Some(current), previous).is_ok(),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 struct GitHost<'a> {
@@ -1158,6 +1475,13 @@ impl<'a> GitHost<'a> {
                 .is_some_and(|pending| pending.repo != repo.identity)
             {
                 cache.pending_commit = None;
+            }
+            if cache
+                .last_reviewed_commit
+                .as_ref()
+                .is_some_and(|last| last.repo != repo.identity)
+            {
+                cache.last_reviewed_commit = None;
             }
         }
         let mut git = Self { runner, project };
@@ -1381,15 +1705,17 @@ impl<'a> GitHost<'a> {
         result
     }
 
-    async fn read_status(&self) -> Result<GitStatus, GitError> {
-        let mut status = self.status_for(&[], true).await?;
+    async fn read_status(&self) -> Result<(GitStatus, String), GitError> {
+        let out = self.status_output(&[], true).await?;
+        let mut status = parse_status(&out.stdout, out.truncated)?;
+        let review_id = sha256_hex(&out.stdout);
         self.check_status_clean_filters(&status).await?;
         self.repo()
             .identity
             .toplevel
             .as_str()
             .clone_into(&mut status.repo_root);
-        Ok(status)
+        Ok((status, review_id))
     }
 
     async fn status_for(
@@ -1397,6 +1723,15 @@ impl<'a> GitHost<'a> {
         paths: &[&str],
         include_untracked: bool,
     ) -> Result<GitStatus, GitError> {
+        let out = self.status_output(paths, include_untracked).await?;
+        Ok(parse_status(&out.stdout, out.truncated)?)
+    }
+
+    async fn status_output(
+        &self,
+        paths: &[&str],
+        include_untracked: bool,
+    ) -> Result<ExecOutput, GitError> {
         let mut args = vec![
             "status",
             "--porcelain=v2",
@@ -1414,8 +1749,7 @@ impl<'a> GitHost<'a> {
             args.push("--");
             args.extend(paths);
         }
-        let out = check(self.runner.read(&args, MAX_STATUS_BYTES).await?, false)?;
-        Ok(parse_status(&out.stdout, out.truncated)?)
+        check(self.runner.read(&args, MAX_STATUS_BYTES).await?, false)
     }
 
     async fn check_status_clean_filters(&self, status: &GitStatus) -> Result<(), GitError> {
@@ -2254,10 +2588,30 @@ impl<'a> GitHost<'a> {
         &self,
         paths: &[String],
         operation: IndexOp,
+        review: Option<&GitBranch>,
         cancel: watch::Receiver<bool>,
     ) -> Result<(), GitError> {
         self.check_repo_write()?;
         let status = self.index_selection_status().await?;
+        let (args, input, dispatch) = self.index_update(paths, operation, review, &status).await?;
+        self.project.mark_stale();
+        let out = self
+            .write_pinned(args, Some(input), false, cancel, dispatch)
+            .await?;
+        self.finish_index_update(&out)
+    }
+
+    async fn index_update(
+        &self,
+        paths: &[String],
+        operation: IndexOp,
+        review: Option<&GitBranch>,
+        status: &GitStatus,
+    ) -> Result<(&'static [&'static str], Vec<u8>, GitWriteDispatch), GitError> {
+        let review_pins = self.review_pins(review, &status.branch).await?;
+        if review.is_some() {
+            check_staged_names(status)?;
+        }
         let staged = operation == IndexOp::Unstage;
         let selected: HashSet<&str> = paths.iter().map(String::as_str).collect();
         let mut unique = selected.clone();
@@ -2335,10 +2689,11 @@ impl<'a> GitHost<'a> {
                 &["update-index", "-z", "--index-info"]
             }
         };
-        self.project.mark_stale();
-        let out = self
-            .write_pinned(args, Some(input), false, cancel, dispatch)
-            .await?;
+        dispatch.pins.extend(review_pins);
+        Ok((args, input, dispatch))
+    }
+
+    fn finish_index_update(&self, out: &ExecOutput) -> Result<(), GitError> {
         if let Some(error) = &out.post_pin_error {
             if matches!(error, ExecError::ScopeChanged(_)) {
                 self.project.invalidate_repository();
@@ -2349,7 +2704,70 @@ impl<'a> GitHost<'a> {
                 ));
             }
         }
-        check_write(&out)
+        check_write(out)
+    }
+
+    async fn select_commit_tree(
+        &self,
+        stage: &[String],
+        unstage: &[String],
+        branch: &GitBranch,
+        status_id: &str,
+        expected: Option<(String, String)>,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<(String, String), GitError> {
+        self.check_repo_write()?;
+        // The snapshot precedes the status check. The host rechecks its tree under lock.
+        let before = self.parse_oid(self.runner.read(&["write-tree"], SMALL_OUTPUT).await?)?;
+        if expected
+            .as_ref()
+            .is_some_and(|(from, to)| from != &before || !valid_oid(to, before.len()))
+        {
+            return Err(changed_index());
+        }
+        let out = self.status_output(&[], true).await?;
+        let status = parse_status(&out.stdout, out.truncated)?;
+        check_review(Some(branch), &status.branch)?;
+        if status.truncated || sha256_hex(&out.stdout) != status_id {
+            return Err(changed_index());
+        }
+        self.check_commit_state(&status).await?;
+        let (_, input, mut dispatch) = self
+            .index_update(unstage, IndexOp::Unstage, Some(branch), &status)
+            .await?;
+        let (args, stage_paths, staging) = self
+            .index_update(stage, IndexOp::Stage, None, &status)
+            .await?;
+        dispatch.pins.extend(staging.pins);
+        let applying = expected.is_some();
+        dispatch
+            .index_transaction
+            .as_mut()
+            .expect("unstage uses a locked index")
+            .selection = Some(crate::ports::GitIndexSelection {
+            before: before.clone(),
+            after: expected.map(|(_, tree)| tree),
+            stage_paths,
+            stage_removals: args.contains(&"--remove"),
+        });
+        let out = self
+            .write_pinned(
+                &crate::ports::GitIndexSelection::INDEX_INFO,
+                Some(input),
+                false,
+                cancel,
+                dispatch,
+            )
+            .await?;
+        if out.code == Some(123) {
+            return Err(changed_index());
+        }
+        self.finish_index_update(&out)?;
+        let after = self.parse_oid(out)?;
+        if applying {
+            self.project.mark_stale();
+        }
+        Ok((before, after))
     }
 
     async fn index_selection_status(&self) -> Result<GitStatus, GitError> {
@@ -2410,10 +2828,12 @@ impl<'a> GitHost<'a> {
             git_dir: identity.git_dir.as_str().to_owned(),
             common_dir: identity.common_dir.as_str().to_owned(),
             symbolic_ref,
+            selection: None,
         });
         Ok(GitWriteDispatch {
             pins,
             index_transaction,
+            ..Default::default()
         })
     }
 
@@ -2576,21 +2996,57 @@ impl<'a> GitHost<'a> {
     async fn commit(
         &self,
         message: &str,
+        amend: bool,
+        review: Option<&GitBranch>,
+        expected_tree: Option<&str>,
         cancel: watch::Receiver<bool>,
     ) -> Result<CommitResult, GitError> {
         self.check_repo_write()?;
         let pending = self.project.cache().pending_commit.clone();
-        if let Some(pending) = pending.filter(|pending| pending.repo == self.repo().identity) {
+        if let Some(pending) = pending.filter(|p| p.repo == self.repo().identity) {
             let published = self.reconcile_commit(&pending).await?;
             self.check_active()?;
-            self.project.cache().pending_commit = None;
-            if published && pending.message == message {
-                return Ok(pending.result);
+            self.project.cache().finish_commit(published);
+            if published
+                && pending.tree.is_none()
+                && pending.matches(message, amend, review, expected_tree)
+            {
+                return self.confirm_receipt(pending).await;
             }
         }
+        // For a reviewed submission the caller can lose even a successful IPC reply.
+        // Its original HEAD and selected tree distinguish a retry from a fresh commit.
+        let receipt = self
+            .project
+            .cache()
+            .last_reviewed_commit
+            .as_ref()
+            .filter(|p| {
+                p.repo == self.repo().identity && p.matches(message, amend, review, expected_tree)
+            })
+            .cloned();
+        if let Some(receipt) = receipt {
+            return self.confirm_receipt(receipt).await;
+        }
         let (target, before_head) = self.head_state().await?;
-        let status = self.status_for(&[], true).await?;
+        let status = if review.is_some() {
+            self.index_selection_status().await?
+        } else {
+            self.status_for(&[], true).await?
+        };
+        if let Some(review) = review
+            && (target != branch_target(review)? || before_head != review.oid)
+        {
+            return Err(changed_review());
+        }
+        let pins = self.review_pins(review, &status.branch).await?;
+        check_staged_names(&status)?;
         self.check_commit_state(&status).await?;
+        let parents = if amend {
+            Some(self.amend_parents(before_head.as_deref(), &status).await?)
+        } else {
+            None
+        };
         let staged = if status.entries.iter().any(|entry| entry.staged) {
             true
         } else if status.truncated {
@@ -2611,8 +3067,14 @@ impl<'a> GitHost<'a> {
         } else {
             false
         };
-        if !staged {
+        // An amend may change only the message.
+        if !staged && !amend {
             return Err(GitError::NothingStaged);
+        }
+        if let Some(tree) = expected_tree
+            && self.parse_oid(self.runner.read(&["write-tree"], SMALL_OUTPUT).await?)? != tree
+        {
+            return Err(changed_index());
         }
         let (cleaned, mut result) = self.clean_commit_message(message).await?;
         let sign = self.commit_signing().await?;
@@ -2620,11 +3082,15 @@ impl<'a> GitHost<'a> {
         self.project.mark_stale();
         check_write(
             &self
-                .write(
+                .write_pinned(
                     &["hook", "run", "--ignore-missing", "pre-commit"],
                     None,
                     true,
                     cancel.clone(),
+                    GitWriteDispatch {
+                        pins,
+                        ..Default::default()
+                    },
                 )
                 .await?,
         )?;
@@ -2636,9 +3102,56 @@ impl<'a> GitHost<'a> {
                 "Git HEAD changed during commit".into(),
             ));
         }
-        let expected_oid = self
-            .create_commit(before_head.as_deref(), cleaned, sign, &cancel)
-            .await?;
+        let tree = self.parse_oid(
+            self.write(&["write-tree"], None, false, cancel.clone())
+                .await?,
+        )?;
+        if expected_tree.is_some_and(|expected| expected != tree) {
+            return Err(changed_index());
+        }
+        let expected_oid = match &parents {
+            Some(parents) => {
+                let head = before_head.as_deref().unwrap_or_default();
+                self.amend_commit(head, parents, &tree, cleaned, sign, &cancel)
+                    .await?
+            }
+            None => {
+                self.create_commit(before_head.as_deref(), &tree, cleaned, sign, &cancel)
+                    .await?
+            }
+        };
+        if review.is_some() {
+            // Hooks or another Git client can stage files after the status read.
+            // Check the immutable tree that is about to be published.
+            let previous = before_head.as_deref().unwrap_or(self.repo().empty_tree);
+            let names = check(
+                self.runner
+                    .read(
+                        &[
+                            "diff-tree",
+                            "-r",
+                            "--no-renames",
+                            "--name-only",
+                            "--no-commit-id",
+                            "-z",
+                            previous,
+                            &expected_oid,
+                        ],
+                        MAX_STATUS_BYTES,
+                    )
+                    .await?,
+                false,
+            )?;
+            if names.truncated {
+                return Err(GitError::Unavailable(
+                    "The staged file list is too large to verify".into(),
+                ));
+            }
+            if std::str::from_utf8(&names.stdout).is_err() {
+                return Err(unrepresentable_staged_name());
+            }
+        }
+        result.oid.clone_from(&expected_oid);
         result.branch = match &target {
             CommitTarget::Symbolic(reference) => Some(
                 reference
@@ -2650,8 +3163,11 @@ impl<'a> GitHost<'a> {
         };
         result.file_count = self.commit_file_count(&expected_oid).await;
         let attempt = UncertainCommit {
+            review: review.cloned(),
+            tree: expected_tree.map(str::to_owned),
             repo: self.repo().identity.clone(),
             target,
+            amend,
             expected_oid,
             message: message.to_owned(),
             result,
@@ -2936,14 +3452,11 @@ impl<'a> GitHost<'a> {
     async fn create_commit(
         &self,
         before_head: Option<&str>,
+        tree: &str,
         message: Vec<u8>,
         sign: bool,
         cancel: &watch::Receiver<bool>,
     ) -> Result<String, GitError> {
-        let tree = self.parse_oid(
-            self.write(&["write-tree"], None, false, cancel.clone())
-                .await?,
-        )?;
         if before_head.is_none() && tree == self.repo().empty_tree {
             return Err(GitError::NothingStaged);
         }
@@ -2963,11 +3476,459 @@ impl<'a> GitHost<'a> {
             args.extend(["-p", head]);
         }
         args.push(if sign { "-S" } else { "--no-gpg-sign" });
-        args.push(tree.as_str());
+        args.push(tree);
         self.parse_oid(
             self.write(&args, Some(message), false, cancel.clone())
                 .await?,
         )
+    }
+
+    /// Writes the index as a commit on `parents`, the parents of the commit it replaces.
+    async fn amend_commit(
+        &self,
+        head: &str,
+        parents: &[String],
+        tree: &str,
+        message: Vec<u8>,
+        sign: bool,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<String, GitError> {
+        // As `git commit --amend`, the commit keeps the author of the one it replaces.
+        let author = self.commit_author(head).await?;
+        let mut args = vec!["commit-tree"];
+        for parent in parents {
+            args.extend(["-p", parent.as_str()]);
+        }
+        args.push(if sign { "-S" } else { "--no-gpg-sign" });
+        args.push(tree);
+        self.parse_oid(
+            self.write_pinned(
+                &args,
+                Some(message),
+                false,
+                cancel.clone(),
+                GitWriteDispatch {
+                    env: author,
+                    ..Default::default()
+                },
+            )
+            .await?,
+        )
+    }
+
+    /// The paths among `paths` that Git ignores, in its order. `check-ignore`
+    /// exits 1 when none is ignored, which is an answer, not a failure.
+    async fn ignored(&self, paths: &[String]) -> Result<Vec<String>, GitError> {
+        let mut args = vec!["check-ignore", "-z", "--"];
+        args.extend(paths.iter().map(String::as_str));
+        let out = check(self.runner.read(&args, MAX_STATUS_BYTES).await?, true)?;
+        Ok(parse_ignored(&out.stdout))
+    }
+
+    /// HEAD's full message, without its final newline; `None` before the first commit.
+    async fn head_message(&self) -> Result<Option<String>, GitError> {
+        let Some(head) = self.head().await? else {
+            return Ok(None);
+        };
+        let out = check(
+            self.runner
+                .read(
+                    &[
+                        "log",
+                        "-1",
+                        "--no-show-signature",
+                        "--format=%B",
+                        &head,
+                        "--",
+                    ],
+                    MAX_COMMIT_MESSAGE_BYTES + 2,
+                )
+                .await?,
+            false,
+        )?;
+        if out.truncated {
+            return Err(GitError::InvalidCommitMessage);
+        }
+        let text = String::from_utf8(out.stdout)
+            .map_err(|_| GitError::Parse("the last commit message is not UTF-8".into()))?;
+        // `%B` ends the message with a newline of its own.
+        Ok(Some(text.trim_end_matches('\n').to_owned()))
+    }
+
+    /// The author of commit `head`, as `GIT_AUTHOR_*` variables.
+    async fn commit_author(&self, head: &str) -> Result<Vec<(String, String)>, GitError> {
+        let invalid = || GitError::Parse("invalid Git commit author".into());
+        let out = check(
+            self.runner
+                .read(
+                    &[
+                        "log",
+                        "-1",
+                        "--no-mailmap",
+                        "--date=raw",
+                        "--no-show-signature",
+                        "--format=%an%x00%ae%x00%ad",
+                        head,
+                        "--",
+                    ],
+                    SMALL_OUTPUT,
+                )
+                .await?,
+            false,
+        )?;
+        let text = std::str::from_utf8(&out.stdout).map_err(|_| invalid())?;
+        let line = text.strip_suffix('\n').unwrap_or(text);
+        let [name, email, date] = line.split('\0').collect::<Vec<_>>()[..] else {
+            return Err(invalid());
+        };
+        if out.truncated || [name, email, date].iter().any(|field| field.contains('\n')) {
+            return Err(invalid());
+        }
+        Ok(vec![
+            ("GIT_AUTHOR_NAME".into(), name.into()),
+            ("GIT_AUTHOR_EMAIL".into(), email.into()),
+            ("GIT_AUTHOR_DATE".into(), date.into()),
+        ])
+    }
+
+    /// The parents an amend of `head` commits on: HEAD's own, when HEAD is not
+    /// yet on the branch's upstream.
+    async fn amend_parents(
+        &self,
+        head: Option<&str>,
+        status: &GitStatus,
+    ) -> Result<Vec<String>, GitError> {
+        let Some(head) = head else {
+            return Err(GitError::Unavailable(
+                "there is no commit to amend yet".into(),
+            ));
+        };
+        if status.branch.upstream.is_some() && status.branch.ahead == 0 {
+            return Err(GitError::Unavailable(
+                "the last commit is already pushed; amending it needs a force push from a terminal"
+                    .into(),
+            ));
+        }
+        self.commit_parents(head).await
+    }
+
+    /// The parents of commit `head`, in order; none for a root commit.
+    async fn commit_parents(&self, head: &str) -> Result<Vec<String>, GitError> {
+        let out = check(
+            self.runner
+                .read(&["rev-list", "--parents", "-n", "1", head], SMALL_OUTPUT)
+                .await?,
+            false,
+        )?;
+        let length = self.repo().empty_tree.len();
+        let lines = utf8_lines(&out, self.repo().identity.toplevel.family())?;
+        let [line] = lines.as_slice() else {
+            return Err(GitError::Parse("invalid Git commit parents".into()));
+        };
+        let mut oids = line.split(' ');
+        if out.truncated || oids.next() != Some(head) {
+            return Err(GitError::Parse("invalid Git commit parents".into()));
+        }
+        oids.map(|oid| {
+            if valid_oid(oid, length) {
+                Ok(oid.to_owned())
+            } else {
+                Err(GitError::Parse("invalid Git commit parents".into()))
+            }
+        })
+        .collect()
+    }
+
+    /// Pushes the branch's commits to its configured upstream branch, never
+    /// forced; Git's own pre-push hook runs as it would in a terminal.
+    async fn push(
+        &self,
+        review: Option<&GitBranch>,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<PushResult, GitError> {
+        self.check_repo_write()?;
+        self.check_commit_state_fast().await?;
+        let status = self.status_for(&[], false).await?;
+        let branch = status.branch;
+        let pins = self.review_pins(review, &branch).await?;
+        let name = match branch.name {
+            Some(name) if !branch.detached => name,
+            _ => {
+                return Err(GitError::Unavailable(
+                    "a detached HEAD has no branch to push; push from a terminal".into(),
+                ));
+            }
+        };
+        let Some(upstream) = branch.upstream else {
+            return Err(GitError::Unavailable(format!(
+                "{name} has no upstream branch; push it once from a terminal with git push -u"
+            )));
+        };
+        if branch.behind > 0 {
+            return Err(GitError::Unavailable(format!(
+                "{name} is behind {upstream}; pull in a terminal first"
+            )));
+        }
+        if branch.ahead == 0 {
+            return Err(GitError::NothingToPush);
+        }
+        let Some(oid) = branch
+            .oid
+            .filter(|oid| valid_oid(oid, self.repo().empty_tree.len()))
+        else {
+            return Err(GitError::Parse("invalid Git HEAD".into()));
+        };
+        let (remote, merge) = self.push_destination(&name, &upstream).await?;
+        // The commit status read, so a commit made since is not pushed unseen.
+        let refspec = format!("{oid}:{merge}");
+        self.project.mark_stale();
+        let out = self
+            .write_pinned(
+                &["push", "--porcelain", "--", &remote, &refspec],
+                None,
+                true,
+                cancel,
+                GitWriteDispatch {
+                    pins,
+                    timeout: Some(Duration::from_millis(PUSH_TIMEOUT_MS)),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        check_write(&out)?;
+        Ok(PushResult {
+            branch: name,
+            upstream,
+            commits: branch.ahead,
+        })
+    }
+
+    /// Where `git push` would send `branch`: its remote and the branch there.
+    /// Only a destination that is the branch's own upstream qualifies, as
+    /// `push.default`, `remote.pushDefault` and `branch.<name>.pushRemote`
+    /// resolve it; anything else is left to a terminal. The names are the
+    /// upstream's: `%(push:remoteref)` is empty without a push refspec.
+    async fn push_destination(
+        &self,
+        branch: &str,
+        expected_upstream: &str,
+    ) -> Result<(String, String), GitError> {
+        let elsewhere = || {
+            GitError::Unavailable(format!(
+                "{branch} pushes somewhere other than its upstream; push from a terminal"
+            ))
+        };
+        let unavailable = || GitError::Unavailable("Git push destination could not be read".into());
+        let reference = format!("refs/heads/{branch}");
+        let out = self
+            .runner
+            .read_policy(
+                &[
+                    "for-each-ref",
+                    "--format=%(upstream:short)%00%(upstream)%00%(push)%00%(upstream:remotename)%00%(upstream:remoteref)",
+                    "--",
+                    &reference,
+                ],
+                SMALL_OUTPUT,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        let out = check(out, false).map_err(|_| unavailable())?;
+        let text = std::str::from_utf8(&out.stdout).map_err(|_| unavailable())?;
+        let Some(line) = text.strip_suffix('\n').filter(|line| !line.contains('\n')) else {
+            return Err(unavailable());
+        };
+        let [short, upstream, push, remote, target] = line.split('\0').collect::<Vec<_>>()[..]
+        else {
+            return Err(unavailable());
+        };
+        if short != expected_upstream {
+            return Err(changed_review());
+        }
+        if out.truncated || push.is_empty() || push != upstream {
+            return Err(elsewhere());
+        }
+        // A remote name never reads as an option; "." is the repository itself.
+        if remote.is_empty()
+            || remote == "."
+            || remote.starts_with('-')
+            || remote.chars().any(|c| c.is_whitespace() || c.is_control())
+            || target
+                .strip_prefix("refs/heads/")
+                .is_none_or(|name| name.is_empty() || name.chars().any(char::is_control))
+        {
+            return Err(elsewhere());
+        }
+        Ok((remote.to_owned(), target.to_owned()))
+    }
+
+    /// Returns `paths` to HEAD in the index and the working tree. Only files
+    /// HEAD holds and that are modified or deleted qualify; nothing else is touched.
+    async fn rollback(
+        &self,
+        paths: &[String],
+        review: Option<&GitBranch>,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<(), GitError> {
+        self.check_repo_write()?;
+        let version = self.runner.read(&["--version"], 256).await?;
+        if git_release(&version).is_none_or(|release| release < (2, 26, 0)) {
+            return Err(GitError::Unavailable(
+                "rolling back needs Git 2.26 or later on the host".into(),
+            ));
+        }
+        self.check_commit_state_fast().await?;
+        let status = self.index_selection_status().await?;
+        check_review(review, &status.branch)?;
+        let selected: HashSet<&str> = paths.iter().map(String::as_str).collect();
+        let mut found = HashSet::new();
+        for entry in &status.entries {
+            let source = entry.orig_path.as_deref();
+            if !selected.contains(entry.path.as_str())
+                && !source.is_some_and(|s| selected.contains(s))
+            {
+                continue;
+            }
+            match entry.state {
+                GitFileState::Modified | GitFileState::Deleted if entry.exact_path => {
+                    found.insert(entry.path.as_str());
+                }
+                GitFileState::Untracked => {
+                    return Err(GitError::Unavailable(format!(
+                        "{} is not in Git yet, so it has no version to roll back to",
+                        entry.path
+                    )));
+                }
+                GitFileState::Added => {
+                    return Err(GitError::Unavailable(format!(
+                        "{} is new in this commit, so it has no version to roll back to; unstage it instead",
+                        entry.path
+                    )));
+                }
+                GitFileState::Conflicted => {
+                    return Err(GitError::OperationInProgress("conflict resolution"));
+                }
+                GitFileState::Renamed => {
+                    return Err(GitError::Unavailable(format!(
+                        "{} was renamed; roll it back from a terminal",
+                        entry.path
+                    )));
+                }
+                GitFileState::Modified | GitFileState::Deleted => {
+                    return Err(GitPathError.into());
+                }
+            }
+        }
+        if found.len() != selected.len() {
+            return Err(GitError::Unavailable(
+                "a selected file has no change to roll back; refresh and retry".into(),
+            ));
+        }
+        self.check_deleted_paths(&status, &selected).await?;
+        // The files return to the commit the status read, never a HEAD moved since.
+        let (target, head) = self.head_state().await?;
+        let Some(head) = head.filter(|head| status.branch.oid.as_deref() == Some(head.as_str()))
+        else {
+            return Err(GitError::Unavailable(
+                "Git HEAD changed while preparing to roll back; refresh and retry".into(),
+            ));
+        };
+        if review.is_some() && target != branch_target(&status.branch)? {
+            return Err(changed_review());
+        }
+        let pins = self.head_pins(&target, Some(&head)).await?;
+        let source = format!("--source={head}");
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_bytes());
+            input.push(0);
+        }
+        self.project.mark_stale();
+        let out = self
+            .write_pinned(
+                &[
+                    "restore",
+                    &source,
+                    "--staged",
+                    "--worktree",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                ],
+                Some(input),
+                false,
+                cancel,
+                GitWriteDispatch {
+                    pins,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        check_write(&out)
+    }
+
+    /// A deleted file comes back only where nothing stands in its way: Git
+    /// would replace whatever is at its path, or a file where a folder of its
+    /// path belongs, and so lose data nobody selected.
+    async fn check_deleted_paths(
+        &self,
+        status: &GitStatus,
+        selected: &HashSet<&str>,
+    ) -> Result<(), GitError> {
+        let deleted: Vec<&str> = status
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.state == GitFileState::Deleted && selected.contains(entry.path.as_str())
+            })
+            .map(|entry| entry.path.as_str())
+            .collect();
+        if deleted.len() > MAX_ROLLBACK_DELETED {
+            return Err(GitError::Unavailable(format!(
+                "roll back more than {MAX_ROLLBACK_DELETED} deleted files from a terminal"
+            )));
+        }
+        let toplevel = &self.repo().identity.toplevel;
+        let mut folders = HashSet::new();
+        for path in deleted {
+            let in_the_way = || {
+                GitError::Unavailable(format!(
+                    "something else is now at {path}; roll it back from a terminal"
+                ))
+            };
+            if !self
+                .runner
+                .exec
+                .path_absent(repo_file(toplevel, path)?.as_str())
+                .await?
+            {
+                return Err(in_the_way());
+            }
+            let mut end = 0;
+            while let Some(slash) = path[end..].find('/') {
+                end += slash;
+                let folder = &path[..end];
+                end += 1;
+                if !folders.insert(folder) {
+                    continue;
+                }
+                // A link where the folder belongs shows as an untracked file.
+                if status
+                    .entries
+                    .iter()
+                    .any(|entry| entry.state == GitFileState::Untracked && entry.path == folder)
+                {
+                    return Err(in_the_way());
+                }
+                let full = repo_file(toplevel, folder)?;
+                let exec = &self.runner.exec;
+                if !exec.path_absent(full.as_str()).await?
+                    && !matches!(exec.dir_identity(full.as_str()).await, Ok(Some(_)))
+                {
+                    return Err(in_the_way());
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn publish_commit(
@@ -2985,11 +3946,7 @@ impl<'a> GitHost<'a> {
         let pins = self
             .publication_pins(&attempt.target, before_head.as_deref())
             .await?;
-        let prefix = if before_head.is_none() {
-            "commit (initial)"
-        } else {
-            "commit"
-        };
+        let prefix = reflog_prefix(attempt.amend, before_head.is_none());
         let reflog = format!("{prefix}: {}", attempt.result.summary);
         let old_value = before_head.unwrap_or_else(|| "0".repeat(attempt.expected_oid.len()));
         {
@@ -3063,7 +4020,7 @@ impl<'a> GitHost<'a> {
                 }
             }
         };
-        self.project.cache().pending_commit = None;
+        self.project.cache().finish_commit(result.is_ok());
         if result.is_ok() {
             let _ = self
                 .write(
@@ -3117,6 +4074,19 @@ impl<'a> GitHost<'a> {
             });
         }
         Ok(pins)
+    }
+
+    async fn review_pins(
+        &self,
+        review: Option<&GitBranch>,
+        actual: &GitBranch,
+    ) -> Result<Vec<PathPin>, GitError> {
+        check_review(review, actual)?;
+        if review.is_none() {
+            return Ok(Vec::new());
+        }
+        self.head_pins(&branch_target(actual)?, actual.oid.as_deref())
+            .await
     }
 
     async fn head_pins(
@@ -3244,6 +4214,18 @@ impl<'a> GitHost<'a> {
             return Err(GitError::Parse("invalid Git object identifier".into()));
         }
         Ok(oid.to_owned())
+    }
+
+    async fn confirm_receipt(&self, attempt: UncertainCommit) -> Result<CommitResult, GitError> {
+        if let Some(mut after) = attempt.review {
+            after.oid = Some(attempt.expected_oid);
+            let status = self.status_for(&[], false).await?;
+            if let Err(error) = check_review(Some(&after), &status.branch) {
+                self.project.cache().last_reviewed_commit = None;
+                return Err(error);
+            }
+        }
+        Ok(attempt.result)
     }
 
     async fn reconcile_commit(&self, attempt: &UncertainCommit) -> Result<bool, GitError> {
@@ -3573,8 +4555,71 @@ fn commit_comment_cutoff(message: &[u8], prefix: &[u8]) -> usize {
     if trailing == 0 { offset } else { trailing }
 }
 
+/// The reflog entry's prefix, as `git commit` writes it.
+fn reflog_prefix(amend: bool, initial: bool) -> &'static str {
+    if amend {
+        "commit (amend)"
+    } else if initial {
+        "commit (initial)"
+    } else {
+        "commit"
+    }
+}
+
+fn changed_index() -> GitError {
+    GitError::Unavailable(
+        "The Git index or selected contents changed. Refresh Changes and review again.".into(),
+    )
+}
+
+fn changed_review() -> GitError {
+    GitError::Unavailable(
+        "The Git branch, HEAD or upstream changed. Refresh Changes and review again.".into(),
+    )
+}
+
+fn check_review(review: Option<&GitBranch>, actual: &GitBranch) -> Result<(), GitError> {
+    if review.is_some_and(|r| {
+        r.name != actual.name
+            || r.detached != actual.detached
+            || r.oid != actual.oid
+            || r.upstream != actual.upstream
+    }) {
+        return Err(changed_review());
+    }
+    Ok(())
+}
+
+fn branch_target(branch: &GitBranch) -> Result<CommitTarget, GitError> {
+    match (&branch.name, branch.detached) {
+        (Some(name), false) => Ok(CommitTarget::Symbolic(format!("refs/heads/{name}"))),
+        (None, true) => Ok(CommitTarget::Detached),
+        _ => Err(changed_review()),
+    }
+}
+
+fn unrepresentable_staged_name() -> GitError {
+    GitError::Unavailable("A staged filename cannot be displayed exactly. Unstage it in a terminal before committing or amending.".into())
+}
+
+fn check_staged_names(status: &GitStatus) -> Result<(), GitError> {
+    // Different Git paths can share a display name when decoding loses bytes.
+    let lossy = lossy_status_paths(&status.entries);
+    if status.entries.iter().any(|e| {
+        e.staged
+            && (lossy.contains(e.path.as_str())
+                || e.orig_path
+                    .as_deref()
+                    .is_some_and(|path| lossy.contains(path)))
+    }) {
+        return Err(unrepresentable_staged_name());
+    }
+    Ok(())
+}
+
 fn commit_result(message: &str) -> CommitResult {
     CommitResult {
+        oid: String::new(),
         branch: None,
         file_count: None,
         summary: message
@@ -4571,6 +5616,10 @@ impl GitRunner<'_> {
         request.stdin = input;
         request.dispatch_pins = dispatch.pins;
         request.git_index_transaction = dispatch.index_transaction;
+        if let Some(timeout) = dispatch.timeout {
+            request.timeout = timeout;
+        }
+        request.env.extend(dispatch.env);
         if request.git_index_transaction.is_some() {
             request
                 .argv
@@ -4615,6 +5664,12 @@ impl GitRunner<'_> {
                 "core.hooksPath=/dev/null"
             };
             argv.extend(["-c", hooks]);
+        }
+        if command == Some("push") {
+            // Keeps the ext:: transport off even where the repository's config
+            // allows it. Hooks and the remote's own config still apply, as in a
+            // terminal push: this is not an isolation boundary.
+            argv.extend(["-c", "protocol.ext.allow=never"]);
         }
         if readonly {
             argv.extend([

@@ -1,1 +1,509 @@
-{"n":["docker-compose"],"d":"Define and run multi-container applications with Docker","s":[{"n":["build"],"d":"Build or rebuild services","o":[{"n":["--build-arg"],"d":"Set build-time variables for services","a":[{"n":"key=value"}],"r":1},{"n":["--compress"],"d":"Compress the build context using gzip. DEPRECATED"},{"n":["--force-rm"],"d":"Always remove intermediate containers. DEPRECATED"},{"n":["--memory","-m"],"d":"Set memory limit for the build container. Not supported on buildkit yet","a":[{"n":"memory"}]},{"n":["--no-cache"],"d":"Do not use cache when building the image"},{"n":["--no-rm"],"d":"Do not remove intermediate containers after a successful build. DEPRECATED"},{"n":["--parallel"],"d":"Build images in parallel. DEPRECATED"},{"n":["--progress"],"d":"Set type of progress output (auto, tty, plain, quiet)","a":[{"n":"progress","s":[{"n":"auto"},{"n":"tty"},{"n":"plain"},{"n":"quiet"}]}]},{"n":["--pull"],"d":"Always attempt to pull a newer version of the image"},{"n":["--quiet","-q"],"d":"Don't print anything to STDOUT"},{"n":["--ssh"],"d":"Set SSH authentications used when building service images. (use 'default' for using your default SSH Agent)","a":[{"n":"ssh"}]}],"a":[{"n":"services","o":1,"v":1}]},{"n":["config","convert"],"d":"Converts the compose file to platform's canonical format","o":[{"n":["--format"],"d":"Format the output. Values: [yaml | json]","a":[{"n":"format","s":[{"n":"yaml"},{"n":"json"}]}]},{"n":["--hash"],"d":"Print the service config hash, one per line","a":[{"n":"hash"}]},{"n":["--images"],"d":"Print the image names, one per line"},{"n":["--no-interpolate"],"d":"Don't interpolate environment variables"},{"n":["--no-normalize"],"d":"Don't normalize compose model"},{"n":["--output","-o"],"d":"Save to file (default to stdout)","a":[{"n":"output","t":"f"}]},{"n":["--profiles"],"d":"Print the profile names, one per line"},{"n":["--quiet","-q"],"d":"Only validate the configuration, don't print anything"},{"n":["--resolve-image-digests"],"d":"Pin image tags to digests"},{"n":["--services"],"d":"Print the service names, one per line"},{"n":["--volumes"],"d":"Print the volume names, one per line"}],"a":[{"n":"services","v":1}]},{"n":["cp"],"d":"Copy files/folders between a service container and the local filesystem","o":[{"n":["--all"],"d":"Copy to all the containers of the service"},{"n":["--archive","-a"],"d":"Archive mode (copy all uid/gid information)"},{"n":["--follow-link","-L"],"d":"Always follow symbol link in SRC_PATH"},{"n":["--index"],"d":"Index of the container if there are multiple instances of a service","a":[{"n":"index"}]}],"a":[{"n":"source path"},{"n":"dest path"}]},{"n":["create"],"d":"Creates containers for a service","o":[{"n":["--build"],"d":"Build images before starting containers"},{"n":["--force-recreate"],"d":"Recreate containers even if their configuration and image haven't changed"},{"n":["--no-build"],"d":"Don't build an image, even if it's missing"},{"n":["--no-recreate"],"d":"If containers already exist, don't recreate them. Incompatible with --force-recreate"}],"a":[{"n":"service","o":1,"v":1}]},{"n":["down"],"d":"Stop and remove containers, networks","o":[{"n":["--remove-orphans"],"d":"Remove containers for services not defined in the Compose file"},{"n":["--rmi"],"d":"Remove images used by services. \"local\" remove only images that don't have a custom tag (\"local\"|\"all\")","a":[{"n":"rmi"}]},{"n":["--timeout","-t"],"d":"Specify a shutdown timeout in seconds","a":[{"n":"timeout"}]},{"n":["--volumes","-v"],"d":"Remove named volumes declared in the `volumes` section of the Compose file and anonymous volumes attached to containers"}]},{"n":["events"],"d":"Receive real time events from containers","o":[{"n":["--json"],"d":"Output events as a stream of json objects"}],"a":[{"n":"service","o":1,"v":1}]},{"n":["exec"],"d":"Execute a command in a running container","o":[{"n":["--detach","-d"],"d":"Detached mode: Run command in the background"},{"n":["--env","-e"],"d":"Set environment variables","a":[{"n":"key=value"}],"r":1},{"n":["--index"],"d":"Index of the container if there are multiple instances of a service [default: 1]","a":[{"n":"index"}]},{"n":["--interactive","-i"],"d":"Keep STDIN open even if not attached"},{"n":["--no-TTY","-T"],"d":"Disable pseudo-TTY allocation. By default `docker compose exec` allocates a TTY"},{"n":["--privileged"],"d":"Give extended privileges to the process"},{"n":["--tty","-t"],"d":"Allocate a pseudo-TTY"},{"n":["--user","-u"],"d":"Run the command as this user","a":[{"n":"user"}]},{"n":["--workdir","-w"],"d":"Path to workdir directory for this command","a":[{"n":"workdir","t":"d"}]}],"a":[{"n":"service"},{"n":"command","v":1,"c":1}]},{"n":["images"],"d":"List images used by the created containers","o":[{"n":["--quiet","-q"],"d":"Only display IDs"}],"a":[{"n":"service","o":1,"v":1}]},{"n":["kill"],"d":"Force stop service containers","o":[{"n":["--signal","-s"],"d":"SIGNAL to send to the container","a":[{"n":"signal"}]}],"a":[{"n":"service","o":1,"v":1}]},{"n":["logs"],"d":"View output from containers","o":[{"n":["--follow","-f"],"d":"Follow log output"},{"n":["--no-color"],"d":"Produce monochrome output"},{"n":["--no-log-prefix"],"d":"Don't print prefix in logs"},{"n":["--since"],"d":"Show logs since timestamp (e.g. 2013-01-02T13:23:37Z) or relative (e.g. 42m for 42 minutes)","a":[{"n":"since"}]},{"n":["--tail"],"d":"Number of lines to show from the end of the logs for each container","a":[{"n":"lines","s":[{"n":"all"}]}]},{"n":["--timestamps","-t"],"d":"Show timestamps"},{"n":["--until"],"d":"Show logs before a timestamp (e.g. 2013-01-02T13:23:37Z) or relative (e.g. 42m for 42 minutes)","a":[{"n":"timestamp"}]}],"a":[{"n":"service","o":1,"v":1}]},{"n":["ls"],"d":"List running compose projects","o":[{"n":["--all","-a"],"d":"Show all stopped Compose projects"},{"n":["--filter"],"d":"Filter output based on conditions provided","a":[{"n":"filter"}]},{"n":["--format"],"d":"Format the output. Values: [pretty | json]","a":[{"n":"format","s":[{"n":"pretty"},{"n":"json"}]}]},{"n":["--quiet","-q"],"d":"Only display IDs"}]},{"n":["pause"],"d":"Pause services","a":[{"n":"service","o":1,"v":1}]},{"n":["port"],"d":"Print the public port for a port binding","o":[{"n":["--index"],"d":"Index of the container if service has multiple replicas","a":[{"n":"index"}]},{"n":["--protocol"],"d":"Tcp or udp","a":[{"n":"protocol","s":[{"n":"tcp"},{"n":"udp"}]}]}],"a":[{"n":"service"},{"n":"private_port"}]},{"n":["ps"],"d":"List containers","o":[{"n":["--all","-a"],"d":"Show all stopped containers (including those created by the run command)"},{"n":["--filter"],"d":"Filter services by a property (supported filters: status)","a":[{"n":"filter"}]},{"n":["--format"],"d":"Format the output. Values: [pretty | json]","a":[{"n":"format","s":[{"n":"pretty"},{"n":"json"}]}]},{"n":["--quiet","-q"],"d":"Only display IDs"},{"n":["--services"],"d":"Display services"},{"n":["--status"],"d":"Filter services by status. Values: [paused | restarting | removing | running | dead | created | exited]","a":[{"n":"status","s":[{"n":"paused"},{"n":"restarting"},{"n":"removing"},{"n":"running"},{"n":"dead"},{"n":"created"},{"n":"exited"}]}],"r":1}],"a":[{"n":"service","o":1,"v":1}]},{"n":["pull"],"d":"Pull service images","o":[{"n":["--ignore-pull-failures"],"d":"Pull what it can and ignores images with pull failures"},{"n":["--include-deps"],"d":"Also pull services declared as dependencies"},{"n":["--no-parallel"],"d":"DEPRECATED disable parallel pulling"},{"n":["--parallel"],"d":"DEPRECATED pull multiple images in parallel"},{"n":["--quiet","-q"],"d":"Pull without printing progress information"}],"a":[{"n":"service","o":1,"v":1}]},{"n":["push"],"d":"Push service images","o":[{"n":["--ignore-push-failures"],"d":"Push what it can and ignores images with push failures"}],"a":[{"n":"service","o":1,"v":1}]},{"n":["restart"],"d":"Restart containers","o":[{"n":["--timeout","-t"],"d":"Specify a shutdown timeout in seconds","a":[{"n":"timeout"}]}],"a":[{"n":"service","o":1,"v":1}]},{"n":["rm"],"d":"Removes stopped service containers","o":[{"n":["--all","-a"],"d":"Deprecated - no effect"},{"n":["--force","-f"],"d":"Don't ask to confirm removal"},{"n":["--stop","-s"],"d":"Stop the containers, if required, before removing"},{"n":["--volumes","-v"],"d":"Remove any anonymous volumes attached to containers"}],"a":[{"n":"service","o":1,"v":1}]},{"n":["run"],"d":"Run a one-off command on a service","o":[{"n":["--detach","-d"],"d":"Run container in background and print container ID"},{"n":["--entrypoint"],"d":"Override the entrypoint of the image","a":[{"n":"entrypoint"}]},{"n":["--env","-e"],"d":"Set environment variables","a":[{"n":"env"}],"r":1},{"n":["--interactive","-i"],"d":"Keep STDIN open even if not attached"},{"n":["--label","-l"],"d":"Add or override a label","a":[{"n":"label"}],"r":1},{"n":["--name"],"d":"Assign a name to the container","a":[{"n":"name"}]},{"n":["--no-TTY","-T"],"d":"Disable pseudo-TTY allocation (default: auto-detected)"},{"n":["--no-deps"],"d":"Don't start linked services"},{"n":["--publish","-p"],"d":"Publish a container's port(s) to the host","a":[{"n":"publish"}],"r":1},{"n":["--quiet-pull"],"d":"Pull without printing progress information"},{"n":["--rm"],"d":"Automatically remove the container when it exits"},{"n":["--service-ports"],"d":"Run command with the service's ports enabled and mapped to the host"},{"n":["--tty","-t"],"d":"Allocate a pseudo-TTY"},{"n":["--use-aliases"],"d":"Use the service's network useAliases in the network(s) the container connects to"},{"n":["--user","-u"],"d":"Run as specified username or uid","a":[{"n":"user"}]},{"n":["--volume","-v"],"d":"Bind mount a volume","a":[{"n":"volume"}],"r":1},{"n":["--workdir","-w"],"d":"Working directory inside the container","a":[{"n":"workdir","t":"d"}]}],"a":[{"n":"service"},{"n":"command","c":1}]},{"n":["start"],"d":"Start services","a":[{"n":"service","o":1,"v":1}]},{"n":["stop"],"d":"Stop services","o":[{"n":["--timeout","-t"],"d":"Specify a shutdown timeout in seconds","a":[{"n":"timeout"}]}],"a":[{"n":"service","o":1,"v":1}]},{"n":["top"],"d":"Display the running processes","a":[{"n":"service","o":1,"v":1}]},{"n":["unpause"],"d":"Unpause services","a":[{"n":"service","o":1,"v":1}]},{"n":["up"],"d":"Create and start containers","o":[{"n":["--abort-on-container-exit"],"d":"Stops all containers if any container was stopped. Incompatible with -d"},{"n":["--always-recreate-deps"],"d":"Recreate dependent containers. Incompatible with --no-recreate"},{"n":["--attach"],"d":"Attach to service output","a":[{"n":"attach"}],"r":1},{"n":["--attach-dependencies"],"d":"Attach to dependent containers"},{"n":["--build"],"d":"Build images before starting containers"},{"n":["--detach","-d"],"d":"Detached mode: Run containers in the background"},{"n":["--exit-code-from"],"d":"Return the exit code of the selected service container. Implies --abort-on-container-exit","a":[{"n":"exit-code-from"}]},{"n":["--force-recreate"],"d":"Recreate containers even if their configuration and image haven't changed"},{"n":["--no-build"],"d":"Don't build an image, even if it's missing"},{"n":["--no-color"],"d":"Produce monochrome output"},{"n":["--no-deps"],"d":"Don't start linked services"},{"n":["--no-log-prefix"],"d":"Don't print prefix in logs"},{"n":["--no-recreate"],"d":"If containers already exist, don't recreate them. Incompatible with --force-recreate"},{"n":["--no-start"],"d":"Don't start the services after creating them"},{"n":["--quiet-pull"],"d":"Pull without printing progress information"},{"n":["--remove-orphans"],"d":"Remove containers for services not defined in the Compose file"},{"n":["--renew-anon-volumes","-V"],"d":"Recreate anonymous volumes instead of retrieving data from the previous containers"},{"n":["--scale"],"d":"Scale SERVICE to NUM instances. Overrides the `scale` setting in the Compose file if present","a":[{"n":"scale"}],"r":1},{"n":["--timeout","-t"],"d":"Use this timeout in seconds for container shutdown when attached or when containers are already running","a":[{"n":"timeout"}]},{"n":["--wait"],"d":"Wait for services to be running|healthy. Implies detached mode"}],"a":[{"n":"service","o":1,"v":1}]},{"n":["version"],"d":"Show the Docker Compose version information","o":[{"n":["--format","-f"],"d":"Format the output. Values: [pretty | json]. (Default: pretty)","a":[{"n":"format","s":[{"n":"pretty"},{"n":"json"}]}]},{"n":["--short"],"d":"Shows only Compose's version number"}]}],"o":[{"n":["--ansi"],"d":"Control when to print ANSI control characters (\"never\"|\"always\"|\"auto\")","a":[{"n":"ansi","s":[{"n":"never"},{"n":"always"},{"n":"auto"}]}]},{"n":["--compatibility"],"d":"Run compose in backward compatibility mode"},{"n":["--env-file"],"d":"Specify an alternate environment file","a":[{"n":"env-file","t":"f"}]},{"n":["--file","-f"],"d":"Compose configuration files","a":[{"n":"file","t":"f"}],"r":1},{"n":["--no-ansi"],"d":"Do not print ANSI control characters (DEPRECATED)"},{"n":["--profile"],"d":"Specify a profile to enable","a":[{"n":"profile"}],"r":1},{"n":["--project-directory"],"d":"Specify an alternate working directory (default: the path of the, first specified, Compose file)","a":[{"n":"project-directory","t":"d"}]},{"n":["--project-name","-p"],"d":"Project name","a":[{"n":"project-name"}]},{"n":["--verbose"],"d":"Show more output"},{"n":["--workdir"],"d":"DEPRECATED! USE --project-directory INSTEAD. Specify an alternate working directory (default: the path of the, first sp…","a":[{"n":"workdir"}]}]}
+{
+  "n": ["docker-compose"],
+  "d": "Define and run multi-container applications with Docker",
+  "s": [
+    {
+      "n": ["build"],
+      "d": "Build or rebuild services",
+      "o": [
+        {
+          "n": ["--build-arg"],
+          "d": "Set build-time variables for services",
+          "a": [{ "n": "key=value" }],
+          "r": 1
+        },
+        { "n": ["--compress"], "d": "Compress the build context using gzip. DEPRECATED" },
+        { "n": ["--force-rm"], "d": "Always remove intermediate containers. DEPRECATED" },
+        {
+          "n": ["--memory", "-m"],
+          "d": "Set memory limit for the build container. Not supported on buildkit yet",
+          "a": [{ "n": "memory" }]
+        },
+        { "n": ["--no-cache"], "d": "Do not use cache when building the image" },
+        {
+          "n": ["--no-rm"],
+          "d": "Do not remove intermediate containers after a successful build. DEPRECATED"
+        },
+        { "n": ["--parallel"], "d": "Build images in parallel. DEPRECATED" },
+        {
+          "n": ["--progress"],
+          "d": "Set type of progress output (auto, tty, plain, quiet)",
+          "a": [
+            {
+              "n": "progress",
+              "s": [{ "n": "auto" }, { "n": "tty" }, { "n": "plain" }, { "n": "quiet" }]
+            }
+          ]
+        },
+        { "n": ["--pull"], "d": "Always attempt to pull a newer version of the image" },
+        { "n": ["--quiet", "-q"], "d": "Don't print anything to STDOUT" },
+        {
+          "n": ["--ssh"],
+          "d": "Set SSH authentications used when building service images. (use 'default' for using your default SSH Agent)",
+          "a": [{ "n": "ssh" }]
+        }
+      ],
+      "a": [{ "n": "services", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["config", "convert"],
+      "d": "Converts the compose file to platform's canonical format",
+      "o": [
+        {
+          "n": ["--format"],
+          "d": "Format the output. Values: [yaml | json]",
+          "a": [{ "n": "format", "s": [{ "n": "yaml" }, { "n": "json" }] }]
+        },
+        {
+          "n": ["--hash"],
+          "d": "Print the service config hash, one per line",
+          "a": [{ "n": "hash" }]
+        },
+        { "n": ["--images"], "d": "Print the image names, one per line" },
+        { "n": ["--no-interpolate"], "d": "Don't interpolate environment variables" },
+        { "n": ["--no-normalize"], "d": "Don't normalize compose model" },
+        {
+          "n": ["--output", "-o"],
+          "d": "Save to file (default to stdout)",
+          "a": [{ "n": "output", "t": "f" }]
+        },
+        { "n": ["--profiles"], "d": "Print the profile names, one per line" },
+        { "n": ["--quiet", "-q"], "d": "Only validate the configuration, don't print anything" },
+        { "n": ["--resolve-image-digests"], "d": "Pin image tags to digests" },
+        { "n": ["--services"], "d": "Print the service names, one per line" },
+        { "n": ["--volumes"], "d": "Print the volume names, one per line" }
+      ],
+      "a": [{ "n": "services", "v": 1 }]
+    },
+    {
+      "n": ["cp"],
+      "d": "Copy files/folders between a service container and the local filesystem",
+      "o": [
+        { "n": ["--all"], "d": "Copy to all the containers of the service" },
+        { "n": ["--archive", "-a"], "d": "Archive mode (copy all uid/gid information)" },
+        { "n": ["--follow-link", "-L"], "d": "Always follow symbol link in SRC_PATH" },
+        {
+          "n": ["--index"],
+          "d": "Index of the container if there are multiple instances of a service",
+          "a": [{ "n": "index" }]
+        }
+      ],
+      "a": [{ "n": "source path" }, { "n": "dest path" }]
+    },
+    {
+      "n": ["create"],
+      "d": "Creates containers for a service",
+      "o": [
+        { "n": ["--build"], "d": "Build images before starting containers" },
+        {
+          "n": ["--force-recreate"],
+          "d": "Recreate containers even if their configuration and image haven't changed"
+        },
+        { "n": ["--no-build"], "d": "Don't build an image, even if it's missing" },
+        {
+          "n": ["--no-recreate"],
+          "d": "If containers already exist, don't recreate them. Incompatible with --force-recreate"
+        }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["down"],
+      "d": "Stop and remove containers, networks",
+      "o": [
+        {
+          "n": ["--remove-orphans"],
+          "d": "Remove containers for services not defined in the Compose file"
+        },
+        {
+          "n": ["--rmi"],
+          "d": "Remove images used by services. \"local\" remove only images that don't have a custom tag (\"local\"|\"all\")",
+          "a": [{ "n": "rmi" }]
+        },
+        {
+          "n": ["--timeout", "-t"],
+          "d": "Specify a shutdown timeout in seconds",
+          "a": [{ "n": "timeout" }]
+        },
+        {
+          "n": ["--volumes", "-v"],
+          "d": "Remove named volumes declared in the `volumes` section of the Compose file and anonymous volumes attached to containers"
+        }
+      ]
+    },
+    {
+      "n": ["events"],
+      "d": "Receive real time events from containers",
+      "o": [{ "n": ["--json"], "d": "Output events as a stream of json objects" }],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["exec"],
+      "d": "Execute a command in a running container",
+      "o": [
+        { "n": ["--detach", "-d"], "d": "Detached mode: Run command in the background" },
+        {
+          "n": ["--env", "-e"],
+          "d": "Set environment variables",
+          "a": [{ "n": "key=value" }],
+          "r": 1
+        },
+        {
+          "n": ["--index"],
+          "d": "Index of the container if there are multiple instances of a service [default: 1]",
+          "a": [{ "n": "index" }]
+        },
+        { "n": ["--interactive", "-i"], "d": "Keep STDIN open even if not attached" },
+        {
+          "n": ["--no-TTY", "-T"],
+          "d": "Disable pseudo-TTY allocation. By default `docker compose exec` allocates a TTY"
+        },
+        { "n": ["--privileged"], "d": "Give extended privileges to the process" },
+        { "n": ["--tty", "-t"], "d": "Allocate a pseudo-TTY" },
+        { "n": ["--user", "-u"], "d": "Run the command as this user", "a": [{ "n": "user" }] },
+        {
+          "n": ["--workdir", "-w"],
+          "d": "Path to workdir directory for this command",
+          "a": [{ "n": "workdir", "t": "d" }]
+        }
+      ],
+      "a": [{ "n": "service" }, { "n": "command", "v": 1, "c": 1 }]
+    },
+    {
+      "n": ["images"],
+      "d": "List images used by the created containers",
+      "o": [{ "n": ["--quiet", "-q"], "d": "Only display IDs" }],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["kill"],
+      "d": "Force stop service containers",
+      "o": [
+        {
+          "n": ["--signal", "-s"],
+          "d": "SIGNAL to send to the container",
+          "a": [{ "n": "signal" }]
+        }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["logs"],
+      "d": "View output from containers",
+      "o": [
+        { "n": ["--follow", "-f"], "d": "Follow log output" },
+        { "n": ["--no-color"], "d": "Produce monochrome output" },
+        { "n": ["--no-log-prefix"], "d": "Don't print prefix in logs" },
+        {
+          "n": ["--since"],
+          "d": "Show logs since timestamp (e.g. 2013-01-02T13:23:37Z) or relative (e.g. 42m for 42 minutes)",
+          "a": [{ "n": "since" }]
+        },
+        {
+          "n": ["--tail"],
+          "d": "Number of lines to show from the end of the logs for each container",
+          "a": [{ "n": "lines", "s": [{ "n": "all" }] }]
+        },
+        { "n": ["--timestamps", "-t"], "d": "Show timestamps" },
+        {
+          "n": ["--until"],
+          "d": "Show logs before a timestamp (e.g. 2013-01-02T13:23:37Z) or relative (e.g. 42m for 42 minutes)",
+          "a": [{ "n": "timestamp" }]
+        }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["ls"],
+      "d": "List running compose projects",
+      "o": [
+        { "n": ["--all", "-a"], "d": "Show all stopped Compose projects" },
+        {
+          "n": ["--filter"],
+          "d": "Filter output based on conditions provided",
+          "a": [{ "n": "filter" }]
+        },
+        {
+          "n": ["--format"],
+          "d": "Format the output. Values: [pretty | json]",
+          "a": [{ "n": "format", "s": [{ "n": "pretty" }, { "n": "json" }] }]
+        },
+        { "n": ["--quiet", "-q"], "d": "Only display IDs" }
+      ]
+    },
+    { "n": ["pause"], "d": "Pause services", "a": [{ "n": "service", "o": 1, "v": 1 }] },
+    {
+      "n": ["port"],
+      "d": "Print the public port for a port binding",
+      "o": [
+        {
+          "n": ["--index"],
+          "d": "Index of the container if service has multiple replicas",
+          "a": [{ "n": "index" }]
+        },
+        {
+          "n": ["--protocol"],
+          "d": "Tcp or udp",
+          "a": [{ "n": "protocol", "s": [{ "n": "tcp" }, { "n": "udp" }] }]
+        }
+      ],
+      "a": [{ "n": "service" }, { "n": "private_port" }]
+    },
+    {
+      "n": ["ps"],
+      "d": "List containers",
+      "o": [
+        {
+          "n": ["--all", "-a"],
+          "d": "Show all stopped containers (including those created by the run command)"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filter services by a property (supported filters: status)",
+          "a": [{ "n": "filter" }]
+        },
+        {
+          "n": ["--format"],
+          "d": "Format the output. Values: [pretty | json]",
+          "a": [{ "n": "format", "s": [{ "n": "pretty" }, { "n": "json" }] }]
+        },
+        { "n": ["--quiet", "-q"], "d": "Only display IDs" },
+        { "n": ["--services"], "d": "Display services" },
+        {
+          "n": ["--status"],
+          "d": "Filter services by status. Values: [paused | restarting | removing | running | dead | created | exited]",
+          "a": [
+            {
+              "n": "status",
+              "s": [
+                { "n": "paused" },
+                { "n": "restarting" },
+                { "n": "removing" },
+                { "n": "running" },
+                { "n": "dead" },
+                { "n": "created" },
+                { "n": "exited" }
+              ]
+            }
+          ],
+          "r": 1
+        }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["pull"],
+      "d": "Pull service images",
+      "o": [
+        {
+          "n": ["--ignore-pull-failures"],
+          "d": "Pull what it can and ignores images with pull failures"
+        },
+        { "n": ["--include-deps"], "d": "Also pull services declared as dependencies" },
+        { "n": ["--no-parallel"], "d": "DEPRECATED disable parallel pulling" },
+        { "n": ["--parallel"], "d": "DEPRECATED pull multiple images in parallel" },
+        { "n": ["--quiet", "-q"], "d": "Pull without printing progress information" }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["push"],
+      "d": "Push service images",
+      "o": [
+        {
+          "n": ["--ignore-push-failures"],
+          "d": "Push what it can and ignores images with push failures"
+        }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["restart"],
+      "d": "Restart containers",
+      "o": [
+        {
+          "n": ["--timeout", "-t"],
+          "d": "Specify a shutdown timeout in seconds",
+          "a": [{ "n": "timeout" }]
+        }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["rm"],
+      "d": "Removes stopped service containers",
+      "o": [
+        { "n": ["--all", "-a"], "d": "Deprecated - no effect" },
+        { "n": ["--force", "-f"], "d": "Don't ask to confirm removal" },
+        { "n": ["--stop", "-s"], "d": "Stop the containers, if required, before removing" },
+        { "n": ["--volumes", "-v"], "d": "Remove any anonymous volumes attached to containers" }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["run"],
+      "d": "Run a one-off command on a service",
+      "o": [
+        { "n": ["--detach", "-d"], "d": "Run container in background and print container ID" },
+        {
+          "n": ["--entrypoint"],
+          "d": "Override the entrypoint of the image",
+          "a": [{ "n": "entrypoint" }]
+        },
+        { "n": ["--env", "-e"], "d": "Set environment variables", "a": [{ "n": "env" }], "r": 1 },
+        { "n": ["--interactive", "-i"], "d": "Keep STDIN open even if not attached" },
+        { "n": ["--label", "-l"], "d": "Add or override a label", "a": [{ "n": "label" }], "r": 1 },
+        { "n": ["--name"], "d": "Assign a name to the container", "a": [{ "n": "name" }] },
+        { "n": ["--no-TTY", "-T"], "d": "Disable pseudo-TTY allocation (default: auto-detected)" },
+        { "n": ["--no-deps"], "d": "Don't start linked services" },
+        {
+          "n": ["--publish", "-p"],
+          "d": "Publish a container's port(s) to the host",
+          "a": [{ "n": "publish" }],
+          "r": 1
+        },
+        { "n": ["--quiet-pull"], "d": "Pull without printing progress information" },
+        { "n": ["--rm"], "d": "Automatically remove the container when it exits" },
+        {
+          "n": ["--service-ports"],
+          "d": "Run command with the service's ports enabled and mapped to the host"
+        },
+        { "n": ["--tty", "-t"], "d": "Allocate a pseudo-TTY" },
+        {
+          "n": ["--use-aliases"],
+          "d": "Use the service's network useAliases in the network(s) the container connects to"
+        },
+        { "n": ["--user", "-u"], "d": "Run as specified username or uid", "a": [{ "n": "user" }] },
+        { "n": ["--volume", "-v"], "d": "Bind mount a volume", "a": [{ "n": "volume" }], "r": 1 },
+        {
+          "n": ["--workdir", "-w"],
+          "d": "Working directory inside the container",
+          "a": [{ "n": "workdir", "t": "d" }]
+        }
+      ],
+      "a": [{ "n": "service" }, { "n": "command", "c": 1 }]
+    },
+    { "n": ["start"], "d": "Start services", "a": [{ "n": "service", "o": 1, "v": 1 }] },
+    {
+      "n": ["stop"],
+      "d": "Stop services",
+      "o": [
+        {
+          "n": ["--timeout", "-t"],
+          "d": "Specify a shutdown timeout in seconds",
+          "a": [{ "n": "timeout" }]
+        }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["top"],
+      "d": "Display the running processes",
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    { "n": ["unpause"], "d": "Unpause services", "a": [{ "n": "service", "o": 1, "v": 1 }] },
+    {
+      "n": ["up"],
+      "d": "Create and start containers",
+      "o": [
+        {
+          "n": ["--abort-on-container-exit"],
+          "d": "Stops all containers if any container was stopped. Incompatible with -d"
+        },
+        {
+          "n": ["--always-recreate-deps"],
+          "d": "Recreate dependent containers. Incompatible with --no-recreate"
+        },
+        { "n": ["--attach"], "d": "Attach to service output", "a": [{ "n": "attach" }], "r": 1 },
+        { "n": ["--attach-dependencies"], "d": "Attach to dependent containers" },
+        { "n": ["--build"], "d": "Build images before starting containers" },
+        { "n": ["--detach", "-d"], "d": "Detached mode: Run containers in the background" },
+        {
+          "n": ["--exit-code-from"],
+          "d": "Return the exit code of the selected service container. Implies --abort-on-container-exit",
+          "a": [{ "n": "exit-code-from" }]
+        },
+        {
+          "n": ["--force-recreate"],
+          "d": "Recreate containers even if their configuration and image haven't changed"
+        },
+        { "n": ["--no-build"], "d": "Don't build an image, even if it's missing" },
+        { "n": ["--no-color"], "d": "Produce monochrome output" },
+        { "n": ["--no-deps"], "d": "Don't start linked services" },
+        { "n": ["--no-log-prefix"], "d": "Don't print prefix in logs" },
+        {
+          "n": ["--no-recreate"],
+          "d": "If containers already exist, don't recreate them. Incompatible with --force-recreate"
+        },
+        { "n": ["--no-start"], "d": "Don't start the services after creating them" },
+        { "n": ["--quiet-pull"], "d": "Pull without printing progress information" },
+        {
+          "n": ["--remove-orphans"],
+          "d": "Remove containers for services not defined in the Compose file"
+        },
+        {
+          "n": ["--renew-anon-volumes", "-V"],
+          "d": "Recreate anonymous volumes instead of retrieving data from the previous containers"
+        },
+        {
+          "n": ["--scale"],
+          "d": "Scale SERVICE to NUM instances. Overrides the `scale` setting in the Compose file if present",
+          "a": [{ "n": "scale" }],
+          "r": 1
+        },
+        {
+          "n": ["--timeout", "-t"],
+          "d": "Use this timeout in seconds for container shutdown when attached or when containers are already running",
+          "a": [{ "n": "timeout" }]
+        },
+        { "n": ["--wait"], "d": "Wait for services to be running|healthy. Implies detached mode" }
+      ],
+      "a": [{ "n": "service", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["version"],
+      "d": "Show the Docker Compose version information",
+      "o": [
+        {
+          "n": ["--format", "-f"],
+          "d": "Format the output. Values: [pretty | json]. (Default: pretty)",
+          "a": [{ "n": "format", "s": [{ "n": "pretty" }, { "n": "json" }] }]
+        },
+        { "n": ["--short"], "d": "Shows only Compose's version number" }
+      ]
+    }
+  ],
+  "o": [
+    {
+      "n": ["--ansi"],
+      "d": "Control when to print ANSI control characters (\"never\"|\"always\"|\"auto\")",
+      "a": [{ "n": "ansi", "s": [{ "n": "never" }, { "n": "always" }, { "n": "auto" }] }]
+    },
+    { "n": ["--compatibility"], "d": "Run compose in backward compatibility mode" },
+    {
+      "n": ["--env-file"],
+      "d": "Specify an alternate environment file",
+      "a": [{ "n": "env-file", "t": "f" }]
+    },
+    {
+      "n": ["--file", "-f"],
+      "d": "Compose configuration files",
+      "a": [{ "n": "file", "t": "f" }],
+      "r": 1
+    },
+    { "n": ["--no-ansi"], "d": "Do not print ANSI control characters (DEPRECATED)" },
+    { "n": ["--profile"], "d": "Specify a profile to enable", "a": [{ "n": "profile" }], "r": 1 },
+    {
+      "n": ["--project-directory"],
+      "d": "Specify an alternate working directory (default: the path of the, first specified, Compose file)",
+      "a": [{ "n": "project-directory", "t": "d" }]
+    },
+    { "n": ["--project-name", "-p"], "d": "Project name", "a": [{ "n": "project-name" }] },
+    { "n": ["--verbose"], "d": "Show more output" },
+    {
+      "n": ["--workdir"],
+      "d": "DEPRECATED! USE --project-directory INSTEAD. Specify an alternate working directory (default: the path of the, first sp…",
+      "a": [{ "n": "workdir" }]
+    }
+  ]
+}

@@ -20,6 +20,7 @@ import type { AgentsClient } from "@/ipc/agents.ts";
 import { fakeTriggers } from "@/ipc/fake-triggers.ts";
 import type { HostLinkClient, LinkView, SessionClient } from "@/ipc/index.ts";
 import { Workbench } from "@/app/workbench.ts";
+import { choose, picker } from "@/design/select-testing.ts";
 import { specFor } from "@/features/workspace/session-place.ts";
 import { paletteCommands } from "./palette-commands.ts";
 
@@ -213,7 +214,7 @@ it("switches a palette snippet from the captured host to the explicitly selected
   await expect
     .element(dialog.getByRole("form").getByRole("button", { name: "Run", exact: true }))
     .toBeVisible();
-  await dialog.getByRole("combobox", { name: "Target host" }).selectOptions(second.id);
+  await choose(picker(dialog, "Target host"), second.id);
   await dialog.getByRole("button", { name: "Run on Second" }).click();
   await expect.poll(() => writeSecond.mock.calls.map(([text]) => text)).toEqual(["pwd\r"]);
   expect(writeFirst).not.toHaveBeenCalled();

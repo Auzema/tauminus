@@ -139,6 +139,16 @@ it("a failed save shows the host's error, keeps the text and stops auto save unt
   await expect
     .element(editor.getByRole("alert"))
     .toMatchTextContent("Permission denied (os error 13). Your edits are kept.");
+  // Two lines: what failed, then why, with Retry and Save as… beside them.
+  await expect
+    .element(editor.getByRole("alert").getByText("Couldn't save notes.txt", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(editor.getByRole("alert").getByRole("button", { name: "Retry" }))
+    .toBeVisible();
+  await expect
+    .element(editor.getByRole("alert").getByRole("button", { name: "Save as…" }))
+    .toBeVisible();
   await expect.element(pill("Not saved")).toBeVisible();
   await expect.element(manualSave()).toBeVisible();
   await expect.element(editor.getByLabelText("Editor status")).toMatchTextContent(FAILED_SAVE);

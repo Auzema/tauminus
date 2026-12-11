@@ -8,7 +8,7 @@
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 import { GROUPS, HOSTS, TEN_HOSTS } from "./fixtures/index.ts";
-import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
+import { dialogs, frame, palette as palettePage, settings } from "./pages/index.ts";
 
 const sidebar = (page: Page) => frame(page).sidebar;
 const focusedScreen = (page: Page) => frame(page).focusedScreen;
@@ -22,6 +22,17 @@ async function importConfig(page: Page) {
  * Saves a host through Add host, then sets its group and tags in Edit host.
  * A host in a group with no user of its own inherits the group's.
  */
+/** Picks `option` (its value, or its text with `byLabel`) in the app-drawn dropdown named `name`. */
+async function choose(scope: Locator, name: string, option: string, byLabel = false) {
+  await scope.getByRole("button", { name, exact: true }).click();
+  const list = scope.page().getByRole("listbox");
+  await (
+    byLabel
+      ? list.getByRole("option", { name: option, exact: true })
+      : list.locator(`[role=option][data-value="${option}"]`)
+  ).click();
+}
+
 async function newHost(
   page: Page,
   fields: { name: string; address: string; user?: string; group?: string; tags?: string },
@@ -31,10 +42,10 @@ async function newHost(
   if (!fields.group && !fields.tags) return;
   const dialog = await frame(page).editHost(name);
   if (fields.group) {
-    await dialog.getByRole("combobox", { name: "Group" }).selectOption({ label: fields.group });
-    if (!user) await dialog.getByLabel("User (blank inherits)").fill("");
+    await choose(dialog, "Group", fields.group, true);
+    if (!user) await dialog.getByLabel(/^User/u).fill("");
   }
-  if (fields.tags) await dialog.getByLabel("Tags (comma-separated)").fill(fields.tags);
+  if (fields.tags) await dialog.getByLabel(/^Tags/u).fill(fields.tags);
   await dialog.getByRole("button", { name: "Save" }).click();
   await frame(page).closeHostTools();
 }
@@ -117,7 +128,7 @@ test.describe("saved hosts", () => {
     await dialog.getByRole("tab", { name: "File or cloud" }).click();
     await dialog.getByRole("button", { name: "Provider" }).click();
     await page.getByRole("option", { name: "DigitalOcean (doctl)" }).click();
-    await dialog.getByRole("button", { name: "List" }).click();
+    await dialog.getByRole("button", { name: "List hosts" }).click();
     await expect(dialog.getByText("web-1 203.0.113.7 (nyc3)")).toBeVisible();
     // Listing saves nothing.
     await expect(frame(page).host("web-1")).toHaveCount(0);
@@ -139,6 +150,8 @@ test.describe("saved hosts", () => {
 
   test("searches by any field and connects to the best match with Enter", async ({ page }) => {
     await importConfig(page);
+    await sidebar(page).getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     const search = sidebar(page).getByRole("searchbox", { name: "Search hosts" });
     await search.fill("bob");
     // The tree narrows to the one host whose user matches; This computer does not match.
@@ -339,9 +352,7 @@ test.describe("saved hosts", () => {
     await connectProd(page);
     const editor = await frame(page).editHost("db");
     await editor.getByText("Prod guard").click();
-    await editor
-      .getByRole("combobox", { name: "Check commands before they run" })
-      .selectOption("off");
+    await choose(editor, "Check commands before they run", "off");
     await editor.getByRole("button", { name: "Save" }).click();
     await frame(page).closeHostTools();
     await expect(frame(page).focusedPane).toHaveAttribute("data-guarded", "false");
@@ -357,9 +368,7 @@ test.describe("saved hosts", () => {
     await newHost(page, { name: "app", address: "app.internal" });
     let editor = await frame(page).editHost("app");
     await editor.getByText("Session").click();
-    await editor
-      .getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" })
-      .selectOption("on");
+    await choose(editor, "Forward the SSH agent (ssh -A)", "on");
     await expect(editor).toContainText("Anyone with root on the server can use your agent");
     await editor.getByLabel(/Environment variables/).fill("LANG=C.UTF-8\nNOT A PAIR");
     await editor.getByRole("button", { name: "Save" }).click();
@@ -371,8 +380,8 @@ test.describe("saved hosts", () => {
     editor = await frame(page).editHost("app");
     await editor.getByText("Session").click();
     await expect(
-      editor.getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" }),
-    ).toHaveValue("on");
+      editor.getByRole("button", { name: "Forward the SSH agent (ssh -A)", exact: true }),
+    ).toHaveAttribute("data-value", "on");
     await expect(editor.getByLabel(/Environment variables/)).toHaveValue("LANG=C.UTF-8\nTEAM=ops");
   });
 
@@ -419,6 +428,28 @@ test.describe("host tree", () => {
     }, TEN_HOSTS);
     await page.goto("/");
     await frame(page).ready();
+  });
+
+  test("sets a host's tag from Edit Tag… and resets it to prod", async ({ page }) => {
+    const tag = (text: string) =>
+      frame(page).host("prod-web").locator(".tm-host-tag").getByText(text, { exact: true });
+    await frame(page).hostAction("prod-web", "Edit Tag\u2026");
+    const set = settings(page);
+    await expect(set.tag).toBeVisible();
+    await expect(set.tagText).toHaveValue("prod");
+    await set.tagText.fill("live");
+    await set.tagColour("Green").check();
+    await expect(set.tagColour("Green")).toBeChecked();
+    await page.keyboard.press("Escape");
+    await expect(set.dialog).toHaveCount(0);
+    await expect(tag("live")).toBeVisible();
+    await expect(tag("live")).toHaveAttribute("data-color", "green");
+
+    await frame(page).hostAction("prod-web", "Edit Tag\u2026");
+    await set.tag.getByRole("button", { name: "Reset" }).click();
+    await expect(set.tagText).toHaveValue("prod");
+    await page.keyboard.press("Escape");
+    await expect(tag("prod")).toHaveAttribute("data-color", "neutral");
   });
 
   test("lists This computer first, then the saved hosts, with projects one level in", async ({

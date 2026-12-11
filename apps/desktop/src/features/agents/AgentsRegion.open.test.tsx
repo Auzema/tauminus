@@ -415,8 +415,8 @@ describe("Needs input", () => {
     agents.report(failed, { activity: "idle", result: "failed" });
     await show(app);
     await expect
-      .element(region().getByRole("heading", { name: "Agents 3 need input" }))
-      .toBeVisible();
+      .element(region().getByRole("button", { name: "Agents", exact: true }))
+      .toHaveAccessibleDescription(/3 need input/u);
     await expect
       .element(region().getByRole("heading", { name: "Need attention (4)" }))
       .toBeVisible();
@@ -1363,7 +1363,7 @@ describe("the seen watcher", () => {
       .getByRole("tablist")
       .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(destinationTab.id)}` })
       .click();
-    await page.getByRole("menuitem", { name: "Cancel agent task" }).click();
+    await page.getByRole("menuitem", { name: "Cancel Agent Task" }).click();
     expect(agents.cancels).toEqual([key]);
     agents.report(key, { activity: "needsInput", inputKind: "permission" });
     fakeRuntimeControls.loseLink(host.id);
@@ -1381,7 +1381,7 @@ describe("the seen watcher", () => {
       .getByRole("tablist")
       .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(destinationTab.id)}` })
       .click();
-    const cancel = page.getByRole("menuitem", { name: "Cancel agent task" });
+    const cancel = page.getByRole("menuitem", { name: "Cancel Agent Task" });
     await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
     expect(cancel.element().textContent).toContain("no longer attached");
     expect(agents.cancels).toEqual([key]);
@@ -1852,7 +1852,7 @@ describe("the row menu", () => {
     expect(evidence.element().textContent).toBe("Été" + body);
   });
 
-  it("shows each row's menu button at rest, before any hover or focus", async () => {
+  it("shows each row's menu button on hover or focus, as the reference does", async () => {
     const { app, agents } = await setup();
     agents.trackHooks(null);
     const a = await agents.start(startRequest);
@@ -1860,23 +1860,18 @@ describe("the row menu", () => {
     agents.report(a, { activity: "working" });
     agents.report(b, { activity: "idle", result: "completed", unseen: false });
     await show(app);
-    // A fine pointer, as on a desktop: nothing makes the button show but itself.
+    // A fine pointer, as on a desktop.
     expect(matchMedia("(pointer: fine)").matches).toBe(true);
     const buttons = region().getByRole("button", { name: /^Actions for/ });
     await waitFor(() => expect(buttons.elements()).toHaveLength(2));
     for (const button of buttons.elements()) {
       const row = button.closest("li")!;
+      const holder = button.closest<HTMLElement>("[data-row-actions]")!;
       expect(row.matches(":hover")).toBe(false);
-      expect(row.contains(document.activeElement)).toBe(false);
-      expect(button.getAttribute("aria-expanded")).not.toBe("true");
-      // Neither the button nor what holds it is transparent or hidden.
-      for (let el: Element | null = button; el && el !== row; el = el.parentElement) {
-        const style = getComputedStyle(el);
-        expect(style.opacity).toBe("1");
-        expect(style.visibility).toBe("visible");
-      }
-      // oxlint-disable-next-line no-await-in-loop -- each row is checked in turn
-      await expect.element(button).toBeVisible();
+      expect(getComputedStyle(holder).opacity).toBe("0");
+      // Focus on the row brings the button in.
+      row.querySelector<HTMLElement>("button")!.focus();
+      expect(getComputedStyle(holder).opacity).toBe("1");
     }
   });
 

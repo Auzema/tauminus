@@ -17,7 +17,16 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { type Workbench } from "@/app/workbench.ts";
 import { type LaunchPlace, type TabLauncher } from "@/app/window-state.ts";
 import { sessionHost } from "@/features/workspace/session-place.ts";
-import { AgentMark, Folder, Settings, TerminalMark, WebPage } from "@/design/icons.tsx";
+import {
+  AgentMark,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  Preferences,
+  TerminalMark,
+  WebPage,
+} from "@/design/icons.tsx";
+import { AgentIcon, ShellIcon } from "@/design/BrandMark.tsx";
 import { type HelperState, helperAction } from "@/features/hosts/GuardHelper.tsx";
 import { uniqueKeys } from "@/design/cx.ts";
 import { Menu, type MenuEntry, type MenuItem } from "@/design/Menu.tsx";
@@ -59,7 +68,7 @@ function launcherEntries(
     place.hostId === null && shells.length > 0
       ? shells.map((shell) => ({
           label: shell.name,
-          icon: <TerminalMark />,
+          icon: <ShellIcon name={shell.path} />,
           ...(shell.default ? { hint: "default" } : {}),
           // The default starts as a tab with no pick would, with its login.
           ...runs(() => actions.openShell(shell.default ? undefined : shell.path)),
@@ -86,7 +95,7 @@ function launcherEntries(
     actions.worktree,
     { heading: "Preview & settings" },
     actions.preview,
-    { label: "Host settings", icon: <Settings />, hint: place.host, ...settings },
+    { label: "Host settings", icon: <Preferences />, hint: place.host, ...settings },
   ];
 }
 
@@ -121,6 +130,16 @@ function cliId(group: string): string {
   return group === "claude" ? "claude-code" : group === "gemini" ? "gemini-cli" : group;
 }
 
+/** `codex` from `/usr/bin/codex` or `C:\\Tools\\codex.exe`. */
+export function commandName(path: string): string {
+  return (path.split(/[\\/]/u).pop() ?? path).replace(/\.(exe|cmd|bat|ps1)$/iu, "");
+}
+
+/** Whether an inventory has looked for any agent CLI yet. */
+function checkedAgents(inventory: InventoryView): boolean {
+  return agentTools.some(([group]) => inventory.probes.some((probe) => probe.group === group));
+}
+
 export function agentRows(
   inventory: InventoryView,
   expanded: boolean,
@@ -142,8 +161,9 @@ export function agentRows(
       const reason = unavailable?.(group);
       installed.push({
         label,
-        icon: <AgentMark />,
-        ...(probe?.data[0] ? { hint: probe.data[0].path } : {}),
+        icon: <AgentIcon agent={label} fallback={<AgentMark />} />,
+        // The command's name, as the reference shows it; the folder adds nothing here.
+        ...(probe?.data[0] ? { hint: commandName(probe.data[0].path) } : {}),
         ...(launch && !reason && probe?.status === "found" && probe.data.length
           ? { run: () => launch(group) }
           : {
@@ -158,7 +178,12 @@ export function agentRows(
     ...installed,
     ...(missing.length
       ? [
-          { label: missing.length / 2 + " more agents not installed", expanded, run: toggle },
+          {
+            label: missing.length / 2 + " more agents not installed",
+            icon: expanded ? <ChevronDown /> : <ChevronRight />,
+            expanded,
+            run: toggle,
+          },
           ...(expanded ? missing : []),
         ]
       : []),
@@ -219,12 +244,18 @@ export function Launcher({
   const [inventory, setInventory] = useState<{ host: string | null; value: InventoryView }>();
   useEffect(() => {
     let active = true;
-    void shell.preflight?.get(hostId).then(
-      (value) => {
-        if (active) setInventory({ host: hostId, value });
-      },
-      () => {},
-    );
+    const preflight = shell.preflight;
+    void preflight
+      ?.get(hostId)
+      // This computer is checked on the first New tab, so its agents list at
+      // once; a saved host is checked only when the user asks (it signs in).
+      .then((value) => (hostId === null && !checkedAgents(value) ? preflight.run(null) : value))
+      .then(
+        (value) => {
+          if (active) setInventory({ host: hostId, value });
+        },
+        () => {},
+      );
     return () => {
       active = false;
     };

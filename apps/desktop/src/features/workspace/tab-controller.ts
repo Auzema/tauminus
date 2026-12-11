@@ -22,7 +22,9 @@ import {
 } from "@/features/workspace/close-tab.ts";
 import {
   type Direction,
+  type LayoutChoice,
   type PaneId,
+  layoutReason,
   minSpan,
   paneIds,
   splitPane as splitLayout,
@@ -50,6 +52,7 @@ import {
   type TabPlace,
   placeKey,
   localSpec,
+  plainSshSpec,
   specFor,
   sessionHost,
 } from "@/features/workspace/session-place.ts";
@@ -63,6 +66,9 @@ const NO_ROOM: Record<Direction, string> = {
 };
 
 /** Creates, places and closes the tabs of this window. */
+const NO_FILES: readonly string[] = [];
+const OPEN_FILES = new WeakMap<object, readonly string[]>();
+
 export class TabController {
   get #state(): WindowState {
     return this.#app.getState();
@@ -417,6 +423,50 @@ export class TabController {
   }
 
   /**
+   * Closes several tabs at once, as Close other tabs and Close all tabs do.
+   * The tabs with nothing to lose close at once; the rest share one question,
+   * which says what closing them ends or detaches. O(t * p).
+   */
+  requestCloseTabs(tabIds: readonly string[]): void {
+    const asking: Tab[] = [];
+    let tunnels = false;
+    for (const tabId of tabIds) {
+      const tab = this.#app.workspace.getSnapshot().tabs.find((t) => t.id === tabId);
+      if (!tab) continue;
+      if (tab.kind === "preview") {
+        // As Close tab says, a preview's tunnel keeps running.
+        tunnels ||= !!(
+          tab.host &&
+          tab.previewRule &&
+          this.#app.forwards?.isRunning(tab.host, tab.previewRule)
+        );
+      } else if (this.tabCloseImpact(tab).ask) {
+        asking.push(tab);
+        continue;
+      }
+      this.#app.workspace.closeTab(tabId);
+    }
+    if (tunnels) this.#app.toast("Previews closed. A tunnel is still running.");
+    const [first, ...rest] = asking;
+    if (!first) {
+      this.#app.focusActivePane();
+      return;
+    }
+    const panes = asking.flatMap((tab) => paneIds(tab.root));
+    const impact = closeImpact(panes.map((id) => this.closingPane(id)));
+    const endPanes = this.runtimeEndPanes(panes);
+    this.#app.setState({
+      ...this.#state,
+      closing: {
+        tabId: first.id,
+        ...(rest.length && { also: rest.map((t) => t.id) }),
+        impact,
+        endPanes,
+      },
+    });
+  }
+
+  /**
    * Closes the focused pane of the active tab, first asking as Close tab
    * does when that ends or detaches what runs in it. The last pane closes
    * its tab, so that question is Close tab's. O(p).
@@ -489,7 +539,8 @@ export class TabController {
     }
     const finishClose = () => {
       if (closing.paneId !== undefined) this.#app.workspace.closePane(closing.paneId);
-      else this.#app.workspace.closeTab(closing.tabId);
+      else
+        for (const id of [closing.tabId, ...(closing.also ?? [])]) this.#app.workspace.closeTab(id);
       this.#app.focusActivePane();
     };
     if (choice === "detach" || choice === "close") {
@@ -497,11 +548,14 @@ export class TabController {
       finishClose();
       return;
     }
-    const tab = this.#app.workspace.getSnapshot().tabs.find((t) => t.id === closing.tabId);
+    const closingIds = new Set([closing.tabId, ...(closing.also ?? [])]);
+    const closingTabs = this.#app.workspace.getSnapshot().tabs.filter((t) => closingIds.has(t.id));
     const currentPanes =
-      tab === undefined
-        ? []
-        : this.runtimeEndPanes(closing.paneId === undefined ? paneIds(tab.root) : [closing.paneId]);
+      closing.paneId === undefined
+        ? this.runtimeEndPanes(closingTabs.flatMap((t) => paneIds(t.root)))
+        : closingTabs.length
+          ? this.runtimeEndPanes([closing.paneId])
+          : [];
     const targets = new Set([...currentPanes, ...closing.endPanes]);
     if (targets.size === 0) {
       this.#app.setState({ ...this.#state, closing: undefined });
@@ -641,10 +695,115 @@ export class TabController {
     this.#app.focusActivePane();
   }
 
+  /**
+   * The layout menu's choice for the active tab: Single maximises the
+   * focused pane, keeping the others running; any other choice shows every
+   * pane, arranged that way. A choice that does not fit changes nothing.
+   */
+  setLayout(choice: LayoutChoice): void {
+    const tab = this.#app.workspace.activeTab;
+    if (!tab || layoutReason(choice, paneIds(tab.root).length) !== undefined) return;
+    const maximized = this.#state.maximized === tab.id;
+    if (choice === "single") {
+      if (!maximized && tab.root.kind === "split") this.toggleMaximize(tab.id);
+      return;
+    }
+    if (maximized) this.#app.setState({ ...this.#state, maximized: undefined });
+    this.#app.workspace.arrange(choice);
+    this.#app.focusActivePane();
+  }
+
+  /**
+   * The split shortcut: a tab of one pane splits to the right, a split tab
+   * takes its next layout (Side by Side, Stacked, Grid, Main and Side).
+   */
+  nextLayout(): Opened {
+    const tab = this.#app.workspace.activeTab;
+    if (!tab) return this.#app.say({ ok: false, reason: "No tab is open" });
+    if (tab.root.kind === "pane") return this.splitPane("row");
+    if (this.#state.maximized === tab.id)
+      this.#app.setState({ ...this.#state, maximized: undefined });
+    this.#app.workspace.cycleLayout();
+    this.#app.focusActivePane();
+    return { ok: true };
+  }
+
+  /** Equalize Sizes: the active tab's panes back to even shares. */
+  equalize(): void {
+    this.#app.workspace.equalize();
+    this.#app.focusActivePane();
+  }
+
   /** Shows the Session info of a tab, or hides it with `undefined`. */
   showSessionInfo(tabId: string | undefined): void {
     if (this.#state.sessionInfo === tabId) return;
     this.#app.setState({ ...this.#state, sessionInfo: tabId });
+    if (tabId === undefined) this.#app.focusActivePane();
+  }
+
+  /** Shows the Share session dialog of a tab, or hides it with `undefined`. */
+  /**
+   * Selects the project's file tab (`behind` false) or one of its terminal
+   * tabs (`behind` true): the open file covers the work area or steps back.
+   */
+  setFileBehind(projectId: string, behind: boolean): void {
+    const { filesBehind } = this.#state;
+    if (filesBehind.has(projectId) === behind) return;
+    const next = new Set(filesBehind);
+    if (behind) next.add(projectId);
+    else next.delete(projectId);
+    this.#app.setState({ ...this.#state, filesBehind: next });
+  }
+
+  /**
+   * Changes the project's file tabs: `keep` makes `path` a kept tab (no
+   * longer the preview), `preview` makes it the preview tab in place of the
+   * last one, and `drop` closes its tab.
+   */
+  fileTab(projectId: string, path: string, change: "keep" | "preview" | "drop"): void {
+    const now = this.#state.fileTabs.get(projectId) ?? { kept: [] };
+    const has = now.kept.includes(path);
+    let kept = now.kept;
+    let preview = now.preview;
+    if (change === "keep") {
+      if (!has) kept = [...kept, path];
+      if (preview === path) preview = undefined;
+    } else if (change === "preview") {
+      if (has) return;
+      preview = path;
+    } else {
+      kept = kept.filter((p) => p !== path);
+      if (preview === path) preview = undefined;
+    }
+    if (kept === now.kept && preview === now.preview) return;
+    const next = new Map(this.#state.fileTabs);
+    if (kept.length || preview !== undefined) next.set(projectId, { kept, preview });
+    else next.delete(projectId);
+    this.#app.setState({ ...this.#state, fileTabs: next });
+  }
+
+  /**
+   * The project-relative paths of a project's file tabs, kept ones first
+   * and the preview last: what the Files tree marks as open. Read with
+   * `shell.subscribe`; the set changes only with the window state. O(f).
+   */
+  openFiles(projectId: string): readonly string[] {
+    const tabs = this.#state.fileTabs.get(projectId);
+    if (!tabs) return NO_FILES;
+    const { kept, preview } = tabs;
+    if (preview === undefined || kept.includes(preview)) return kept;
+    // The same array while the tabs are the same, so it can be a snapshot.
+    let paths = OPEN_FILES.get(tabs);
+    if (!paths) {
+      paths = [...kept, preview];
+      OPEN_FILES.set(tabs, paths);
+    }
+    return paths;
+  }
+
+  showShare(tabId: string | undefined): void {
+    if (this.#state.sharing === tabId) return;
+    this.#app.setState({ ...this.#state, sharing: tabId });
     if (tabId === undefined) this.#app.focusActivePane();
   }
 
@@ -921,10 +1080,27 @@ export class TabController {
         return this.#app.say({ ok: false, reason: NO_ROOM[direction] });
       }
     }
+    // The agent's launch is single-use. Split opens a shell beside it in the same place.
+    const spec = this.#app.workspace.focusedSpec();
+    let sibling: SessionSpec | undefined;
+    if (spec?.kind === "plain-agent") {
+      const project = spec.project ?? HOME_PROJECT;
+      const folder = spec.folder ? { folder: spec.folder } : {};
+      if (spec.hostId === null) {
+        sibling = { kind: "local", project, ...folder };
+      } else {
+        const host = this.#app.hosts
+          .getSnapshot()
+          .view.hosts.find((item) => item.id === spec.hostId);
+        const ssh = host && plainSshSpec(host);
+        if (!ssh) return this.#app.say({ ok: false, reason: "The saved SSH host is unavailable." });
+        sibling = { ...ssh, ...(project !== HOME_PROJECT && { project }), ...folder };
+      }
+    }
     // The new pane shows beside the others, so a maximised pane gives way.
     if (this.#state.maximized !== undefined)
       this.#app.setState({ ...this.#state, maximized: undefined });
-    return this.opened(this.#app.workspace.split(direction));
+    return this.opened(this.#app.workspace.split(direction, sibling));
   }
 
   opened(opened: Opened): Opened {
@@ -1017,7 +1193,7 @@ export class TabController {
     // one pane shows it as it is, and one whose focus moved to another pane
     // shows all its panes again. O(t + p) per change.
     this.#app.workspace.subscribe(() => {
-      const { closing, maximized, sessionInfo } = this.#state;
+      const { closing, maximized, sessionInfo, sharing } = this.#state;
       const tabOf = (id: string | undefined) =>
         id === undefined
           ? undefined
@@ -1034,11 +1210,13 @@ export class TabController {
             ? maximized
             : undefined,
         sessionInfo: tabOf(sessionInfo) ? sessionInfo : undefined,
+        sharing: tabOf(sharing) ? sharing : undefined,
       };
       if (
         next.closing !== closing ||
         next.maximized !== maximized ||
-        next.sessionInfo !== sessionInfo
+        next.sessionInfo !== sessionInfo ||
+        next.sharing !== sharing
       ) {
         if (closing && !next.closing) this.#cancelClosePrompt?.();
         this.#app.setState({ ...this.#state, ...next });

@@ -36,7 +36,6 @@
   --color-prod-fill: var(--tm-prod-fill);
   --color-terminal: var(--terminal-background);
   --color-primary: var(--tm-primary);
-  --color-primary-hover: var(--tm-primary-hover);
   --color-on-primary: var(--tm-on-primary);
   --color-hover: var(--tm-hover);
   --color-pressed: var(--tm-pressed);
@@ -139,6 +138,24 @@
 }
 
 @layer components {
+  :root:has(.tm-desktop-titlebar) {
+    --tm-caption-height: calc(var(--spacing) * 10);
+    --tm-window-bar-height: calc(var(--tm-caption-height) + env(safe-area-inset-top));
+  }
+  @media (pointer: coarse) {
+    :root:has(.tm-desktop-titlebar) {
+      --tm-caption-height: max(var(--spacing) * 10, var(--tm-touch-target));
+    }
+  }
+  /* A modal shields the header's app buttons. Its caption still receives drags
+     and the window controls sit above this scrim. */
+  :root:has(.tm-scrim, .tm-sheet-scrim) .tm-desktop-titlebar::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--tm-scrim);
+  }
+
   /*
    * The sidebar as an icon rail (spec 7.4-R6): 60 px, the host list
    * scrolls, the bottom group stays pinned.
@@ -151,7 +168,6 @@
     gap: 2px;
     min-height: 0;
     padding: var(--tm-space-2) 0;
-    border-right: 1px solid var(--tm-line);
     background: var(--tm-rail);
   }
   .tm-rail .tm-rail-btn {
@@ -187,12 +203,12 @@
     grid-template-rows: auto auto;
     align-content: center;
     justify-items: center;
-    gap: 3px;
+    gap: 4px;
     width: 52px;
-    height: 46px;
-    padding: 0;
+    min-height: 44px;
+    padding: 7px 4px 6px;
     border: 0;
-    border-radius: var(--tm-radius);
+    border-radius: var(--tm-radius-lg);
     background: transparent;
     color: var(--tm-muted);
     cursor: pointer;
@@ -211,6 +227,17 @@
   }
   .tm-rail-host.is-open {
     box-shadow: inset 0 0 0 1px var(--tm-line-strong);
+  }
+  /* Agents shows its name under the icon, as a host does. */
+  .tm-rail .tm-rail-agents {
+    display: grid;
+    grid-template-rows: auto auto;
+    align-content: center;
+    justify-items: center;
+    gap: 3px;
+    width: 52px;
+    height: 46px;
+    padding: 0;
   }
   .tm-rail-ico {
     position: relative;
@@ -239,14 +266,18 @@
       inset 0 0 0 1.5px var(--tm-dim),
       0 0 0 2px var(--tm-rail);
   }
+  /* One short line: a long name ends in an ellipsis ("This c…"); the
+     button's name and tooltip keep it whole. */
   .tm-rail-name {
-    max-width: 48px;
+    display: block;
+    max-width: 44px;
     overflow: hidden;
     color: var(--tm-dim);
     font-size: 9px;
-    line-height: 1;
-    text-overflow: ellipsis;
+    line-height: 1.15;
+    text-align: center;
     white-space: nowrap;
+    text-overflow: ellipsis;
   }
   .tm-rail-host.is-current .tm-rail-name {
     color: var(--tm-text);
@@ -369,24 +400,108 @@
     cursor: col-resize;
     touch-action: none;
   }
-  .tm-sidebar-edge::after,
-  .tm-inspector-edge::after {
-    content: "";
-    position: absolute;
-    inset-block: 0;
-    left: 2px;
-    width: 2px;
-    transition: background var(--tm-dur-fast) var(--tm-ease);
+  /* macOS title bar: the traffic lights, 12 px, 8 px apart. Their colours
+     are the system's own, not theme tokens, as on every Mac window. */
+  .tm-traffic {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    margin: 0 3px 0 0;
+    padding: 0;
+    border: 0;
   }
-  .tm-sidebar-edge:hover::after,
-  .tm-sidebar-edge:focus-visible::after,
-  .tm-inspector-edge:hover::after,
-  .tm-inspector-edge:focus-visible::after {
-    background: var(--tm-accent);
+  .tm-tl {
+    display: grid;
+    place-items: center;
+    width: 12px;
+    height: 12px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    color: transparent;
+    box-shadow: inset 0 0 0 0.5px var(--tm-tl-ring);
+    cursor: default;
   }
+  .tm-tl svg {
+    width: 8px;
+    height: 8px;
+    stroke-width: 3;
+  }
+  .tm-tl-close {
+    background: var(--tm-tl-close);
+  }
+  .tm-tl-min {
+    background: var(--tm-tl-min);
+  }
+  .tm-tl-zoom {
+    background: var(--tm-tl-zoom);
+  }
+  .tm-traffic:hover .tm-tl,
+  .tm-tl:focus-visible {
+    color: var(--tm-tl-glyph);
+  }
+  .tm-tl:active {
+    filter: brightness(0.85);
+  }
+  .tm-tl:focus-visible {
+    outline: var(--tm-focus-ring);
+    outline-offset: 1px;
+  }
+
+  /* Title bar search: 28 px tall, 280 px wide, 12 px text, filled
+     instead of outlined, as the reference has. */
+  .tm-btn.tm-palette-btn {
+    gap: 8px;
+    height: 28px;
+    min-width: 280px;
+    padding: 0 6px 0 10px;
+    border-color: transparent;
+    background: var(--tm-pane);
+    color: var(--tm-muted);
+    font-size: 12px;
+  }
+  #pane-layout-menu {
+    padding-inline: 7px;
+    border-radius: var(--tm-radius-lg);
+  }
+  .tm-btn.tm-palette-btn:hover {
+    border-color: transparent;
+    color: var(--tm-text);
+  }
+  .tm-btn.tm-palette-btn svg {
+    width: 14px;
+    height: 14px;
+  }
+  .tm-btn.tm-palette-btn kbd {
+    margin-left: auto;
+    font-size: 11px;
+  }
+
+  /* The edges paint nothing at rest. Pointing at one, focusing it or
+     dragging it shows a thin line where it is, so the user sees what moves. */
   .tm-sidebar-edge:focus-visible,
   .tm-inspector-edge:focus-visible {
     outline: none;
+  }
+  .tm-sidebar-edge::after,
+  .tm-inspector-edge::after {
+    position: absolute;
+    inset: 0 auto 0 50%;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--tm-line-strong);
+    opacity: 0;
+    transition: opacity var(--tm-dur-fast) ease;
+    content: "";
+  }
+  .tm-sidebar-edge:hover::after,
+  .tm-sidebar-edge:focus-visible::after,
+  .tm-sidebar-edge:active::after,
+  .tm-inspector-edge:hover::after,
+  .tm-inspector-edge:focus-visible::after,
+  .tm-inspector-edge:active::after {
+    opacity: 1;
   }
 
   .text-error {
@@ -466,6 +581,26 @@
 
 .xterm[data-ligatures="on"] {
   font-variant-ligatures: normal;
+}
+
+/*
+ * xterm.js draws its own scrollbar: a 14 px track with a wide grey slider
+ * that stays while the pointer is over the pane. Draw it as the app's other
+ * scrollbars: a 6 px rounded thumb in the scroll colour, inset from the
+ * edge, darker on hover and while dragged. It still fades after scrolling.
+ */
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: 5px !important;
+  width: 6px !important;
+  border-radius: 3px;
+  background: var(--tm-scroll) !important;
+}
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  background: var(--tm-scroll-hover) !important;
+}
+.xterm .xterm-scrollable-element > .shadow {
+  display: none !important;
 }
 
 /*

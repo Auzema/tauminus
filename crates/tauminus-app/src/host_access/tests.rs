@@ -3965,6 +3965,123 @@ async fn saved_git_unstage_publishes_an_index_for_unborn_and_linked_split_checko
     assert!(!git_dir.join("index.lock").exists());
 }
 
+#[test]
+fn remote_reviewed_index_previews_and_applies_the_same_tree() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let root = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(root.path().join("unchecked"), "externally staged\n").unwrap();
+    std::fs::write(root.path().join("selected"), "reviewed\n").unwrap();
+    git(&["add", "--", "unchecked"]);
+    let before = git(&["write-tree"]);
+    let unstage = format!("0 {}\tunchecked\0", "0".repeat(before.len()));
+    let shell = if cfg!(windows) {
+        let exec_path = git(&["--exec-path"]);
+        std::path::Path::new(&exec_path)
+            .ancestors()
+            .map(|dir| dir.join("usr/bin/sh.exe"))
+            .find(|sh| sh.is_file())
+            .unwrap_or_else(|| "sh".into())
+    } else {
+        "sh".into()
+    };
+    let run = |before: &str, after: Option<&str>, records: &[u8], stage_paths: &[u8]| {
+        let mut request = ExecRequest::new(
+            ["git", "update-index", "-z", "--index-info"]
+                .map(str::to_owned)
+                .to_vec(),
+        )
+        .with_stdin(records.to_vec())
+        .with_stderr(4096);
+        request.atomic_stdin = true;
+        request.env_remove.push("GIT_INDEX_FILE".into());
+        request.git_index_transaction = Some(crate::ports::GitIndexTransaction {
+            git_dir: ".git".into(),
+            common_dir: ".git".into(),
+            symbolic_ref: Some("refs/heads/main".into()),
+            selection: Some(crate::ports::GitIndexSelection {
+                before: before.into(),
+                after: after.map(str::to_owned),
+                stage_paths: stage_paths.to_vec(),
+                stage_removals: false,
+            }),
+        });
+        // Preserve the SSH command's exact POSIX quoting across the Windows process boundary.
+        let script = root.path().join("remote-command.sh");
+        std::fs::write(&script, remote_command(&request).unwrap()).unwrap();
+        let mut child = Command::new(&shell)
+            .arg("remote-command.sh")
+            .current_dir(root.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut payload = remote_stdin(&request).unwrap();
+        payload.push(b'1'); // the SSH sender's complete-input marker
+        child.stdin.take().unwrap().write_all(&payload).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let tree = |output: std::process::Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    let preview = tree(run(&before, None, unstage.as_bytes(), b"selected\0"));
+    assert_ne!(preview, before);
+    assert_eq!(git(&["write-tree"]), before);
+    std::fs::write(root.path().join("selected"), "edited\n").unwrap();
+    assert_eq!(
+        run(&before, Some(&preview), unstage.as_bytes(), b"selected\0")
+            .status
+            .code(),
+        Some(123)
+    );
+    assert_eq!(git(&["write-tree"]), before);
+    std::fs::write(root.path().join("selected"), "reviewed\n").unwrap();
+    assert_eq!(
+        tree(run(
+            &before,
+            Some(&preview),
+            unstage.as_bytes(),
+            b"selected\0"
+        )),
+        preview
+    );
+    assert_eq!(git(&["ls-files"]), "selected");
+    assert_eq!(tree(run(&preview, None, b"", b"")), preview);
+    assert_eq!(tree(run(&preview, Some(&preview), b"", b"")), preview);
+    assert_eq!(
+        run(&before, Some(&preview), b"", b"").status.code(),
+        Some(123)
+    );
+    assert_eq!(git(&["write-tree"]), preview);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn remote_index_transaction_rechecks_the_ref_after_git_exits() {
@@ -4009,6 +4126,7 @@ async fn remote_index_transaction_rechecks_the_ref_after_git_exits() {
         git_dir: dir.to_str().unwrap().to_owned(),
         common_dir: repo.root.join(".git").to_str().unwrap().to_owned(),
         symbolic_ref: Some("refs/heads/linked".into()),
+        selection: None,
     });
     request.env_remove.push("GIT_INDEX_FILE".into());
     request.dispatch_pins.push(PathPin::FileSnapshot {

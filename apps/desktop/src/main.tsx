@@ -135,7 +135,7 @@ const shell: Workbench = new Workbench({
 // Holds the open files; CodeMirror itself loads on the first one. It reads the
 // auto save setting and each host's policy when a save would start, and
 // watches both.
-const editor = new EditorStore(undefined, editorPolicy(shell));
+const editor = new EditorStore(undefined, { ...editorPolicy(shell), storage: safeLocalStorage() });
 let desktopPanels: Promise<unknown> | undefined;
 function selectDeviceLayout() {
   const phone = phoneLayout();

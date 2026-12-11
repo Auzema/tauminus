@@ -1,1 +1,221 @@
-{"n":["ssh"],"d":"Log into a remote machine","o":[{"n":["-1"],"d":"Forces ssh to try protocol version 1 only"},{"n":["-2"],"d":"Forces ssh to try protocol version 2 only"},{"n":["-4"],"d":"Forces ssh to use IPv4 addresses only"},{"n":["-6"],"d":"Forces ssh to use IPv6 addresses only"},{"n":["-A"],"d":"Enables forwarding of the authentication agent connection"},{"n":["-a"],"d":"Disables forwarding of the authentication agent connection"},{"n":["-b"],"d":"Use bind_address on the local machine as the source address of the connection","a":[{"n":"bind address","d":"Source address of the connection"}]},{"n":["-C"],"d":"Requests compression of all data (including stdin, stdout, stderr, and data for forwarded X11 and TCP connections)"},{"n":["-c"],"d":"Selects the cipher specification for encrypting the session","a":[{"n":"cipher spec","d":"The selected cipher specification"}]},{"n":["-D"],"d":"Specifies a local 'dynamic' application-level port forwarding","a":[{"n":"port","d":"Port of the bind address"}]},{"n":["-e"],"d":"Sets the escape character for sessions with a pty (default: '~')","a":[{"n":"escape char","d":"Specified escape character"}]},{"n":["-F"],"d":"Specifies an alternative per-user configuration file","a":[{"n":"configfile","d":"Path to alternative config file","t":"f"}]},{"n":["-f"],"d":"Requests ssh to go to background just before command execution"},{"n":["-g"],"d":"Allows remote hosts to connect to local forwarded ports"},{"n":["-I"],"d":"Specify the PKCS#11 shared library ssh should use to communicate with a PKCS#11 token providing the user's private RSA …","a":[{"n":"pkcs11"}]},{"n":["-i"],"d":"Selects a file from which the identity (private key) for public key authentication is read","a":[{"n":"identity file","d":"Path to identity (private key)","t":"f"}],"r":1},{"n":["-K"],"d":"Enables GSSAPI-based authentication and forwarding (delegation) of GSSAPI credentials to the server"},{"n":["-k"],"d":"Disables forwarding (delegation) of GSSAPI credentials to the server"},{"n":["-L"],"d":"Specifies that the given port on the local (client) host is to be forwarded to the given host and port on the remote si…","a":[{"n":"port:host:hostport","d":"Local port, followed by host and host port to forward to"}]},{"n":["-l"],"d":"Specifies the user to log in as on the remote machine","a":[{"n":"login name","d":"Name of user logging into remote machine"}]},{"n":["-M"],"d":"Places the ssh client into ``master'' mode for connection sharing","r":1},{"n":["-m"],"d":"Additionally, for protocol version 2 a comma-separated list of MAC (message authentication code) algorithms can be spec…","a":[{"n":"mac spec"}]},{"n":["-N"],"d":"Do not execute a remote command"},{"n":["-n"],"d":"Redirects stdin from /dev/null (actually, prevents reading from stdin)"},{"n":["-O"],"d":"Control an active connection multiplexing master process","a":[{"n":"ctl cmd","d":"Command that's passed to the master process"}]},{"n":["-o"],"d":"Can be used to give options in the format used in the configuration file","a":[{"n":"option","d":"Options that can be specified in the format of the config file","s":[{"n":"AddressFamily"},{"n":"BatchMode"},{"n":"BindAddress"},{"n":"ChallengeResponseAuthentication"},{"n":"CheckHostIP"},{"n":"Cipher"},{"n":"Ciphers"},{"n":"ClearAllForwardings"},{"n":"Compression"},{"n":"CompressionLevel"},{"n":"ConnectionAttempts"},{"n":"ConnectTimeout"},{"n":"ControlMaster"},{"n":"ControlPath"},{"n":"ControlPersist"},{"n":"DynamicForward"},{"n":"EscapeChar"},{"n":"ExitOnForwardFailure"},{"n":"ForwardAgent"},{"n":"ForwardX11"},{"n":"ForwardX11Timeout"},{"n":"ForwardX11Trusted"},{"n":"GatewayPorts"},{"n":"GlobalKnownHostsFile"},{"n":"GSSAPIAuthentication"},{"n":"GSSAPIDelegateCredentials"},{"n":"HashKnownHosts"},{"n":"Host"},{"n":"HostbasedAuthentication"},{"n":"HostKeyAlgorithms"},{"n":"HostKeyAlias"},{"n":"HostName"},{"n":"IdentityFile"},{"n":"IdentitiesOnly"},{"n":"IPQoS"},{"n":"KbdInteractiveAuthentication"},{"n":"KbdInteractiveDevices"},{"n":"KexAlgorithms"},{"n":"LocalCommand"},{"n":"LocalForward"},{"n":"LogLevel"},{"n":"MACs"},{"n":"NoHostAuthenticationForLocalhost"},{"n":"NumberOfPasswordPrompts"},{"n":"PasswordAuthentication"},{"n":"PermitLocalCommand"},{"n":"PKCS11Provider"},{"n":"Port"},{"n":"PreferredAuthentications"},{"n":"Protocol"},{"n":"ProxyCommand"},{"n":"PubkeyAuthentication"},{"n":"RekeyLimit"},{"n":"RequestTTY"},{"n":"RhostsRSAAuthentication"},{"n":"RSAAuthentication"},{"n":"SendEnv"},{"n":"ServerAliveInterval"},{"n":"ServerAliveCountMax"},{"n":"StrictHostKeyChecking"},{"n":"TCPKeepAlive"},{"n":"Tunnel"},{"n":"TunnelDevice"},{"n":"UsePrivilegedPort"},{"n":"User"},{"n":"UserKnownHostsFile"},{"n":"VerifyHostKeyDNS"},{"n":"VisualHostKey"},{"n":"XAuthLocation"}]}],"r":1},{"n":["-p"],"d":"Port to connect to on the remote host","a":[{"n":"port","d":"Port to connect to"}]},{"n":["-q"],"d":"Quiet mode. Causes most warning and diagnostic messages to be suppressed"},{"n":["-R"],"d":"Specifies that the given port on the remote (server) host is to be forwarded to the given host and port on the local si…","a":[{"n":"port:host:hostport","d":"Local port, followed by host and host port to forward to"}]},{"n":["-S"],"d":"Specifies the location of a control socket for connection sharing, or the string 'none' to disable connection sharing","a":[{"n":"ctl_path","d":"Location of the control socket","t":"f"}]},{"n":["-s"],"d":"May be used to request invocation of a subsystem on the remote system"},{"n":["-T"],"d":"Disable pseudo-tty allocation"},{"n":["-t"],"d":"Force pseudo-tty allocation","r":1},{"n":["-V"],"d":"Display the version number and exit"},{"n":["-v"],"d":"Verbose mode. Causes ssh to print debugging messages about its progress","r":1},{"n":["-W"],"d":"Requests that standard input and output on the client be forwarded to host on port over the secure channel","a":[{"n":"host:port","d":"Host and port to forward to"}]},{"n":["-w"],"d":"Requests tunnel device forwarding with the specified tun(4) devices between the client (local_tun) and the server (remo…","a":[{"n":"local tun","d":"Local device to forward to"}]},{"n":["-X"],"d":"Enables X11 forwarding"},{"n":["-x"],"d":"Disables X11 forwarding"},{"n":["-Y"],"d":"Enables trusted X11 forwarding"},{"n":["-y"],"d":"Send log information using the syslog(3) system module"}],"a":[{"n":"user@hostname","d":"Address of remote machine to log into"}]}
+{
+  "n": ["ssh"],
+  "d": "Log into a remote machine",
+  "o": [
+    { "n": ["-1"], "d": "Forces ssh to try protocol version 1 only" },
+    { "n": ["-2"], "d": "Forces ssh to try protocol version 2 only" },
+    { "n": ["-4"], "d": "Forces ssh to use IPv4 addresses only" },
+    { "n": ["-6"], "d": "Forces ssh to use IPv6 addresses only" },
+    { "n": ["-A"], "d": "Enables forwarding of the authentication agent connection" },
+    { "n": ["-a"], "d": "Disables forwarding of the authentication agent connection" },
+    {
+      "n": ["-b"],
+      "d": "Use bind_address on the local machine as the source address of the connection",
+      "a": [{ "n": "bind address", "d": "Source address of the connection" }]
+    },
+    {
+      "n": ["-C"],
+      "d": "Requests compression of all data (including stdin, stdout, stderr, and data for forwarded X11 and TCP connections)"
+    },
+    {
+      "n": ["-c"],
+      "d": "Selects the cipher specification for encrypting the session",
+      "a": [{ "n": "cipher spec", "d": "The selected cipher specification" }]
+    },
+    {
+      "n": ["-D"],
+      "d": "Specifies a local 'dynamic' application-level port forwarding",
+      "a": [{ "n": "port", "d": "Port of the bind address" }]
+    },
+    {
+      "n": ["-e"],
+      "d": "Sets the escape character for sessions with a pty (default: '~')",
+      "a": [{ "n": "escape char", "d": "Specified escape character" }]
+    },
+    {
+      "n": ["-F"],
+      "d": "Specifies an alternative per-user configuration file",
+      "a": [{ "n": "configfile", "d": "Path to alternative config file", "t": "f" }]
+    },
+    { "n": ["-f"], "d": "Requests ssh to go to background just before command execution" },
+    { "n": ["-g"], "d": "Allows remote hosts to connect to local forwarded ports" },
+    {
+      "n": ["-I"],
+      "d": "Specify the PKCS#11 shared library ssh should use to communicate with a PKCS#11 token providing the user's private RSA …",
+      "a": [{ "n": "pkcs11" }]
+    },
+    {
+      "n": ["-i"],
+      "d": "Selects a file from which the identity (private key) for public key authentication is read",
+      "a": [{ "n": "identity file", "d": "Path to identity (private key)", "t": "f" }],
+      "r": 1
+    },
+    {
+      "n": ["-K"],
+      "d": "Enables GSSAPI-based authentication and forwarding (delegation) of GSSAPI credentials to the server"
+    },
+    { "n": ["-k"], "d": "Disables forwarding (delegation) of GSSAPI credentials to the server" },
+    {
+      "n": ["-L"],
+      "d": "Specifies that the given port on the local (client) host is to be forwarded to the given host and port on the remote si…",
+      "a": [
+        {
+          "n": "port:host:hostport",
+          "d": "Local port, followed by host and host port to forward to"
+        }
+      ]
+    },
+    {
+      "n": ["-l"],
+      "d": "Specifies the user to log in as on the remote machine",
+      "a": [{ "n": "login name", "d": "Name of user logging into remote machine" }]
+    },
+    {
+      "n": ["-M"],
+      "d": "Places the ssh client into ``master'' mode for connection sharing",
+      "r": 1
+    },
+    {
+      "n": ["-m"],
+      "d": "Additionally, for protocol version 2 a comma-separated list of MAC (message authentication code) algorithms can be spec…",
+      "a": [{ "n": "mac spec" }]
+    },
+    { "n": ["-N"], "d": "Do not execute a remote command" },
+    { "n": ["-n"], "d": "Redirects stdin from /dev/null (actually, prevents reading from stdin)" },
+    {
+      "n": ["-O"],
+      "d": "Control an active connection multiplexing master process",
+      "a": [{ "n": "ctl cmd", "d": "Command that's passed to the master process" }]
+    },
+    {
+      "n": ["-o"],
+      "d": "Can be used to give options in the format used in the configuration file",
+      "a": [
+        {
+          "n": "option",
+          "d": "Options that can be specified in the format of the config file",
+          "s": [
+            { "n": "AddressFamily" },
+            { "n": "BatchMode" },
+            { "n": "BindAddress" },
+            { "n": "ChallengeResponseAuthentication" },
+            { "n": "CheckHostIP" },
+            { "n": "Cipher" },
+            { "n": "Ciphers" },
+            { "n": "ClearAllForwardings" },
+            { "n": "Compression" },
+            { "n": "CompressionLevel" },
+            { "n": "ConnectionAttempts" },
+            { "n": "ConnectTimeout" },
+            { "n": "ControlMaster" },
+            { "n": "ControlPath" },
+            { "n": "ControlPersist" },
+            { "n": "DynamicForward" },
+            { "n": "EscapeChar" },
+            { "n": "ExitOnForwardFailure" },
+            { "n": "ForwardAgent" },
+            { "n": "ForwardX11" },
+            { "n": "ForwardX11Timeout" },
+            { "n": "ForwardX11Trusted" },
+            { "n": "GatewayPorts" },
+            { "n": "GlobalKnownHostsFile" },
+            { "n": "GSSAPIAuthentication" },
+            { "n": "GSSAPIDelegateCredentials" },
+            { "n": "HashKnownHosts" },
+            { "n": "Host" },
+            { "n": "HostbasedAuthentication" },
+            { "n": "HostKeyAlgorithms" },
+            { "n": "HostKeyAlias" },
+            { "n": "HostName" },
+            { "n": "IdentityFile" },
+            { "n": "IdentitiesOnly" },
+            { "n": "IPQoS" },
+            { "n": "KbdInteractiveAuthentication" },
+            { "n": "KbdInteractiveDevices" },
+            { "n": "KexAlgorithms" },
+            { "n": "LocalCommand" },
+            { "n": "LocalForward" },
+            { "n": "LogLevel" },
+            { "n": "MACs" },
+            { "n": "NoHostAuthenticationForLocalhost" },
+            { "n": "NumberOfPasswordPrompts" },
+            { "n": "PasswordAuthentication" },
+            { "n": "PermitLocalCommand" },
+            { "n": "PKCS11Provider" },
+            { "n": "Port" },
+            { "n": "PreferredAuthentications" },
+            { "n": "Protocol" },
+            { "n": "ProxyCommand" },
+            { "n": "PubkeyAuthentication" },
+            { "n": "RekeyLimit" },
+            { "n": "RequestTTY" },
+            { "n": "RhostsRSAAuthentication" },
+            { "n": "RSAAuthentication" },
+            { "n": "SendEnv" },
+            { "n": "ServerAliveInterval" },
+            { "n": "ServerAliveCountMax" },
+            { "n": "StrictHostKeyChecking" },
+            { "n": "TCPKeepAlive" },
+            { "n": "Tunnel" },
+            { "n": "TunnelDevice" },
+            { "n": "UsePrivilegedPort" },
+            { "n": "User" },
+            { "n": "UserKnownHostsFile" },
+            { "n": "VerifyHostKeyDNS" },
+            { "n": "VisualHostKey" },
+            { "n": "XAuthLocation" }
+          ]
+        }
+      ],
+      "r": 1
+    },
+    {
+      "n": ["-p"],
+      "d": "Port to connect to on the remote host",
+      "a": [{ "n": "port", "d": "Port to connect to" }]
+    },
+    {
+      "n": ["-q"],
+      "d": "Quiet mode. Causes most warning and diagnostic messages to be suppressed"
+    },
+    {
+      "n": ["-R"],
+      "d": "Specifies that the given port on the remote (server) host is to be forwarded to the given host and port on the local si…",
+      "a": [
+        {
+          "n": "port:host:hostport",
+          "d": "Local port, followed by host and host port to forward to"
+        }
+      ]
+    },
+    {
+      "n": ["-S"],
+      "d": "Specifies the location of a control socket for connection sharing, or the string 'none' to disable connection sharing",
+      "a": [{ "n": "ctl_path", "d": "Location of the control socket", "t": "f" }]
+    },
+    { "n": ["-s"], "d": "May be used to request invocation of a subsystem on the remote system" },
+    { "n": ["-T"], "d": "Disable pseudo-tty allocation" },
+    { "n": ["-t"], "d": "Force pseudo-tty allocation", "r": 1 },
+    { "n": ["-V"], "d": "Display the version number and exit" },
+    {
+      "n": ["-v"],
+      "d": "Verbose mode. Causes ssh to print debugging messages about its progress",
+      "r": 1
+    },
+    {
+      "n": ["-W"],
+      "d": "Requests that standard input and output on the client be forwarded to host on port over the secure channel",
+      "a": [{ "n": "host:port", "d": "Host and port to forward to" }]
+    },
+    {
+      "n": ["-w"],
+      "d": "Requests tunnel device forwarding with the specified tun(4) devices between the client (local_tun) and the server (remo…",
+      "a": [{ "n": "local tun", "d": "Local device to forward to" }]
+    },
+    { "n": ["-X"], "d": "Enables X11 forwarding" },
+    { "n": ["-x"], "d": "Disables X11 forwarding" },
+    { "n": ["-Y"], "d": "Enables trusted X11 forwarding" },
+    { "n": ["-y"], "d": "Send log information using the syslog(3) system module" }
+  ],
+  "a": [{ "n": "user@hostname", "d": "Address of remote machine to log into" }]
+}

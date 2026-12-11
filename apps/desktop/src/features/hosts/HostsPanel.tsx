@@ -11,37 +11,50 @@ import {
   type ComponentProps,
   type ReactNode,
   type Ref,
+  useCallback,
   useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  useEffectEvent,
 } from "react";
+import { flushSync } from "react-dom";
 
 import { Button, IconButton } from "@/design/Button.tsx";
 import { focusFellBack } from "@/design/focus.ts";
 import {
   Close,
   CollapseAll,
+  Connected,
   Copy,
   ExpandAll,
+  FolderOpen,
   FolderPlus,
   Info,
+  Layers,
+  Locked,
   More,
+  Pencil,
   Plus,
   Power,
+  Preferences,
   Refresh,
-  RemoteMark,
   Reveal,
   Search,
-  Settings,
+  Server,
+  StartScreen,
+  SyncMark,
   TerminalMark,
+  TerminalTab,
   Trash,
+  Wrench,
 } from "@/design/icons.tsx";
 import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { tabActions } from "@/features/workspace/TabActions.tsx";
+import { TabAgentIcon } from "@/features/workspace/AgentTabStatus.tsx";
 import { useKeymap } from "@/app/use-keymap.ts";
 import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 import type { HostView, LinkView, IdentityView, ProjectView } from "@/ipc/index.ts";
@@ -86,7 +99,10 @@ import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import { ProjectDialog, type ProjectDialogMode } from "./ProjectDialog.tsx";
 import { NEEDS_HOST_LINK, ProjectRowMenu, RemoveProjectDialog } from "./ProjectRowMenu.tsx";
 import { orderHosts } from "./reorder.ts";
+import { hostTag } from "./host-tag.ts";
 import { searchHosts } from "./search.ts";
+import { RegionHead } from "@/features/sidebar/RegionHead.tsx";
+import { SIDEBAR_ROW_FILL } from "@/features/sidebar/sidebar-style.ts";
 
 /** Why Reveal active tab is unavailable. */
 export const NO_OPEN_TAB = "No tab is open";
@@ -94,6 +110,11 @@ export const NO_OPEN_TAB = "No tab is open";
 const NO_TAB_ROW = "The active tab has no row in the host tree";
 
 const NO_IDENTITIES: readonly IdentityView[] = [];
+
+/** Gives the keyboard to the tree's current row, in the sidebar that holds `from`. */
+function focusTreeRow(from: Element): void {
+  from.closest("aside")?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')?.focus();
+}
 const noop = () => {};
 /** For a shell with no session inventory: nothing to follow, nothing to show. */
 const NO_INVENTORY: InventorySnapshot = new Map();
@@ -128,6 +149,8 @@ interface HostsPanelProps {
   hostsFlex?: string;
   /** The area above the bar, so the divider's drag math uses it, not the whole sidebar. */
   containerRef?: Ref<HTMLDivElement>;
+  /** Hears the Hosts region open or close, so the divider below can step aside. */
+  onRegionOpenChange?: (open: boolean) => void;
 }
 
 export function HostsPanel({
@@ -145,6 +168,7 @@ export function HostsPanel({
   below,
   hostsFlex,
   containerRef,
+  onRegionOpenChange,
 }: HostsPanelProps) {
   const store = shell.hosts;
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -167,6 +191,11 @@ export function HostsPanel({
   // The sessions open as tabs, and which tab shows which: a session that is
   // open is its tab's, and a tab whose session the host stopped listing is lost.
   const openKeys = useSyncExternalStore(shell.runtimeTabs.subscribe, shell.runtimeTabs.getKeys);
+  const ownTag = useSyncExternalStore(shell.settings.subscribeTags, shell.settings.getTagLookup);
+  const tagOf = useCallback(
+    (host: HostNode) => hostTag(host.guarded, host.id === null ? undefined : ownTag(host.id)),
+    [ownTag],
+  );
   const tabSessions = useSyncExternalStore(
     shell.runtimeTabs.subscribe,
     shell.runtimeTabs.getTabSessions,
@@ -178,6 +207,16 @@ export function HostsPanel({
     shell.runtimeTabs.getWaitingKeys,
   );
   const [query, setQuery] = useState("");
+  // The search field shows only when asked for: the palette finds hosts too.
+  const [searching, setSearching] = useState(false);
+  const searchShown = searching || query !== "";
+  // The Hosts region opens and closes from its head; closing it closes nothing.
+  const [regionOpen, setRegionOpen] = useState(true);
+  const setRegion = (next: boolean) => {
+    setRegionOpen(next);
+    onRegionOpenChange?.(next);
+  };
+  const toggleRegion = () => setRegion(!regionOpen);
   const [taskProject, setTaskProject] = useState<ProjectView>();
   const [selectedTask, setSelectedTask] = useState<TaskWorktreeView>();
   const taskTrees = useTaskWorktrees(shell, projects.projects);
@@ -283,10 +322,23 @@ export function HostsPanel({
   // The tree was asked to take the keyboard as it showed: its search does.
   const search = useRef<HTMLInputElement>(null);
   const focusSeen = useRef(treeFocus);
+  const takeFocus = useEffectEvent(() => {
+    if (search.current?.isConnected) {
+      search.current.focus();
+      return;
+    }
+    // A closed region opens first, so the tree has a row to take the keyboard.
+    flushSync(() => setRegion(true));
+    const into = aside.current;
+    (
+      into?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
+      into?.querySelector<HTMLElement>("h2 button[aria-expanded]")
+    )?.focus();
+  });
   useEffect(() => {
     if (treeFocus === focusSeen.current) return;
     focusSeen.current = treeFocus;
-    if (search.current?.isConnected) search.current.focus();
+    takeFocus();
   }, [treeFocus]);
   const closeAdd = () => {
     setAdding(undefined);
@@ -521,7 +573,7 @@ export function HostsPanel({
       });
     const settings = {
       label: view ? "Host settings" : "Settings for This computer",
-      icon: <Settings />,
+      icon: <Preferences />,
       ...(shell.settings.client ? { run: openSettings } : { reason: "Settings are unavailable" }),
     };
     const entries: MenuEntry[] = [
@@ -547,18 +599,65 @@ export function HostsPanel({
     const disabled = connection?.kind === "disabled";
     const user = view.target?.destination.user || view.settings.user;
     const address = user ? `${user}@${view.address}` : view.address;
+    // The reference's order: what to open, the connection, then the host itself
+    // with Delete last. Every item has its mark, so the labels line up.
+    const group = state.view.groups.find((g) => g.id === view.group);
+    const deleting = state.pendingDeletes.has(view.id);
     entries.push(
-      { label: "Reconnect", icon: <RemoteMark />, reason: NEEDS_HOST_LINK },
+      connection?.kind === "needsAttention" && connection.class === "hostKey"
+        ? { label: "Review and connect", icon: <Connected />, run: () => setVerifying(view) }
+        : {
+            label: "Connect",
+            icon: <Connected />,
+            ...(disabled ? { reason: "This host is disabled" } : { run: () => onConnect(view) }),
+          },
       {
         label: "Connection details…",
+        icon: <Info />,
         ...(link?.kind === "status"
           ? { run: () => setFixing({ host: view, status: link }) }
           : { reason: "The connection status is not known yet" }),
       },
       rescanEntry(view, link),
       { label: "Copy address", icon: <Copy />, run: () => shell.terminalTools.copyText(address) },
+    );
+    if (onFiles && view.protocol !== "telnet") {
+      entries.push({ label: "Files", icon: <FolderOpen />, run: () => onFiles(view) });
+    }
+    if (view.protocol !== "telnet") {
+      entries.push({
+        label: "Check environment…",
+        icon: <Wrench />,
+        ...(disabled ? { reason: "This host is disabled" } : { run: () => setChecking(view) }),
+      });
+    }
+    entries.push(
       "sep",
+      // The tag is set in Connections & hosts, scoped to the host (spec 7.4).
+      {
+        label: "Edit Tag\u2026",
+        icon: <Pencil />,
+        ...(shell.settings.client
+          ? { run: () => shell.settings.controller.open({ group: "connections", host: view.id }) }
+          : { reason: "Settings are unavailable" }),
+      },
       settings,
+      {
+        label: "Edit host",
+        icon: <Pencil />,
+        ...(deleting
+          ? { reason: "Deletion in progress" }
+          : { run: () => shell.hostActions.openHostTools(view.id, true) }),
+      },
+      ...(group
+        ? [
+            {
+              label: "Edit group",
+              icon: <Layers />,
+              run: () => shell.hostActions.editGroupInHostTools(group.id, view.id),
+            },
+          ]
+        : []),
       {
         label: "Duplicate host",
         icon: <Copy />,
@@ -589,50 +688,41 @@ export function HostsPanel({
         label: "Delete host…",
         icon: <Trash />,
         danger: true,
-        ...(state.pendingDeletes.has(view.id)
+        ...(deleting
           ? { reason: "Deletion in progress" }
           : { run: () => shell.hostActions.askDeleteHost(view.id) }),
       },
-      "sep",
-      connection?.kind === "needsAttention" && connection.class === "hostKey"
-        ? { label: "Review and connect", run: () => setVerifying(view) }
-        : {
-            label: "Connect",
-            ...(disabled ? { reason: "This host is disabled" } : { run: () => onConnect(view) }),
-          },
     );
-    if (onFiles && view.protocol !== "telnet") {
-      entries.push({ label: "Files", run: () => onFiles(view) });
-    }
-    if (view.protocol !== "telnet") {
-      entries.push({
-        label: "Check environment…",
-        ...(disabled ? { reason: "This host is disabled" } : { run: () => setChecking(view) }),
-      });
-    }
-    entries.push({
-      label: "Edit host",
-      ...(state.pendingDeletes.has(view.id)
-        ? { reason: "Deletion in progress" }
-        : { run: () => shell.hostActions.openHostTools(view.id, true) }),
-    });
-    const group = state.view.groups.find((g) => g.id === view.group);
-    if (group) {
-      entries.push({
-        label: "Edit group",
-        run: () => shell.hostActions.editGroupInHostTools(group.id, view.id),
-      });
-    }
     return entries;
   };
 
   const headerMenu = useMenu();
   const active = tabRefs.find((tab) => tab.id === activeTabId);
   const headerEntries: MenuEntry[] = [
+    {
+      label: "Search hosts",
+      icon: <Search />,
+      run: () => {
+        // It shows because the person asked to search, so it takes the keyboard
+        // once the menu has closed and handed focus back.
+        flushSync(() => {
+          setRegion(true);
+          setSearching(true);
+        });
+        requestAnimationFrame(() => search.current?.focus());
+      },
+    },
     ...(shell.cloudMachines
-      ? [{ label: "Worktree machines", run: () => setShowMachines(true) }]
+      ? [{ label: "Worktree machines", icon: <Server />, run: () => setShowMachines(true) }]
       : []),
-    { label: "Expand all", icon: <ExpandAll />, run: () => shell.tree.expandAll() },
+    {
+      label: "Expand all",
+      icon: <ExpandAll />,
+      run: () => {
+        setRegion(true);
+        shell.tree.expandAll();
+      },
+    },
     {
       label: "Reveal active tab",
       icon: <Reveal />,
@@ -644,16 +734,26 @@ export function HostsPanel({
   const groups = state.view.groups.toSorted((a, b) => a.name.localeCompare(b.name));
   const sidebarEntries: MenuEntry[] = [
     // Sizes only: tabs, sessions and the open branches stay (spec 7.5-R2).
-    { label: "Reset layout", hint: "sizes only", run: () => shell.commands.run("layout.reset") },
+    {
+      label: "Reset layout",
+      icon: <StartScreen />,
+      hint: "sizes only",
+      run: () => shell.commands.run("layout.reset"),
+    },
     "sep",
-    ...(onOpenVault ? [{ label: "Vault", run: onOpenVault }] : []),
-    ...(onOpenSync ? [{ label: "Sync", run: onOpenSync }] : []),
-    { label: "New group", run: () => shell.hostActions.editGroupInHostTools(null) },
+    ...(onOpenVault ? [{ label: "Vault", icon: <Locked />, run: onOpenVault }] : []),
+    ...(onOpenSync ? [{ label: "Sync", icon: <SyncMark />, run: onOpenSync }] : []),
+    {
+      label: "New group",
+      icon: <Layers />,
+      run: () => shell.hostActions.editGroupInHostTools(null),
+    },
     // The tree shows no groups, so every group is edited, or deleted, from
     // here, also one that holds no host. O(G log G).
     ...(groups.length > 0 ? ["sep" as const] : []),
     ...groups.map((group) => ({
       label: `Edit group ${group.name}`,
+      icon: <Pencil />,
       run: () => shell.hostActions.editGroupInHostTools(group.id),
     })),
   ];
@@ -682,11 +782,20 @@ export function HostsPanel({
     <>
       <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
         <div
-          {...(hostsFlex ? { style: { flex: hostsFlex } } : {})}
+          {...(regionOpen
+            ? hostsFlex
+              ? { style: { flex: hostsFlex } }
+              : {}
+            : { style: { flex: "0 0 auto" } })}
           className="flex min-h-0 w-full flex-1 shrink-0 flex-col"
         >
-          <div className="flex h-11 items-center gap-0.5 pr-2 pl-3.5">
-            <h2 className="flex-1 text-[13px] font-semibold tracking-[-0.005em]">Hosts</h2>
+          <RegionHead
+            label="Hosts"
+            // Every host, This computer included, whatever the search shows; none until read.
+            count={state.status === "ready" ? saved.length + 1 : undefined}
+            open={regionOpen}
+            onToggle={toggleRegion}
+          >
             <IconButton
               size="sm"
               label="Collapse all hosts and projects"
@@ -709,37 +818,42 @@ export function HostsPanel({
                 opener={headerMenu.at.opener}
               />
             )}
-          </div>
-          <div className="relative px-2.5 pb-2">
-            <Search className="pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-[calc(50%+4px)] text-faint" />
-            <input
-              ref={search}
-              type="search"
-              data-autofocus
-              aria-label="Search hosts"
-              placeholder="Search name, address, tag"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                // The best match of what the box holds now: the list may still
-                // show an older query, as the search's update is deferred.
-                const best = e.key === "Enter" && query.trim() ? bestMatch(query) : undefined;
-                if (best) {
-                  // The connect can open a prompt that takes focus before this
-                  // key's default action runs; without this, Enter would land on
-                  // the prompt's focused button.
-                  e.preventDefault();
-                  onConnect(best);
-                }
-                // Escape clears a query; with none it is left to whatever holds the list.
-                if (e.key === "Escape" && query) {
-                  e.preventDefault();
-                  setQuery("");
-                }
-              }}
-              className="tm-input !min-h-8 bg-background pl-8 text-[13px]"
-            />
-          </div>
+          </RegionHead>
+          {regionOpen && searchShown && (
+            <div className="relative px-2.5 pb-2">
+              <Search className="pointer-events-none absolute top-1/2 left-5 size-3.5 -translate-y-[calc(50%+4px)] text-faint" />
+              <input
+                ref={search}
+                type="search"
+                aria-label="Search hosts"
+                placeholder="Search name, address, tag"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  // The best match of what the box holds now: the list may still
+                  // show an older query, as the search's update is deferred.
+                  const best = e.key === "Enter" && query.trim() ? bestMatch(query) : undefined;
+                  if (best) {
+                    // The connect can open a prompt that takes focus before this
+                    // key's default action runs; without this, Enter would land on
+                    // the prompt's focused button.
+                    e.preventDefault();
+                    onConnect(best);
+                  }
+                  // Escape clears a query, then puts the field away.
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    if (query) setQuery("");
+                    else {
+                      setSearching(false);
+                      focusTreeRow(e.currentTarget);
+                    }
+                  }
+                }}
+                className="tm-input !min-h-8 bg-background pl-8 text-[13px]"
+              />
+            </div>
+          )}
           {notice}
           {state.status === "loading" && <p className="px-4 text-faint">Loading…</p>}
           {state.status === "failed" && (
@@ -758,159 +872,186 @@ export function HostsPanel({
           {query.trim() && matches.length === 0 && (
             <p className="px-4 py-2 text-faint">No host matches.</p>
           )}
-          <HostTree
-            hosts={hosts}
-            projects={treeProjects}
-            tabs={tabRefs}
-            worktrees={taskTrees}
-            onOpenWorktree={setSelectedTask}
-            tree={shell.tree}
-            avatars={shell.avatars}
-            sessionTabs={sessionTabs}
-            sessions={sessionRows}
-            lostTabs={lostTabs}
-            onAttachSession={attachSession}
-            onAssignSession={(session) => setSessionDialog({ kind: "assign", session })}
-            onShowMoreSessions={showMoreSessions}
-            addProject={projectsReady}
-            missingReason={
-              projects.status === "ready"
-                ? "The project of these tabs was removed"
-                : projects.status === "failed"
-                  ? `Projects are unavailable: ${projects.error ?? "unknown error"}`
-                  : "The projects are loading"
-            }
-            activeTab={activeTabId}
-            selectedProject={pickedProject ?? active?.project ?? undefined}
-            localOs={shell.localOs}
-            // The names the strip shows, repeats numbered the same way.
-            titleOf={(tabId) => ({
-              subscribe: shell.tabNames.subscribe,
-              get title() {
-                return shell.tabNames.nameOf(tabId);
-              },
-              defaultTitle: "Terminal",
-            })}
-            onSelectProject={(project) => {
-              // A space shown as a project has no tabs to show until it is kept.
-              if (isSpaceProject(project.id)) {
-                shell.tree.toggle(projectKey(project.id));
-                return;
+          {/* Closed, the tree stays mounted so a reveal can open the region and find its row. */}
+          <div hidden={!regionOpen} className="flex min-h-0 flex-1 flex-col">
+            <HostTree
+              hosts={hosts}
+              tagOf={tagOf}
+              projects={treeProjects}
+              tabs={tabRefs}
+              worktrees={taskTrees}
+              onOpenWorktree={setSelectedTask}
+              tree={shell.tree}
+              avatars={shell.avatars}
+              sessionTabs={sessionTabs}
+              sessions={sessionRows}
+              lostTabs={lostTabs}
+              onAttachSession={attachSession}
+              onAssignSession={(session) => setSessionDialog({ kind: "assign", session })}
+              onShowMoreSessions={showMoreSessions}
+              addProject={projectsReady}
+              missingReason={
+                projects.status === "ready"
+                  ? "The project of these tabs was removed"
+                  : projects.status === "failed"
+                    ? `Projects are unavailable: ${projects.error ?? "unknown error"}`
+                    : "The projects are loading"
               }
-              shell.tabs.selectProject(project);
-              onDone();
-            }}
-            onActivateTab={(tabId) => {
-              shell.tabs.showTab(tabId);
-              onDone();
-            }}
-            onNewTerminal={newTerminal}
-            onAddProject={(host) => setProjectDialog({ kind: "add", host: host.id })}
-            onRetryScan={(host) => {
-              if (host.id !== null) void shell.inventory?.scan(host.id, { label: host.label });
-            }}
-            onRevealStart={() => setQuery("")}
-            onRevealMissed={() => store.notify(NO_TAB_ROW)}
-            renderHostMenu={(host, props) => (
-              <HostMenu shell={shell} host={host} items={hostMenuEntries} menu={props} />
-            )}
-            renderHostStatus={(host, descriptionId) =>
-              shell.hostLinks && host.saved?.protocol === "ssh" ? (
-                <HostLinkStatus
-                  client={shell.hostLinks}
-                  id={host.saved.id}
-                  name={host.label}
-                  descriptionId={descriptionId}
-                  onReconnect={() => {
-                    if (host.saved) void reconnectHost(host.saved);
-                  }}
-                  onNeedsAttention={(status) => {
-                    if (host.saved) setFixing({ host: host.saved, status });
-                  }}
-                />
-              ) : undefined
-            }
-            renderProjectMenu={(project, host, props) =>
-              isSpaceProject(project.id) ? (
-                <Menu {...props} items={spaceEntries(project)} />
-              ) : (
-                <ProjectRowMenu
-                  key={project.id}
+              activeTab={activeTabId}
+              selectedProject={pickedProject ?? active?.project ?? undefined}
+              localOs={shell.localOs}
+              systems={shell.hostSystems}
+              renderTabIcon={(tabId) => (
+                <TabAgentIcon
                   shell={shell}
-                  project={project}
-                  menu={props}
-                  onOpenTerminal={() => newTerminal(project)}
-                  onRename={() => setProjectDialog({ kind: "rename", project })}
-                  onWorktree={() => setTaskProject(project)}
-                  onChangePath={() => setProjectDialog({ kind: "path", project })}
-                  onRemove={() => setRemoving({ project, host: host.label })}
+                  tabId={tabId}
+                  size={15}
+                  fallback={<TerminalTab size={15} className="shrink-0 text-muted" />}
                 />
-              )
-            }
-            renderSessionMenu={(session, project, props) => (
-              <Menu {...props} items={sessionEntries(session, project)} />
-            )}
-            renderTabMenu={(id, props, rename) => {
-              const tab = tabs.find((entry) => entry.id === id);
-              return (
-                tab && (
-                  <Menu
-                    {...props}
-                    items={tabActions(shell, keymap, tab, id === maximized, rename)}
+              )}
+              // The names the strip shows, repeats numbered the same way.
+              titleOf={(tabId) => ({
+                subscribe: shell.tabNames.subscribe,
+                get title() {
+                  return shell.tabNames.nameOf(tabId);
+                },
+                defaultTitle: "Terminal",
+              })}
+              onSelectProject={(project) => {
+                // A space shown as a project has no tabs to show until it is kept.
+                if (isSpaceProject(project.id)) {
+                  shell.tree.toggle(projectKey(project.id));
+                  return;
+                }
+                shell.tabs.selectProject(project);
+                onDone();
+              }}
+              onActivateTab={(tabId) => {
+                shell.tabs.showTab(tabId);
+                onDone();
+              }}
+              onNewTerminal={newTerminal}
+              onAddProject={(host) => setProjectDialog({ kind: "add", host: host.id })}
+              onRetryScan={(host) => {
+                if (host.id !== null) void shell.inventory?.scan(host.id, { label: host.label });
+              }}
+              onRevealStart={() => {
+                setQuery("");
+                setRegion(true);
+              }}
+              onRevealMissed={() => store.notify(NO_TAB_ROW)}
+              renderHostMenu={(host, props) => (
+                <HostMenu shell={shell} host={host} items={hostMenuEntries} menu={props} />
+              )}
+              renderHostStatus={(host, descriptionId) =>
+                shell.hostLinks && host.saved?.protocol === "ssh" ? (
+                  <HostLinkStatus
+                    client={shell.hostLinks}
+                    id={host.saved.id}
+                    name={host.label}
+                    descriptionId={descriptionId}
+                    onReconnect={() => {
+                      if (host.saved) void reconnectHost(host.saved);
+                    }}
+                    onNeedsAttention={(status) => {
+                      if (host.saved) setFixing({ host: host.saved, status });
+                    }}
+                  />
+                ) : undefined
+              }
+              renderProjectMenu={(project, host, props) =>
+                isSpaceProject(project.id) ? (
+                  <Menu {...props} items={spaceEntries(project)} />
+                ) : (
+                  <ProjectRowMenu
+                    key={project.id}
+                    shell={shell}
+                    project={project}
+                    menu={props}
+                    onOpenTerminal={() => newTerminal(project)}
+                    onRename={() => setProjectDialog({ kind: "rename", project })}
+                    onWorktree={() => setTaskProject(project)}
+                    onChangePath={() => setProjectDialog({ kind: "path", project })}
+                    onRemove={() => setRemoving({ project, host: host.label })}
+                    {...(!isSpaceProject(project.id) && {
+                      onShow: (view: "files" | "changes") => {
+                        shell.tabs.selectProject(project);
+                        shell.inspectorRequests.show(project.id, view);
+                        onDone();
+                      },
+                    })}
                   />
                 )
-              );
-            }}
-            onRenameTab={(id, name, unchanged) => {
-              if (!unchanged) shell.workspace.renameTab(id, name);
-            }}
-            onMoveHost={
-              canReorder
-                ? (id, target) =>
-                    store.moveHost(id, target).catch((error: unknown) => {
-                      store.notify(`Could not save host order: ${messageOf(error)}`);
-                      return undefined;
-                    })
-                : undefined
-            }
-            onStepHost={canReorder ? stepHost : undefined}
-            onMoveProject={
-              canReorder
-                ? (id, targetId, after) =>
-                    isSpaceProject(id) || (targetId !== null && isSpaceProject(targetId))
-                      ? Promise.resolve(undefined)
-                      : shell.projects.moveRelative(id, targetId, after).catch((error: unknown) => {
-                          store.notify(`Could not save project order: ${messageOf(error)}`);
-                          return undefined;
-                        })
-                : undefined
-            }
-            onStepProject={
-              canReorder
-                ? (id, delta) =>
-                    isSpaceProject(id)
-                      ? Promise.resolve(undefined)
-                      : shell.projects.step(id, delta).catch((error: unknown) => {
-                          store.notify(`Could not save project order: ${messageOf(error)}`);
-                          return undefined;
-                        })
-                : undefined
-            }
-          />
+              }
+              renderSessionMenu={(session, project, props) => (
+                <Menu {...props} items={sessionEntries(session, project)} />
+              )}
+              renderTabMenu={(id, props, rename) => {
+                const tab = tabs.find((entry) => entry.id === id);
+                return (
+                  tab && (
+                    <Menu
+                      {...props}
+                      items={tabActions(shell, keymap, tab, id === maximized, rename)}
+                    />
+                  )
+                );
+              }}
+              onRenameTab={(id, name, unchanged) => {
+                if (!unchanged) shell.workspace.renameTab(id, name);
+              }}
+              onMoveHost={
+                canReorder
+                  ? (id, target) =>
+                      store.moveHost(id, target).catch((error: unknown) => {
+                        store.notify(`Could not save host order: ${messageOf(error)}`);
+                        return undefined;
+                      })
+                  : undefined
+              }
+              onStepHost={canReorder ? stepHost : undefined}
+              onMoveProject={
+                canReorder
+                  ? (id, targetId, after) =>
+                      isSpaceProject(id) || (targetId !== null && isSpaceProject(targetId))
+                        ? Promise.resolve(undefined)
+                        : shell.projects
+                            .moveRelative(id, targetId, after)
+                            .catch((error: unknown) => {
+                              store.notify(`Could not save project order: ${messageOf(error)}`);
+                              return undefined;
+                            })
+                  : undefined
+              }
+              onStepProject={
+                canReorder
+                  ? (id, delta) =>
+                      isSpaceProject(id)
+                        ? Promise.resolve(undefined)
+                        : shell.projects.step(id, delta).catch((error: unknown) => {
+                            store.notify(`Could not save project order: ${messageOf(error)}`);
+                            return undefined;
+                          })
+                  : undefined
+              }
+            />
+          </div>
         </div>
         {below}
       </div>
-      <div className="flex shrink-0 items-center gap-0.5 border-t border-line p-1.5">
-        {/* The footer takes the room left and gives way first, so the sidebar's own
-        actions stay inside it. Its content can size itself by that room. */}
-        <div className="@container flex min-w-0 flex-1 items-center gap-0.5">{footer}</div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <IconButton
+      <div className="flex shrink-0 flex-col border-t border-line px-1.5 pt-1 pb-2">
+        {/* Rows, one per action, as the rail lists them. The footer's rows come first. */}
+        {footer}
+        <div className="flex items-center gap-0.5">
+          <Button
             size="sm"
-            label="Add host"
+            variant="ghost"
             icon={<Plus />}
+            className={SIDEBAR_ROW_FILL}
             onClick={() => setAdding("create")}
-          />
+          >
+            Add host
+          </Button>
           <IconButton
             size="sm"
             label="More sidebar actions"
@@ -936,7 +1077,7 @@ export function HostsPanel({
     <aside
       ref={aside}
       aria-label="Hosts"
-      className="flex min-h-0 w-full flex-1 shrink-0 flex-col border-r border-line bg-surface-1 text-[13px]"
+      className="flex min-h-0 w-full flex-1 shrink-0 flex-col bg-surface-1 text-[13px]"
     >
       {phone ? (
         <>

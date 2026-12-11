@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { Action } from "@/features/keymap/keymap.ts";
-import { paneIds } from "@/features/workspace/layout.ts";
-import { PREVIEW_SPLIT_REASON } from "@/features/workspace/workspace.ts";
+import { LAYOUT_CHOICES, layoutReason, paneIds } from "@/features/workspace/layout.ts";
+import { splitReason } from "@/features/workspace/workspace.ts";
 import type { ImportKind, RuntimeClient } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
@@ -298,14 +298,7 @@ export function registerCommands(shell: Workbench): void {
     needTab,
   );
 
-  const noSplit = () =>
-    needTab() ??
-    (w.activeTab?.kind === "preview" ? PREVIEW_SPLIT_REASON : undefined) ??
-    (w.activeTab?.diff ? "A diff tab cannot be split." : undefined) ??
-    // A session's tab shows its windows itself; a split would attach it twice.
-    (w.focusedSpec()?.kind === "runtime" || w.focusedSpec()?.kind === "runtime-new"
-      ? "A tmux tab shows its windows itself: open another with New tmux window"
-      : undefined);
+  const noSplit = () => needTab() ?? (w.activeTab && splitReason(w.activeTab, w.focusedSpec()));
   add(
     "pane.splitRight",
     "Split pane right",
@@ -352,6 +345,66 @@ export function registerCommands(shell: Workbench): void {
   ] as const) {
     add(id, label, "Project & sessions", ["move"], () => w.focusNeighbor(side), needTab);
   }
+  // Panes are arranged by swapping one with its neighbour and by turning a
+  // split the other way; both need a split to act on.
+  const needSplit = () =>
+    needTab() ??
+    (w.activeTab?.root.kind === "split" ? undefined : "Split the tab into panes first");
+  for (const [id, label, side] of [
+    ["pane.moveLeft", "Move pane left", "left"],
+    ["pane.moveRight", "Move pane right", "right"],
+    ["pane.moveUp", "Move pane up", "up"],
+    ["pane.moveDown", "Move pane down", "down"],
+  ] as const) {
+    add(
+      id,
+      label,
+      "Project & sessions",
+      ["swap", "arrange", "reorder"],
+      () => w.movePane(side),
+      needSplit,
+    );
+  }
+  add(
+    "pane.flipLayout",
+    "Change split layout",
+    "Project & sessions",
+    ["rotate", "flip", "side by side", "stacked", "arrange"],
+    () => w.flipLayout(),
+    needSplit,
+  );
+  add(
+    "pane.nextLayout",
+    "Split or change layout",
+    "Project & sessions",
+    ["split", "layout", "columns", "rows", "side by side", "grid", "next"],
+    () => void shell.tabs.nextLayout(),
+    noSplit,
+  );
+  add(
+    "pane.equalize",
+    "Equalize pane sizes",
+    "Project & sessions",
+    ["even", "balance", "reset sizes", "layout"],
+    () => shell.tabs.equalize(),
+    needSplit,
+  );
+  // Each choice of the layout menu, by name, for the palette.
+  for (const { id, label } of LAYOUT_CHOICES) {
+    registry.register({
+      id: `pane.layout.${id}`,
+      label: `Pane layout: ${label}`,
+      group: "Project & sessions",
+      keywords: ["layout", "arrange", label.toLowerCase()],
+      run: () => shell.tabs.setLayout(id),
+      available: () => {
+        const tab = w.activeTab;
+        if (!tab) return NO_TAB;
+        if (splitReason(tab, w.focusedSpec())) return splitReason(tab, w.focusedSpec());
+        return layoutReason(id, paneIds(tab.root).length);
+      },
+    });
+  }
 
   add(
     "terminal.copy",
@@ -377,6 +430,24 @@ export function registerCommands(shell: Workbench): void {
     () => shell.activeController()?.terminal.clear(),
     needTerminal,
   );
+  for (const [id, label, step] of [
+    ["terminal.zoomIn", "Increase terminal font size", 1],
+    ["terminal.zoomOut", "Decrease terminal font size", -1],
+    ["terminal.zoomReset", "Reset terminal font size", 0],
+  ] as const) {
+    add(
+      id,
+      label,
+      "Terminal & agents",
+      ["zoom", "font", "text size", "bigger", "smaller"],
+      () =>
+        void shell.settings
+          .zoomTerminal(step)
+          .catch((error: unknown) =>
+            shell.hosts.notify(`Font size not saved: ${messageOf(error)}`),
+          ),
+    );
+  }
   add(
     "terminal.fillPassword",
     "Type this host's password at its prompt",

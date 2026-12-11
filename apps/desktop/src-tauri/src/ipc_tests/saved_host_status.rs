@@ -35,6 +35,7 @@ fn cached_inventory(binding: &str, path: &str, checked_ms: i64) -> HostInventory
                 name: "tmux".into(),
                 path: path.into(),
                 version: Some("3.4".into()),
+                distro_id: None,
                 signed_in: SignIn::Unknown,
                 login: false,
                 args: Vec::new(),

@@ -59,6 +59,8 @@ pub struct Discovery {
     pub name: String,
     pub path: String,
     pub version: Option<String>,
+    /// The os-release ID of a Linux OS fact, when available.
+    pub distro_id: Option<String>,
     pub signed_in: SignIn,
     pub login: bool,
     pub args: Vec<String>,
@@ -266,6 +268,7 @@ mod runtime_tests {
                 name: "tmux".into(),
                 path: "/bin/tmux".into(),
                 version: Some("tmux 3.1".into()),
+                distro_id: None,
                 signed_in: SignIn::Unknown,
                 login: false,
                 args: vec![],

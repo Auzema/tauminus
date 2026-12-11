@@ -2779,3 +2779,55 @@ async fn closing_an_agent_session_that_waits_for_its_tap_ends_it_at_once() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(h.sink.exits(), [None]);
 }
+
+/// A terminator that says what runs in front of its shell.
+#[derive(Debug)]
+struct Running(Foreground);
+
+impl Terminator for Running {
+    fn terminate(&self) {}
+
+    fn foreground(&self) -> Foreground {
+        self.0
+    }
+}
+
+#[tokio::test]
+async fn foreground_reads_what_runs_in_the_shell_until_the_session_ends() {
+    let h = Harness::new(config());
+    let (events_tx, events) = mpsc::channel(64);
+    let (input_tx, _input) = mpsc::channel(64);
+    let stream = TerminalStream {
+        input: input_tx,
+        events,
+        terminator: Box::new(Running(Foreground::Agent(
+            crate::ports::ForegroundAgent::ClaudeCode,
+        ))),
+    };
+    let id = h.sessions.attach(
+        h.sessions.reserve().unwrap(),
+        stream,
+        h.sink.clone(),
+        SessionMeta::local(),
+    );
+    assert_eq!(
+        h.sessions.foreground(id).await.unwrap(),
+        Foreground::Agent(crate::ports::ForegroundAgent::ClaudeCode)
+    );
+    events_tx
+        .send(TerminalEvent::Exited { code: Some(0) })
+        .await
+        .unwrap();
+    drop(events_tx);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.sessions.foreground(id).await.is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the session ends");
+    assert!(matches!(
+        h.sessions.foreground(id).await,
+        Err(SessionError::NotFound(_))
+    ));
+}

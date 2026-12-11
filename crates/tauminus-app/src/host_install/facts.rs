@@ -3192,6 +3192,7 @@ printf 'tmux:\n  Installed: 3.4-1\n  Candidate: 3.4-2\n  Version table:\n     3.
             name: "tmux".into(),
             version: Some("3.4".into()),
             path: "/usr/bin/tmux".into(),
+            distro_id: None,
             signed_in: SignIn::Unknown,
             login: false,
             args: Vec::new(),

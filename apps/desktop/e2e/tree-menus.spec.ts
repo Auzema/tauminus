@@ -55,7 +55,7 @@ test("mouse and keyboard open the same actions and Escape returns to each row", 
   await verifyTriggers(sidebar.project("Home"));
   await verifyTriggers(tab);
   await tab.press("Shift+F10");
-  await page.getByRole("menuitem", { name: "Rename tab" }).click();
+  await page.getByRole("menuitem", { name: "Rename Tab…" }).click();
   const name = sidebar.hostTree.getByRole("textbox", { name: "Tab name" });
   await name.fill("Home shell");
   await name.press("Enter");
@@ -63,7 +63,7 @@ test("mouse and keyboard open the same actions and Escape returns to each row", 
   await expect(tab).toBeFocused();
   await expect(sidebar.tabs).toHaveAccessibleName("Home shell");
   await tab.press("Shift+F10");
-  await page.getByRole("menuitem", { name: "Close tab…" }).click();
+  await page.getByRole("menuitem", { name: "Close", exact: true }).click();
   const close = page.getByRole("dialog", { name: "Close Home shell?" });
   await expect(close).toBeVisible();
   await close.getByRole("button", { name: "Cancel" }).click();
@@ -82,7 +82,7 @@ test("maximises an inactive tab from its tree row and restores it from the strip
 
   const first = sidebar.hostTree.locator('[aria-level="3"]').first();
   await first.press("Shift+F10");
-  const maximise = page.getByRole("menuitem", { name: "Maximise pane", exact: true });
+  const maximise = page.getByRole("menuitem", { name: "Maximize Pane", exact: true });
   await expect(maximise).toHaveAccessibleDescription("Ctrl+Shift+Enter");
   await maximise.click();
   await expect(sidebar.tabs.first()).toHaveAttribute("aria-selected", "true");
@@ -92,7 +92,7 @@ test("maximises an inactive tab from its tree row and restores it from the strip
   await expect(sidebar.panes).toHaveCount(2);
 
   await sidebar.tabs.first().press("Shift+F10");
-  const restore = page.getByRole("menuitem", { name: "Restore panes", exact: true });
+  const restore = page.getByRole("menuitem", { name: "Restore Panes", exact: true });
   await expect(restore).toHaveAccessibleDescription("Ctrl+Shift+Enter");
   await restore.click();
   await expect(shown).toHaveCount(2);
@@ -198,7 +198,7 @@ test("opens the same project and tab actions from the collapsed sidebar", async 
   const tab = flyout.locator(".tm-flyout-tab").first();
   const name = await tab.innerText();
   await flyout.getByRole("button", { name: `More actions for ${name}` }).click();
-  await page.getByRole("menuitem", { name: "Rename tab" }).click();
+  await page.getByRole("menuitem", { name: "Rename Tab…" }).click();
   const input = flyout.getByRole("textbox", { name: "Tab name" });
   await input.fill("Renamed from flyout");
   await input.press("Enter");

@@ -1,1 +1,34 @@
-{"n":["find"],"d":"Walk a file hierarchy","o":[{"n":["-E"],"d":"Interpret regular expressions followed by -regex and -iregex primaries as extended"},{"n":["-H"],"d":"Cause the file information and file type returned for each symbolic link specified to be those referenced by the link"},{"n":["-L"],"d":"Cause the file information and file type returned for each symbolic link to be those of the file referenced by the link"},{"n":["-P"],"d":"Cause the file information and file type returned for each symbolic link to be those for the link itself"},{"n":["-X"],"d":"Permit find to be safely used in conjunction with xargs"},{"n":["-d"],"d":"Cause find to perform a depth-first traversal"},{"n":["-f"],"d":"Specify a file hierarch for find to traverse","a":[{"n":"path"}]},{"n":["-s"],"d":"Cause find to traverse the file hierarchies in lexicographical order"},{"n":["-x"],"d":"Prevent find from descending into directories that have a device number different than that of the file from which the …"}],"a":[{"n":"path","o":1,"v":1,"t":"d"},{"n":"expression","d":"Composition of primaries and operands","o":1,"v":1}]}
+{
+  "n": ["find"],
+  "d": "Walk a file hierarchy",
+  "o": [
+    {
+      "n": ["-E"],
+      "d": "Interpret regular expressions followed by -regex and -iregex primaries as extended"
+    },
+    {
+      "n": ["-H"],
+      "d": "Cause the file information and file type returned for each symbolic link specified to be those referenced by the link"
+    },
+    {
+      "n": ["-L"],
+      "d": "Cause the file information and file type returned for each symbolic link to be those of the file referenced by the link"
+    },
+    {
+      "n": ["-P"],
+      "d": "Cause the file information and file type returned for each symbolic link to be those for the link itself"
+    },
+    { "n": ["-X"], "d": "Permit find to be safely used in conjunction with xargs" },
+    { "n": ["-d"], "d": "Cause find to perform a depth-first traversal" },
+    { "n": ["-f"], "d": "Specify a file hierarch for find to traverse", "a": [{ "n": "path" }] },
+    { "n": ["-s"], "d": "Cause find to traverse the file hierarchies in lexicographical order" },
+    {
+      "n": ["-x"],
+      "d": "Prevent find from descending into directories that have a device number different than that of the file from which the …"
+    }
+  ],
+  "a": [
+    { "n": "path", "o": 1, "v": 1, "t": "d" },
+    { "n": "expression", "d": "Composition of primaries and operands", "o": 1, "v": 1 }
+  ]
+}

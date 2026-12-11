@@ -213,7 +213,7 @@ function PhoneHostCard({
           }}
         >
           <span className="tm-phone-host-tile">
-            <OsMark host={host} localOs={shell.localOs} />
+            <OsMark host={host} localOs={shell.localOs} systems={shell.hostSystems} />
           </span>
           <span className="tm-phone-host-title">
             <strong>

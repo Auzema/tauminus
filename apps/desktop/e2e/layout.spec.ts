@@ -5,6 +5,7 @@
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
+import { expectPhoneDialogBounds } from "./phone-controls.ts";
 
 const sidebar = (page: Page) => frame(page).sidebar;
 const hostsButton = (page: Page) => frame(page).sidebarToggle;
@@ -28,6 +29,88 @@ async function importConfig(page: Page) {
   await toast.getByRole("button", { name: "Dismiss" }).click();
   await expect(toast).toHaveCount(0);
 }
+
+for (const width of [1200, 683, 390]) {
+  test(`keeps the window controls and drag region usable over Add host at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 760 });
+    await page.addInitScript(() => Object.assign(window, { isTauri: true }));
+    await page.goto("/");
+    if (width < 760) await phoneTab(page, "Hosts").click();
+    const opener =
+      width < 760
+        ? page.getByRole("banner").getByRole("button", { name: "Add host", exact: true })
+        : frame(page).addHostButton;
+    await opener.click();
+    const dialog = frame(page).addHostDialog;
+    const address = dialog.getByRole("textbox", { name: "Host name or IP", exact: true });
+    await address.fill("draft.test");
+
+    const controls = page.getByRole("group", { name: "Window", exact: true });
+    const caption = await controls.evaluate((group) => {
+      const bar = group.closest("[data-tauri-drag-region]")!.getBoundingClientRect();
+      // This point would hit Search in the unobstructed desktop header.
+      const x = bar.left + bar.width / 2;
+      const y = bar.top + bar.height / 2;
+      return {
+        x,
+        y,
+        bottom: bar.bottom,
+        drag: document.elementFromPoint(x, y)?.hasAttribute("data-tauri-drag-region"),
+      };
+    });
+    expect(caption.drag).toBe(true);
+    if (width < 760) await expectPhoneDialogBounds(dialog, caption.bottom);
+    else expect((await dialog.boundingBox())!.y).toBeGreaterThanOrEqual(caption.bottom);
+    await page.mouse.click(caption.x, caption.y);
+    await expect(address).toBeFocused();
+    await controls
+      .getByRole("button", { name: "Maximize", exact: true })
+      .click({ position: { x: 1, y: 1 } });
+    await controls.getByRole("button", { name: "Restore down" }).click();
+    const state = () => page.evaluate(() => globalThis.tauminusFakeLifecycle?.windowState);
+    await controls.getByRole("button", { name: "Minimize", exact: true }).click();
+    await expect.poll(state).toBe("minimized");
+    await controls.getByRole("button", { name: "Close to tray" }).click();
+    await expect.poll(state).toBe("tray");
+    await expect(address).toBeFocused();
+    await expect(address).toHaveValue("draft.test");
+
+    await page.keyboard.press("Escape");
+    const keep = dialog.getByRole("button", { name: "Keep editing" });
+    await expect(keep).toBeFocused();
+    const discard = dialog.getByRole("button", { name: "Discard" });
+    await discard.focus();
+    await page.keyboard.press("Tab");
+    expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("Shift+Tab");
+    await expect(discard).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(address).toBeFocused();
+    await page.keyboard.press("Escape");
+    await discard.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
+}
+
+test("a narrow desktop window gives the Appearance switch a 44 px hit target", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await page.addInitScript(() => Object.assign(window, { isTauri: true }));
+  await page.goto("/");
+  await phoneTab(page, "More").click();
+  await page.getByRole("main", { name: "More" }).getByRole("button", { name: "Settings" }).click();
+  const settings = dialogs(page).named("Settings");
+  await settings.getByRole("button", { name: "Appearance", exact: true }).click();
+  const avatars = settings.getByRole("switch", { name: "Show repository avatars" });
+  await expect(avatars).toBeChecked();
+  await avatars.scrollIntoViewIfNeeded();
+  const track = (await avatars.boundingBox())!;
+  // One pixel inside the top-left corner of the hit target, outside the visible track.
+  await page.mouse.click(track.x + track.width / 2 - 21, track.y + track.height / 2 - 21);
+  await expect(avatars).not.toBeChecked();
+});
 
 test.describe("on a phone", () => {
   test.use({ viewport: PHONE });
@@ -165,7 +248,7 @@ test("keeps the sidebar's width through a restart, and Reset layout puts it back
   await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "232");
 });
 
-test("keeps the sidebar's footer inside it, and shows the Settings shortcut when it fits", async ({
+test("keeps the sidebar's footer inside it, and shows the Settings shortcut in its tooltip", async ({
   page,
 }) => {
   await page.goto("/");
@@ -180,18 +263,15 @@ test("keeps the sidebar's footer inside it, and shows the Settings shortcut when
   }
   // Nothing lies over them: a click lands on each control itself.
   await Promise.all(controls.map((control) => control.click({ trial: true })));
-  // At the default width the label keeps its room and the shortcut gives way.
+  // The row keeps its label whole; the shortcut shows in its tooltip, as on the rail.
   await expect(settings.locator(".tm-btn-text")).toHaveText("Settings");
   expect(
     await settings.locator(".tm-btn-text").evaluate((text) => text.scrollWidth <= text.clientWidth),
   ).toBe(true);
   await expect(settings.locator("kbd")).toBeHidden();
-  const edge = frame(page).sidebarEdge;
-  await edge.focus();
-  await edge.press("ArrowRight");
-  await edge.press("ArrowRight");
-  await expect(edge).toHaveAttribute("aria-valuetext", "264 px");
-  await expect(settings.locator("kbd")).toBeVisible();
+  await settings.hover();
+  await expect(page.getByRole("tooltip")).toContainText("Settings");
+  await expect(page.getByRole("tooltip").locator("kbd")).toBeVisible();
 });
 
 test("names hosts as written, whatever their typeface", async ({ page }) => {
@@ -247,6 +327,24 @@ test("dims without a fade when motion is reduced", async ({ page }) => {
 test.describe("on a touch screen", () => {
   test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true });
 
+  test("taps the bottom edge of Maximize above Add host at Small UI size", async ({ page }) => {
+    await page.goto("/");
+    await expect(focusedScreen(page)).toContainText("$");
+    await page.evaluate(() => document.documentElement.setAttribute("data-ui-size", "small"));
+    await frame(page).addHostButton.tap();
+    const dialog = frame(page).addHostDialog;
+    await expect(dialog).toBeVisible();
+    const controls = page.getByRole("group", { name: "Window", exact: true });
+    const button = (await controls.getByRole("button", { name: "Maximize" }).boundingBox())!;
+    expect(button.height).toBeGreaterThanOrEqual(40);
+    await page.touchscreen.tap(
+      button.x + button.width / 2,
+      Math.floor(button.y + button.height - 1),
+    );
+    await expect(controls.getByRole("button", { name: "Restore down" })).toBeVisible();
+    await expect(dialog).toBeVisible();
+  });
+
   test("gives buttons and fields 40 px targets", async ({ page }) => {
     await page.goto("/");
     await expect(focusedScreen(page)).toContainText("$");
@@ -262,6 +360,9 @@ test.describe("on a touch screen", () => {
     await dialog.getByRole("button", { name: "Done" }).click();
     const names = [
       "Collapse sidebar",
+      "Minimize",
+      "Maximize",
+      "Close to tray",
       "New tab",
       "Search commands",
       "Collapse all hosts and projects",
@@ -296,7 +397,7 @@ test("switches the theme in Settings, terminal included", async ({ page }) => {
       );
       return viewport ? getComputedStyle(viewport).backgroundColor : "";
     });
-  await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
+  await expect.poll(terminalBackground).toBe("rgb(18, 18, 18)");
 
   const choose = async (theme: "Light" | "Dark") => {
     await page.keyboard.press("Control+,");
@@ -311,7 +412,7 @@ test("switches the theme in Settings, terminal included", async ({ page }) => {
 
   await choose("Dark");
   await expect(page.locator("html")).toHaveClass(/\bdark\b/u);
-  await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
+  await expect.poll(terminalBackground).toBe("rgb(18, 18, 18)");
 });
 
 test("shows code as typed, without ligatures", async ({ page }) => {
@@ -338,7 +439,7 @@ test("follows the system theme when the OS switches", async ({ page }) => {
       );
       return viewport ? getComputedStyle(viewport).backgroundColor : "";
     });
-  await expect.poll(terminalBackground).toBe("rgb(14, 15, 19)");
+  await expect.poll(terminalBackground).toBe("rgb(18, 18, 18)");
   await page.emulateMedia({ colorScheme: "light" });
   await expect.poll(terminalBackground).toBe("rgb(255, 255, 255)");
 });
@@ -372,7 +473,7 @@ const MODES = [
   { width: 760, mode: "medium" },
 ] as const;
 
-test("a mounted split follows desktop and phone ratios without replacing terminal panes", async ({
+test("keeps both panes and the desktop split ratio after using the phone pane picker", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -388,11 +489,22 @@ test("a mounted split follows desktop and phone ratios without replacing termina
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press("ArrowUp");
   await expect(edge).toHaveAttribute("aria-valuenow", "40");
+  // The phone frame shows the focused pane alone; the other stays mounted, hidden.
   await page.setViewportSize({ width: 700, height: 900 });
-  await expect(edge).toHaveAttribute("aria-valuenow", "50");
-  await edge.focus();
-  await page.keyboard.press("ArrowDown");
-  await expect(edge).toHaveAttribute("aria-valuenow", "55");
+  await expect(edge).toBeHidden();
+  expect(
+    await page
+      .locator("section[data-pane-id]")
+      .evaluateAll((nodes) => nodes.map((n) => n.getAttribute("data-pane-id"))),
+  ).toEqual(terminals);
+  // The phone pane picker focuses a pane; the split stays mounted, hidden.
+  await page.getByRole("banner").getByRole("button", { name: "Show 1 tab" }).click();
+  const sheet = page.getByRole("dialog", { name: "Tabs in Home" });
+  await sheet.getByRole("button", { name: /^Pane 1,/u }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(frame(page).panes.first()).toHaveAttribute("data-focused", "true");
+  await expect(frame(page).panes.nth(1)).toBeHidden();
+  await expect(edge).toBeHidden();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(edge).toHaveAttribute("aria-valuenow", "40");
   expect(

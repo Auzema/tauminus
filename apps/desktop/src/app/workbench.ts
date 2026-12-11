@@ -8,6 +8,7 @@ import {
   guardClient,
   type FilesClient,
   type HostLinkClient,
+  type HostsView,
   type LifecycleClient,
   type InstallClient,
   type HostDependenciesClient,
@@ -32,6 +33,7 @@ import { agentKeyId } from "@/ipc/agents.ts";
 import { HeldCalls } from "@/features/agents/held-calls.ts";
 import { AgentsStore } from "@/features/agents/agents-store.ts";
 import { AvatarStore } from "@/features/hosts/avatar-store.ts";
+import { HostSystems } from "@/features/hosts/host-systems.ts";
 import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import type { TreeState } from "@/features/hosts/tree-state.ts";
 import { VaultStore } from "@/features/vault/vault-store.ts";
@@ -57,6 +59,7 @@ import { BroadcastInput } from "@/features/terminal/broadcast-input.ts";
 import { TerminalTools } from "@/features/terminal/terminal-tools.ts";
 import { WindowLifecycle } from "@/features/lifecycle/window-controller.ts";
 import { DiffNoteDelivery } from "@/features/inspector/diff-note-delivery.ts";
+import { InspectorRequests } from "@/features/inspector/inspector-requests.ts";
 import { AgentActivityController } from "@/features/agents/activity-controller.ts";
 import { createWorkspace } from "@/features/workspace/create-workspace.ts";
 import { AgentContext } from "@/features/agents/agent-context.ts";
@@ -101,7 +104,9 @@ export class Workbench {
     this.agentContext = new AgentContext(this);
     this.serialPicker = new SerialPicker();
     this.platform = detectPlatform(options.userAgent);
-    this.preflight = options.preflight;
+    this.hostSystems = new HostSystems(options.preflight);
+    // Every inventory a check returns also tells the host rows its system.
+    this.preflight = this.hostSystems.client;
     this.agents = options.agents ?? agentsClient;
     this.guard = options.guard ?? guardClient;
     this.dependencies = options.dependencies;
@@ -182,16 +187,6 @@ export class Workbench {
     this.triggers = options.triggers
       ? new TriggersStore(options.triggers, () => this.terminalTools.refreshHighlights())
       : undefined;
-    // A host or group may name other sets now.
-    let hostsSeen = this.hosts.getSnapshot().view;
-    this.hosts.subscribe(() => {
-      const { view } = this.hosts.getSnapshot();
-      if (view === hostsSeen) return;
-      hostsSeen = view;
-      this.terminalTools.refreshHighlights();
-      // A reload of the host file may have found settings this build drops.
-      void this.migration?.load();
-    });
     this.updates = options.updates ? new UpdatesStore(options.updates, options.storage) : undefined;
     void this.updates?.loadVersion();
     this.deviceView = options.deviceView;
@@ -218,6 +213,9 @@ export class Workbench {
       closing: undefined,
       maximized: undefined,
       sessionInfo: undefined,
+      sharing: undefined,
+      filesBehind: new Set(),
+      fileTabs: new Map(),
       // The defaults until the settings store is read.
       keymap: loadKeymap(undefined, this.platform).keymap,
       quitDialogOpen: false,
@@ -240,6 +238,28 @@ export class Workbench {
       },
       (text) => this.#takeKeymap(text),
     );
+    let hostsSeen: HostsView | undefined;
+    const refreshHostSystems = () => {
+      if (!this.preflight || !hostsSeen) return;
+      const users = new Map(this.vault.getSnapshot().identities.map((i) => [i.id, i.user]));
+      this.hostSystems.retain(hostsSeen, (id) => this.settings.connectionDefaults(id), users);
+    };
+    const stopHosts = this.hosts.subscribe(() => {
+      const { status, view } = this.hosts.getSnapshot();
+      if (status !== "ready" || view === hostsSeen) return;
+      hostsSeen = view;
+      refreshHostSystems();
+      this.terminalTools.refreshHighlights();
+      // A reload of the host file may have found settings this build drops.
+      void this.migration?.load();
+    });
+    const stopSettings = this.settings.onConnectionsChange(refreshHostSystems);
+    const stopVault = this.vault.subscribe(refreshHostSystems);
+    this.#stopHostSystems = () => {
+      stopHosts();
+      stopSettings();
+      stopVault();
+    };
     this.windowLifecycle.watchLifecycle(options);
     this.hostActions.watchReview();
     // Under "system" the OS can switch light and dark at any time; the
@@ -298,6 +318,8 @@ export class Workbench {
 
   /** Every command, keyed by id; see `commands.ts`. */
   readonly commands = new CommandRegistry();
+  /** Asks the Inspector to show a project's Files or Changes. */
+  readonly inspectorRequests = new InspectorRequests();
 
   readonly workspace: Workspace<TerminalController, SessionSpec>;
 
@@ -385,6 +407,9 @@ export class Workbench {
 
   readonly preflight: PreflightClient | undefined;
 
+  /** Each saved host's operating system, as its last check found it, for the host rows' marks. */
+  readonly hostSystems: HostSystems;
+
   /** The agent client factory the tab strip reads an agent tab's live status through. */
   readonly agents: () => Promise<AgentsClient>;
 
@@ -407,6 +432,7 @@ export class Workbench {
   readonly #toastsHeld: string[] = [];
 
   #stopScheme: (() => void) | undefined;
+  readonly #stopHostSystems: () => void;
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -490,6 +516,7 @@ export class Workbench {
     this.terminalTools.dispose();
     this.windowLifecycle.dispose();
     this.#stopScheme?.();
+    this.#stopHostSystems();
     this.inventory?.dispose();
     this.agentActivity.dispose();
     this.heldCalls.dispose();

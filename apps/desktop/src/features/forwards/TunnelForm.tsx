@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useId, useState } from "react";
+import { Check, TunnelMark } from "@/design/icons.tsx";
+import { Select } from "@/design/Select.tsx";
 import type { ForwardSpec, ProjectView } from "@/ipc/index.ts";
 import { newRow, ruleRow, rulesToSave, isKind, opensToNetwork } from "./rules.ts";
 import { validPort } from "./tunnels.ts";
@@ -82,7 +84,10 @@ export function TunnelForm({
         void submit();
       }}
     >
-      <h3>{rule ? "Edit tunnel" : "New tunnel"}</h3>
+      <h3 className="tm-tunnel-title">
+        <TunnelMark />
+        {rule ? "Edit tunnel" : "New tunnel"}
+      </h3>
       <p>{owner}</p>
       <label>
         Name
@@ -95,20 +100,21 @@ export function TunnelForm({
         />
         {problem("label")}
       </label>
-      <label>
+      <label htmlFor={`${prefix}-type`}>
         Type
-        <select
-          className="tm-input"
+        <Select
+          id={`${prefix}-type`}
           disabled={busy}
           value={row.kind}
-          onChange={(e) => {
-            if (isKind(e.target.value)) setRow({ ...row, kind: e.target.value });
+          options={[
+            { value: "local", label: "Local" },
+            { value: "remote", label: "Remote" },
+            { value: "dynamic", label: "Dynamic" },
+          ]}
+          onChange={(kind) => {
+            if (isKind(kind)) setRow({ ...row, kind });
           }}
-        >
-          <option value="local">Local</option>
-          <option value="remote">Remote</option>
-          <option value="dynamic">Dynamic</option>
-        </select>
+        />
       </label>
       <label>
         Bind address
@@ -137,53 +143,56 @@ export function TunnelForm({
         <label>
           Target
           <input
-            className="tm-input"
             disabled={busy}
             value={target}
             {...aria("target")}
             placeholder="localhost:3000"
+            className="tm-input font-mono"
             onChange={(e) => setTarget(e.target.value)}
           />
           {problem("target")}
         </label>
       )}
-      <label>
+      <label htmlFor={`${prefix}-project`}>
         Project
-        <select
-          className="tm-input"
+        <Select
+          id={`${prefix}-project`}
           disabled={busy}
           value={project}
-          onChange={(e) => setProject(e.target.value)}
-        >
-          <option value="">No project</option>
-          {project && !projects.some((item) => item.id === project) && (
-            <option value={project} disabled>
-              Project unavailable
-            </option>
-          )}
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "No project" },
+            ...(project && !projects.some((item) => item.id === project)
+              ? [{ value: project, label: "Project unavailable", disabled: true }]
+              : []),
+            ...projects.map((p) => ({ value: p.id, label: p.name })),
+          ]}
+          onChange={setProject}
+        />
       </label>
-      <label>
-        <input
-          type="checkbox"
-          disabled={busy}
-          checked={row.autoStart}
-          onChange={(e) => setRow({ ...row, autoStart: e.target.checked })}
-        />{" "}
-        Start on connect
-      </label>
-      {opensToNetwork(row.bind) && <p>Other machines on the network can use this tunnel.</p>}
+      <div className="tm-tunnel-wide tm-tunnel-opts">
+        <label className="tm-choice">
+          <input
+            type="checkbox"
+            className="tm-checkbox"
+            disabled={busy}
+            checked={row.autoStart}
+            onChange={(e) => setRow({ ...row, autoStart: e.target.checked })}
+          />
+          Start on connect
+        </label>
+        {opensToNetwork(row.bind) && (
+          <span className="tm-tn-tag" data-tip="Other machines on the network can use this tunnel.">
+            Open to the network
+          </span>
+        )}
+      </div>
       {problem("save")}
-      <div className="flex gap-2">
-        <button className="tm-btn" type="button" disabled={busy} onClick={cancel}>
+      <div className="tm-tunnel-actions">
+        <button className="tm-btn tm-btn-sm" type="button" disabled={busy} onClick={cancel}>
           Cancel
         </button>
-        <button className="tm-btn tm-btn-primary" disabled={busy}>
+        <button className="tm-btn tm-btn-sm tm-btn-primary" disabled={busy}>
+          <Check />
           {busy ? "Saving tunnel…" : "Save"}
         </button>
       </div>

@@ -1976,6 +1976,8 @@ async function marked() {
     await new Promise<void>((resolve) => controller.terminal.write("", resolve));
   };
   await show("\u001b]133;A\u0007$ \u001b]133;B\u0007");
+  // The first marked prompt gives the command input its strip once.
+  await settledSize(controller);
   return { sessions, controller, show };
 }
 
@@ -2006,6 +2008,8 @@ describe("TerminalController completing the command being typed", () => {
         `\x1b]133;A;cl=m;aid=17\x07\x1b]7;file://${remote ? "canonical.db.example" : "workstation-9"}/work/src\x1b\\\x1b]133;P;k=i\x07$ \x1b]133;B\x07cat ./no`,
       );
       expect(list).not.toHaveBeenCalled();
+      // The first marked prompt gives the command input its strip once.
+      await settledSize(controller);
       expect(await controller.complete()).toBe(true);
       expect(list.mock.calls).toEqual([["project-a", "src"]]);
       expect(controller.getCompletion()?.items.map((item) => item.name)).toEqual([
@@ -2442,6 +2446,7 @@ describe("TerminalController completing the command being typed", () => {
     };
     const prompt = "\x1b]133;A\x07\x1b]7;file://db.example/work\x07$ \x1b]133;B\x07";
     await show(prompt + "cat no");
+    await settledSize(controller);
     const opening = controller.complete();
     await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
     scope = { ...scope, project: "replacement" };

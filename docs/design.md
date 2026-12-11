@@ -9,7 +9,11 @@ Build desktop controls with the components in `apps/desktop/src/design`.
 `tokens.css` is the only file that writes a color value. UI colors are oklch
 under `--tm-*` names. Terminal colors are hex, since xterm.js reads them for
 its WebGL glyph atlas. Light is the default, `.dark` and `.light` force a
-theme, and with neither class the system preference decides.
+theme, and with neither class the system preference decides. The dark theme
+is a neutral grey scale with no hue: the window is darkest, then the rail
+(header, sidebar, tab strip, Inspector, status bar), then panes and popovers.
+The work area sits on the window color, and each pane is a rounded card inside
+an 8 px margin.
 
 | Token | Use |
 |---|---|
@@ -17,17 +21,20 @@ theme, and with neither class the system preference decides.
 | `--tm-select`, `--tm-hover`, `--tm-pressed` | Selected, hovered and pressed rows and controls |
 | `--tm-off`, `--tm-stage`, `--tm-scroll`, `--tm-scroll-hover` | Switch off state, canvas behind the terminal, scrollbar thumb |
 | `--tm-line`, `--tm-line-strong` | Hairlines; strong for control borders |
-| `--tm-text`, `--tm-text2`, `--tm-muted`, `--tm-dim` | Text levels; all keep 4.5:1 on every surface |
+| `--tm-text`, `--tm-text2`, `--tm-muted`, `--tm-dim` | Text levels. Text, secondary and muted keep 4.5:1 on every surface; dim, the faint level for disabled text and meta lines, keeps 3:1 |
 | `--tm-accent`, `--tm-accent-soft`, `--tm-on-accent` | Selection and links, tint, text on accent |
-| `--tm-primary`, `--tm-primary-hover`, `--tm-on-primary` | Primary buttons |
+| `--tm-primary`, `--tm-on-primary` | Primary buttons; hover and press brighten or darken the same color with a filter |
 | `--tm-green`, `--tm-amber`, `--tm-red`, `--tm-sky` | State |
 | `--tm-prod-fill`, `--tm-prod-soft` | Production hosts only |
 | `--tm-red-soft`, `--tm-danger-line`, `--tm-warn-bg`, `--tm-warn-line`, `--tm-close-hover` | Error and warning banners, the close button hover |
 | `--tm-status-attention`, `--tm-status-progress`, `--tm-status-completed`, `--tm-status-idle` | Agents list headings (9.2): the attention color, the accent, aqua, grey |
+| `--tm-mark-*` | One-color vendor marks: the brand hex, or the text color on the dark theme where the hex would not read |
 | `--tm-diff-*`, `--tm-git-*`, `--tm-syn-*`, `--tm-fi-*` | Diffs, git status, syntax, file types |
 | `--tm-tooltip-bg`, `--tm-tooltip-fg`, `--tm-scrim`, `--tm-elev-1` to `--tm-elev-3`, `--tm-shadow-lg` | Tooltips, modal backdrop, elevation |
 | `--tm-radius*`, `--tm-space-*`, `--tm-font-*`, `--tm-fs-*`, `--tm-ctl-h*`, `--tm-dur*` | Scales shared by both themes |
-| `--tm-focus-ring` | Keyboard focus outline, neutral (`--tm-muted`) |
+| `--tm-focus-ring` | Keyboard focus outline: 1 px of `--tm-muted` |
+| `--tm-fill` | Tinted fill of search and filter fields and chips: the text color at 7% |
+| `--tm-tl-close`, `--tm-tl-min`, `--tm-tl-zoom`, `--tm-tl-glyph`, `--tm-tl-ring` | macOS traffic lights, the system's colors in both themes |
 | `--terminal-*` | xterm.js theme: background, foreground, cursor, selection, 16 ANSI colors |
 
 Use the token name in CSS and the corresponding utility in JSX. For
@@ -40,8 +47,16 @@ buttons take their durations from `--tm-dur` and `--tm-dur-fast`, so the
 attribute reaches all of them. Without them the defaults in
 `tokens.css` apply.
 
-Focus is neutral: keyboard focus draws a 1 px outline in `--tm-muted`, and a
-focused field darkens its border. Neither uses the accent color.
+Focus has no colour, as the UI reference draws it: a button or switch with
+keyboard focus gets a 1 px `--tm-muted` outline, and a focused menu item or
+highlighted option is its fill alone. Fields and dropdowns stay minimal (the
+user's call, over the reference): a faint `--tm-line` edge at rest that steps
+up only to `--tm-line-strong` on focus or while open, with no outline, ring
+or glow.
+
+The palette, the scales and the size of each control follow the UI reference
+(the `remote-workbench` prototype). Where this file and the reference
+disagree, the reference wins and this file is brought in line with it.
 
 Fonts are Geist (UI) and JetBrains Mono (code and terminal), bundled through
 fontsource, so the app never fetches a font.
@@ -88,6 +103,12 @@ primitives from `@/design/index.ts` or their component modules. For example,
 `Textarea` comes from `@/design/Field.tsx`. Icons come from `@/design/icons.tsx`, the only
 file that imports the icon package (`@phosphor-icons/react`, regular weight,
 16 px), enforced by oxlint and `primitives-rules.test.ts`.
+Vendor marks (agent CLIs, operating systems, Git forges) come only from
+`BrandMark` and `AgentIcon` in `@/design/BrandMark.tsx` and the registry in
+`@/design/brand.ts`, which names each file's source. The files are in
+`public/logos`. A colored mark loads as an image. A one-color mark paints
+through a CSS mask in its `--tm-mark-*` token or the text color, so it follows
+the theme. A system, CLI or forge without a mark keeps its generic icon.
 
 | Primitive | Behaviour |
 |---|---|
@@ -105,6 +126,55 @@ Menu and Select placement is O(1): they read the anchor and popup sizes once and
 clamp the box 8 px inside the window (`design/position.ts`).
 
 ## Layout rules
+
+- Chrome is one surface: the title bar, sidebar, tab strip, Inspector and
+  status bar share the rail tone (`--tm-rail`) with no dividing lines;
+  regions are told apart by tone and space. The sidebar and Inspector edges
+  paint nothing on hover, focus or drag; only the cursor changes.
+- Search and filter fields and chips are a tinted fill (`--tm-fill`) with no
+  outline; focus darkens their edge. Form fields in dialogs keep their
+  outline.
+- Command input: a strip of one fixed height under a shell pane's terminal,
+  so the grid does not resize per command. Chips are 22 px, 12 px text,
+  `--tm-fill`, transparent border, no fill change on hover. The field is the
+  terminal's mono 13 px / 1.6 with no border. Shell colours: keywords
+  `--tm-syn-kw`, commands `--tm-green`, strings `--tm-syn-str`, variables
+  `--tm-amber`, numbers `--tm-syn-num`, comments `--tm-syn-com` italic,
+  operators and flags `--tm-text2`. Extra lines grow upward over the
+  terminal on its background.
+- Command block hover: a radius-8 tint of text at 3% over the block's rows;
+  a 22 px `--tm-elev` bar on the block's first row, right-aligned, 12 px
+  `--tm-dim` text, failed exit in `--tm-red`, 22 px icon buttons. Only its
+  buttons take the pointer.
+- Panes are cards: 10 px radius, no border, 4 px apart. Separators paint
+  nothing on hover, focus or drag; only the cursor changes. The tab strip and
+  the work area share one 8 px gutter. The selected tab is a pill
+  (`surface-3`, `r-md`) with no outline; "+" follows the last tab, and the
+  24 px Pane layout button sits in the same row. A shared pane uses the share
+  teal (`--tm-share`).
+- Sidebar: host and project names use weight 400 at 13 px; secondary sidebar
+  text is 12 px. Host tags are mono 11 px, weight 500, on a 16 px line with
+  0 5 px padding and no border. Neutral is muted text on an 8% text tint;
+  red, amber and green use their token on a 14% tint; blue uses
+  `--tm-accent` and purple `--tm-syn-kw`. Buttons inside a settings page are
+  28 px tall with 13 px text.
+- Files tree: an ignored row's name uses `--tm-git-ignored` and its icon is at
+  60% opacity.
+- Inspector: the Files, Changes and Ports tabs are 28 px pills on the
+  chrome; the selected one is filled with `--tm-elev`, with no underline and
+  no border, and no line separates them from the panel. Git states colour
+  names with `--tm-git-m` (modified, renamed), `--tm-git-a` (added),
+  `--tm-git-new` (unversioned), `--tm-git-d` with strike-through (deleted)
+  and `--tm-red` (conflicted); the state is always in the accessible name
+  too. The file open in the editor has a softer selection tone.
+- Title bar: Search commands is 28 px tall, at least 280 px wide, with 12 px
+  text. On macOS the traffic lights (12 px, 8 px apart) sit at the left edge
+  and the right holds no window buttons; on Windows and Linux the caption
+  buttons stay at the right. The sidebar toggle's glyph is 14 px from the
+  logo (and from the last light on macOS); with the sidebar folded to the
+  rail it centres over the rail's icon column. Rail labels are one line of
+  at most 54 px; a longer name ends in an ellipsis, and the button's name
+  and tooltip keep it whole.
 
 - The phone layout applies when the window is under 760 px wide, or under
   500 px high on a coarse pointer (a phone in landscape). The stylesheet still
@@ -125,6 +195,49 @@ clamp the box 8 px inside the window (`design/position.ts`).
   frames under 5% (`docs/benchmarks.md`).
 - Terminal ligatures are off by default, so commands appear as the bytes that
   run. A setting that turns them on is part of the Terminal settings (#133).
+
+## Pages: one visual language
+
+Rules from the second alignment pass, for every dialog page (Settings, Host
+tools, Add host, the editor):
+
+- Short labels and headings. Explanations live in a tooltip (`data-tip`, or
+  an ⓘ beside the label), with at most one dim one-line hint under a field
+  or page. Placeholders are generic (`user@server.example.com:22`), never a
+  person's name.
+- Lists are flat rows between hairlines, each with an icon; fingerprints,
+  versions and paths are dim mono chips with the full text in a tooltip.
+  Empty states are a dashed box with an icon and the next action.
+- Status is colour: a tinted pill or a dot, green found/on/done, amber
+  locked/waiting/attention, red failed, dim absent or off.
+- Each page has one filled primary action; secondary actions carry an icon;
+  row actions are 28–30 px ghost icon buttons with tooltips. Danger is red
+  text.
+- Forms are short labels over fields, grouped into titled sections with a
+  `--tm-line` rule above and a dim icon, related fields side by side (port
+  88 px). Number fields hold their unit inside. Every dropdown is the
+  app-drawn `Select`.
+- Settings pages are headings, rows and cards (Vault, Secret sources, Sync).
+  The About page is an identity header (logo, version and build chips, OS),
+  the data folder with a copy button, then Support and Diagnostics cards.
+- SFTP panes are cards: host picker, breadcrumbs (the root without the
+  `\\?\` prefix; the pencil opens a typed path), the file table, a footer of
+  icon tools. Copy right is the filled primary between the panes.
+- Tunnels: one bordered list of rows (status dot, name with a tinted state
+  pill, mono route, one dim meta line, icon actions, More).
+- Editor header: one 40 px row, breadcrumb left; quiet icon buttons with
+  tooltips on the right (Source/Split/Preview segmented, Word wrap, Reveal,
+  Send path to agent, Close). Save is filled only while dirty; the save state
+  is text, not a pill.
+- Markdown preview: a centred column of at most 820 px; h1 and h2 ruled;
+  tables bordered with a `--tm-fill` header row and their own horizontal
+  scroll; code blocks on `--tm-fill` with a border, radius and horizontal
+  scroll; inline code as a chip. Both editor panes use thin scrollbars.
+- Menus: an unavailable row is dim (label and note in `--tm-dim`, icon
+  faded). A menu opened from a button at the right of a bar hangs from the
+  button's right edge (`Menu align="end"`).
+- The rail's host buttons are 52 px wide with 7 px padding and a
+  `--tm-radius-lg` corner; the rail has a `--tm-line` edge on its right.
 
 ## Screenshots
 

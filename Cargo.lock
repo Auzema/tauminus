@@ -5693,6 +5693,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "glob",
+ "gtk",
  "h2",
  "hmac",
  "javascriptcore-rs",

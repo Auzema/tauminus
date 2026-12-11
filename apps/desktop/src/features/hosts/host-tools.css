@@ -1,41 +1,177 @@
 /* SPDX-FileCopyrightText: 2026 Tauminus contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 
-.tm-host-tools-layout {
+/* Host tools, laid out as the reference: the target bar, then the section
+   nav beside the page. */
+.tm-host-tools .tm-dialog-body {
   display: flex;
-  gap: var(--tm-space-4);
-  padding: var(--tm-space-3);
+  flex-direction: column;
+  padding: 0;
 }
 
-.tm-host-tools-target label:has(select) {
+.tm-host-tools-target {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-2);
+  padding: 6px var(--tm-space-4);
+  border-top: 1px solid var(--tm-line);
+  border-bottom: 1px solid var(--tm-line);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.tm-host-tools-target label,
+.tm-host-tools-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tm-host-tools-target .tm-select {
+  width: auto;
+  max-width: 240px;
+}
+.tm-host-tools-target .tm-choice {
+  min-height: 0;
+  gap: 6px;
+  font-size: var(--tm-fs-xs);
+}
+.tm-host-tools-target .tm-btn {
+  height: var(--tm-ctl-h-sm);
+  padding: 0 var(--tm-space-2);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-host-tools-layout {
   display: grid;
-  gap: var(--tm-space-1);
+  flex: 1;
+  grid-template-columns: 200px minmax(0, 1fr);
+  min-height: 0;
 }
-.tm-host-tools-layout nav {
-  align-self: flex-start;
-  min-width: 10rem;
+
+.tm-ht-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px;
+  border-right: 1px solid var(--tm-line);
 }
-.tm-host-tools-layout nav .tm-btn {
-  justify-content: flex-start;
+.tm-ht-nav > button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--tm-ctl-h);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--tm-radius-sm);
+  background: transparent;
+  color: var(--tm-muted);
+  font: inherit;
+  font-size: var(--tm-fs-sm);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--tm-dur-fast) var(--tm-ease),
+    color var(--tm-dur-fast) var(--tm-ease);
 }
-.tm-host-tools-layout nav [aria-current="page"] {
+.tm-ht-nav > button:hover:not(:disabled) {
+  background: var(--tm-hover);
+  color: var(--tm-text);
+}
+.tm-ht-nav > button[aria-current="page"] {
   background: var(--tm-select);
+  color: var(--tm-text);
+  font-weight: 500;
+}
+.tm-ht-nav > button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.tm-ht-nav svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.tm-ht-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--tm-space-3) var(--tm-space-4);
+  font-size: var(--tm-fs-sm);
+}
+.tm-ht-page:focus-visible {
+  outline: none;
+}
+.tm-ht-page h3 {
+  margin: 0;
+  font-size: var(--tm-fs-lg);
   font-weight: 600;
 }
+.tm-ht-page h4 {
+  margin: 0;
+  font-size: var(--tm-fs-md);
+  font-weight: 500;
+}
+.tm-ht-page > .tm-btn {
+  align-self: flex-start;
+}
+.tm-ht-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-2);
+}
+.tm-ht-head > .tm-btn {
+  margin-left: auto;
+}
+.tm-ht-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.tm-ht-head > .tm-btn,
+.tm-ht-actions .tm-btn {
+  gap: var(--tm-space-1);
+  border-color: var(--tm-line-strong);
+}
+.tm-ht-head > .tm-btn svg,
+.tm-ht-actions .tm-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* The Hosts page's lists read as one: rows as far apart as the page's own
+   gap, label and value on one baseline. */
 .tm-host-tools-layout dl {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  column-gap: var(--tm-space-4);
-  row-gap: var(--tm-space-1);
+  grid-template-columns: 120px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--tm-space-2) var(--tm-space-3);
+  margin: 0;
 }
 .tm-host-tools-layout dl > div {
   display: contents;
 }
 .tm-host-tools-layout dt {
   color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
 }
 .tm-host-tools-layout dd {
+  margin: 0;
+  min-width: 0;
+  font-weight: 500;
   overflow-wrap: anywhere;
+}
+.tm-host-tools-layout dd.tm-ht-mono {
+  font-family: var(--tm-font-mono);
+  font-weight: 400;
 }
 .tm-host-tools-layout output {
   display: block;
@@ -43,10 +179,17 @@
 
 @container dialog-viewport (width < 640px) or (height < 560px) {
   .tm-host-tools-layout {
-    flex-direction: column;
+    grid-template-columns: minmax(0, 1fr);
   }
-  .tm-host-tools-layout nav {
-    flex-direction: column;
+  .tm-ht-nav {
+    padding: var(--tm-space-2) var(--tm-space-3);
+    border-right: 0;
+  }
+  .tm-ht-nav > button {
+    min-height: var(--tm-touch-target, 44px);
+    padding: var(--tm-space-2);
+    border-bottom: 1px solid var(--tm-line);
+    border-radius: 0;
   }
   .tm-host-tools-layout[data-level="sections"] > section,
   .tm-host-tools-layout[data-level="page"] > nav {
@@ -54,45 +197,121 @@
   }
 }
 
-.tm-keys {
-  display: grid;
-  gap: 0.75rem;
+/* The top bar, as the reference draws it: Target host, then the host's
+   state in mono with a dot. Favourite and the filters are icon buttons. */
+.tm-host-tools-target .tm-host-tools-pick .tm-select {
+  min-width: 180px;
 }
-.tm-vault-card {
+.tm-host-tools-icon {
+  display: inline-grid;
+  width: var(--tm-ctl-h-sm);
+  height: var(--tm-ctl-h-sm);
+  place-items: center;
+  border: 0;
+  border-radius: var(--tm-radius);
+  background: transparent;
+  color: var(--tm-muted);
+  cursor: pointer;
+}
+.tm-host-tools-icon:hover {
+  background: var(--tm-hover);
+  color: var(--tm-text);
+}
+.tm-host-tools-icon[aria-pressed="true"] {
+  color: var(--tm-amber);
+}
+.tm-host-tools-icon[aria-expanded="true"],
+.tm-host-tools-icon[data-active] {
+  background: var(--tm-select);
+  color: var(--tm-text);
+}
+.tm-host-tools-filter {
+  position: relative;
+}
+.tm-host-tools-filter-panel {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  left: 0;
+  display: grid;
+  gap: var(--tm-space-2);
+  min-width: 220px;
+  padding: var(--tm-space-3);
   border: 1px solid var(--tm-line);
-  border-radius: 0.5rem;
-  padding: 0.75rem;
+  border-radius: var(--tm-radius-lg);
+  background: var(--tm-elev);
+  box-shadow: var(--tm-shadow-lg);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
 }
-.tm-vault-card header,
-.tm-key-row {
-  display: flex;
+.tm-host-tools-target output.tm-host-tools-state {
+  display: inline-flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: var(--tm-space-2);
+  min-width: 0;
+  margin-left: 0;
+  overflow: hidden;
+  color: var(--tm-muted);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.tm-vault-card header {
-  margin-bottom: 0.75rem;
+.tm-host-tools-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tm-green);
 }
-.tm-vault-card header > span {
-  flex: 1;
+.tm-host-tools-state[data-state="busy"] .tm-host-tools-dot {
+  background: var(--tm-amber);
 }
-.tm-key-row {
-  width: 100%;
-  padding: 0.65rem 0.25rem;
-  text-align: start;
-  justify-content: space-between;
+.tm-host-tools-state[data-state="bad"] .tm-host-tools-dot {
+  background: var(--tm-red);
 }
-.tm-key-row small {
-  display: block;
+.tm-host-tools-state[data-state="off"] .tm-host-tools-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--tm-dim);
 }
-.tm-keys dl {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 0.3rem 0.75rem;
-  margin-block: 0.75rem;
+.tm-host-tools-prod {
+  padding-bottom: 1px;
+  border-bottom: 2px solid var(--tm-red);
+  color: var(--tm-red);
+  font-size: var(--tm-fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
-.tm-keys dl > div {
-  display: contents;
+.tm-host-tools-filter-panel {
+  margin: 0;
 }
-.tm-keys dd {
-  overflow-wrap: anywhere;
+
+/* Terminal tools: the Snippets / Session logs / History switch, as the
+   Keys page's segmented control, with the all-hosts box beside it. */
+.tm-tt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-3);
+}
+.tm-tt-tabs > button[aria-selected="true"] {
+  background: var(--tm-select);
+  color: var(--tm-text);
+  font-weight: 500;
+}
+.tm-tt-tabs > button:disabled {
+  opacity: 0.5;
+}
+
+/* The guard helper sits under the host's actions, apart from its facts. */
+.tm-ht-actions + section[aria-label="Guard helper"] {
+  margin-top: var(--tm-space-3);
+  padding-top: var(--tm-space-3);
+  border-top: 1px solid var(--tm-line);
+}
+
+.tm-host-tools-layout dd > .tm-set-info {
+  margin-left: var(--tm-space-1);
+  vertical-align: -1px;
 }

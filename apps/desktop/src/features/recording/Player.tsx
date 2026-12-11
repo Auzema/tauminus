@@ -4,6 +4,7 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { messageOf } from "@/features/hosts/hosts-store.ts";
+import { Select } from "@/design/Select.tsx";
 import type { BookmarkSpec, RecordingView, RecordingsClient } from "@/ipc/index.ts";
 
 import type { SearchResult } from "./player-core.ts";
@@ -114,18 +115,13 @@ export function Player({ recording, client, onUnlock, onBack, engine }: PlayerPr
           data-last-seek-ms={state.lastSeekMs}
           data-seeks={state.seeks}
         />
-        <select
+        <Select
           aria-label="Speed"
-          value={state.speed}
-          onChange={(e) => controller.setSpeed(Number(e.target.value))}
-          className={FIELD}
-        >
-          {SPEEDS.map((s) => (
-            <option key={s} value={s}>
-              {s}×
-            </option>
-          ))}
-        </select>
+          className="w-20"
+          value={String(state.speed)}
+          options={SPEEDS.map((s) => ({ value: String(s), label: `${s}×` }))}
+          onChange={(value) => controller.setSpeed(Number(value))}
+        />
         <label className="flex items-center gap-1 text-xs">
           <input
             type="checkbox"

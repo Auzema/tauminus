@@ -19,7 +19,9 @@ import {
 } from "react-resizable-panels";
 import type { SessionSpec } from "@/ipc/index.ts";
 
+import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
+import { Close, Maximize, Restore } from "@/design/icons.tsx";
 import { type PaneAttention, mostUrgent } from "@/features/terminal/activity.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { TerminalView } from "@/features/terminal/TerminalView.tsx";
@@ -27,7 +29,10 @@ import { TerminalView } from "@/features/terminal/TerminalView.tsx";
 import { type Direction, type LayoutNode, type PaneId, minSpan, paneIds } from "./layout.ts";
 import type { Broadcast } from "./broadcast.ts";
 import { PaneSize } from "./PaneSize.tsx";
+import { ShareBar } from "./ShareDialog.tsx";
+import { sharesOf } from "./share.ts";
 import type { Tab, Workspace } from "./workspace.ts";
+import type { Workbench } from "@/app/workbench.ts";
 
 interface PaneTreeProps {
   workspace: Workspace<TerminalController, SessionSpec>;
@@ -46,10 +51,18 @@ interface PaneTreeProps {
   onFixRuntime?: ((host: string | undefined) => void) | undefined;
   /** Shows every pane again; offered while a maximised tab hides one that needs the user. */
   onRestore?: (() => void) | undefined;
+  /** The pane's corner Maximize or Restore button: maximise this pane, or show them all. */
+  onMaximize?: ((paneId: PaneId) => void) | undefined;
+  /** The pane's corner Close button. */
+  onClosePane?: ((paneId: PaneId) => void) | undefined;
+  /** The window, for the share bar of a shared pane. */
+  shell?: Workbench | undefined;
   /** The room the panes have, in px, each time it changes. */
   onSpace?: ((space: { width: number; height: number }) => void) | undefined;
   /** The folder of a pane's own project, which the prod guard's question names. */
   projectOf?: ((paneId: PaneId) => string | undefined) | undefined;
+  /** The Git branch of a pane's project, for its command input. */
+  branchOf?: ((paneId: PaneId) => string | undefined) | undefined;
 }
 
 /** What a separator says it moves, by the direction of its split. */
@@ -59,9 +72,11 @@ export const SEPARATOR_LABEL = {
 } as const;
 
 /**
- * Renders one tab's layout in one rounded container: nested resizable
- * groups joined by 1 px lines, with a terminal in each leaf. Panes without
- * focus are dimmed once the tab holds more than one.
+ * Renders one tab's layout: nested resizable groups with a terminal in each
+ * leaf, every pane a rounded card and 4 px of space between cards. The
+ * space resizes the panes and paints nothing, only the pointer changes.
+ * Panes without focus are dimmed once the tab holds more than one, and
+ * each of them shows Maximize and Close in its corner on hover.
  */
 export function PaneTree({
   workspace,
@@ -72,8 +87,12 @@ export function PaneTree({
   onReview,
   onFixRuntime,
   onRestore,
+  onMaximize,
+  onClosePane,
+  shell,
   onSpace,
   projectOf,
+  branchOf,
 }: PaneTreeProps) {
   const split = tab.root.kind === "split";
   const filling = maximized && split ? tab.focused : undefined;
@@ -92,21 +111,22 @@ export function PaneTree({
       ref={container}
       data-split-root
       data-maximized={filling !== undefined}
-      className={cx(
-        "relative h-full w-full overflow-hidden rounded-[var(--tm-radius)] border bg-terminal",
-        split ? "border-line" : "border-transparent",
-      )}
+      className="relative h-full w-full overflow-hidden"
     >
       <Node
         workspace={workspace}
         tab={tab}
         node={tab.root}
         filling={filling}
+        onMaximize={onMaximize}
+        onClosePane={onClosePane}
+        shell={shell}
         broadcast={broadcast}
         onUnlockVault={onUnlockVault}
         onReview={onReview}
         onFixRuntime={onFixRuntime}
         projectOf={projectOf}
+        branchOf={branchOf}
       />
       {filling !== undefined && (
         <HiddenMark
@@ -198,7 +218,7 @@ function HiddenMark({
   );
 }
 
-type NodeProps = Omit<PaneTreeProps, "maximized"> & {
+type NodeProps = Omit<PaneTreeProps, "maximized" | "onRestore" | "onSpace"> & {
   node: LayoutNode;
   /** The pane that fills the tab, when one is maximised. */
   filling: PaneId | undefined;
@@ -209,26 +229,35 @@ function Node({
   tab,
   node,
   filling,
+  onMaximize,
+  onClosePane,
+  shell,
   broadcast,
   onUnlockVault,
   onReview,
   onFixRuntime,
   projectOf,
+  branchOf,
 }: NodeProps) {
   if (node.kind === "pane") {
     return (
       <TerminalPane
         workspace={workspace}
         paneId={node.id}
+        tabId={tab.id}
         tabName={tab.name}
         focused={tab.focused === node.id}
         split={tab.root.kind !== "pane"}
         filling={filling}
+        onMaximize={onMaximize}
+        onClosePane={onClosePane}
+        shell={shell}
         broadcast={broadcast}
         onUnlockVault={onUnlockVault}
         onReview={onReview}
         onFixRuntime={onFixRuntime}
         projectOf={projectOf}
+        branchOf={branchOf}
       />
     );
   }
@@ -248,11 +277,15 @@ function Node({
       tab={tab}
       node={node}
       filling={filling}
+      onMaximize={onMaximize}
+      onClosePane={onClosePane}
+      shell={shell}
       broadcast={broadcast}
       onUnlockVault={onUnlockVault}
       onReview={onReview}
       onFixRuntime={onFixRuntime}
       projectOf={projectOf}
+      branchOf={branchOf}
       hidden={hidden}
       onLayoutChanged={onLayoutChanged}
     />
@@ -272,11 +305,15 @@ function SplitGroup({
   tab,
   node,
   filling,
+  onMaximize,
+  onClosePane,
+  shell,
   broadcast,
   onUnlockVault,
   onReview,
   onFixRuntime,
   projectOf,
+  branchOf,
   hidden,
   onLayoutChanged,
 }: NodeProps & {
@@ -323,11 +360,15 @@ function SplitGroup({
               tab={tab}
               node={child}
               filling={filling}
+              onMaximize={onMaximize}
+              onClosePane={onClosePane}
+              shell={shell}
               broadcast={broadcast}
               onUnlockVault={onUnlockVault}
               onReview={onReview}
               onFixRuntime={onFixRuntime}
               projectOf={projectOf}
+              branchOf={branchOf}
             />
           </Panel>
         </ChildPanel>
@@ -369,9 +410,10 @@ function useRoom(
 }
 
 /**
- * A separator before every panel but the first. Fragments keep panels direct
- * children of the group. While a pane is maximised the separators neither
- * move nor take focus.
+ * A separator before every panel but the first: 4 px of space between two
+ * pane cards that paints nothing on hover, focus or drag; only the pointer
+ * changes. Fragments keep panels direct children of the group. While a
+ * pane is maximised the separators neither move nor take focus.
  */
 function ChildPanel({
   index,
@@ -388,7 +430,13 @@ function ChildPanel({
     <>
       {index > 0 && (
         <Separator
-          className={cx("pane-sep", hidden && "invisible")}
+          className={cx(
+            "pane-gap relative z-[5] shrink-0 bg-transparent outline-none",
+            "aria-[orientation=vertical]:w-1 aria-[orientation=vertical]:cursor-col-resize",
+            "aria-[orientation=horizontal]:h-1 aria-[orientation=horizontal]:cursor-row-resize",
+            "data-[separator=disabled]:pointer-events-none",
+            hidden && "invisible",
+          )}
           aria-label={label}
           disabled={hidden}
           inert={hidden}
@@ -402,18 +450,27 @@ function ChildPanel({
 function TerminalPane({
   workspace,
   paneId,
+  tabId,
   tabName,
   focused,
   split,
   filling,
+  onMaximize,
+  onClosePane,
+  shell,
   broadcast,
   onUnlockVault,
   onReview,
   onFixRuntime,
   projectOf,
+  branchOf,
 }: {
   workspace: Workspace<TerminalController, SessionSpec>;
   paneId: PaneId;
+  onMaximize: ((paneId: PaneId) => void) | undefined;
+  onClosePane: ((paneId: PaneId) => void) | undefined;
+  shell: Workbench | undefined;
+  tabId: string;
   tabName: string | undefined;
   focused: boolean;
   /** Whether the tab holds more than this pane; only then are panes dimmed. */
@@ -424,8 +481,15 @@ function TerminalPane({
   onReview: ((retry: () => void, host: string | undefined) => void) | undefined;
   onFixRuntime: ((host: string | undefined) => void) | undefined;
   projectOf: ((paneId: PaneId) => string | undefined) | undefined;
+  branchOf?: ((paneId: PaneId) => string | undefined) | undefined;
 }) {
   const controller = workspace.terminal(paneId);
+  const paneName = useSyncExternalStore(workspace.subscribe, () => workspace.paneName(paneId));
+  const shares = shell ? sharesOf(shell) : undefined;
+  const sharePreview = useSyncExternalStore(
+    shares?.subscribe ?? noSubscribe,
+    () => shares?.get(paneId)?.active === true,
+  );
   const title = useSyncExternalStore(
     (listener) => controller?.subscribe(listener) ?? (() => {}),
     () => controller?.title ?? "",
@@ -441,8 +505,9 @@ function TerminalPane({
     () => broadcast?.has(paneId) ?? false,
   );
 
+  const pane = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (focused) controller?.focus();
+    if (focused && !pane.current?.contains(document.activeElement)) controller?.focus();
   }, [focused, controller]);
 
   if (!controller) {
@@ -452,25 +517,32 @@ function TerminalPane({
   const hidden = filling !== undefined && !fills;
   return (
     <section
-      aria-label={title || "Terminal"}
+      ref={pane}
+      aria-label={paneName || title || "Terminal"}
       data-pane-id={paneId}
       data-focused={focused}
       data-guarded={guarded}
       data-broadcast={broadcasting}
       data-maximized={fills}
+      data-share-preview={sharePreview}
       inert={hidden}
       className={cx(
-        "flex min-h-0 min-w-0 flex-col bg-terminal",
+        // A card: rounded, no border; the space around it sets it apart.
+        "group/pane flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px] bg-terminal",
         // The containing block is the tab's container: the groups between are static.
         fills ? "absolute inset-0 z-10" : "relative h-full",
         hidden && "invisible",
         split && !focused && !fills && "pane-dim",
+        // Outline the pane whose sharing options are being previewed.
+        sharePreview &&
+          "after:pointer-events-none after:absolute after:inset-0 after:z-[3] after:rounded-[inherit] after:border after:border-[var(--tm-share)]",
       )}
       onPointerDown={() => workspace.focusPane(paneId)}
       onFocusCapture={() => {
-        if (!focused) workspace.focusPane(paneId);
+        if (!focused) workspace.focusPane(paneId, { focusTerminal: false });
       }}
     >
+      {shell && <ShareBar shell={shell} tabId={tabId} paneId={paneId} />}
       {broadcasting && (
         <span
           data-testid="broadcast-badge"
@@ -487,11 +559,80 @@ function TerminalPane({
         {...(onReview ? { onReview } : {})}
         {...(onFixRuntime ? { onFixRuntime } : {})}
         project={projectOf?.(paneId)}
+        branch={branchOf?.(paneId)}
         tab={tabName ?? (title || controller.defaultTitle || "Terminal")}
+        onZoom={
+          shell
+            ? (direction) =>
+                shell.commands.run(direction > 0 ? "terminal.zoomIn" : "terminal.zoomOut")
+            : undefined
+        }
       />
       <PaneSize terminal={controller.terminal} />
+      {split && !hidden && (onMaximize || onClosePane) && (
+        <PaneControls
+          sharePreview={sharePreview}
+          paneId={paneId}
+          maximized={fills}
+          onMaximize={onMaximize}
+          onClosePane={onClosePane}
+        />
+      )}
     </section>
   );
 }
 
 const noSubscribe = (): (() => void) => () => {};
+
+/**
+ * Maximize (or Restore) and Close in a pane's top right corner, over the
+ * terminal's own padding. Hover or focus in the pane shows them; a touch
+ * screen always does. Only tabs of two or more panes have them.
+ */
+function PaneControls({
+  sharePreview,
+  paneId,
+  maximized,
+  onMaximize,
+  onClosePane,
+}: {
+  /** Below the share bar, when the pane has one. */
+  sharePreview: boolean;
+  paneId: PaneId;
+  maximized: boolean;
+  onMaximize: ((paneId: PaneId) => void) | undefined;
+  onClosePane: ((paneId: PaneId) => void) | undefined;
+}) {
+  return (
+    <div
+      data-pane-controls
+      className={cx(
+        sharePreview ? "top-8" : "top-1.5",
+        "absolute right-1.5 z-20 flex gap-0.5 rounded-[var(--tm-radius-sm)] bg-terminal",
+        "pointer-events-none opacity-0 transition-opacity motion-reduce:transition-none",
+        "group-focus-within/pane:pointer-events-auto group-focus-within/pane:opacity-100",
+        "group-hover/pane:pointer-events-auto group-hover/pane:opacity-100",
+        "pointer-coarse:pointer-events-auto pointer-coarse:opacity-100",
+      )}
+      // The press is the button's, not a click that focuses the terminal first.
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      {onMaximize && (
+        <IconButton
+          size="sm"
+          label={maximized ? "Restore panes" : "Maximize pane"}
+          icon={maximized ? <Restore /> : <Maximize />}
+          onClick={() => onMaximize(paneId)}
+        />
+      )}
+      {onClosePane && (
+        <IconButton
+          size="sm"
+          label="Close pane"
+          icon={<Close />}
+          onClick={() => onClosePane(paneId)}
+        />
+      )}
+    </div>
+  );
+}

@@ -108,9 +108,8 @@ it("escapes and bounds project, host, rule, endpoint, process and error strings 
   expect(root.querySelectorAll("script, img, iframe")).toHaveLength(0);
   expect(Reflect.get(window, "ppXss")).toBeUndefined();
 
-  const headerText = root.querySelector("p")?.textContent ?? "";
-  expect(headerText).toContain(`Proj-${HOSTILE}${ESCAPED}`);
-  expect(headerText).toContain(`Host-${HOSTILE}${ESCAPED}`);
+  // The header names no project or host (the reference's): only the rules below carry text.
+  expect(root.querySelector(".ports-title")?.textContent).toBe("Project services1 forward");
 
   const ruleItem = root.querySelector("ul li")!;
   expect(ruleItem.getAttribute("aria-label")).toContain(`Rule-${HOSTILE}${ESCAPED}`);

@@ -497,7 +497,7 @@ describe("GitDiffTab diff line notes", () => {
     await vi.waitFor(() => expect(writes()).toEqual(["\u001b[200~src/main.rs\u001b[201~"]));
     const [target] = shell.diffNotes.targets(added.id);
     await view.getByRole("button", { name: "More actions for Claude Code" }).click();
-    await view.getByRole("menuitem", { name: "Upload file for agent" }).click();
+    await view.getByRole("menuitem", { name: "Upload File for Agent" }).click();
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await dialog.getByRole("button", { name: "Choose file" }).click();
     await expect
@@ -756,7 +756,7 @@ describe("GitDiffTab diff line notes", () => {
     const view = await render(<Root shell={shell} />);
     await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
     await view.getByRole("button", { name: "More actions for Claude Code" }).click();
-    await view.getByRole("menuitem", { name: "Upload file for agent" }).click();
+    await view.getByRole("menuitem", { name: "Upload File for Agent" }).click();
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await dialog.getByRole("button", { name: "Choose file" }).click();
     await dialog.getByRole("button", { name: "Paste path" }).click();

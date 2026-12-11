@@ -151,8 +151,7 @@ export const CATALOG: readonly Entry[] = [
     id: "agents.customExecutable",
     group: "agents",
     label: "Custom command",
-    description:
-      "Full path to the executable on this host. Leave empty to hide the custom command in New tab.",
+    description: "Full path to the executable on this host.",
   },
   ...Object.entries({
     custom: "Custom command",
@@ -215,8 +214,7 @@ export const CATALOG: readonly Entry[] = [
     id: "appearance.avatars",
     group: "appearance",
     label: "Show repository avatars",
-    description:
-      "Shows the GitHub owner's avatar on a project. Tauminus fetches it, so GitHub learns which owners you work with.",
+    description: "Fetches project owners' avatars from GitHub.",
     keywords: "github avatar owner organisation organization logo privacy",
   },
   {
@@ -238,16 +236,14 @@ export const CATALOG: readonly Entry[] = [
     id: "workspace.agentsRegion",
     group: "workspace",
     label: "Agents region in the sidebar",
-    description:
-      "The cross-host agent list below Hosts. The rail keeps its Agents button either way.",
+    description: "The agent list below Hosts.",
     keywords: "agents sidebar",
   },
   {
     id: "workspace.closeButton",
     group: "workspace",
     label: "Close button",
-    description:
-      "Close to tray keeps connections, agents, transfers and forwards running. Quit asks first.",
+    description: "Close to tray keeps sessions and transfers running.",
     keywords: "tray quit window",
     optionLabels: { quit: "Quit", tray: "Close to tray" },
   },
@@ -263,8 +259,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.font",
     group: "terminal",
     label: "Terminal font",
-    description:
-      "Monospace font for terminals. A font missing on this device shows its fallback, and each device keeps its own.",
+    description: "Monospace font for terminals.",
     keywords: "monospace typeface",
     font: true,
     fontFallback: "JetBrains Mono",
@@ -273,7 +268,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.size",
     group: "terminal",
     label: "Font size",
-    description: "Terminal text size, from 10 to 20 px. Open terminals resize at once.",
+    description: "Terminal text size in px.",
     keywords: "zoom text",
     unit: "px",
   },
@@ -288,16 +283,14 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.ligatures",
     group: "terminal",
     label: "Font ligatures",
-    description:
-      "Joins characters such as => and != when the font has ligatures. Off shows commands as the bytes that run. A terminal with them on uses the DOM renderer.",
+    description: "Join => != and similar when the font supports it.",
     keywords: "arrow font",
   },
   {
     id: "terminal.scheme",
     group: "terminal",
     label: "Colour scheme",
-    description:
-      "Follow app theme uses the Light or Dark palette. High contrast raises every colour to a contrast ratio of 7.",
+    description: "Follow app theme matches Light or Dark.",
     keywords: "color palette ansi contrast",
     optionLabels: { follow: "Follow app theme", contrast: "High contrast" },
   },
@@ -319,8 +312,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.scrollback",
     group: "terminal",
     label: "Scrollback lines",
-    description:
-      "Lines of history kept per terminal, from 1000 to 100000. Terminals opened after Apply use it; open terminals keep theirs. A host can override it.",
+    description: "Lines kept per pane. Applies to new panes.",
     keywords: "history buffer",
     unit: "lines",
   },
@@ -335,8 +327,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.paste",
     group: "terminal",
     label: "Multi-line paste",
-    description:
-      "Whether a paste of several lines asks first and shows the target. Production hosts always ask.",
+    description: "Ask before pasting several lines. Production hosts always ask.",
     keywords: "clipboard confirm",
     optionLabels: { ask: "Ask first", always: "Paste without asking" },
   },
@@ -344,8 +335,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.clipboard",
     group: "terminal",
     label: "Clipboard access (OSC 52)",
-    description:
-      "Whether a session may write to or read from the system clipboard over OSC 52. Denied by default; a host can override it.",
+    description: "Let sessions use the clipboard over OSC 52.",
     keywords: "osc 52 copy paste permission",
     optionLabels: { deny: "Deny", write: "Allow write only", both: "Allow read and write" },
   },
@@ -368,16 +358,14 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.shellIntegration",
     group: "terminal",
     label: "Shell integration",
-    description:
-      "Marks prompts and command results when the shell reports them. Terminals opened afterwards use it; open terminals keep theirs. A host can override it.",
+    description: "Mark prompts and command results. Applies to new terminals.",
     keywords: "prompt osc 133 marks",
   },
   {
     id: "connections.autoReconnect",
     group: "connections",
     label: "Auto-reconnect",
-    description:
-      "Retry with backoff after a dropped connection. Off leaves the host down until you choose Reconnect.",
+    description: "Retry after a dropped connection.",
     keywords: "retry drop",
   },
   {
@@ -392,8 +380,7 @@ export const CATALOG: readonly Entry[] = [
     id: "connections.keepalive",
     group: "connections",
     label: "Keepalive interval",
-    description:
-      "Seconds between keepalive probes on a quiet link, from 0 to 300. 0 turns them off.",
+    description: "Seconds between keepalive probes. 0 turns them off.",
     keywords: "serveraliveinterval idle",
     unit: "s",
   },
@@ -401,23 +388,21 @@ export const CATALOG: readonly Entry[] = [
     id: "connections.jump",
     group: "connections",
     label: "Jump host",
-    description:
-      "Hosts to reach the server through, as ProxyJump writes them, for example ops@bastion:2222. Only a host that sets no route of its own uses it.",
+    description: "Hosts to connect through, as ProxyJump writes them.",
     keywords: "bastion proxyjump proxy",
   },
   {
     id: "connections.identity",
     group: "connections",
     label: "Identity",
-    description:
-      "Vault identity id offered at login by every host that has none of its own, so choose one you would give to any of them. Empty leaves each host to its own login or the SSH agent.",
+    description: "Vault identity offered to every host without one of its own.",
     keywords: "key ssh vault login",
   },
   {
     id: "vault.idleMinutes",
     group: "security",
     label: "Auto-lock vault",
-    description: "Lock the vault after 1 to 1440 minutes of inactivity, including time asleep.",
+    description: "Lock the vault after this many idle minutes.",
     keywords: "security idle lock vault sleep",
     unit: "minutes",
   },
@@ -455,8 +440,7 @@ export const CATALOG: readonly Entry[] = [
     id: "files.tabSize",
     group: "files",
     label: "Editor indent",
-    description:
-      "Keep the file’s detected indentation, or choose the number of spaces in newly opened files.",
+    description: "Spaces per indent level, or detect them from the file.",
     optionLabels: { "2": "2 spaces", "4": "4 spaces", detect: "Detect from file" },
     keywords: "files editor transfers",
   },
@@ -471,8 +455,7 @@ export const CATALOG: readonly Entry[] = [
     id: "files.concurrent",
     group: "files",
     label: "Concurrent transfers",
-    description:
-      "How many transfers run at once on this device, from 1 to 8. Each uses a session of its own on the host, and a server allows only so many. Lowering it interrupts nothing.",
+    description: "Transfers that run at once on this device.",
     keywords: "queue parallel upload download sftp",
     unit: "transfers",
   },
@@ -480,24 +463,21 @@ export const CATALOG: readonly Entry[] = [
     id: "history.enabled",
     group: "history",
     label: "Record command history",
-    description:
-      "Save commands and their output on this computer. Each host can also turn history off.",
+    description: "Save commands and their output on this computer.",
     keywords: "record commands history",
   },
   {
     id: "history.retentionDays",
     group: "history",
     label: "Command history retention (days)",
-    description:
-      "Keep commands for this many days. Zero keeps them until the storage limit is reached.",
+    description: "Days to keep commands. 0 keeps them until the limit.",
     keywords: "prune keep days retention",
   },
   {
     id: "files.historyKeep",
     group: "files",
     label: "Transfers kept in history",
-    description:
-      "How many finished transfers the queue keeps listed once you have seen them, from 0 to 200. A failed transfer stays with its cause and Retry until you retry, cancel or clear it, up to 1000. Clearing the history removes rows and never a transferred file.",
+    description: "Finished transfers kept in the queue.",
     keywords: "queue finished clear",
     unit: "transfers",
   },
@@ -506,7 +486,7 @@ export const CATALOG: readonly Entry[] = [
     group: "files",
     label: "Auto save",
     description:
-      "Saves a file in the editor 900 ms after you stop typing. Production hosts and read-only files always save by hand. Guarded hosts and files whose last save failed also require a manual save.",
+      "Saves an edited file shortly after you stop typing. Production and guarded hosts, read-only files and failed saves save by hand.",
     keywords: "editor save automatic",
   },
 ];

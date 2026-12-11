@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState } from "react";
+import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 import { Button } from "@/design/Button.tsx";
 import type { VaultStore } from "@/features/vault/vault-store.ts";
@@ -28,14 +28,20 @@ const PAGE = 50;
 
 type ReviewedPreview = CsvPreview & { identities: Map<string, IdentityView> };
 
+/** Opens the CSV or MobaXterm preview from a picker the caller draws. */
+export type FileImportHandle = { open: (kind: "csv" | "mobaXterm") => void };
+
 export function FileImportForm({
   store,
   busy,
   vault,
+  ref,
 }: {
   store: HostsStore;
   busy: boolean;
   vault: VaultStore;
+  /** Given, the caller draws the source picker and opens a preview with `open`. */
+  ref?: Ref<FileImportHandle>;
 }) {
   const [kind, setKind] = useState<"csv" | "mobaXterm">("csv");
   const [preview, setPreview] = useState<ReviewedPreview>();
@@ -139,17 +145,20 @@ export function FileImportForm({
     delete owner.current.token;
     if (owner.current.alive) setPreview(undefined);
   };
+  useImperativeHandle(ref, () => ({ open: (source) => void run(() => choose(source)) }));
   const disabled = working || busy;
   return (
     <div className="mt-2 space-y-2">
-      <div className="flex flex-wrap gap-1">
-        <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("mobaXterm"))}>
-          MobaXterm (.ini, .mxtsessions)…
-        </Button>
-        <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("csv"))}>
-          A CSV file…
-        </Button>
-      </div>
+      {ref ? null : (
+        <div className="flex flex-wrap gap-1">
+          <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("mobaXterm"))}>
+            MobaXterm (.ini, .mxtsessions)…
+          </Button>
+          <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("csv"))}>
+            A CSV file…
+          </Button>
+        </div>
+      )}
       {error && <p role="alert">{error}</p>}
       {preview && (
         <section

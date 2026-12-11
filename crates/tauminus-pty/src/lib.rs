@@ -22,6 +22,7 @@
 
 #[cfg(unix)]
 mod bundled_helper;
+mod foreground;
 mod local_fs;
 #[cfg(unix)]
 pub use bundled_helper::verified_bundled_helper;
@@ -37,8 +38,8 @@ use std::time::Duration;
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tauminus_app::ports::{
-    InputDelivery, LaunchError, PtyLauncher, TerminalEvent, TerminalInput, TerminalStream,
-    Terminator,
+    Foreground, InputDelivery, LaunchError, PtyLauncher, TerminalEvent, TerminalInput,
+    TerminalStream, Terminator,
 };
 use tauminus_domain::{LocalShell, TerminalSize};
 use tokio::sync::mpsc;
@@ -121,6 +122,8 @@ impl PtyLauncher for NativePtyLauncher {
             killer: Mutex::new(child.clone_killer()),
             #[cfg(unix)]
             shell_pid: child.process_id().and_then(|pid| i32::try_from(pid).ok()),
+            #[cfg(windows)]
+            shell_pid: child.process_id(),
             #[cfg(unix)]
             master: Arc::clone(&master),
         };
@@ -169,6 +172,9 @@ struct PtyTerminator {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(unix)]
     shell_pid: Option<i32>,
+    /// The shell's process, whose descendants are what runs in front of it.
+    #[cfg(windows)]
+    shell_pid: Option<u32>,
     /// Read for the terminal's foreground process group, which only Unix has.
     #[cfg(unix)]
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -202,6 +208,26 @@ impl Terminator for PtyTerminator {
 
     fn kill(&self) {
         self.end(process::Ending::Kill);
+    }
+
+    fn foreground(&self) -> Foreground {
+        #[cfg(windows)]
+        {
+            self.shell_pid.map(foreground::below).unwrap_or_default()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let leader = self
+                .master
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .process_group_leader();
+            foreground::in_front(leader, self.shell_pid)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            Foreground::Idle
+        }
     }
 }
 
@@ -237,6 +263,9 @@ fn command_for(shell: &LocalShell) -> CommandBuilder {
             command.args(&shell.args);
             command
         }
+        // Unix starts the login shell as portable-pty does (`-zsh`, so the
+        // profile runs); Windows starts PowerShell (spec 4.5).
+        None if cfg!(windows) => CommandBuilder::new(shells::default_program()),
         None => CommandBuilder::new_default_prog(),
     };
     if let Some(cwd) = &shell.cwd {

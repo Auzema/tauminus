@@ -220,12 +220,26 @@ export class FramePage {
   get tabList(): Locator {
     return this.page.getByRole("tablist", { name: "Terminal tabs" });
   }
+  /** What scrolls sideways: the tabs and the New tab button after them. */
+  get tabScroller(): Locator {
+    return this.tabList.locator("xpath=..");
+  }
   /** The tabs of the strip: those of the shown project only. */
   get tabs(): Locator {
     return this.tabList.getByRole("tab");
   }
   tab(options?: Parameters<Page["getByRole"]>[1]): Locator {
     return this.tabList.getByRole("tab", options);
+  }
+  /** The vendor mark a tab shows, such as an agent CLI's or PowerShell's. */
+  tabMark(tab: Locator): Locator {
+    return tab.locator("[data-mark]");
+  }
+  /** A file tab of the strip, after the terminal tabs: `path`'s, or any. */
+  fileTab(path?: string): Locator {
+    return this.tabList.locator(
+      path === undefined ? "[data-file-tab]" : `[data-file-tab="${path}"]`,
+    );
   }
   /** The question before a tab closes, which a live session raises. */
   get closeTabDialog(): Locator {

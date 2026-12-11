@@ -163,6 +163,8 @@ for (const form of ["tree", "rail"] as const) {
     const tab = await workArea.tabs.first().getAttribute("data-tab-id");
     await workArea.project("Home").click();
     await workArea.sidebar.getByRole("button", { name: "Collapse all hosts and projects" }).click();
+    await workArea.sidebar.getByRole("button", { name: "More host actions" }).click();
+    await page.getByRole("menuitem", { name: "Search hosts" }).click();
     await workArea.sidebar.getByRole("searchbox", { name: "Search hosts" }).fill("staging");
     await expect(workArea.host("dev-box")).toHaveCount(0);
     if (form === "rail") {

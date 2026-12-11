@@ -19,13 +19,14 @@ import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
-import { Warning } from "@/design/icons.tsx";
+import { Download, File, Folder, Info, Search, Server, Warning } from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
 import type { CloudAsk, CloudPreview, ImportKind } from "@/ipc/index.ts";
 
-import { FileImportForm } from "./FileImportForm.tsx";
+import { FileImportForm, type FileImportHandle } from "./FileImportForm.tsx";
 import { IMPORT_SOURCES, importNotice, messageOf } from "./hosts-store.ts";
 import type { ModeView } from "./SshConfigImport.tsx";
+import "./add-host.css";
 
 type Provider = CloudAsk["provider"];
 
@@ -39,11 +40,54 @@ const PROVIDERS: readonly { value: Provider; label: string; cli: string; scope: 
 ];
 
 /** The other clients' files, in the order the mode lists them. */
-const FILE_SOURCES: readonly { kind: Exclude<ImportKind, "csv" | "mobaXterm">; label: string }[] = [
-  { kind: "putty", label: "PuTTY on this computer" },
-  { kind: "puttyExport", label: "A PuTTY .reg export…" },
-  { kind: "secureCrt", label: "SecureCRT's session folder…" },
+/** `label` names the button; the row shows `name` and a dim `detail`. */
+const FILE_SOURCES: readonly {
+  kind: ImportKind;
+  label: string;
+  name: string;
+  detail: string;
+  icon: "local" | "file" | "folder";
+}[] = [
+  {
+    kind: "putty",
+    label: "PuTTY on this computer",
+    name: "PuTTY",
+    detail: "this computer",
+    icon: "local",
+  },
+  {
+    kind: "puttyExport",
+    label: "A PuTTY .reg export…",
+    name: "PuTTY export",
+    detail: ".reg",
+    icon: "file",
+  },
+  {
+    kind: "mobaXterm",
+    label: "MobaXterm (.ini, .mxtsessions)…",
+    name: "MobaXterm",
+    detail: ".ini, .mxtsessions",
+    icon: "file",
+  },
+  {
+    kind: "secureCrt",
+    label: "SecureCRT's session folder…",
+    name: "SecureCRT",
+    detail: "folder",
+    icon: "folder",
+  },
+  { kind: "csv", label: "A CSV file…", name: "CSV", detail: ".csv", icon: "file" },
 ];
+const SOURCE_ICON = { local: <Server />, file: <File />, folder: <Folder /> } as const;
+
+/** What a section is for, kept out of the way: an info mark whose tooltip says it. */
+function About({ topic, text }: { topic: string; text: string }) {
+  return (
+    <button type="button" className="tm-ah-about" data-tip={text} aria-label={`About ${topic}`}>
+      <Info aria-hidden />
+    </button>
+  );
+}
 
 type FileOutcome =
   | { kind: "report"; text: string; partial: boolean }
@@ -95,6 +139,7 @@ export function useFileOrCloudImport({
     setPreview(undefined);
   };
 
+  const fileForm = useRef<FileImportHandle>(null);
   const fromFile = async (kind: Exclude<ImportKind, "csv" | "mobaXterm">) => {
     if (busy !== undefined) return;
     setBusy(`Importing from ${IMPORT_SOURCES[kind]}…`);
@@ -177,25 +222,42 @@ export function useFileOrCloudImport({
 
   const body = (
     <div>
-      <fieldset className="m-0 border-0 p-0">
-        <legend className="pr-1 text-xs font-semibold text-muted">From another client</legend>
-        <p className="mt-1 mb-2 text-xs text-muted">
-          Hosts come from the file or folder you pick, or from PuTTY's own sessions. Anything that
-          is not an SSH host is skipped and listed.
-        </p>
-        <div className="flex flex-wrap gap-1">
+      <fieldset className="tm-ah-section">
+        <legend>
+          From another client
+          <About
+            topic="importing from another client"
+            text="Hosts come from the file or folder you pick, or from PuTTY's own sessions. Anything that is not an SSH host is skipped and listed."
+          />
+        </legend>
+        <div className="tm-ah-sources">
           {FILE_SOURCES.map((source) => (
-            <Button
+            <button
               key={source.kind}
-              size="sm"
-              disabled={busy !== undefined}
-              onClick={() => void fromFile(source.kind)}
+              type="button"
+              className="tm-ah-source"
+              aria-label={source.label}
+              aria-disabled={busy !== undefined || undefined}
+              onClick={() => {
+                if (busy !== undefined) return;
+                // CSV and MobaXterm show what would be saved before anything is.
+                if (source.kind === "csv" || source.kind === "mobaXterm")
+                  fileForm.current?.open(source.kind);
+                else void fromFile(source.kind);
+              }}
             >
-              {source.label}
-            </Button>
+              {SOURCE_ICON[source.icon]}
+              <span>{source.name}</span>
+              <small>{source.detail}</small>
+            </button>
           ))}
         </div>
-        <FileImportForm store={store} busy={busy !== undefined} vault={shell.vault} />
+        <FileImportForm
+          ref={fileForm}
+          store={store}
+          busy={busy !== undefined}
+          vault={shell.vault}
+        />
         {file?.kind === "report" && (
           <p
             role={file.partial ? "alert" : "status"}
@@ -214,15 +276,17 @@ export function useFileOrCloudImport({
           </p>
         )}
       </fieldset>
-      <fieldset className="m-0 mt-3 border-0 border-t border-line p-0 pt-2">
-        <legend className="pr-1 text-xs font-semibold text-muted">From a cloud account</legend>
-        <p className="mt-1 mb-2 text-xs text-muted">
-          Tauminus runs the provider's own command-line tool, signed in as you are. It keeps no
-          cloud key. You see what would change before anything is saved.
-        </p>
-        <form id={cloudFormId} onSubmit={list} className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="flex min-w-40 flex-col gap-1 text-xs text-muted">
+      <fieldset className="tm-ah-section">
+        <legend>
+          From a cloud account
+          <About
+            topic="cloud accounts"
+            text="Tauminus runs the provider's own command-line tool, signed in as you are. It keeps no cloud key. You see what would change before anything is saved."
+          />
+        </legend>
+        <form id={cloudFormId} onSubmit={list} className="tm-ah-cloud">
+          <div className="tm-ah-row">
+            <div className="tm-ah-pick">
               <span id={providerId}>Provider</span>
               <Select
                 aria-labelledby={providerId}
@@ -236,13 +300,11 @@ export function useFileOrCloudImport({
                 }}
               />
             </div>
-            <Field
-              className="min-w-0 flex-1"
-              label={`${chosen?.scope ?? "Scope"} (blank for the CLI's own default)`}
-            >
+            <Field className="min-w-0 flex-1" label={chosen?.scope ?? "Scope"}>
               {(control) => (
                 <TextInput
                   {...control}
+                  placeholder="CLI default"
                   value={scope}
                   readOnly={busy !== undefined}
                   spellCheck={false}
@@ -254,35 +316,39 @@ export function useFileOrCloudImport({
                 />
               )}
             </Field>
+            <div className="tm-ah-pick" data-tip="Private reaches hosts through a VPN or jump host">
+              <span aria-hidden="true">Address</span>
+              <RadioGroup label="Address" className="tm-ah-address">
+                {(["public", "private"] as const).map((choice) => (
+                  <Radio
+                    key={choice}
+                    name={`${cloudFormId}-address`}
+                    checked={address === choice}
+                    disabled={busy !== undefined}
+                    onChange={() => {
+                      setAddress(choice);
+                      changed();
+                    }}
+                    label={choice === "public" ? "Public" : "Private"}
+                  />
+                ))}
+              </RadioGroup>
+            </div>
           </div>
-          <RadioGroup label="Address" className="flex flex-wrap gap-4 text-sm">
-            {(["public", "private"] as const).map((choice) => (
-              <Radio
-                key={choice}
-                name={`${cloudFormId}-address`}
-                checked={address === choice}
-                disabled={busy !== undefined}
-                onChange={() => {
-                  setAddress(choice);
-                  changed();
-                }}
-                label={choice === "public" ? "Public" : "Private (through a VPN or jump host)"}
-              />
-            ))}
-          </RadioGroup>
-          <div className="flex gap-2">
+          <div className="tm-ah-actions">
             <Button
               type="submit"
-              size="sm"
+              variant={preview ? "secondary" : "primary"}
+              icon={<Search aria-hidden />}
               busy={busy === "Listing…"}
               disabled={busy !== undefined}
             >
-              List
+              List hosts
             </Button>
             {preview && (
               <Button
-                size="sm"
                 variant="primary"
+                icon={<Download aria-hidden />}
                 disabled={busy !== undefined || changes === 0}
                 reason="The account has nothing to add or change"
                 onClick={accept}
@@ -307,11 +373,13 @@ export function useFileOrCloudImport({
               Ran {preview.program || chosen?.cli} for {preview.account}.
             </p>
             <Listed
+              tone="ok"
               title={`Add ${preview.counts.add}`}
               items={lists.add}
               more={preview.counts.add - preview.add.length}
             />
             <Listed
+              tone="warn"
               title={`Address moved ${preview.counts.moved}`}
               items={lists.moved}
               more={preview.counts.moved - preview.moved.length}
@@ -322,11 +390,13 @@ export function useFileOrCloudImport({
               more={preview.counts.back - preview.back.length}
             />
             <Listed
+              tone="warn"
               title={`Gone from the account ${preview.counts.gone} (tagged cloud-gone, not deleted)`}
               items={preview.gone}
               more={preview.counts.gone - preview.gone.length}
             />
             <Listed
+              tone="off"
               title={`Skipped ${preview.counts.skipped}`}
               items={lists.skipped}
               more={preview.counts.skipped - preview.skipped.length}
@@ -354,10 +424,21 @@ export function useFileOrCloudImport({
   };
 }
 
-function Listed({ title, items, more }: { title: string; items: string[]; more: number }) {
+function Listed({
+  title,
+  items,
+  more,
+  tone,
+}: {
+  title: string;
+  items: string[];
+  more: number;
+  /** The status colour of the title: green adds, amber changes, dim skips. */
+  tone?: "ok" | "warn" | "off";
+}) {
   if (items.length === 0) return null;
   return (
-    <details open={items.length <= 10}>
+    <details open={items.length <= 10} className="tm-ah-listed" data-tone={tone}>
       <summary>{title}</summary>
       <ul className="ml-4 list-disc font-mono text-xs">
         {items.map((item, at) => (

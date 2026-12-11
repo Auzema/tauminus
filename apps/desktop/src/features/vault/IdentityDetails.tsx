@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
+import { Button } from "@/design/Button.tsx";
+import { ArrowLeft, KeyMark, Pencil, Refresh, Server, Trash } from "@/design/icons.tsx";
 import { SessionCommandError, type IdentityView, type SettingsSpec } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { authSettings, formFrom, withIdentity } from "@/features/hosts/add-host.ts";
@@ -114,12 +116,31 @@ export function IdentityDetails({
       setMessage(host.label + " now uses " + identity.name);
     });
   }
+  const deleteIdentity = () =>
+    void run(async () => {
+      if (!assignments) return;
+      const acknowledged = tools.hosts
+        .filter((saved) => assignments.identityByHost.get(saved.id) === identity.id)
+        .map<[string, string]>((saved) => [saved.id, saved.label]);
+      try {
+        await store.deleteIdentity(identity.id, acknowledged);
+      } catch (error) {
+        if (error instanceof SessionCommandError && error.code === "needs_review") {
+          await reloadAssignments();
+        }
+        throw error;
+      }
+      onBack();
+    });
   return (
-    <article>
-      <button className="tm-btn" type="button" onClick={onBack}>
-        Back to vaults
+    <article className="tm-keys-form">
+      <button className="tm-keys-back" type="button" onClick={onBack}>
+        <ArrowLeft /> Back to vaults
       </button>
-      <h4>{identity.name}</h4>
+      <h4>
+        <KeyMark />
+        {identity.name}
+      </h4>
       <dl>
         <dt>Type</dt>
         <dd>{keyType(identity)}</dd>
@@ -127,7 +148,7 @@ export function IdentityDetails({
         <dd>Personal vault</dd>
         <dt>Fingerprint</dt>
         <dd>
-          <code>
+          <code className="tm-keys-mono">
             <Fingerprint line={identity.publicKey} />
           </code>
         </dd>
@@ -170,67 +191,66 @@ export function IdentityDetails({
       {identity.publicKey && (
         <PublicKey store={store} identity={identity} publicKey={identity.publicKey} tools={tools} />
       )}
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className="tm-btn" onClick={onEdit}>
-          Rename or edit
-        </button>
+      <div className="tm-keys-actions">
         {host && host.protocol !== "telnet" && (
-          <button
-            type="button"
-            className="tm-btn"
+          <Button
+            variant="primary"
+            icon={<Server />}
             disabled={
               busy ||
               !assignments ||
               (assignments.identityByHost.get(host.id) === identity.id && !policyChanges) ||
               reviewed === reviewKey
             }
+            {...(assignments?.identityByHost.get(host.id) === identity.id
+              ? { reason: `${host.label} already uses ${identity.name}` }
+              : {})}
             onClick={() => {
               if (needsReview) setReviewed(reviewKey);
               else void saveAssignment();
             }}
           >
             Use for {host.label}
-          </button>
+          </Button>
         )}
-        {host && needsReview && reviewed === reviewKey && (
-          <fieldset aria-label="Review authentication change">
-            <legend>Change authentication for {host.label}?</legend>
-            <p>
-              Current methods: {methods.join(", ") || "inherited defaults"}. New methods:{" "}
-              {login.methods?.join(", ")}.
-            </p>
-            {files.length > 0 && <p>Key files being replaced: {files.join(", ")}.</p>}
-            <p>
-              {login.identitiesOnly
-                ? "Only the selected identity will be offered for public-key authentication."
-                : "The selected identity will be used for password authentication."}
-            </p>
-            <button
-              className="tm-btn"
-              type="button"
-              disabled={busy}
-              onClick={() => setReviewed(undefined)}
-            >
+        <Button icon={<Pencil />} onClick={onEdit}>
+          Rename or edit
+        </Button>
+        {!confirm && (
+          <Button variant="danger" icon={<Trash />} onClick={() => setConfirm(true)}>
+            Delete
+          </Button>
+        )}
+      </div>
+      {host && needsReview && reviewed === reviewKey && (
+        <fieldset className="tm-keys-confirm" aria-label="Review authentication change">
+          <legend>Change authentication for {host.label}?</legend>
+          <p>
+            Current methods: {methods.join(", ") || "inherited defaults"}. New methods:{" "}
+            {login.methods?.join(", ")}.
+          </p>
+          {files.length > 0 && <p>Key files being replaced: {files.join(", ")}.</p>}
+          <p className="tm-keys-hint">
+            {login.identitiesOnly
+              ? "Only the selected identity will be offered for public-key authentication."
+              : "The selected identity will be used for password authentication."}
+          </p>
+          <div className="tm-keys-actions">
+            <Button disabled={busy} onClick={() => setReviewed(undefined)}>
               Cancel
-            </button>
-            <button
-              className="tm-btn"
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
               disabled={busy || !assignments}
               onClick={() => void saveAssignment()}
             >
               Apply authentication change
-            </button>
-          </fieldset>
-        )}
-        {!confirm && (
-          <button type="button" className="tm-btn tm-btn-danger" onClick={() => setConfirm(true)}>
-            Delete
-          </button>
-        )}
-      </div>
+            </Button>
+          </div>
+        </fieldset>
+      )}
       {confirm && (
-        <fieldset aria-label="Delete identity">
+        <fieldset className="tm-keys-confirm" aria-label="Delete identity">
           <p>
             Delete {identity.name}?{" "}
             {!assignments
@@ -239,51 +259,31 @@ export function IdentityDetails({
                 ? "Hosts using this identity: " + names.join(", ")
                 : "No host uses this identity."}
           </p>
-          {!assignments && (
-            <button
-              type="button"
-              className="tm-btn"
-              disabled={busy}
-              onClick={() => void run(reloadAssignments)}
+          <div className="tm-keys-actions">
+            {!assignments && (
+              <Button
+                icon={<Refresh />}
+                disabled={busy}
+                onClick={() => void run(reloadAssignments)}
+              >
+                Reload assignments
+              </Button>
+            )}
+            <Button disabled={busy} onClick={() => setConfirm(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              icon={<Trash />}
+              disabled={busy || !assignments}
+              onClick={deleteIdentity}
             >
-              Reload assignments
-            </button>
-          )}
-          <button
-            type="button"
-            className="tm-btn"
-            disabled={busy}
-            onClick={() => setConfirm(false)}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="tm-btn tm-btn-danger"
-            disabled={busy || !assignments}
-            onClick={() =>
-              void run(async () => {
-                if (!assignments) return;
-                const acknowledged = tools.hosts
-                  .filter((saved) => assignments.identityByHost.get(saved.id) === identity.id)
-                  .map<[string, string]>((saved) => [saved.id, saved.label]);
-                try {
-                  await store.deleteIdentity(identity.id, acknowledged);
-                } catch (error) {
-                  if (error instanceof SessionCommandError && error.code === "needs_review") {
-                    await reloadAssignments();
-                  }
-                  throw error;
-                }
-                onBack();
-              })
-            }
-          >
-            Confirm delete
-          </button>
+              Confirm delete
+            </Button>
+          </div>
         </fieldset>
       )}
-      <output>{message}</output>
+      <output className="tm-keys-done">{message}</output>
     </article>
   );
 }

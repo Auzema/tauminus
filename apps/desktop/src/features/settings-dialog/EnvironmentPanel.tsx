@@ -1,8 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 
+import { AgentIcon, BrandMark, ShellIcon } from "@/design/BrandMark.tsx";
+import { osMark } from "@/design/brand.ts";
+import {
+  AgentMark,
+  Info,
+  Layers,
+  Refresh,
+  Server,
+  TerminalMark,
+  UserMark,
+} from "@/design/icons.tsx";
 import { Button, Select } from "@/design/index.ts";
 import type {
   InstallClient,
@@ -13,6 +24,7 @@ import type {
 } from "@/ipc/index.ts";
 
 import { InstallDialog } from "./InstallDialog.tsx";
+import { Chip, Item, Pill, SectionHead, type Tone } from "./parts.tsx";
 
 const GROUP_LABEL: Record<string, string> = {
   os: "System",
@@ -31,6 +43,104 @@ const STATUS_LABEL: Record<string, string> = {
   unsupported: "Unsupported",
   failed: "Check failed",
 };
+
+const STATUS_TONE: Record<string, Tone> = {
+  found: "ok",
+  notFound: "off",
+  unsupported: "off",
+  failed: "bad",
+};
+
+const AGENT_GROUPS = new Set(["claude", "codex", "opencode", "gemini"]);
+
+type Probe = InventoryView["probes"][number];
+type Found = Probe["data"][number];
+
+/** "5.2.21(1)-release" → "5.2", without the program's own name in front. */
+function shortVersion(name: string, version: string | null | undefined): string | undefined {
+  if (!version) return undefined;
+  const bare = version.replace(
+    new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}\\s*`, "iu"),
+    "",
+  );
+  return /\d+(?:\.\d+)?/u.exec(bare)?.[0] ?? bare;
+}
+
+/** A shell as a person names it: `powershell.exe` → PowerShell, `cmd.exe` → cmd. */
+function shellLabel(name: string): string {
+  const program = name.replace(/\.exe$/iu, "");
+  if (/^powershell$/iu.test(program)) return "Windows PowerShell";
+  if (/^pwsh$/iu.test(program)) return "PowerShell";
+  return program;
+}
+
+const at = (ms: number) => new Date(ms).toLocaleString();
+
+/** The icon of one line of the check. */
+function probeIcon(probe: Probe) {
+  if (probe.group === "os") {
+    const mark = osMark(probe.data[0]?.name);
+    return mark ? <BrandMark mark={mark} /> : <Server />;
+  }
+  if (probe.group === "shells") return <TerminalMark />;
+  if (probe.group === "access") return <UserMark />;
+  if (probe.group === "runtimes") return <Layers />;
+  return <AgentIcon agent={GROUP_LABEL[probe.group]} fallback={<AgentMark />} />;
+}
+
+function EnvironmentHelp({
+  text,
+  children,
+  label,
+  className,
+}: {
+  text: string | null | undefined;
+  children?: ReactNode;
+  label?: string;
+  className?: string;
+}) {
+  const description = useId();
+  if (!text) return <span className={className}>{children}</span>;
+  return (
+    <>
+      <button
+        type="button"
+        className={className}
+        aria-label={label}
+        aria-describedby={description}
+        data-tip={text}
+        data-tip-toggle=""
+      >
+        {children ?? <Info aria-hidden="true" />}
+      </button>
+      <span id={description} hidden>
+        {text}
+      </span>
+    </>
+  );
+}
+
+/** What one line found, as chips: a shell's icon, a version, a sign-in state. */
+function FoundChips({ probe, item }: { probe: Probe; item: Found }) {
+  const version = shortVersion(item.name, item.version);
+  const older =
+    item.observedMs !== null && probe.observedMs !== null && item.observedMs < probe.observedMs;
+  const tip = [item.path, item.version, older ? `last seen ${at(item.observedMs!)}` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <EnvironmentHelp className="tm-set-found" text={tip}>
+      {probe.group === "shells" ? <ShellIcon name={item.path || item.name} size={12} /> : null}
+      <span>{probe.group === "shells" ? shellLabel(item.name) : item.name}</span>
+      {version ? <Chip>{version}</Chip> : null}
+      {AGENT_GROUPS.has(probe.group) ? (
+        <Pill tone={item.signedIn === "signedIn" ? "ok" : "off"}>
+          {SIGNED_IN[item.signedIn] ?? item.signedIn}
+        </Pill>
+      ) : null}
+    </EnvironmentHelp>
+  );
+}
 
 const SIGNED_IN: Record<string, string> = {
   signedIn: "Signed in",
@@ -175,6 +285,13 @@ export function EnvironmentPanel({
   const login = choices.find((s) => s.login);
   const current = inventory?.defaultShell ?? login?.path;
 
+  const probes = inventory?.probes ?? [];
+  // Agents a check read and did not find fold into one quiet line, as the launcher does.
+  const absent = probes.filter((p) => AGENT_GROUPS.has(p.group) && p.status === "notFound");
+  const listed = probes.filter((p) => !absent.includes(p));
+  const seen = probes.flatMap((p) => (p.observedMs === null ? [] : [p.observedMs]));
+  const checkedAt = seen.length ? Math.max(...seen) : undefined;
+
   return (
     <div className="tm-set-env">
       <div className="tm-set-row">
@@ -182,12 +299,21 @@ export function EnvironmentPanel({
           <span className="tm-set-label" id="tm-env-shell">
             Default shell
           </span>
-          <p className="tm-set-desc">
-            New terminals on {label} start this shell. Terminals already open keep theirs.
-          </p>
+          <p className="tm-set-desc">Shell for new terminals on {label}.</p>
           <p className="tm-set-meta">
             <span>{inventory?.defaultShell ? "Chosen" : "Login shell"}</span>
             <span>This device only</span>
+            {usable && current ? (
+              <EnvironmentHelp className="tm-env-path" text={current}>
+                <code>{current}</code>
+              </EnvironmentHelp>
+            ) : null}
+            {inventory && inventory.probes.length === 0 ? <span>Not checked yet.</span> : null}
+            {inventory && !inventory.tmuxControl.enabled ? (
+              <EnvironmentHelp text={inventory.tmuxControl.reason}>
+                {inventory.tmuxControl.needsUpdate ? "tmux needs an update" : "tmux tabs are off"}
+              </EnvironmentHelp>
+            ) : null}
           </p>
         </div>
         <div className="tm-set-ctl">
@@ -195,10 +321,13 @@ export function EnvironmentPanel({
             <Select
               aria-labelledby="tm-env-shell"
               value={current}
-              options={choices.map((s) => ({
-                value: s.path,
-                label: `${s.name}${s.version ? ` ${s.version.replace(new RegExp(`^${s.name}\\s*`), "")}` : ""} (${s.path})`,
-              }))}
+              options={choices.map((s) => {
+                const short =
+                  `${shellLabel(s.name)} ${shortVersion(s.name, s.version) ?? ""}`.trim();
+                // Two shells of one name (Git Bash and WSL bash) are told apart by their path.
+                const twin = choices.some((o) => o !== s && o.name === s.name);
+                return { value: s.path, label: twin ? `${short} (${s.path})` : short };
+              })}
               onChange={(path) => {
                 const chosen = shellName(choices.find((s) => s.path === path)?.name);
                 void take(client.setDefaultShell(host, path), "Not saved.", () =>
@@ -206,20 +335,29 @@ export function EnvironmentPanel({
                 );
               }}
             />
-          ) : (
-            <span className="tm-set-desc">
-              {choices.length > 0
-                ? "The last check failed. Check again to change the default."
-                : "No shell found yet. Check the environment first."}
-            </span>
-          )}
+          ) : null}
+          <Button
+            size="sm"
+            variant={inventory && inventory.probes.length > 0 ? "secondary" : "primary"}
+            icon={<Refresh />}
+            busy={checking}
+            disabled={checking}
+            onClick={check}
+          >
+            Check environment
+          </Button>
+          {!usable ? (
+            <EnvironmentHelp
+              className="tm-set-info"
+              label="About checking the environment"
+              text={
+                choices.length > 0
+                  ? "The last check failed. Check again to change the default."
+                  : "No shell found yet. Check the environment first."
+              }
+            />
+          ) : null}
         </div>
-      </div>
-      <div className="tm-set-note">
-        <Button size="sm" busy={checking} disabled={checking} onClick={check}>
-          Check environment
-        </Button>
-        {inventory && inventory.probes.length === 0 ? <p>Not checked yet.</p> : null}
       </div>
       {error ? (
         <p className="tm-set-error" role="alert">
@@ -246,50 +384,83 @@ export function EnvironmentPanel({
         </p>
       ) : null}
       {inventory && inventory.probes.length > 0 ? (
-        <ul className="tm-set-facts" aria-label={`Environment of ${label}`}>
-          {inventory.probes.map((p) => (
-            <li key={p.group}>
-              <strong>{GROUP_LABEL[p.group] ?? p.group}</strong>
-              <span data-status={p.status}>{STATUS_LABEL[p.status] ?? p.status}</span>
-              {p.reason ? <span className="tm-set-desc">{p.reason}</span> : null}
-              {p.observedMs !== null ? (
-                <span className="tm-set-desc">
-                  Last seen {new Date(p.observedMs).toLocaleString()}
-                </span>
-              ) : null}
-              {installs && p.group === "runtimes" && read(p) ? (
-                <span className="tm-set-actions">
-                  {offersTmux(p) ? (
-                    <Button size="sm" onClick={() => setInstalling("tmux")}>
-                      Install tmux
-                    </Button>
-                  ) : null}
-                  {/* Herdr Core has no source to install from. Its entry stays, with the manual
-                      way, whatever else the host has. */}
-                  <Button size="sm" onClick={() => setInstalling("herdr-core")}>
-                    Install Herdr Core
-                  </Button>
-                </span>
-              ) : null}
-              {p.data.length > 0 ? (
-                <ul>
-                  {p.data.map((d) => (
-                    <li key={`${d.name}${d.path}`}>
-                      {d.name}
-                      {d.version ? `, ${d.version}` : ""}
-                      {["claude", "codex", "opencode", "gemini"].includes(p.group)
-                        ? `, installed, ${SIGNED_IN[d.signedIn] ?? d.signedIn}`
-                        : ""}
-                      {d.observedMs !== null && p.observedMs !== null && d.observedMs < p.observedMs
-                        ? `, last seen ${new Date(d.observedMs).toLocaleString()}`
-                        : ""}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+        <>
+          <SectionHead
+            title={
+              <>
+                Environment{" "}
+                <EnvironmentHelp
+                  className="tm-set-info"
+                  label="About this environment"
+                  text={`What the last check found on ${label}.`}
+                />
+              </>
+            }
+          >
+            {checkedAt !== undefined ? (
+              <EnvironmentHelp text={at(checkedAt)}>
+                Checked{" "}
+                {new Date(checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+              </EnvironmentHelp>
+            ) : null}
+          </SectionHead>
+          <ul className="tm-set-items" aria-label={`Environment of ${label}`}>
+            {listed.map((p) => (
+              <Item
+                key={p.group}
+                icon={probeIcon(p)}
+                name={GROUP_LABEL[p.group] ?? p.group}
+                chips={p.data.map((d) => (
+                  <FoundChips key={`${d.name}${d.path}`} probe={p} item={d} />
+                ))}
+                sub={
+                  p.reason && (
+                    <EnvironmentHelp className="tm-env-reason" text={p.reason}>
+                      {p.reason}
+                    </EnvironmentHelp>
+                  )
+                }
+                status={
+                  <EnvironmentHelp
+                    label={`${GROUP_LABEL[p.group] ?? p.group}: ${STATUS_LABEL[p.status] ?? p.status}`}
+                    text={p.observedMs !== null ? `Last seen ${at(p.observedMs)}` : undefined}
+                  >
+                    <Pill tone={STATUS_TONE[p.status] ?? "off"}>
+                      {STATUS_LABEL[p.status] ?? p.status}
+                    </Pill>
+                  </EnvironmentHelp>
+                }
+                actions={
+                  installs && p.group === "runtimes" && read(p) ? (
+                    <>
+                      {offersTmux(p) ? (
+                        <Button size="sm" onClick={() => setInstalling("tmux")}>
+                          Install tmux
+                        </Button>
+                      ) : null}
+                      {/* Herdr Core has no source to install from. Its entry stays, with the manual
+                          way, whatever else the host has. */}
+                      <Button size="sm" onClick={() => setInstalling("herdr-core")}>
+                        Install Herdr Core
+                      </Button>
+                    </>
+                  ) : undefined
+                }
+              />
+            ))}
+            {absent.length > 0 ? (
+              <li className="tm-set-fold">
+                <EnvironmentHelp
+                  text={absent.map((p) => GROUP_LABEL[p.group] ?? p.group).join(", ")}
+                >
+                  {absent.length === 1
+                    ? `${GROUP_LABEL[absent[0]!.group] ?? absent[0]!.group} not installed`
+                    : `${absent.length} agents not installed`}
+                </EnvironmentHelp>
+              </li>
+            ) : null}
+          </ul>
+        </>
       ) : null}
       {installs && installing ? (
         <InstallDialog
@@ -304,12 +475,6 @@ export function EnvironmentPanel({
             readInterrupted();
           }}
         />
-      ) : null}
-      {inventory && !inventory.tmuxControl.enabled ? (
-        <p className="tm-set-desc">
-          {inventory.tmuxControl.needsUpdate ? "tmux needs an update" : "tmux tabs are off"}
-          {inventory.tmuxControl.reason ? `: ${inventory.tmuxControl.reason}` : ""}
-        </p>
       ) : null}
     </div>
   );

@@ -38,7 +38,7 @@ pub(crate) const MAX_RECORDING_INITIAL_STRING_BYTES: usize = tauminus_app::recor
 /// in an IPC payload (2 MiB).
 pub(crate) const MAX_TOTAL_STRING_BYTES: usize = 2 * 1024 * 1024;
 
-/// Total string byte ceiling for `git_stage` and `git_unstage`: `git_changes`
+/// Total string byte ceiling for Git commands with index or rollback path selections: `git_changes`
 /// accepts up to 20,000 paths and 8 MiB of path bytes (plus JSON keys).
 pub(crate) const MAX_GIT_STAGE_TOTAL_BYTES: usize = 8 * 1024 * 1024 + 64 * 1024;
 
@@ -70,13 +70,15 @@ fn max_string_bytes(command: &str) -> usize {
 /// - `clipboard_write_text`: 8 MiB + 64 KiB for JSON keys.
 /// - `recording_start`: 4 MiB + 64 KiB for title/keys.
 /// - `recording_save_bookmarks`: 1,000 × 4 KiB labels + 256 KiB for keys.
-/// - `git_stage` / `git_unstage`: 8 MiB of path bytes (`git_changes`) + 64 KiB.
+/// - Git commands with path selections: 8 MiB of path bytes (`git_changes`) + 64 KiB.
 fn max_total_string_bytes(command: &str) -> usize {
     match command {
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES + 64 * 1024,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES + 64 * 1024,
         "recording_save_bookmarks" => MAX_RECORDING_BOOKMARKS_TOTAL_BYTES,
-        "git_stage" | "git_unstage" => MAX_GIT_STAGE_TOTAL_BYTES,
+        "git_stage" | "git_unstage" | "git_rollback" | "git_select_commit_tree" => {
+            MAX_GIT_STAGE_TOTAL_BYTES
+        }
         _ => MAX_TOTAL_STRING_BYTES,
     }
 }

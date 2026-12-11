@@ -1,65 +1,196 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { WindowedRows } from "@/design/WindowedRows.tsx";
+import { Button, IconButton } from "@/design/Button.tsx";
+import { Dialog } from "@/design/Dialog.tsx";
+import { Menu, type MenuEntry } from "@/design/Menu.tsx";
+import {
+  ChevronRight,
+  CollapseAll,
+  ExpandAll,
+  Folder,
+  GitBranch,
+  GroupByFolder,
+  Refresh,
+  ShowDiff,
+  Undo,
+} from "@/design/icons.tsx";
 import type {
   GitClient,
+  GitBranchView,
+  GitCommitTrees,
   GitDiffScopeSpec,
   GitStatusEntryView,
   GitStatusView,
   GitRefreshTriggerSpec,
 } from "@/ipc/git.ts";
 import { onGitRefresh, notifyGitRefresh } from "@/ipc/git-refresh.ts";
+import { SessionCommandError } from "@/ipc/sessions.ts";
 
 import { gitRoot } from "./git-root.ts";
-const groups = ["Merge conflicts", "Staged", "Changes", "Unversioned files"] as const;
-const groupOf = (entry: GitStatusEntryView) =>
-  entry.state === "conflicted"
-    ? groups[0]
-    : entry.staged
-      ? groups[1]
-      : entry.state === "untracked"
-        ? groups[3]
-        : groups[2];
-const stateLetter = {
-  conflicted: "U",
-  modified: "M",
-  deleted: "D",
-  added: "A",
-  untracked: "?",
-  renamed: "R",
-};
-const scopeOf = (e: GitStatusEntryView): GitDiffScopeSpec => (e.staged ? "staged" : "unstaged");
-const keyOf = (e: GitStatusEntryView) => JSON.stringify([e.path, e.staged]);
+import { FileIcon } from "./FileIcon.tsx";
+import {
+  type ChangeRow,
+  type FileChange,
+  anyOpen,
+  baseName,
+  changeGroups,
+  changeRows,
+  changesKey,
+  diffScope,
+  fileCheck,
+  groupCheck,
+  includable,
+  includedCount,
+  indexPlan,
+  indexUsed,
+  mergeEntries,
+  nodeKeys,
+  rollbackTarget,
+} from "./changes-model.ts";
+
+/** The word a file's state reads as, as the reference names it. */
+const WORD = {
+  conflicted: "Conflicted",
+  modified: "Modified",
+  deleted: "Deleted",
+  added: "Added",
+  untracked: "Unversioned",
+  renamed: "Renamed",
+} as const;
 const reason = (error: unknown) =>
   error instanceof Error ? error.message : "Git operation failed.";
+const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
+/** Why these files cannot return to HEAD, or "" when they all can. */
+function rollbackReason(items: readonly Pick<GitStatusEntryView, "state" | "exactPath">[]): string {
+  if (!items.length) return "Check the files to roll back";
+  if (items.some((e) => e.state === "untracked"))
+    return "Unversioned files have no committed version to roll back to";
+  if (items.some((e) => e.state === "conflicted"))
+    return "Resolve the conflict, or abort the merge in a terminal";
+  if (items.some((e) => e.state === "added"))
+    return "New files have no committed version to roll back to; unstage them instead";
+  if (items.some((e) => e.state === "renamed")) return "Roll back a renamed file from a terminal";
+  if (items.some((e) => !e.exactPath)) return "Git could not report one of these paths exactly";
+  return "";
+}
+
+/** Why the branch cannot be pushed, or "" when it can; `adding` counts a commit about to be made. */
+function pushReason(branch: GitStatusView["branch"], adding = 0): string {
+  const name = branch.name;
+  if (branch.detached || name === null) return "A detached HEAD has no branch to push";
+  if (branch.upstream === null)
+    return `${name} has no upstream branch; push it once from a terminal`;
+  if (branch.behind > 0) return `${name} is behind ${branch.upstream}; pull in a terminal first`;
+  if (branch.ahead + adding === 0) return "Nothing to push";
+  return "";
+}
+
+/** Why the last commit cannot be amended, or "" when it can. */
+function amendReason(branch: GitStatusView["branch"]): string {
+  if (branch.oid === null) return "There is no commit to amend yet";
+  if (branch.upstream !== null && branch.ahead === 0)
+    return "The last commit is already pushed; amending it needs a force push from a terminal";
+  return "";
+}
+
+type CommitPlan = ReturnType<typeof indexPlan> & { message: string; amend: boolean };
+type ReviewedCommit = CommitPlan & { statusId: string; trees: GitCommitTrees };
+type Confirm = { project: string; branch: GitBranchView } & (
+  | { kind: "rollback"; paths: readonly string[] }
+  | { kind: "push"; commit: ReviewedCommit | null; retry?: boolean }
+);
+
+type PushReview = Extract<Confirm, { kind: "push" }>;
+type SubmittedReview =
+  | PushReview
+  | { kind: "commit"; project: string; branch: GitBranchView; commit: ReviewedCommit; retry: true };
+// A lost commit reply must be reconciled against the original HEAD and tree, even after remount.
+type Submission = SubmittedReview | "submitting";
+const pendingCommits = new WeakMap<GitClient, Map<string, Submission>>();
+const submissionUpdates = new EventTarget();
+function subscribeSubmission(listener: () => void) {
+  submissionUpdates.addEventListener("change", listener);
+  return () => submissionUpdates.removeEventListener("change", listener);
+}
+
+/**
+ * The project's Git changes, after the reference's IDE commit panel: a
+ * toolbar (Refresh, Roll back, Show diff, Expand or Collapse all, Group by
+ * directory) with the branch and its unpushed commits on the right; the
+ * Merge Conflicts, Changes and Unversioned Files lists, each file once with
+ * a box that includes it in the commit; then Amend, the message, Commit
+ * and Commit and Push….
+ */
 export function ChangesPanel({
   git,
   project,
   open,
   toast,
-  reveal,
   projectRoot,
+  reveal,
   onUnavailable,
+  openPath,
+  openOnTap = false,
 }: {
+  /** On a phone one tap opens a file's diff; elsewhere a click selects and a double click opens. */
+  openOnTap?: boolean;
   git: GitClient;
   project: string;
   open: (path: string, scope: GitDiffScopeSpec, editorPath?: string) => void;
   toast: (message: string) => void;
   projectRoot: string;
   onUnavailable: (reason: string) => void;
-  reveal: (path: string) => void;
+  /** Shows a file in the Files tree; the row's menu offers it. */
+  reveal?: ((path: string) => void) | undefined;
+  /** The project path of the file open in the editor, marked in the list. */
+  openPath?: string | undefined;
 }) {
   const [status, setStatus] = useState<GitStatusView>();
   const [error, setError] = useState("");
+  const [noRepository, setNoRepository] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
-  const [closed, setClosed] = useState<Set<string>>(new Set());
+  const [amend, setAmend] = useState(false);
+  const [confirm, setConfirm] = useState<Confirm>();
+  const submissions = useMemo(() => {
+    const saved = pendingCommits.get(git) ?? new Map<string, Submission>();
+    pendingCommits.set(git, saved);
+    return saved;
+  }, [git]);
+  const projectKey = JSON.stringify([project, projectRoot]);
+  const submission = useSyncExternalStore(subscribeSubmission, () => submissions.get(projectKey));
+  const retry = submission === "submitting" ? undefined : submission;
+  const setSubmission = (next?: Submission) => {
+    if (next) submissions.set(projectKey, next);
+    else submissions.delete(projectKey);
+    submissionUpdates.dispatchEvent(new Event("change"));
+  };
+  const [pushing, setPushing] = useState("");
+  /** The boxes the person changed, by path; the rest follow the index. */
+  const [picked, setPicked] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [byDir, setByDir] = useState(false);
+  const [shut, setShut] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [selected, setSelected] = useState<string>();
+  const [menu, setMenu] = useState<{ row: ChangeRow; x: number; y: number; opener: HTMLElement }>();
+  /** The message Amend filled in, until it is unticked or the commit is made. */
+  const prefilled = useRef<string>(undefined);
+  const amendNoteId = useId();
+  const whyId = useId();
   const mounted = useRef(false);
-  const scroller = useRef<HTMLElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
   const mutation = useRef(false);
   const refresh = useCallback(
@@ -70,6 +201,7 @@ export function ChangesPanel({
         const next = await git.status(project, trigger, true);
         if (mounted.current && ticket === generation.current) {
           onUnavailable("");
+          setNoRepository(false);
           setStatus(next);
           if (announce && !next.stale)
             notifyGitRefresh(project, trigger, { statusAlreadyRead: true });
@@ -79,11 +211,9 @@ export function ChangesPanel({
         if (mounted.current && ticket === generation.current) {
           setStatus(undefined);
           onUnavailable(reason(e));
-          setError(
-            e instanceof Error && "code" in e && e.code === "not_a_repository"
-              ? "Not a Git repository"
-              : reason(e),
-          );
+          const plain = e instanceof Error && "code" in e && e.code === "not_a_repository";
+          setNoRepository(plain);
+          setError(plain ? "Not a Git repository" : reason(e));
         }
       } finally {
         if (mounted.current && ticket === generation.current) setLoading(false);
@@ -115,32 +245,51 @@ export function ChangesPanel({
       off();
     };
   }, [project, refresh]);
-  const rows = status?.entries ?? [];
-  const staged = rows.filter((e) => e.staged && e.state !== "conflicted");
-  const unstaged = rows.filter((e) => !e.staged && e.state !== "conflicted");
-  const branch =
+  const entries = status?.entries;
+  const changes = useMemo(() => mergeEntries(entries ?? []), [entries]);
+  const groups = useMemo(() => changeGroups(changes), [changes]);
+  const rows = useMemo(() => changeRows(groups, byDir, shut), [groups, byDir, shut]);
+  const index = indexUsed(changes);
+  const included = includedCount(changes, picked, index);
+  const conflicts = changes.some((c) => c.state === "conflicted");
+  const branchName =
     status?.branch.name ?? (status?.branch.detached ? "detached HEAD" : "unborn branch");
-  const locked = !status || loading || busy || status.stale || status.truncated;
-  const commitReason = !staged.length
-    ? "Stage at least one file"
-    : !message.trim()
-      ? "Write a commit message"
-      : rows.some((e) => e.state === "conflicted")
-        ? "Resolve conflicts before committing"
-        : "";
-  const run = async (action: () => Promise<void>) => {
-    if (locked || mutation.current) return;
+  const ahead = status?.branch.ahead ?? 0;
+  const locked =
+    !status || loading || busy || submission === "submitting" || status.stale || status.truncated;
+  const stagedNameReason = changes.some((change) => change.staged && !change.exactPath)
+    ? "A staged filename cannot be displayed exactly. Unstage it in a terminal before committing or amending."
+    : "";
+  const noAmend = stagedNameReason || (status ? amendReason(status.branch) : "");
+  const amending = amend && !noAmend;
+  const commitReason =
+    (submission && "Resolve the previous commit first") ||
+    stagedNameReason ||
+    (!included && !amending
+      ? "Select at least one file to commit"
+      : !message.trim()
+        ? "Write a commit message"
+        : conflicts
+          ? "Resolve conflicts before committing"
+          : "");
+  const current = rows.find((r) => r.key === selected);
+  const currentIndex = current ? rows.indexOf(current) : -1;
+  const shownFile = current?.kind === "file" ? current.change : undefined;
+  const target = rollbackTarget(current);
+  const noRollback = target.reason || rollbackReason(target.items);
+  const run = async (action: () => Promise<void>, refreshAfter = true, retrying = false) => {
+    if (mutation.current || (retrying ? loading || busy : locked)) return;
     mutation.current = true;
     setBusy(true);
     let failure = "";
     try {
       await action();
-      notifyGitRefresh(project, "manual");
+      if (refreshAfter) notifyGitRefresh(project, "manual");
     } catch (e) {
       failure = reason(e);
     } finally {
       if (mounted.current) {
-        await refresh("manual");
+        if (refreshAfter || failure) await refresh("manual");
         if (mounted.current) {
           setBusy(false);
           if (failure) setError(failure);
@@ -151,186 +300,647 @@ export function ChangesPanel({
       mutation.current = false;
     }
   };
-  const update = (items: GitStatusEntryView[], on: boolean) => {
-    if (items.length && items.every((e) => e.exactPath))
-      void run(() =>
-        git[on ? "stage" : "unstage"](project, [...new Set(items.map((e) => e.path))]),
-      );
+  const reviewCommit = async (statusId: string, branch: GitBranchView): Promise<ReviewedCommit> => {
+    const plan = { ...indexPlan(changes, picked, index), message, amend: amending };
+    const trees = await git.selectCommitTree(
+      project,
+      plan.stage,
+      plan.unstage,
+      statusId,
+      branch,
+      null,
+    );
+    return { ...plan, statusId, trees };
+  };
+  const applySelection = (plan: ReviewedCommit, branch: GitBranchView) =>
+    git.selectCommitTree(project, plan.stage, plan.unstage, plan.statusId, branch, plan.trees);
+  const submit = (action: () => Promise<void>, original?: SubmittedReview) => {
+    if (submissions.get(projectKey) !== original) return;
+    void run(
+      async () => {
+        setSubmission("submitting");
+        try {
+          await action();
+        } finally {
+          if (submissions.get(projectKey) === "submitting") setSubmission();
+        }
+      },
+      true,
+      !!original,
+    );
+  };
+  const commitNow = async (
+    plan: ReviewedCommit,
+    branch: GitBranchView,
+    kind: "commit" | "push",
+  ) => {
+    let result: Awaited<ReturnType<GitClient["commit"]>>;
+    try {
+      result = await git.commit(project, plan.message, plan.amend, branch, plan.trees.after);
+    } catch (cause) {
+      if (
+        !(cause instanceof SessionCommandError) ||
+        !cause.code ||
+        ["unconfirmed", "connect_failed", "timed_out"].includes(cause.code)
+      ) {
+        setSubmission({ kind, project, branch, commit: plan, retry: true });
+      }
+      throw cause;
+    }
+    if (mounted.current) {
+      setMessage("");
+      setAmend(false);
+      setPicked(new Map());
+      prefilled.current = undefined;
+    }
+    const count =
+      result.fileCount === null
+        ? ""
+        : " " + result.fileCount + (result.fileCount === 1 ? " file" : " files");
+    toast(
+      (plan.amend ? "Amended the last commit on " : "Committed" + count + " to ") +
+        (result.branch ?? "detached HEAD") +
+        ": " +
+        result.summary,
+    );
+    return result;
   };
   const commit = () => {
-    if (!commitReason)
-      void run(async () => {
-        const result = await git.commit(project, message);
-        if (mounted.current) setMessage("");
-        const count =
-          result.fileCount === null
-            ? ""
-            : " " + result.fileCount + (result.fileCount === 1 ? " file" : " files");
-        toast(
-          "Committed" + count + " to " + (result.branch ?? "detached HEAD") + ": " + result.summary,
-        );
+    if (retry?.kind === "commit") {
+      submit(async () => {
+        await commitNow(retry.commit, retry.branch, "commit");
+      }, retry);
+    } else if (status && !commitReason) {
+      submit(async () => {
+        const plan = await reviewCommit(status.reviewId, status.branch);
+        await applySelection(plan, status.branch);
+        await commitNow(plan, status.branch, "commit");
       });
+    }
+  };
+  // Amend starts from the last commit's message when nothing is typed yet,
+  // and unticking it takes back a message it filled in and nobody changed.
+  const toggleAmend = (on: boolean) => {
+    setAmend(on);
+    if (!on) {
+      if (prefilled.current !== undefined && message === prefilled.current) setMessage("");
+      prefilled.current = undefined;
+      return;
+    }
+    if (message.trim()) return;
+    void git
+      .headMessage(project)
+      .then((last) => {
+        if (!mounted.current || last === null) return;
+        prefilled.current = last;
+        setMessage((typed) => (typed.trim() ? typed : last));
+      })
+      // Without the last message, Amend starts from an empty one.
+      .catch(() => {});
+  };
+  const noPush = status ? pushReason(status.branch) : "";
+  const noCommitPush = commitReason || (status ? pushReason(status.branch, amending ? 0 : 1) : "");
+  const requestPush = (withCommit: boolean) => {
+    if (!status || submissions.has(projectKey)) return;
+    const branch = { ...status.branch };
+    if (!withCommit) {
+      setConfirm({ kind: "push", project, branch, commit: null });
+      return;
+    }
+    void run(async () => {
+      const reviewed = await reviewCommit(status.reviewId, branch);
+      if (mounted.current) setConfirm({ kind: "push", project, branch, commit: reviewed });
+    }, false);
+  };
+  const requestRollback = (items: readonly FileChange[]) => {
+    if (status)
+      setConfirm({
+        kind: "rollback",
+        project,
+        branch: { ...status.branch },
+        paths: [...new Set(items.map((c) => c.path))],
+      });
+  };
+  const push = (snapshot: PushReview) => {
+    submit(
+      async () => {
+        setConfirm(undefined);
+        let branch = snapshot.branch;
+        if (snapshot.commit) {
+          const plan = snapshot.commit;
+          if (!snapshot.retry) await applySelection(plan, branch);
+          const result = await commitNow(plan, branch, "push");
+          branch = { ...branch, oid: result.oid };
+        }
+        if (mounted.current) setPushing(branch.upstream ?? "");
+        try {
+          const result = await git.push(project, branch);
+          toast(`Pushed ${plural(result.commits, "commit")} to ${result.upstream}`);
+        } finally {
+          if (mounted.current) setPushing("");
+        }
+      },
+      snapshot.retry ? snapshot : undefined,
+    );
+  };
+  const rollback = ({ paths, branch }: Extract<Confirm, { kind: "rollback" }>) => {
+    void run(async () => {
+      setConfirm(undefined);
+      await git.rollback(project, paths, branch);
+      if (mounted.current) {
+        setSelected(undefined);
+        setPicked((old) => {
+          const next = new Map(old);
+          for (const path of paths) next.delete(path);
+          return next;
+        });
+      }
+      toast(`Rolled back ${plural(paths.length, "file")} to HEAD`);
+    });
   };
   const treePath = (path: string) => {
     if (!status || !path || path.split("/").some((part) => !part || part === "." || part === ".."))
       return undefined;
-
     const root = gitRoot(projectRoot);
     const full = gitRoot(status.repoRoot) + "/" + path;
     return full.startsWith(root + "/") ? full.slice(root.length + 1) : undefined;
   };
-  const totals = (items: GitStatusEntryView[], omitted = false) => {
-    if (status?.stale) return "Unavailable";
-    let additions = 0,
-      deletions = 0,
-      known = 0;
-    for (const entry of items) {
-      const count = entry.stats;
-      if (entry.exactPath && entry.state !== "conflicted" && count && !count.binary) {
-        additions += count.additions;
-        deletions += count.deletions;
-        known++;
-      }
-    }
-    const partial = omitted || known < items.length;
-    if (partial && !known) return "Unavailable";
-    return "+" + additions + " \u2212" + deletions + (partial ? " (partial)" : "");
+  const showDiff = (c: FileChange) => {
+    if (c.exactPath) open(c.path, diffScope(c), treePath(c.path));
   };
+  const check = (r: ChangeRow) => {
+    const items = r.items.filter(includable);
+    if (!items.length || locked) return;
+    const on =
+      (r.kind === "file"
+        ? fileCheck(r.change!, picked, index)
+        : groupCheck(items, picked, index)) !== "on";
+    setPicked((old) => {
+      const next = new Map(old);
+      for (const c of items) next.set(c.path, on);
+      return next;
+    });
+  };
+  const toggleNode = (r: ChangeRow) => setShut((old) => new Map(old).set(r.key, r.open));
+  const focusRow = (i: number) => {
+    const row = rows[i];
+    if (!row) return;
+    setSelected(row.key);
+    requestAnimationFrame(() =>
+      scroller.current
+        ?.querySelector<HTMLElement>(`[data-change-key="${CSS.escape(row.key)}"]`)
+        ?.focus(),
+    );
+  };
+  const menuItems = (r: ChangeRow): MenuEntry[] => {
+    const c = r.change;
+    const back = rollbackTarget(r);
+    const why = back.reason || rollbackReason(back.items);
+    const inTree = c ? treePath(c.path) : undefined;
+    return [
+      ...(c
+        ? [
+            { label: "Show diff", ...(c.exactPath && { run: () => showDiff(c) }) },
+            {
+              label: "Reveal in tree",
+              ...(reveal && inTree
+                ? { run: () => reveal(inTree) }
+                : { reason: "The file is outside this project's folder" }),
+            },
+            "sep" as const,
+          ]
+        : []),
+      {
+        label: "Roll back…",
+        danger: true,
+        ...(why || locked
+          ? { reason: why || "Git is busy" }
+          : {
+              run: () => requestRollback(back.items),
+            }),
+      },
+    ];
+  };
+  const keyDown = (e: React.KeyboardEvent<HTMLElement>, i: number) => {
+    if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+      e.preventDefault();
+      const r = rows[i]!;
+      const box = e.currentTarget.getBoundingClientRect();
+      setSelected(r.key);
+      setMenu({ row: r, x: box.left + 24, y: box.bottom, opener: e.currentTarget });
+      return;
+    }
+    const a = changesKey(rows, i, e.key);
+    if (!a) return;
+    e.preventDefault();
+    const r = rows[a.i]!;
+    if (a.kind === "focus") focusRow(a.i);
+    else if (a.kind === "toggle") toggleNode(r);
+    else if (a.kind === "open") showDiff(r.change!);
+    else check(r);
+  };
+  const folded = !anyOpen(groups, byDir, shut);
+  const setAll = (closed: boolean) =>
+    setShut(new Map(nodeKeys(groups, byDir).map((k) => [k, closed])));
+  // A plain folder, as the reference shows it: no toolbar, one quiet note.
+  if (noRepository && !status)
+    return (
+      <section className="changes-panel" aria-label="Git changes">
+        <div className="changes-empty">
+          <strong>Not a Git repository</strong>
+          <p>{projectRoot} works as a plain folder. Files are in the Files tab.</p>
+        </div>
+      </section>
+    );
+  const upstream = status?.branch.upstream;
+  const aheadText = `${plural(ahead, "commit")} ahead of ${upstream ?? "its upstream"}`;
   return (
-    <section ref={scroller} className="changes-panel inspector-scroll" aria-label="Git changes">
-      <header>
-        <strong>Changes</strong>
-        <button
-          disabled={locked || !unstaged.length || unstaged.some((e) => !e.exactPath)}
-          onClick={() => update(unstaged, true)}
-        >
-          Stage all
-        </button>
-        <button
-          disabled={locked || !staged.length || staged.some((e) => !e.exactPath)}
-          onClick={() => update(staged, false)}
-        >
-          Unstage all
-        </button>
-        <button disabled={busy || loading} onClick={() => void refresh("manual", true)}>
-          Refresh
-        </button>
-      </header>
-      {error && <p role="alert">{error}</p>}
-      {loading && <output>Checking Git status...</output>}
-      {status && (
-        <>
-          <p>
-            {branch} {"\u00b7"} {new Set(rows.map((e) => e.path)).size} changed files {"\u00b7"}{" "}
-            {totals(rows, status.truncated)}
+    <section className="changes-panel" aria-label="Git changes">
+      <div className="changes-bar">
+        <span className="changes-tools" role="toolbar" aria-label="Changes actions">
+          <IconButton
+            size="sm"
+            label="Refresh"
+            icon={<Refresh />}
+            disabled={busy || loading}
+            onClick={() => void refresh("manual", true)}
+          />
+          <IconButton
+            size="sm"
+            label="Roll back…"
+            data-tip="Roll back"
+            icon={<Undo />}
+            disabled={locked || !!noRollback}
+            {...(noRollback && { reason: noRollback })}
+            onClick={() => requestRollback(target.items)}
+          />
+          <IconButton
+            size="sm"
+            label="Show diff"
+            icon={<ShowDiff />}
+            disabled={!shownFile?.exactPath}
+            {...(!shownFile && { reason: "Select a file to show its diff" })}
+            onClick={() => shownFile && showDiff(shownFile)}
+          />
+          <span className="changes-sep" aria-hidden="true" />
+          {/* One button that turns, as the reference has. */}
+          <IconButton
+            size="sm"
+            label={folded ? "Expand all" : "Collapse all"}
+            icon={folded ? <ExpandAll /> : <CollapseAll />}
+            disabled={!changes.length}
+            {...(!changes.length && { reason: "No changes" })}
+            onClick={() => setAll(!folded)}
+          />
+          <IconButton
+            size="sm"
+            label="Group by directory"
+            icon={<GroupByFolder />}
+            pressed={byDir}
+            onClick={() => setByDir(!byDir)}
+          />
+        </span>
+        {status && (
+          <span
+            className="changes-branch"
+            title={ahead > 0 ? `${branchName}, ${aheadText}` : branchName}
+          >
+            <GitBranch aria-hidden />
+            <span className="changes-branch-name">{branchName}</span>
+            {ahead > 0 && (
+              <span className="changes-ahead" aria-label={aheadText}>
+                ↑{ahead}
+              </span>
+            )}
+          </span>
+        )}
+      </div>
+      <div ref={scroller} className="changes-list">
+        {error && (
+          <p role="alert" className="changes-note">
+            {error}
           </p>
-          {status.stale && <p>Offline. Showing last known Git status.</p>}
-          {status.truncated && <p>Partial status. Git omitted some paths.</p>}
-          {!rows.length && !status.stale && !status.truncated && <p>Working tree clean</p>}
-          {groups.map((group) => {
-            const items = rows.filter((e) => groupOf(e) === group);
-            if (!items.length) return null;
-            const checked = items.every((e) => e.staged);
-            const mixed = !checked && items.some((entry) => entry.staged);
-            return (
-              <section key={group} aria-label={group}>
-                <header>
-                  <button
-                    aria-expanded={!closed.has(group)}
-                    onClick={() =>
-                      setClosed((old) => {
-                        const next = new Set(old);
-                        if (next.has(group)) next.delete(group);
-                        else next.add(group);
-                        return next;
-                      })
-                    }
-                  >
-                    {group} ({items.length})
-                  </button>
-                  <span>{totals(items, status.truncated)}</span>
-                  {group !== groups[0] && (
-                    <input
-                      type="checkbox"
-                      aria-label={(checked ? "Unstage " : "Stage ") + group}
-                      checked={checked}
-                      ref={(el) => {
-                        if (el) el.indeterminate = mixed;
-                      }}
-                      disabled={locked || items.some((e) => !e.exactPath)}
-                      onChange={() => update(items, !checked)}
-                    />
-                  )}
-                </header>
-                {!closed.has(group) && (
-                  <WindowedRows
-                    rows={items}
-                    scroller={scroller}
-                    estimatedRowHeight={28}
-                    renderRow={(e) => (
-                      <div key={keyOf(e)} className="change-row">
-                        <button
-                          disabled={!e.exactPath}
-                          onClick={() => open(e.path, scopeOf(e), treePath(e.path))}
-                          title={e.path}
-                        >
-                          <strong>{e.path.split("/").at(-1)}</strong>{" "}
-                          {e.origPath && <small>from {e.origPath} </small>}
-                          <small>
-                            {e.path.slice(0, Math.max(0, e.path.lastIndexOf("/")))}
-                          </small>{" "}
-                          <span>{totals([e])}</span>{" "}
-                          <span aria-label={e.state}>{stateLetter[e.state]}</span>
-                        </button>
-                        {e.exactPath && treePath(e.path) !== undefined && (
-                          <button onClick={() => reveal(treePath(e.path)!)}>Reveal in tree</button>
+        )}
+        {retry && !busy && (
+          <div className="changes-note">
+            {retry.kind === "push" ? (
+              <>
+                <p>Check the previous commit before pushing to {retry.branch.upstream}.</p>
+                <Button size="sm" disabled={loading} onClick={() => setConfirm(retry)}>
+                  Retry Commit and Push…
+                </Button>
+              </>
+            ) : (
+              <>
+                <p>Git has not confirmed “{retry.commit.message}”.</p>
+                <Button size="sm" disabled={loading} onClick={commit}>
+                  {retry.commit.amend ? "Retry Amend" : "Retry Commit"}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+        {pushing ? (
+          <output className="changes-note">Pushing to {pushing}…</output>
+        ) : (
+          loading && <output className="changes-note">Checking Git status...</output>
+        )}
+        {status && (
+          <>
+            <p className="sr-only">
+              {branchName} {"·"} {plural(changes.length, "changed file")}
+            </p>
+            {status.stale && (
+              <p className="changes-note">Offline. Showing last known Git status.</p>
+            )}
+            {status.truncated && (
+              <p className="changes-note">Partial status. Git omitted some paths.</p>
+            )}
+            {!changes.length && !status.stale && !status.truncated && (
+              <div className="changes-empty">
+                <strong>Working tree clean</strong>
+                <p>No changes on {branchName}.</p>
+                {!noPush && !submission && (
+                  <Button size="sm" disabled={locked} onClick={() => requestPush(false)}>
+                    Push {plural(ahead, "commit")}…
+                  </Button>
+                )}
+              </div>
+            )}
+            {!!rows.length && (
+              <div role="tree" aria-label="Changes" aria-multiselectable="false">
+                <WindowedRows
+                  rows={rows}
+                  scroller={scroller}
+                  estimatedRowHeight={24}
+                  {...(currentIndex >= 0 && { activeIndex: currentIndex })}
+                  renderRow={(r) => {
+                    const i = rows.indexOf(r);
+                    const c = r.change;
+                    const state =
+                      r.kind === "file"
+                        ? fileCheck(c!, picked, index)
+                        : groupCheck(r.items, picked, index);
+                    const can = r.items.some(includable);
+                    const dir = c ? c.path.slice(0, Math.max(0, c.path.lastIndexOf("/"))) : "";
+                    const files = plural(r.items.length, "file");
+                    const label =
+                      r.kind === "file"
+                        ? `${r.label}, ${c!.origPath ? `Renamed from ${c!.origPath}` : WORD[c!.state]}${!byDir && dir ? `, in ${dir}` : ""}`
+                        : `${r.label}, ${files}`;
+                    const why = can
+                      ? undefined
+                      : r.group === "conflicts"
+                        ? "Resolve the conflict markers, then stage"
+                        : "Git could not report this path exactly";
+                    const tabbable = currentIndex >= 0 ? currentIndex === i : i === 0;
+                    return (
+                      <div
+                        key={r.key}
+                        role="treeitem"
+                        data-change-key={r.key}
+                        data-state={c?.state}
+                        aria-level={r.depth + 1}
+                        aria-expanded={r.kind === "file" ? undefined : r.open}
+                        aria-selected={selected === r.key}
+                        aria-label={label}
+                        tabIndex={tabbable ? 0 : -1}
+                        className={cx(
+                          "change-row",
+                          `k-${r.kind}`,
+                          c && !!openPath && treePath(c.path) === openPath && "is-open",
                         )}
-                        {e.state === "conflicted" ? (
-                          <span title="Resolve the conflict markers, then stage">Resolve</span>
+                        style={{ paddingLeft: 4 + r.depth * 18 }}
+                        title={c ? (c.origPath ? `${c.origPath} → ${c.path}` : c.path) : undefined}
+                        onClick={() => {
+                          setSelected(r.key);
+                          if (openOnTap && c) showDiff(c);
+                        }}
+                        onDoubleClick={() => (c ? showDiff(c) : toggleNode(r))}
+                        onKeyDown={(e) => keyDown(e, i)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setSelected(r.key);
+                          setMenu({ row: r, x: e.clientX, y: e.clientY, opener: e.currentTarget });
+                        }}
+                      >
+                        <span
+                          className="change-chevron"
+                          aria-hidden="true"
+                          onClick={(e) => {
+                            if (r.kind === "file") return;
+                            e.stopPropagation();
+                            setSelected(r.key);
+                            toggleNode(r);
+                          }}
+                        >
+                          {r.kind !== "file" && (
+                            <ChevronRight className={r.open ? "open" : undefined} />
+                          )}
+                        </span>
+                        <input
+                          type="checkbox"
+                          className="tm-checkbox"
+                          tabIndex={-1}
+                          checked={state === "on"}
+                          ref={(el) => {
+                            if (el) el.indeterminate = state === "mixed";
+                          }}
+                          disabled={!can || locked}
+                          title={why}
+                          aria-label={`Include ${r.label} in the commit`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => {
+                            setSelected(r.key);
+                            check(r);
+                          }}
+                        />
+                        {r.kind === "group" ? (
+                          <>
+                            <span className={cx("change-group-name", `cg-${r.group}`)}>
+                              {r.label}
+                            </span>
+                            <span className="change-meta">{files}</span>
+                          </>
+                        ) : r.kind === "dir" ? (
+                          <>
+                            <Folder aria-hidden className="inspector-folder" />
+                            <span className="change-name">{r.label}</span>
+                            <span className="change-meta">{files}</span>
+                          </>
                         ) : (
-                          <input
-                            type="checkbox"
-                            aria-label={(e.staged ? "Unstage " : "Stage ") + e.path}
-                            checked={e.staged}
-                            disabled={locked || !e.exactPath}
-                            onChange={() => update([e], !e.staged)}
-                          />
+                          <>
+                            <FileIcon name={baseName(c!.path)} />
+                            <span className={cx("change-name", `vcs-${c!.state}`)}>{r.label}</span>
+                            {!byDir && dir && <span className="change-meta">{dir}</span>}
+                          </>
                         )}
                       </div>
-                    )}
-                  />
-                )}
-              </section>
-            );
-          })}
-          {!!rows.length && (
-            <footer>
-              <textarea
-                aria-label={"Commit message for " + branch}
-                placeholder="Message"
-                value={message}
-                disabled={busy}
-                onChange={(e) => setMessage(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                    e.preventDefault();
-                    commit();
-                  }
-                }}
+                    );
+                  }}
+                />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+      {status && !!changes.length && (
+        <footer className="changes-commit">
+          {/* As in the reference: Amend and the count, the message, then the buttons. */}
+          <div className="changes-commit-row">
+            <label className="changes-amend" title={noAmend || undefined}>
+              <input
+                type="checkbox"
+                className="tm-checkbox"
+                checked={amending}
+                disabled={busy || !!submission || !!noAmend}
+                aria-describedby={noAmend ? amendNoteId : undefined}
+                onChange={(e) => toggleAmend(e.target.checked)}
               />
-              <button
-                disabled={locked || !!commitReason}
-                title={commitReason}
-                aria-keyshortcuts="Control+Enter"
-                onClick={commit}
-              >
-                Commit ({staged.length})
-              </button>
-              {commitReason && <small>{commitReason}</small>}
-            </footer>
+              Amend
+            </label>
+            {noAmend && (
+              <span id={amendNoteId} className="sr-only">
+                {noAmend}
+              </span>
+            )}
+            <span className="changes-commit-meta" aria-live="polite">
+              {stagedNameReason
+                ? "Included file count unavailable"
+                : included
+                  ? `${plural(included, "file")} included`
+                  : "No files included"}
+            </span>
+          </div>
+          <textarea
+            className="changes-message"
+            aria-label={"Commit message for " + branchName}
+            placeholder="Commit message"
+            rows={4}
+            spellCheck
+            value={message}
+            disabled={busy}
+            readOnly={!!submission}
+            onChange={(e) => setMessage(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                commit();
+              }
+            }}
+          />
+          <span className="changes-commit-actions">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={locked || !!commitReason}
+              title={commitReason}
+              aria-describedby={commitReason ? whyId : undefined}
+              aria-keyshortcuts="Control+Enter"
+              onClick={commit}
+            >
+              Commit
+            </Button>
+            <Button
+              size="sm"
+              disabled={locked || !!noCommitPush}
+              title={noCommitPush}
+              onClick={() => requestPush(true)}
+            >
+              Commit and Push…
+            </Button>
+          </span>
+          {commitReason && (
+            <small id={whyId} className="changes-commit-reason">
+              {commitReason}
+            </small>
           )}
-        </>
+        </footer>
+      )}
+      {menu && (
+        <Menu
+          label={`Actions for ${menu.row.label}`}
+          x={menu.x}
+          y={menu.y}
+          items={menuItems(menu.row)}
+          opener={menu.opener}
+          onClose={(refocus) => {
+            if (refocus) menu.opener.focus();
+            setMenu(undefined);
+          }}
+        />
+      )}
+      {confirm?.kind === "rollback" && confirm.project === project && (
+        <Dialog
+          size="sm"
+          destructive
+          title={`Roll back ${plural(confirm.paths.length, "file")}?`}
+          onClose={() => setConfirm(undefined)}
+          footer={
+            <>
+              <Button data-autofocus onClick={() => setConfirm(undefined)}>
+                Cancel
+              </Button>
+              <Button variant="danger" disabled={locked} onClick={() => rollback(confirm)}>
+                Roll back
+              </Button>
+            </>
+          }
+        >
+          <p>
+            Local changes in these files are lost. They return to the version in HEAD on{" "}
+            {confirm.branch.name ?? "detached HEAD"}.
+          </p>
+          <ul className="changes-confirm-list">
+            {confirm.paths.slice(0, 8).map((path) => (
+              <li key={path}>{path}</li>
+            ))}
+            {confirm.paths.length > 8 && <li>and {confirm.paths.length - 8} more</li>}
+          </ul>
+        </Dialog>
+      )}
+      {confirm?.kind === "push" && confirm.project === project && (
+        <Dialog
+          size="sm"
+          title={
+            confirm.commit
+              ? `Commit and push to ${confirm.branch.upstream ?? ""}?`
+              : `Push ${plural(confirm.branch.ahead, "commit")} to ${confirm.branch.upstream ?? ""}?`
+          }
+          description={confirm.branch.name ?? "detached HEAD"}
+          onClose={() => setConfirm(undefined)}
+          footer={
+            <>
+              <Button onClick={() => setConfirm(undefined)}>Cancel</Button>
+              <Button
+                variant="primary"
+                data-autofocus
+                disabled={confirm.retry ? loading || busy : locked}
+                reason={loading ? "Refreshing Git status" : ""}
+                onClick={() => push(confirm)}
+              >
+                {confirm.commit ? "Commit and Push" : "Push"}
+              </Button>
+            </>
+          }
+        >
+          {confirm.retry && (
+            <p>Check whether “{confirm.commit?.message}” was committed before pushing.</p>
+          )}
+          <p>
+            {confirm.commit
+              ? `${confirm.commit.amend ? "The amended commit" : "The new commit"} and the ${plural(
+                  confirm.branch.ahead,
+                  "earlier commit",
+                )} that ${confirm.branch.upstream ?? "the upstream"} does not have yet go there.`
+              : `The commits on ${confirm.branch.name} that ${confirm.branch.upstream ?? "the upstream"} does not have yet go there.`}{" "}
+            Nothing is forced: if the upstream has moved on, the push is refused.
+          </p>
+        </Dialog>
       )}
     </section>
   );
 }
+
+const cx = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(" ");

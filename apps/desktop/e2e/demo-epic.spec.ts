@@ -67,13 +67,11 @@ test("the project keeps its tmux session through a guard review, commit, transfe
   const ui = frame(page);
   const projectPlace = `demo on ${host}`;
   const expectWorkspace = async (statusHost = host) => {
-    await expect(ui.header.getByText(projectPlace, { exact: true })).toBeVisible();
     await expect(ui.statusBar.getByText(statusHost, { exact: true })).toBeVisible();
     await expect(ui.statusBar.getByText("demo", { exact: true })).toBeVisible();
   };
   await ui.connectHost(host);
   await expect(ui.focusedScreen).toContainText("Welcome to reconnect.test");
-  await expect(ui.header.getByText(host, { exact: true })).toBeVisible();
   await expect(ui.statusBar.getByText(host, { exact: true })).toBeVisible();
   await ui.project("demo").getByRole("button", { name: "Show tabs in demo" }).click();
   await ui.hostAction(host, "Rescan sessions");
@@ -159,11 +157,14 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await page.keyboard.insertText(line + "\n");
     await expect.poll(repository.contents).toBe(readme + line + "\n");
     await inspector.getByRole("tab", { name: "Changes" }).click();
-    await inspector.getByRole("checkbox", { name: "Stage README.md", exact: true }).click();
+    // With nothing staged, every tracked change starts included in the commit.
+    await expect(
+      inspector.getByRole("checkbox", { name: "Include README.md in the commit", exact: true }),
+    ).toBeChecked();
     await inspector
       .getByRole("textbox", { name: "Commit message for main" })
       .fill("Record session check");
-    await inspector.getByRole("button", { name: "Commit (1)" }).click();
+    await inspector.getByRole("button", { name: "Commit", exact: true }).click();
     await expect(inspector.getByText("Working tree clean")).toBeVisible();
     expect(await repository.git("show", "HEAD:README.md")).toBe(readme + line + "\n");
     expect(await repository.git("log", "-1", "--format=%s")).toBe("Record session check\n");
@@ -176,12 +177,15 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const source = tools.getByRole("region", { name: "Source", exact: true });
     const destination = tools.getByRole("region", { name: "Destination", exact: true });
-    const sourceHost = source.getByRole("combobox", { name: "Source host" });
-    const destinationHost = destination.getByRole("combobox", { name: "Destination host" });
+    const sourceHost = source.getByRole("button", { name: "Source host", exact: true });
+    const destinationHost = destination.getByRole("button", {
+      name: "Destination host",
+      exact: true,
+    });
     await expect(sourceHost).toBeVisible();
-    await expect(sourceHost.locator("option:checked")).toHaveText("This computer");
+    await expect(sourceHost).toHaveText("This computer");
     await expect(destinationHost).toBeVisible();
-    await expect(destinationHost.locator("option:checked")).toHaveText(`${host} (connected)`);
+    await expect(destinationHost).toHaveText(host);
     const connect = destination.getByRole("button", { name: "Connect to browse" });
     if (await connect.isVisible()) await connect.click();
     await expect(destination.getByText("app.log", { exact: true })).toBeVisible();
@@ -281,11 +285,12 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     await page.getByRole("button", { name: "Back to More", exact: true }).tap();
     await projectTools.getByRole("button", { name: "Changes", exact: true }).tap();
     const inspector = page.getByRole("region", { name: "Project Inspector" });
-    await inspector.getByRole("checkbox", { name: "Stage README.md", exact: true }).tap();
-    await expect.poll(() => repository.git("show", ":README.md")).toBe(phoneText);
+    await expect(
+      inspector.getByRole("checkbox", { name: "Include README.md in the commit", exact: true }),
+    ).toBeChecked();
     const message = "Record phone review";
     await inspector.getByRole("textbox", { name: "Commit message for main" }).fill(message);
-    await inspector.getByRole("button", { name: "Commit (1)" }).tap();
+    await inspector.getByRole("button", { name: "Commit", exact: true }).tap();
     await expect(inspector.getByText("Working tree clean")).toBeVisible();
     expect(await repository.git("rev-parse", "HEAD^")).toBe(desktopCommit);
     expect(await repository.git("log", "-1", "--format=%s")).toBe(message + "\n");
@@ -313,7 +318,8 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     const transfers = page.getByRole("main", { name: "Transfers" });
     await transfers.getByRole("button", { name: "New transfer" }).tap();
     const source = transfers.getByRole("region", { name: "Source", exact: true });
-    await source.getByRole("combobox", { name: "Source host" }).selectOption(host);
+    await source.getByRole("button", { name: "Source host", exact: true }).tap();
+    await page.getByRole("option", { name: host, exact: true }).tap();
     await expect(source.getByRole("textbox", { name: "Source path" })).toHaveValue("/home/ops");
     const log = source.getByRole("row").filter({ hasText: "app.log" });
     await expect(log.getByRole("gridcell", { name: "5.0 MB" })).toBeVisible();
@@ -323,8 +329,9 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     expect(sourceBytes).toBe(5_000_000);
     await transfers.getByRole("button", { name: "Next: destination" }).tap();
     const dest = transfers.getByRole("region", { name: "Destination", exact: true });
-    const destHost = dest.getByRole("combobox", { name: "Destination host" });
-    await destHost.selectOption({ label: "This computer" });
+    const destHost = dest.getByRole("button", { name: "Destination host", exact: true });
+    await destHost.tap();
+    await page.getByRole("option", { name: "This computer", exact: true }).tap();
     const destPath = dest.getByRole("textbox", { name: "Destination path" });
     const received = dest.getByRole("row").filter({ hasText: "app.log" });
     await expect(destPath).toHaveValue("/home/me");
@@ -343,7 +350,8 @@ test("the project keeps its tmux session through a guard review, commit, transfe
     const row = transfers.getByRole("listitem").filter({ hasText: "app.log" });
     await expect(row.getByText("Completed", { exact: true })).toBeVisible();
     await row.getByRole("button", { name: "Reveal app.log in destination" }).tap();
-    await expect(destHost.locator("option:checked")).toHaveText("This computer");
+    await expect(destHost).toHaveAttribute("data-value", "");
+    await expect(destHost).toContainText("This computer");
     await expect(destPath).toHaveValue("/home/me");
     await expect(received).toHaveAttribute("aria-selected", "true");
     await expect(received.getByRole("gridcell", { name: "5.0 MB" })).toBeVisible();

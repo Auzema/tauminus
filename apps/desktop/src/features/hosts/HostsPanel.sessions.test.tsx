@@ -355,7 +355,9 @@ it("bounds and escapes oversized questions, transfer paths, and status explanati
   const questionLabel = attention.getByText(`${shownQuestion} · ${shownSession}`, { exact: true });
   await expect.element(questionLabel).toBeVisible();
   await expect.element(questionLabel).toHaveAttribute("title", shownQuestion);
-  expect(attention.element().querySelectorAll("b, img, script")).toHaveLength(0);
+  // The one image is the agent's vendor mark; the question adds no markup.
+  expect(attention.element().querySelectorAll("img[data-mark]")).toHaveLength(1);
+  expect(attention.element().querySelectorAll("b, img:not([data-mark]), script")).toHaveLength(0);
   expect(receivedWrites()).toEqual(before);
   await questionLabel.click();
   await expect.poll(() => app.workspace.activeTab?.id).toBe(sessionTab.id);
@@ -389,7 +391,7 @@ it("bounds and escapes oversized questions, transfer paths, and status explanati
     .getByRole("tablist")
     .getByRole("button", { name: /^More actions/ })
     .click();
-  await page.getByRole("menuitem", { name: "Session info", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Session Info", exact: true }).click();
   const dialog = page.getByRole("dialog");
   const status = dialog.getByRole("region", { name: "Agent status", exact: true });
   await expect

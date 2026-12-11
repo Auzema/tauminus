@@ -43,11 +43,14 @@ test("Quick connect fills the form, and Enter connects, verifies and saves", asy
   const password = page.getByRole("dialog", { name: "Password for alice@prompt.test" });
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
+  await expect(
+    dialog(page).getByText("alice@prompt.test:22 running Linux 6.12 (x86_64)"),
+  ).toBeVisible();
   await button(page, "Continue").click();
   await button(page, "Open prompt").click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(frame(page).project("Home on prompt")).toBeVisible();
-  await expect(frame(page).host("prompt")).toBeVisible();
+  await expect(frame(page).host("prompt").getByRole("img", { name: "Ubuntu" })).toBeVisible();
 });
 
 test("an unreachable host keeps every entry on Connection", async ({ page }) => {

@@ -3,6 +3,16 @@
 
 import { Dialog } from "@/design/Dialog.tsx";
 import { Button } from "@/design/Button.tsx";
+import { Select } from "@/design/Select.tsx";
+import {
+  Check,
+  ChevronRight,
+  KeyMark,
+  Locked,
+  Plus,
+  Settings as SettingsIcon,
+  Upload,
+} from "@/design/icons.tsx";
 import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import {
   type FormEvent,
@@ -39,6 +49,8 @@ import {
   vaultBeside,
 } from "./references.ts";
 import { SlotSource } from "./SlotSource.tsx";
+import { Info } from "./Info.tsx";
+import "./vault.css";
 import type { VaultStore } from "./vault-store.ts";
 
 /** Moves focus to `ref` once, when its view appears. */
@@ -85,50 +97,59 @@ export function KeysPage({
     shell,
     copy: (text) => shell.terminalTools.copyText(text),
   };
+  const state = !status
+    ? undefined
+    : !status.exists
+      ? ({ key: "none", label: "Not set up" } as const)
+      : status.unlocked
+        ? ({ key: "unlocked", label: "Unlocked" } as const)
+        : ({ key: "locked", label: "Locked" } as const);
   return (
     <div className="tm-keys">
-      <h3>Keys &amp; vaults</h3>
-      <div className="flex gap-2">
-        {["Identities", "Known hosts"].map((item) => (
-          <button
-            key={item}
-            type="button"
-            className="tm-btn tm-btn-sm"
-            aria-pressed={tab === item}
-            onClick={() => setTab(item)}
-          >
-            {item}
-          </button>
-        ))}
+      <div className="tm-keys-head">
+        <h3>Keys &amp; vaults</h3>
+        <fieldset className="tm-keys-seg" aria-label="Keys view">
+          {["Identities", "Known hosts"].map((item) => (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={tab === item}
+              onClick={() => setTab(item)}
+            >
+              {item}
+            </button>
+          ))}
+        </fieldset>
       </div>
       {tab === "Known hosts" ? (
         <KnownHosts store={store} />
       ) : (
-        <section className="tm-vault-card" aria-label="Personal vault">
+        <section className="tm-vault" aria-label="Personal vault">
           <header>
+            {status?.unlocked ? <KeyMark /> : <Locked />}
             <strong>Personal vault</strong>
-            <span>This device</span>
-            <strong>
-              {status?.exists
-                ? status.unlocked
-                  ? "Unlocked"
-                  : "Locked"
-                : status
-                  ? "Not set up"
-                  : "Loading"}
-            </strong>
+            <span className="tm-vault-scope">This device</span>
+            {state ? (
+              <span className="tm-vault-st" data-state={state.key}>
+                {state.label}
+              </span>
+            ) : (
+              <span className="tm-vault-st" data-state="none">
+                Loading
+              </span>
+            )}
             {status?.unlocked && (
-              <button
-                type="button"
-                className="tm-btn tm-btn-sm"
+              <Button
+                size="sm"
+                icon={<Locked />}
                 onClick={() => void store.lock().catch((e) => setError(messageOf(e)))}
               >
                 Lock
-              </button>
+              </Button>
             )}
           </header>
           {!status ? (
-            <p>Reading the vault...</p>
+            <p className="tm-keys-hint">Reading the vault…</p>
           ) : !status.exists ? (
             <SetUp store={store} onDone={() => shell.hostActions.vaultUnlocked()} />
           ) : !status.unlocked ? (
@@ -183,32 +204,39 @@ function SetUp({ store, onDone }: { store: VaultStore; onDone: (() => void) | un
       .catch((failure: unknown) => setError(messageOf(failure)));
   };
   return (
-    <form onSubmit={submit}>
-      <p className="mb-3 opacity-80">
-        The vault keeps passwords and keys encrypted with a master password. Nobody, Tauminus
-        included, can open it without that password, so choose one you will remember.
+    <form className="tm-keys-form" onSubmit={submit}>
+      <p className="tm-keys-hint">
+        One master password encrypts every password and key.{" "}
+        <Info
+          label="Why it matters"
+          text="Nobody, Tauminus included, can open the vault without it, so choose one you will remember."
+        />
       </p>
-      <Field label="Master password">
-        <input
-          type="password"
-          autoComplete="new-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className={FIELD}
-          ref={first}
-        />
-      </Field>
-      <Field label="Repeat it">
-        <input
-          type="password"
-          autoComplete="new-password"
-          value={confirm}
-          onChange={(e) => setConfirm(e.target.value)}
-          className={FIELD}
-        />
-      </Field>
+      <div className="tm-keys-row">
+        <Field label="Master password">
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={FIELD}
+            ref={first}
+          />
+        </Field>
+        <Field label="Repeat it">
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={confirm}
+            onChange={(e) => setConfirm(e.target.value)}
+            className={FIELD}
+          />
+        </Field>
+      </div>
       <Problem text={error} />
-      <Submit>Create vault</Submit>
+      <div className="tm-keys-actions">
+        <Submit icon={<Locked />}>Create vault</Submit>
+      </div>
     </form>
   );
 }
@@ -242,29 +270,23 @@ function Unlock({
       .catch((failure: unknown) => setError(messageOf(failure)));
   };
   return (
-    <form onSubmit={submit}>
-      <Field label="Master password">
-        <input
-          type="password"
-          aria-invalid={Boolean(error)}
-          aria-describedby={error ? errorId : undefined}
-          autoComplete="current-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className={FIELD}
-          ref={first}
-        />
-      </Field>
-      {error && (
-        <p className="text-error" role="alert" id={errorId}>
-          {error}
-        </p>
-      )}
-      <div className="flex gap-2">
-        <Submit>Unlock</Submit>
+    <form className="tm-keys-form" onSubmit={submit}>
+      <div className="tm-keys-row">
+        <Field label="Master password">
+          <input
+            type="password"
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? errorId : undefined}
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={FIELD}
+            ref={first}
+          />
+        </Field>
+        <Submit icon={<KeyMark />}>Unlock</Submit>
         {keychain && (
-          <button
-            type="button"
+          <Button
             disabled={asking}
             onClick={() => {
               setAsking(true);
@@ -274,12 +296,16 @@ function Unlock({
                 .catch((failure: unknown) => setError(messageOf(failure)))
                 .finally(() => setAsking(false));
             }}
-            className="tm-btn"
           >
             {keychain}
-          </button>
+          </Button>
         )}
       </div>
+      {error && (
+        <p className="tm-keys-error" role="alert" id={errorId}>
+          {error}
+        </p>
+      )}
     </form>
   );
 }
@@ -343,52 +369,65 @@ function Unlocked({
       />
     );
   return (
-    <div>
-      <h4>Identities</h4>
-      <div className="flex flex-wrap gap-2">
-        <button type="button" className="tm-btn" onClick={() => setEdit("generate")}>
-          Generate key
-        </button>
-        <button type="button" className="tm-btn" onClick={() => setEdit("import")}>
-          Import key
-        </button>
+    <>
+      <div className="tm-keys-head">
+        <h4>Identities</h4>
+        <div className="tm-keys-actions">
+          <Button icon={<Upload />} onClick={() => setEdit("import")}>
+            Import key
+          </Button>
+          <Button variant="primary" icon={<Plus />} onClick={() => setEdit("generate")}>
+            Generate key
+          </Button>
+        </div>
       </div>
       {identities.length === 0 ? (
-        <p>No identities in Personal vault.</p>
+        <div className="tm-keys-empty">
+          <KeyMark />
+          <span>No identities in Personal vault.</span>
+        </div>
       ) : (
-        <ul aria-label="Identities">
-          {identities.map((item) => (
-            <li key={item.id}>
-              <button className="tm-key-row" type="button" onClick={() => setSelected(item.id)}>
-                <span>
-                  <strong>{item.name}</strong>
-                  <small>
-                    {[
-                      keyType(item),
-                      item.user,
-                      held("password", item.hasPassword, item.references.password),
-                      held("key", item.hasKey, item.references.privateKey),
-                      held("passphrase", false, item.references.passphrase),
-                      item.sync ? "shared through sync" : undefined,
-                    ]
-                      .filter(Boolean)
-                      .join(" \u00b7 ")}{" "}
-                    {"\u00b7"}{" "}
-                    {assignments
-                      ? assignments.labelsByIdentity.get(item.id)?.join(", ") || "Not used"
-                      : "Host assignments unavailable"}
-                  </small>
-                </span>
-                <code>
-                  <Fingerprint line={item.publicKey} short />
-                </code>
-              </button>
-            </li>
-          ))}
+        <ul aria-label="Identities" className="tm-keys-rows">
+          {identities.map((item) => {
+            const used = assignments?.labelsByIdentity.get(item.id)?.join(", ");
+            return (
+              <li key={item.id}>
+                <button
+                  className="tm-keys-rowbtn"
+                  type="button"
+                  onClick={() => setSelected(item.id)}
+                >
+                  <KeyMark />
+                  <span>
+                    <strong>{item.name}</strong>
+                    <small>
+                      {[
+                        keyType(item),
+                        item.user,
+                        held("password", item.hasPassword, item.references.password),
+                        held("key", item.hasKey, item.references.privateKey),
+                        held("passphrase", false, item.references.passphrase),
+                        item.sync ? "shared through sync" : undefined,
+                        assignments ? used || "Not used" : "Host assignments unavailable",
+                      ]
+                        .filter(Boolean)
+                        .join(" \u00b7 ")}
+                    </small>
+                  </span>
+                  {item.publicKey && (
+                    <code className="tm-keys-chip">
+                      <Fingerprint line={item.publicKey} short />
+                    </code>
+                  )}
+                  <ChevronRight />
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       {status && <Settings store={store} status={status} />}
-    </div>
+    </>
   );
 }
 
@@ -401,12 +440,12 @@ function held(what: string, has: boolean, reference: SecretRefSpec | null | unde
 /** Where the identity's key comes from on save. */
 const KEY_SOURCES: readonly { value: "paste" | KeyKindSpec; label: string }[] = [
   { value: "paste", label: "Paste an OpenSSH private key" },
-  { value: "ed25519", label: "Generate Ed25519 (recommended)" },
+  { value: "ed25519", label: "Generate Ed25519" },
   { value: "ecdsa-p256", label: "Generate ECDSA P-256" },
   { value: "ecdsa-p384", label: "Generate ECDSA P-384" },
   { value: "ecdsa-p521", label: "Generate ECDSA P-521" },
   { value: "rsa3072", label: "Generate RSA 3072" },
-  { value: "rsa4096", label: "Generate RSA 4096 (slow)" },
+  { value: "rsa4096", label: "Generate RSA 4096" },
 ];
 
 function IdentityForm({
@@ -485,31 +524,41 @@ function IdentityForm({
       .catch((failure: unknown) => setError(messageOf(failure)))
       .finally(() => setSaving(false));
   };
+  const syncNote = reads
+    ? identity?.sync
+      ? "It reads a password manager, so it stops syncing. The other devices keep the password and key they already have: change them on the target."
+      : "It reads a password manager, so it stays on this device. Other devices sign in to the manager themselves."
+    : shared
+      ? "Its password and key go to every device that syncs, sealed with the sync key. Stopping later does not take them back from the other devices or the target: change the password and key then."
+      : "Kept on this device only. Hosts that use it still sync, and log in elsewhere only where this identity is too.";
   const form = (
     <form
       id={formId}
       onChange={() => setModified(true)}
       onSubmit={submit}
       aria-label={identity ? `Edit ${identity.name}` : "New identity"}
-      className="mb-3 rounded border border-current/15 p-3"
+      className="tm-keys-form"
     >
-      <Field label="Name">
-        <input
-          required
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          className={FIELD}
-          ref={first}
-        />
-      </Field>
-      <Field label="User">
-        <input
-          value={user}
-          onChange={(e) => setUser(e.target.value)}
-          spellCheck={false}
-          className={FIELD}
-        />
-      </Field>
+      <div className="tm-keys-row">
+        <Field label="Name">
+          <input
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className={FIELD}
+            ref={first}
+          />
+        </Field>
+        <Field label="User">
+          <input
+            value={user}
+            onChange={(e) => setUser(e.target.value)}
+            spellCheck={false}
+            placeholder="Optional"
+            className={FIELD}
+          />
+        </Field>
+      </div>
       <SlotSource
         label="Password"
         slot="password"
@@ -517,11 +566,12 @@ function IdentityForm({
         like={vaultBeside(refs, "password")}
         onChange={reference("password")}
       >
-        <Field label={storedPassword ? "Password (stored; type to replace)" : "Password"}>
+        <Field label="Password">
           <input
             type="password"
             autoComplete="off"
             value={password}
+            placeholder={storedPassword ? "Stored · type to replace" : undefined}
             onChange={(e) => setPassword(e.target.value)}
             disabled={removePassword}
             className={FIELD}
@@ -540,45 +590,47 @@ function IdentityForm({
         like={vaultBeside(refs, "privateKey")}
         onChange={reference("privateKey")}
       >
-        <Field label={storedKey ? "Key (one is stored)" : "Key"}>
-          <select
+        <Field label="Key" labelId={`${formId}-key`}>
+          <Select
+            aria-labelledby={`${formId}-key`}
             value={source}
-            onChange={(e) => {
-              const chosen = KEY_SOURCES.find((k) => k.value === e.target.value);
-              if (chosen) setSource(chosen.value);
-            }}
             disabled={removeKey}
-            className={FIELD}
-          >
-            {KEY_SOURCES.map(({ value, label }) => (
-              <option key={value} value={value}>
-                {storedKey && value !== "paste" ? `${label}, replacing the stored one` : label}
-              </option>
-            ))}
-          </select>
+            options={KEY_SOURCES.map(({ value, label }) => ({
+              value,
+              label: storedKey && value !== "paste" ? `${label}, replacing the stored one` : label,
+            }))}
+            onChange={(value) => {
+              const chosen = KEY_SOURCES.find((k) => k.value === value);
+              if (chosen) {
+                setSource(chosen.value);
+                setModified(true);
+              }
+            }}
+          />
         </Field>
         {source === "paste" && (
-          <Field
-            label={storedKey ? "Private key (stored; paste to replace)" : "Private key (OpenSSH)"}
-          >
+          <Field label="Private key">
             <textarea
               value={privateKey}
               onChange={(e) => setPrivateKey(e.target.value)}
               disabled={removeKey}
               rows={3}
               spellCheck={false}
-              placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-              className={`${FIELD} font-mono text-xs`}
+              placeholder={
+                storedKey ? "Stored · paste to replace" : "-----BEGIN OPENSSH PRIVATE KEY-----"
+              }
+              className={`${FIELD} tm-textarea tm-keys-mono`}
             />
           </Field>
         )}
         {source === "paste" && !removeKey && privateKey.trim() && (
-          <Field label="OpenSSH user certificate (optional)">
+          <Field label="Certificate">
             <textarea
               rows={2}
               value={certificate}
               onChange={(e) => setCertificate(e.target.value)}
-              className={FIELD}
+              placeholder="Optional OpenSSH user certificate"
+              className={`${FIELD} tm-textarea tm-keys-mono`}
               spellCheck={false}
             />
           </Field>
@@ -608,38 +660,35 @@ function IdentityForm({
           </Field>
         </SlotSource>
       )}
-      <label className="mb-1 flex items-center gap-2">
-        <input
-          type="checkbox"
-          checked={shared && !reads}
-          disabled={reads}
-          onChange={(e) => setShared(e.target.checked)}
-        />
-        Share through sync
-      </label>
-      <p className="mb-3 text-xs opacity-70">
-        {reads
-          ? identity?.sync
-            ? "It reads a password manager, so it stops syncing. The other devices keep the password and key they already have: change them on the target."
-            : "It reads a password manager, so it stays on this device. Other devices sign in to the manager themselves."
-          : shared
-            ? "Its password and key go to every device that syncs, sealed with the sync key. Stopping later does not take them back from the other devices or the target: change the password and key then."
-            : "Kept on this device only. Hosts that use it still sync, and log in elsewhere only where this identity is too."}
-      </p>
+      <span className="tm-keys-check">
+        <label className="tm-keys-check">
+          <input
+            type="checkbox"
+            className="tm-checkbox"
+            checked={shared && !reads}
+            disabled={reads}
+            onChange={(e) => setShared(e.target.checked)}
+          />
+          Share through sync
+        </label>
+        <Info label="Sharing details" text={syncNote} />
+      </span>
       {addsReferences(sent, was) && (
-        <p className="mb-3 text-xs opacity-70">
-          Saving asks you, in a system dialog, to allow each new password manager reference.
-          Tauminus reads it only when a host asks for that secret, and keeps no copy.
+        <p className="tm-keys-hint">
+          Saving asks to allow each new password manager reference.{" "}
+          <Info
+            label="Reference details"
+            text="A system dialog asks you to allow each new reference. Tauminus reads it only when a host asks for that secret, and keeps no copy."
+          />
         </p>
       )}
       <Problem text={error} />
       {!compact && (
-        <div className="flex gap-2">
-          <span className="flex-1" />
-          <button type="button" onClick={onDone} className="tm-btn">
-            Cancel
-          </button>
-          <Submit disabled={saving}>{saving && generate ? "Generating…" : "Save"}</Submit>
+        <div className="tm-keys-actions">
+          <Button onClick={onDone}>Cancel</Button>
+          <Submit disabled={saving} icon={generate ? <KeyMark /> : <Check />}>
+            {saving && generate ? "Generating…" : "Save"}
+          </Submit>
         </div>
       )}
     </form>
@@ -691,56 +740,66 @@ function Settings({
     setError(undefined);
     setChanged(undefined);
   };
+  const idleId = useId();
   return (
-    <details className="rounded border border-current/15 px-3 py-2">
-      <summary className="cursor-pointer select-none">Settings</summary>
-      <div className="mt-2">
-        <Field label="Lock after this long unused">
-          <select
-            value={status.idleMinutes}
-            onChange={(e) => {
-              begin();
-              store.setIdle(Number(e.target.value)).catch(report);
-            }}
-            className={FIELD}
-          >
-            {Array.from(new Set([...IDLE_CHOICES, status.idleMinutes]))
+    <details className="tm-keys-settings">
+      <summary>
+        <SettingsIcon />
+        Settings
+      </summary>
+      <div className="tm-keys-form">
+        <Field label="Lock after this long unused" labelId={idleId}>
+          <Select
+            aria-labelledby={idleId}
+            value={String(status.idleMinutes)}
+            options={Array.from(new Set([...IDLE_CHOICES, status.idleMinutes]))
               .toSorted((a, b) => a - b)
-              .map((minutes) => (
-                <option key={minutes} value={minutes}>
-                  {minutes % 60 !== 0 ? `${minutes} min` : `${minutes / 60} h`}
-                </option>
-              ))}
-          </select>
-        </Field>
-        <label className="mb-1 flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={keychain.kind === "on" || enabling}
-            disabled={keychain.kind === "unavailable"}
-            onChange={(e) => {
-              if (e.target.checked) {
-                // From then on the vault opens without the password, so ask
-                // for it first.
-                setEnabling(true);
-                return;
-              }
-              if (enabling) {
-                setEnabling(false);
-                return;
-              }
+              .map((minutes) => ({
+                value: String(minutes),
+                label: minutes % 60 !== 0 ? `${minutes} min` : `${minutes / 60} h`,
+              }))}
+            onChange={(value) => {
               begin();
-              store.setKeychain(false).catch(report);
+              store.setIdle(Number(value)).catch(report);
             }}
           />
-          <span>Let the system keychain unlock the vault</span>
-        </label>
+        </Field>
+        <span className="tm-keys-check">
+          <label className="tm-keys-check">
+            <input
+              type="checkbox"
+              className="tm-checkbox"
+              checked={keychain.kind === "on" || enabling}
+              disabled={keychain.kind === "unavailable"}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  // From then on the vault opens without the password, so ask
+                  // for it first.
+                  setEnabling(true);
+                  return;
+                }
+                if (enabling) {
+                  setEnabling(false);
+                  return;
+                }
+                begin();
+                store.setKeychain(false).catch(report);
+              }}
+            />
+            <span>Let the system keychain unlock the vault</span>
+          </label>
+          <Info
+            label="Keychain details"
+            text={
+              keychain.kind === "unavailable"
+                ? `Unavailable: ${keychain.reason}`
+                : "Anyone who can open your keychain can then open the vault."
+            }
+          />
+        </span>
         {enabling && (
-          <div className="mb-2 flex items-end gap-2">
-            <label className="flex-1">
-              <span className="mb-1 block text-xs opacity-80">
-                Master password, to turn this on
-              </span>
+          <div className="tm-keys-row">
+            <Field label="Master password, to turn this on">
               <input
                 type="password"
                 autoComplete="current-password"
@@ -748,9 +807,9 @@ function Settings({
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 className={FIELD}
               />
-            </label>
-            <button
-              type="button"
+            </Field>
+            <Button
+              variant="primary"
               onClick={() => {
                 begin();
                 store
@@ -764,22 +823,17 @@ function Settings({
                     report(failure);
                   });
               }}
-              className="tm-btn"
             >
               Turn on
-            </button>
+            </Button>
           </div>
         )}
-        <p className="mb-3 text-xs opacity-60">
-          {keychain.kind === "unavailable"
-            ? `Unavailable: ${keychain.reason}`
-            : "Anyone who can open your keychain can then open the vault."}
-        </p>
         {keychain.kind === "on" && (
-          <>
-            <label className="mb-1 flex items-center gap-2">
+          <span className="tm-keys-check">
+            <label className="tm-keys-check">
               <input
                 type="checkbox"
+                className="tm-checkbox"
                 checked={keychain.presence}
                 disabled={asking || status.presence.unavailable !== null}
                 onChange={(e) => {
@@ -793,16 +847,20 @@ function Settings({
               />
               <span>Ask for {status.presence.name} before the keychain unlocks the vault</span>
             </label>
-            <p className="mb-3 text-xs opacity-60">
-              {status.presence.unavailable === null
-                ? `${status.presence.name} confirms it is you before Tauminus uses its keychain key. Other programs running as you can still read that key.`
-                : keychain.presence
-                  ? `Unavailable: ${status.presence.unavailable}. Turn the keychain off to remove this check; the master password still unlocks.`
-                  : `Unavailable: ${status.presence.unavailable}`}
-            </p>
-          </>
+            <Info
+              label={`${status.presence.name} details`}
+              text={
+                status.presence.unavailable === null
+                  ? `${status.presence.name} confirms it is you before Tauminus uses its keychain key. Other programs running as you can still read that key.`
+                  : keychain.presence
+                    ? `Unavailable: ${status.presence.unavailable}. Turn the keychain off to remove this check; the master password still unlocks.`
+                    : `Unavailable: ${status.presence.unavailable}`
+              }
+            />
+          </span>
         )}
         <form
+          className="tm-keys-form"
           onSubmit={(event) => {
             event.preventDefault();
             begin();
@@ -820,27 +878,31 @@ function Settings({
               .catch(report);
           }}
         >
-          <Field label="Current master password">
-            <input
-              type="password"
-              autoComplete="current-password"
-              value={current}
-              onChange={(e) => setCurrent(e.target.value)}
-              className={FIELD}
-            />
-          </Field>
-          <Field label="New master password">
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={next}
-              onChange={(e) => setNext(e.target.value)}
-              className={FIELD}
-            />
-          </Field>
-          {changed && <output className="mb-2 block text-xs">{changed}</output>}
+          <div className="tm-keys-row">
+            <Field label="Current master password">
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={current}
+                onChange={(e) => setCurrent(e.target.value)}
+                className={FIELD}
+              />
+            </Field>
+            <Field label="New master password">
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={next}
+                onChange={(e) => setNext(e.target.value)}
+                className={FIELD}
+              />
+            </Field>
+          </div>
+          {changed && <output className="tm-keys-done">{changed}</output>}
           <Problem text={error} />
-          <Submit>Change password</Submit>
+          <div className="tm-keys-actions">
+            <Submit icon={<KeyMark />}>Change password</Submit>
+          </div>
         </form>
       </div>
     </details>
@@ -857,17 +919,36 @@ function Remove({
   children: ReactNode;
 }) {
   return (
-    <label className="-mt-2 mb-3 flex items-center gap-2 text-xs">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+    <label className="tm-keys-check">
+      <input
+        type="checkbox"
+        className="tm-checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
       <span>{children}</span>
     </label>
   );
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="mb-3 block">
-      <span className="mb-1.5 block text-[13px] font-medium text-muted">{label}</span>
+/** A label over its field. With `labelId`, the label names a control by id (a Select). */
+function Field({
+  label,
+  labelId,
+  children,
+}: {
+  label: string;
+  labelId?: string;
+  children: ReactNode;
+}) {
+  return labelId ? (
+    <div className="tm-keys-field">
+      <span id={labelId}>{label}</span>
+      {children}
+    </div>
+  ) : (
+    <label className="tm-keys-field">
+      <span>{label}</span>
       {children}
     </label>
   );
@@ -875,16 +956,24 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 function Problem({ text }: { text: string | undefined }) {
   return text ? (
-    <p role="alert" className="mb-3 text-error">
+    <p role="alert" className="tm-keys-error">
       {text}
     </p>
   ) : null;
 }
 
-function Submit({ children, disabled }: { children: ReactNode; disabled?: boolean }) {
+function Submit({
+  children,
+  disabled,
+  icon,
+}: {
+  children: ReactNode;
+  disabled?: boolean;
+  icon?: ReactNode;
+}) {
   return (
-    <button type="submit" disabled={disabled} className="tm-btn tm-btn-primary">
+    <Button type="submit" variant="primary" disabled={disabled ?? false} icon={icon}>
       {children}
-    </button>
+    </Button>
   );
 }

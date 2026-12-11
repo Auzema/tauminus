@@ -10,7 +10,7 @@
 
 .tm-set {
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: 208px minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     "top top"
@@ -22,50 +22,82 @@
 .tm-set-top {
   grid-area: top;
   display: flex;
-  gap: var(--tm-space-3);
-  align-items: flex-end;
-  padding: 0 20px var(--tm-space-3);
+  gap: var(--tm-space-2);
+  align-items: center;
+  padding: var(--tm-space-2) var(--tm-space-4);
   border-bottom: 1px solid var(--tm-line);
 }
 
 .tm-set-scope {
-  display: flex;
-  flex-direction: column;
-  gap: var(--tm-space-1);
-  min-width: 0;
-  flex: 1 1 280px;
-  color: var(--tm-text2);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* As wide as its picker, so the search never slides under it. */
+  flex: none;
+  color: var(--tm-muted);
   font-size: var(--tm-fs-xs);
-  font-weight: 500;
 }
 
+/* The scope picker is as wide as its label, as in the reference. */
+.tm-set-scope .tm-select {
+  flex: none;
+  width: max-content;
+  max-width: 300px;
+}
+
+/* Search, outlined with a magnifier inside it, as the reference draws it. */
 .tm-set-search {
-  flex: 1 1 220px;
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  min-width: 120px;
+}
+
+.tm-set-search > svg {
+  position: absolute;
+  left: 9px;
+  width: 14px;
+  height: 14px;
+  color: var(--tm-dim);
+  pointer-events: none;
+}
+
+.tm-set-search > .tm-input[type="search"] {
+  padding-left: 30px;
+  border-color: var(--tm-line);
+  background: transparent;
+}
+
+.tm-set-search > .tm-input[type="search"]:focus,
+.tm-set-search > .tm-input[type="search"]:focus-visible {
+  border-color: var(--tm-line-strong);
 }
 
 .tm-set-nav {
   grid-area: nav;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   min-height: 0;
   overflow: auto;
-  padding: var(--tm-space-2);
+  padding: 6px;
   border-right: 1px solid var(--tm-line);
+  background: var(--tm-rail);
 }
 
 .tm-set-nav button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--tm-space-2);
+  gap: 8px;
   min-height: var(--tm-ctl-h);
-  padding: 0 var(--tm-space-3);
+  padding: 0 var(--tm-space-2);
   border: 0;
-  border-radius: var(--tm-radius);
+  border-radius: var(--tm-radius-sm);
   background: transparent;
   color: var(--tm-text2);
   font: inherit;
+  font-size: var(--tm-fs-sm);
   text-align: left;
   cursor: pointer;
 }
@@ -77,7 +109,22 @@
 .tm-set-nav button[data-on] {
   background: var(--tm-select);
   color: var(--tm-text);
-  font-weight: 600;
+  font-weight: 500;
+}
+
+.tm-set-nav button > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--tm-muted);
+}
+
+.tm-set-nav button[data-on] > svg {
+  color: var(--tm-accent);
+}
+
+.tm-set-nav .tm-set-trunc {
+  flex: 1;
 }
 
 .tm-set-trunc {
@@ -102,7 +149,7 @@
   grid-area: main;
   min-height: 0;
   overflow: auto;
-  padding: var(--tm-space-4) 20px;
+  padding: var(--tm-space-3) var(--tm-space-4) 20px;
 }
 
 .tm-set-head {
@@ -110,7 +157,9 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--tm-space-3);
-  margin-bottom: var(--tm-space-3);
+  padding-bottom: var(--tm-space-2);
+  border-bottom: 1px solid var(--tm-line);
+  margin-bottom: var(--tm-space-1);
 }
 
 .tm-set-head h2 {
@@ -120,8 +169,9 @@
 }
 
 .tm-set-head p {
-  margin: var(--tm-space-1) 0 0;
+  margin: 2px 0 0;
   color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
 }
 
 .tm-set-confirm {
@@ -133,7 +183,8 @@
 
 .tm-set-gh {
   margin: var(--tm-space-4) 0 var(--tm-space-1);
-  font-size: var(--tm-fs-sm);
+  color: var(--tm-text2);
+  font-size: var(--tm-fs-xs);
   font-weight: 600;
 }
 
@@ -159,8 +210,49 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--tm-space-4);
-  padding: var(--tm-space-3) 0;
+  gap: 6px var(--tm-space-4);
+  padding: var(--tm-space-2) 0;
+  border-bottom: 1px solid var(--tm-line);
+}
+
+.tm-set-rows > .tm-set-row:last-of-type {
+  border-bottom: 0;
+}
+/* Two lists in a row read as one: the line between them stays. */
+.tm-set-rows:has(+ .tm-set-rows) > .tm-set-row:last-of-type {
+  border-bottom: 1px solid var(--tm-line);
+}
+
+/* History storage rows, as the reference lays them out. */
+.tm-set-row-center {
+  align-items: center;
+}
+.tm-set-inline {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: var(--tm-space-3);
+}
+.tm-set-inline > .tm-set-desc {
+  margin: 0;
+}
+.tm-set-delete-scope {
+  width: 200px;
+}
+.tm-set-path {
+  width: 330px;
+  max-width: 50%;
+  flex: none;
+  text-overflow: ellipsis;
+}
+fieldset.tm-set-confirm {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin: 0;
+  padding: var(--tm-space-2) 0;
+  border: 0;
   border-bottom: 1px solid var(--tm-line);
 }
 
@@ -174,20 +266,34 @@
 }
 
 .tm-set-label {
-  font-weight: 600;
+  font-size: var(--tm-fs-sm);
+  font-weight: 500;
 }
 
-.tm-set-desc,
-.tm-set-meta {
-  margin: var(--tm-space-1) 0 0;
+.tm-set-desc {
+  margin: 2px 0 0;
   color: var(--tm-muted);
   font-size: var(--tm-fs-xs);
+}
+
+/* A setting's explanation is one dim line; the whole text is its tooltip. */
+.tm-set-text > .tm-set-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-set-over {
+  color: var(--tm-accent);
 }
 
 .tm-set-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px var(--tm-space-3);
+  gap: 0 var(--tm-space-2);
+  margin: var(--tm-space-1) 0 0;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-2xs);
 }
 
 .tm-set-pending {
@@ -205,22 +311,50 @@
   font-size: var(--tm-fs-xs);
 }
 
+/* The control sits at the row's right, as wide as it needs (the reference's
+   pickers are at least 120 px, numbers 96 px, text 220 px). */
 .tm-set-ctl {
   display: flex;
   flex: none;
   flex-direction: column;
   align-items: flex-end;
-  gap: var(--tm-space-2);
-  width: 240px;
-  max-width: 45%;
+  gap: var(--tm-space-1);
+  min-width: 0;
+  max-width: min(260px, 45%);
+}
+
+.tm-set-ctl > .tm-select {
+  width: auto;
+  min-width: 120px;
+  max-width: 100%;
+  background: var(--tm-pane);
+  font-weight: 400;
 }
 
 .tm-set-num {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--tm-space-2);
-  width: 100%;
+  justify-content: flex-end;
+  gap: var(--tm-space-1);
+  max-width: 100%;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-set-field > .tm-input {
+  width: 220px;
+  max-width: 100%;
+}
+
+.tm-set-field > .tm-input[inputmode="numeric"] {
+  width: 96px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tm-set-num > .tm-set-error {
+  flex-basis: 100%;
+  text-align: right;
 }
 
 .tm-set-note,
@@ -623,4 +757,440 @@
 .tm-set-about dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+/* Buttons in a settings page, as the reference's actions: one size, 28 px
+   tall with 13 px text, in Host dependencies and History & recordings alike. */
+.tm-set-main .tm-btn {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+/* Reset group, and a row's Override / Use app value, stay small as in the
+   reference: 24 px with 12 px text; the row's is a quiet accent link. */
+.tm-set-main .tm-set-head .tm-btn {
+  height: var(--tm-ctl-h-sm);
+  padding: 0 var(--tm-space-2);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-set-main .tm-set-ctl > .tm-btn {
+  height: var(--tm-ctl-h-sm);
+  padding: 0 var(--tm-space-1);
+  border-color: transparent;
+  background: transparent;
+  color: var(--tm-accent);
+  font-size: var(--tm-fs-xs);
+}
+
+/* A host's tag (Connections & hosts, Host scope). */
+.tm-tag-set {
+  margin-top: var(--tm-space-4);
+  padding-top: var(--tm-space-1);
+}
+
+.tm-tag-set h3 {
+  margin: 0;
+}
+
+.tm-tag-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: var(--tm-space-2);
+}
+
+.tm-tag-edit > input {
+  width: 140px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-bg);
+  color: var(--tm-text);
+  font: 12px var(--tm-font-mono);
+  outline: none;
+}
+
+/* A field steps up one line strength on focus: no ring, no accent. */
+.tm-tag-edit > input:focus,
+.tm-tag-edit > input:focus-visible {
+  border-color: var(--tm-line-strong);
+}
+
+.tm-tag-edit > input[aria-invalid="true"] {
+  border-color: var(--tm-red);
+}
+
+.tm-tag-swatches {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.tm-tag-swatch {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--tm-muted);
+  cursor: pointer;
+}
+
+.tm-tag-swatch[data-color="red"] {
+  background: var(--tm-red);
+}
+
+.tm-tag-swatch[data-color="amber"] {
+  background: var(--tm-amber);
+}
+
+.tm-tag-swatch[data-color="green"] {
+  background: var(--tm-green);
+}
+
+.tm-tag-swatch[data-color="blue"] {
+  background: var(--tm-accent);
+}
+
+.tm-tag-swatch[data-color="purple"] {
+  background: var(--tm-syn-kw);
+}
+
+.tm-tag-swatch:checked {
+  box-shadow:
+    0 0 0 2px var(--tm-pane),
+    0 0 0 4px var(--tm-text);
+}
+
+.tm-tag-swatch:focus-visible {
+  outline: 1px solid var(--tm-focus-border);
+  outline-offset: 3px;
+}
+
+.tm-tag-swatch:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.tm-tag-preview {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Shared pieces of the Settings pages (parts.tsx), after the reference:
+   headed sections with space between them, item lists with an icon each,
+   tinted status pills and mono chips; explanations live in tooltips. */
+.tm-set-section-head {
+  margin-top: 20px;
+  margin-bottom: var(--tm-space-2);
+}
+
+.tm-set-section-head .tm-set-gh {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tm-text);
+  font-size: var(--tm-fs-sm);
+}
+
+.tm-set-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-set-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--tm-fill);
+  color: var(--tm-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tm-set-pill[data-tone="ok"] {
+  background: color-mix(in oklch, var(--tm-green) 16%, transparent);
+  color: var(--tm-green);
+}
+
+.tm-set-pill[data-tone="warn"] {
+  background: color-mix(in oklch, var(--tm-amber) 16%, transparent);
+  color: var(--tm-amber);
+}
+
+.tm-set-pill[data-tone="bad"] {
+  background: color-mix(in oklch, var(--tm-red) 16%, transparent);
+  color: var(--tm-red);
+}
+
+.tm-set-pill[data-tone="info"] {
+  background: var(--tm-accent-soft);
+  color: var(--tm-accent);
+}
+
+.tm-set-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-fill);
+  color: var(--tm-muted);
+  font: 11px var(--tm-font-mono);
+  white-space: nowrap;
+}
+
+.tm-set-items {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  list-style: none;
+}
+
+.tm-set-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px;
+}
+
+.tm-set-item + .tm-set-item {
+  border-top: 1px solid var(--tm-line);
+}
+
+.tm-set-item-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-fill);
+  color: var(--tm-text2);
+}
+
+.tm-set-item-icon svg,
+.tm-set-item-icon img {
+  width: 16px;
+  height: 16px;
+}
+
+.tm-set-item-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tm-set-item-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--tm-fs-sm);
+}
+
+.tm-set-item-name > strong {
+  font-weight: 500;
+}
+
+.tm-set-item-sub {
+  overflow: hidden;
+  color: var(--tm-dim);
+  font: var(--tm-fs-2xs) var(--tm-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-set-item-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+}
+
+/* Items folded into one quiet line, as the launcher folds agents not installed. */
+.tm-set-fold {
+  padding: 8px 10px;
+  border-top: 1px solid var(--tm-line);
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-set-found {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tm-text2);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-env-path,
+.tm-env-reason {
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  font: inherit;
+  font-family: var(--tm-font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-env-reason {
+  max-width: 100%;
+}
+
+.tm-set-env [data-tip-toggle]:focus-visible {
+  outline: 2px solid var(--tm-focus-border);
+  outline-offset: -2px;
+}
+
+/* At most one dim line of explanation on a page. */
+.tm-set-hint {
+  margin: var(--tm-space-2) 0 0;
+  overflow: hidden;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tm-set-label-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tm-set-ctl-row {
+  flex-direction: row;
+  align-items: center;
+  max-width: none;
+}
+
+.tm-set-confirm-row {
+  display: inline-flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Cards: one thing each (the vault, secret sources, sync), its state and its actions. */
+.tm-set-cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+  margin-top: var(--tm-space-3);
+}
+
+.tm-set-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 10px 12px;
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  background: var(--tm-pane);
+}
+
+.tm-set-card-title {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tm-set-card-h {
+  margin: 0;
+  font-size: var(--tm-fs-sm);
+  font-weight: 600;
+}
+
+.tm-set-card-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--tm-space-2);
+}
+
+/* Reset group: a quiet icon button, the word at the same weight as the icon. */
+.tm-set-main .tm-set-head .tm-set-reset {
+  border-color: transparent;
+  background: transparent;
+  color: var(--tm-muted);
+}
+
+.tm-set-main .tm-set-head .tm-set-reset:not(:disabled):hover {
+  background: var(--tm-hover);
+  color: var(--tm-text);
+}
+
+/* A number field holds its unit inside, at the right edge. */
+.tm-set-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.tm-set-num .tm-set-field > input[inputmode="numeric"] {
+  width: calc(4ch + var(--tm-unit-w, 0ch) + 28px);
+  padding-right: calc(var(--tm-unit-w, 0ch) + 14px);
+}
+
+.tm-set-unit {
+  position: absolute;
+  right: 8px;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+  pointer-events: none;
+}
+
+.tm-set-item-actions .tm-btn {
+  min-height: var(--tm-ctl-h-sm);
+  height: var(--tm-ctl-h-sm);
+  padding: 0 var(--tm-space-2);
+  font-size: var(--tm-fs-xs);
+}
+
+.tm-set-cards + .tm-set-hint,
+.tm-set-cards > .tm-set-hint {
+  margin-bottom: var(--tm-space-3);
+}
+
+/* A picker in a section heading stays small, at the heading's right (Host dependencies). */
+.tm-set-subhead > .tm-select {
+  width: auto;
+  min-width: 140px;
+  min-height: var(--tm-ctl-h-sm);
+  height: var(--tm-ctl-h-sm);
+  border-color: var(--tm-line);
+  background: var(--tm-pane);
+  font-size: var(--tm-fs-xs);
+  font-weight: 400;
+}
+
+button.tm-set-info {
+  padding: 0;
+  border: 0;
+  border-radius: var(--tm-radius-sm);
+  background: none;
 }

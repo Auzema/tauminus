@@ -31,6 +31,10 @@ pub const IDENTITY: &str = "connections.identity";
 /// defined.
 pub const READS: [&str; 5] = [AUTO_RECONNECT, TIMEOUT, KEEPALIVE, JUMP, IDENTITY];
 
+/// Settings of the Connections group that only label a host in the UI (its
+/// tag and the tag's colour) and never reach a connect, so no reader here.
+pub const LABELS: [&str; 2] = ["connections.tag", "connections.tagColor"];
+
 /// The Connections settings as they resolve for one host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkSettings {
@@ -150,7 +154,7 @@ mod tests {
         let registry = Registry::builtin();
         let mut defined: Vec<&str> = registry
             .definitions()
-            .filter(|d| d.group == "connections")
+            .filter(|d| d.group == "connections" && !LABELS.contains(&d.id))
             .map(|d| d.id)
             .collect();
         defined.sort_unstable();
@@ -158,6 +162,11 @@ mod tests {
         readers.sort_unstable();
         assert_eq!(defined, readers);
         assert!(READS.iter().all(|id| READERS.contains(id)));
+        assert!(
+            LABELS
+                .iter()
+                .all(|id| registry.definitions().any(|d| d.id == *id))
+        );
         // Each id, set to a value other than its default, changes what a connect gets.
         let other: [(&str, Value); 5] = [
             (AUTO_RECONNECT, Value::Bool(false)),

@@ -92,7 +92,7 @@ describe("transfer queue settings", () => {
       hidden: false,
       doubleClick: false,
       preview: false,
-      wrap: true,
+      wrap: false,
       indent: undefined,
       destination: "",
     });

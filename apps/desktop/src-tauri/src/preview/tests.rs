@@ -289,6 +289,39 @@ fn main_webview_cannot_invoke_registered_commands_outside_its_capability() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The main window has no native title bar, so its header is the drag
+/// region: Tauri's drag script calls these two window commands from the main
+/// webview, and nothing else of the window plugin is granted.
+#[test]
+fn the_main_webview_can_drag_and_maximize_its_window_and_nothing_more() {
+    let (app, dir) = app_with_real_access("drag-region");
+    let (_window, main) = main_window(&app);
+    for name in [
+        "plugin:window|start_dragging",
+        "plugin:window|internal_toggle_maximize",
+    ] {
+        if let Err(error) = invoke(&main, name, json!({}), local_origin()) {
+            let text = error.to_string().to_ascii_lowercase();
+            assert!(!text.contains("not allowed"), "{name} is denied: {text}");
+        }
+    }
+    for name in [
+        "plugin:window|toggle_maximize",
+        "plugin:window|set_decorations",
+        "plugin:window|close",
+        "plugin:window|minimize",
+    ] {
+        let error = invoke(&main, name, json!({}), local_origin())
+            .expect_err(&format!("{name} ran in the main webview"));
+        let text = error.to_string().to_ascii_lowercase();
+        assert!(
+            text.contains("not allowed"),
+            "{name} failed for another reason: {text}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_preview_webview_can_call_no_command_and_no_plugin_while_the_main_webview_can() {
     let (app, dir) = app_with_real_access("acl");
@@ -339,6 +372,8 @@ fn a_preview_webview_can_call_no_command_and_no_plugin_while_the_main_webview_ca
         "plugin:webview|create_webview",
         "plugin:window|close",
         "plugin:window|destroy",
+        "plugin:window|start_dragging",
+        "plugin:window|internal_toggle_maximize",
         "plugin:path|resolve_directory",
         "plugin:app|version",
         "plugin:resources|close",

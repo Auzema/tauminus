@@ -1,1 +1,121 @@
-{"n":["pkill"],"d":"Send the specified signal (by default SIGTERM) to each specified process","o":[{"n":["--signal"],"d":"Signal to send (either number or name)","a":[{"n":"signal","d":"Signal to send","s":[{"n":"SIGABRT"},{"n":"SIGALRM"},{"n":"SIGBUS"},{"n":"SIGCHLD"},{"n":"SIGCLD"},{"n":"SIGCONT"},{"n":"SIGEMT"},{"n":"SIGFPE"},{"n":"SIGHUP"},{"n":"SIGILL"},{"n":"SIGINFO"},{"n":"SIGINT"},{"n":"SIGIO"},{"n":"SIGIOT"},{"n":"SIGKILL"},{"n":"SIGLOST"},{"n":"SIGPIPE"},{"n":"SIGPOLL"},{"n":"SIGPROF"},{"n":"SIGPWR"},{"n":"SIGQUIT"},{"n":"SIGSEGV"},{"n":"SIGSTKFLT"},{"n":"SIGSTOP"},{"n":"SIGTSTP"},{"n":"SIGSYS"},{"n":"SIGTERM"},{"n":"SIGTRAP"},{"n":"SIGTTIN"},{"n":"SIGTTOU"},{"n":"SIGUNUSED"},{"n":"SIGURG"},{"n":"SIGUSR1"},{"n":"SIGUSR2"},{"n":"SIGVTALRM"},{"n":"SIGXCPU"},{"n":"SIGXFSZ"},{"n":"SIGWINCH"}]}]},{"n":["-q","--queue"],"d":"Integer value to be sent with the signal","a":[{"n":"value"}]},{"n":["-e","--echo"],"d":"Display what is killed"},{"n":["-f","--full"],"d":"Use full process name to match"},{"n":["-g","--pgroup"],"d":"Match listed process group IDs","a":[{"n":"PGID","v":1}]},{"n":["-G","--group"],"d":"Match real group IDs","a":[{"n":"GID","v":1}]},{"n":["-i","--ignore-case"],"d":"Match case insensitively"},{"n":["-n","--newest"],"d":"Select most recently started"},{"n":["-o","--oldest"],"d":"Select least recently started"},{"n":["-O","--older"],"d":"Select where older than seconds","a":[{"n":"seconds"}]},{"n":["-P","--parent"],"d":"Match only child processes of the given parent","a":[{"n":"PPID","v":1}]},{"n":["-s","--session"],"d":"Match session IDs","a":[{"n":"SID","v":1}]},{"n":["-t","--terminal"],"d":"Match by controlling terminal","a":[{"n":"tty","v":1}]},{"n":["-u","--euid"],"d":"Match by effective IDs","a":[{"n":"ID","v":1}]},{"n":["-U","--uid"],"d":"Match by real IDs","a":[{"n":"ID","v":1}]},{"n":["-x","--exact"],"d":"Match exactly with the command name"},{"n":["-F","--pidfile"],"d":"Read PIDs from file","a":[{"n":"file","t":"f"}]},{"n":["-L","logpidfile"],"d":"Fail if PID file is not locked"},{"n":["-r","--runstates"],"d":"Match runstates","a":[{"n":"state"}]},{"n":["--ns"],"d":"Match the processes that belong to a specified PID","a":[{"n":"PID"}]},{"n":["--nslist"],"d":"List which namespaces will be considered for the --ns option","a":[{"n":"ns","s":[{"n":"ipc"},{"n":"mnt"},{"n":"net"},{"n":"pid"},{"n":"user"},{"n":"uts"}],"v":1}]},{"n":["-h","--help"],"d":"Output help message and exit"},{"n":["-V","--version"],"d":"Output version information and exit"}],"a":[{"n":"pattern","d":"Specifies an Extended Regular Expression for matching against the process names or command lines"}]}
+{
+  "n": ["pkill"],
+  "d": "Send the specified signal (by default SIGTERM) to each specified process",
+  "o": [
+    {
+      "n": ["--signal"],
+      "d": "Signal to send (either number or name)",
+      "a": [
+        {
+          "n": "signal",
+          "d": "Signal to send",
+          "s": [
+            { "n": "SIGABRT" },
+            { "n": "SIGALRM" },
+            { "n": "SIGBUS" },
+            { "n": "SIGCHLD" },
+            { "n": "SIGCLD" },
+            { "n": "SIGCONT" },
+            { "n": "SIGEMT" },
+            { "n": "SIGFPE" },
+            { "n": "SIGHUP" },
+            { "n": "SIGILL" },
+            { "n": "SIGINFO" },
+            { "n": "SIGINT" },
+            { "n": "SIGIO" },
+            { "n": "SIGIOT" },
+            { "n": "SIGKILL" },
+            { "n": "SIGLOST" },
+            { "n": "SIGPIPE" },
+            { "n": "SIGPOLL" },
+            { "n": "SIGPROF" },
+            { "n": "SIGPWR" },
+            { "n": "SIGQUIT" },
+            { "n": "SIGSEGV" },
+            { "n": "SIGSTKFLT" },
+            { "n": "SIGSTOP" },
+            { "n": "SIGTSTP" },
+            { "n": "SIGSYS" },
+            { "n": "SIGTERM" },
+            { "n": "SIGTRAP" },
+            { "n": "SIGTTIN" },
+            { "n": "SIGTTOU" },
+            { "n": "SIGUNUSED" },
+            { "n": "SIGURG" },
+            { "n": "SIGUSR1" },
+            { "n": "SIGUSR2" },
+            { "n": "SIGVTALRM" },
+            { "n": "SIGXCPU" },
+            { "n": "SIGXFSZ" },
+            { "n": "SIGWINCH" }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["-q", "--queue"],
+      "d": "Integer value to be sent with the signal",
+      "a": [{ "n": "value" }]
+    },
+    { "n": ["-e", "--echo"], "d": "Display what is killed" },
+    { "n": ["-f", "--full"], "d": "Use full process name to match" },
+    {
+      "n": ["-g", "--pgroup"],
+      "d": "Match listed process group IDs",
+      "a": [{ "n": "PGID", "v": 1 }]
+    },
+    { "n": ["-G", "--group"], "d": "Match real group IDs", "a": [{ "n": "GID", "v": 1 }] },
+    { "n": ["-i", "--ignore-case"], "d": "Match case insensitively" },
+    { "n": ["-n", "--newest"], "d": "Select most recently started" },
+    { "n": ["-o", "--oldest"], "d": "Select least recently started" },
+    { "n": ["-O", "--older"], "d": "Select where older than seconds", "a": [{ "n": "seconds" }] },
+    {
+      "n": ["-P", "--parent"],
+      "d": "Match only child processes of the given parent",
+      "a": [{ "n": "PPID", "v": 1 }]
+    },
+    { "n": ["-s", "--session"], "d": "Match session IDs", "a": [{ "n": "SID", "v": 1 }] },
+    {
+      "n": ["-t", "--terminal"],
+      "d": "Match by controlling terminal",
+      "a": [{ "n": "tty", "v": 1 }]
+    },
+    { "n": ["-u", "--euid"], "d": "Match by effective IDs", "a": [{ "n": "ID", "v": 1 }] },
+    { "n": ["-U", "--uid"], "d": "Match by real IDs", "a": [{ "n": "ID", "v": 1 }] },
+    { "n": ["-x", "--exact"], "d": "Match exactly with the command name" },
+    { "n": ["-F", "--pidfile"], "d": "Read PIDs from file", "a": [{ "n": "file", "t": "f" }] },
+    { "n": ["-L", "logpidfile"], "d": "Fail if PID file is not locked" },
+    { "n": ["-r", "--runstates"], "d": "Match runstates", "a": [{ "n": "state" }] },
+    {
+      "n": ["--ns"],
+      "d": "Match the processes that belong to a specified PID",
+      "a": [{ "n": "PID" }]
+    },
+    {
+      "n": ["--nslist"],
+      "d": "List which namespaces will be considered for the --ns option",
+      "a": [
+        {
+          "n": "ns",
+          "s": [
+            { "n": "ipc" },
+            { "n": "mnt" },
+            { "n": "net" },
+            { "n": "pid" },
+            { "n": "user" },
+            { "n": "uts" }
+          ],
+          "v": 1
+        }
+      ]
+    },
+    { "n": ["-h", "--help"], "d": "Output help message and exit" },
+    { "n": ["-V", "--version"], "d": "Output version information and exit" }
+  ],
+  "a": [
+    {
+      "n": "pattern",
+      "d": "Specifies an Extended Regular Expression for matching against the process names or command lines"
+    }
+  ]
+}

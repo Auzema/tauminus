@@ -91,9 +91,9 @@ it("shows the recovery path after publication and offers retry only for the fail
     .element()
     .querySelectorAll("li");
   expect(published?.textContent).toContain(`Completed. ${note}`);
-  expect(published?.textContent).not.toContain("Retry");
+  expect(published?.querySelector('[aria-label^="Retry"]')).toBeNull();
   expect(failed?.textContent).toContain("Failed: Original could not be restored");
-  expect(failed?.textContent).toContain("Retry");
+  expect(failed?.querySelector('[aria-label^="Retry"]')).not.toBeNull();
   await view.unmount();
 });
 

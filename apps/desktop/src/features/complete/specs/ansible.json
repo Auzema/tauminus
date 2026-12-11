@@ -1,1 +1,147 @@
-{"n":["ansible"],"d":"Define and run a single Ansible task 'playbook' against a set of hosts","o":[{"n":["--ask-vault-pass"],"d":"Ask for vault password"},{"n":["--list-hosts"],"d":"Outputs a list of matching hosts; does not execute"},{"n":["--playbook-dir"],"d":"Since this tool does not use playbooks, use this as a substitute playbook directory.This sets the relative path for man…","a":[{"n":"playbook dir","t":"d"}]},{"n":["--syntax-check"],"d":"Perform a syntax check on the playbook, but do not execute it"},{"n":["--vault-id"],"d":"Specify the vault identity to use","a":[{"n":"vault ID"}]},{"n":["--vault-password-file"],"d":"Specify a vault password file","a":[{"n":"vault password file","t":"f"}]},{"n":["--version"],"d":"Show program's version number, config file location, configured module search path, module location and executable loca…"},{"n":["--background","-B"],"d":"Run asynchronously, failing after specified seconds","a":[{"n":"seconds"}]},{"n":["--check","-C"],"d":"Don't make any changes; instead, try to predict some of the changes that may occur"},{"n":["--diff","-D"],"d":"When changing (small) files and templates, show the differences in those files"},{"n":["--module-path","-M"],"d":"Prepend colon-separated path(s) to module library","a":[{"n":"module path","t":"d"}]},{"n":["--poll","-P"],"d":"Set the poll interval if using -B","a":[{"n":"poll interval"}]},{"n":["--args","-a"],"d":"Specify module arguments","a":[{"n":"module arguments"}]},{"n":["--extra-vars","-e"],"d":"Set additional variables as key=value or YAML/JSON, if filename prepend with @","a":[{"n":"extra vars"}]},{"n":["--forks","-f"],"d":"Specify number of parallel processes to use","a":[{"n":"forks"}]},{"n":["--help","-h"],"d":"Show help for ansible"},{"n":["--inventory","-i"],"d":"Specify inventory host path or comma separated host list","a":[{"n":"inventory"}]},{"n":["--limit","-l"],"d":"Limit selected hosts to an additional pattern","a":[{"n":"subset"}]},{"n":["--module-name","-m"],"d":"Specify the module name to execute","a":[{"n":"module name"}]},{"n":["--one-line","-o"],"d":"Condense output"},{"n":["--tree","-t"],"d":"Log output to specific directory","a":[{"n":"tree"}]},{"n":["--verbose","-v"],"d":"Enable verbose mode"},{"n":["-vvv"],"d":"Enable very verbose mode"},{"n":["-vvvv"],"d":"Enable connection debug mode"},{"n":["--become-method"],"d":"Privilege escalation method to use","a":[{"n":"become method","s":[{"n":"sudo"},{"n":"su"},{"n":"pbrun"},{"n":"pfexec"},{"n":"doas"},{"n":"dzdo"},{"n":"ksu"},{"n":"runas"},{"n":"machinectl"}]}]},{"n":["--become-user"],"d":"Privilege escalation user to use","a":[{"n":"become user"}]},{"n":["--ask-become-pass","-K"],"d":"Prompt for privilege escalation password"},{"n":["--become","-b"],"d":"Run operations with become"},{"n":["--private-key","--key-file"],"d":"Use this fole to authenticate the connection","a":[{"n":"private key","t":"f"}]},{"n":["--scp-extra-args"],"d":"Extra arguments to pass to (only) scp","a":[{"n":"SCP extra args"}]},{"n":["--sftp-extra-args"],"d":"Extra arguments to pass to (only) sftp","a":[{"n":"SFTP extra args"}]},{"n":["-ssh-extra-args"],"d":"Extra arguments to pass to (only) ssh","a":[{"n":"SSH extra args"}]},{"n":["--ssh-common-args"],"d":"Extra arguments to pass to sftp/scp/ssh","a":[{"n":"SSH common args"}]},{"n":["--timeout","-T"],"d":"Override the connection timeout in seconds","a":[{"n":"timeout"}]},{"n":["--connection","-c"],"d":"Connection type to use","a":[{"n":"connection type"}]},{"n":["--ask-pass","-k"],"d":"Ask for connection password"},{"n":["--user","-u"],"d":"Connect as this user","a":[{"n":"user"}]}],"a":[{"n":"pattern","d":"Host pattern"}]}
+{
+  "n": ["ansible"],
+  "d": "Define and run a single Ansible task 'playbook' against a set of hosts",
+  "o": [
+    { "n": ["--ask-vault-pass"], "d": "Ask for vault password" },
+    { "n": ["--list-hosts"], "d": "Outputs a list of matching hosts; does not execute" },
+    {
+      "n": ["--playbook-dir"],
+      "d": "Since this tool does not use playbooks, use this as a substitute playbook directory.This sets the relative path for man…",
+      "a": [{ "n": "playbook dir", "t": "d" }]
+    },
+    {
+      "n": ["--syntax-check"],
+      "d": "Perform a syntax check on the playbook, but do not execute it"
+    },
+    { "n": ["--vault-id"], "d": "Specify the vault identity to use", "a": [{ "n": "vault ID" }] },
+    {
+      "n": ["--vault-password-file"],
+      "d": "Specify a vault password file",
+      "a": [{ "n": "vault password file", "t": "f" }]
+    },
+    {
+      "n": ["--version"],
+      "d": "Show program's version number, config file location, configured module search path, module location and executable loca…"
+    },
+    {
+      "n": ["--background", "-B"],
+      "d": "Run asynchronously, failing after specified seconds",
+      "a": [{ "n": "seconds" }]
+    },
+    {
+      "n": ["--check", "-C"],
+      "d": "Don't make any changes; instead, try to predict some of the changes that may occur"
+    },
+    {
+      "n": ["--diff", "-D"],
+      "d": "When changing (small) files and templates, show the differences in those files"
+    },
+    {
+      "n": ["--module-path", "-M"],
+      "d": "Prepend colon-separated path(s) to module library",
+      "a": [{ "n": "module path", "t": "d" }]
+    },
+    {
+      "n": ["--poll", "-P"],
+      "d": "Set the poll interval if using -B",
+      "a": [{ "n": "poll interval" }]
+    },
+    { "n": ["--args", "-a"], "d": "Specify module arguments", "a": [{ "n": "module arguments" }] },
+    {
+      "n": ["--extra-vars", "-e"],
+      "d": "Set additional variables as key=value or YAML/JSON, if filename prepend with @",
+      "a": [{ "n": "extra vars" }]
+    },
+    {
+      "n": ["--forks", "-f"],
+      "d": "Specify number of parallel processes to use",
+      "a": [{ "n": "forks" }]
+    },
+    { "n": ["--help", "-h"], "d": "Show help for ansible" },
+    {
+      "n": ["--inventory", "-i"],
+      "d": "Specify inventory host path or comma separated host list",
+      "a": [{ "n": "inventory" }]
+    },
+    {
+      "n": ["--limit", "-l"],
+      "d": "Limit selected hosts to an additional pattern",
+      "a": [{ "n": "subset" }]
+    },
+    {
+      "n": ["--module-name", "-m"],
+      "d": "Specify the module name to execute",
+      "a": [{ "n": "module name" }]
+    },
+    { "n": ["--one-line", "-o"], "d": "Condense output" },
+    { "n": ["--tree", "-t"], "d": "Log output to specific directory", "a": [{ "n": "tree" }] },
+    { "n": ["--verbose", "-v"], "d": "Enable verbose mode" },
+    { "n": ["-vvv"], "d": "Enable very verbose mode" },
+    { "n": ["-vvvv"], "d": "Enable connection debug mode" },
+    {
+      "n": ["--become-method"],
+      "d": "Privilege escalation method to use",
+      "a": [
+        {
+          "n": "become method",
+          "s": [
+            { "n": "sudo" },
+            { "n": "su" },
+            { "n": "pbrun" },
+            { "n": "pfexec" },
+            { "n": "doas" },
+            { "n": "dzdo" },
+            { "n": "ksu" },
+            { "n": "runas" },
+            { "n": "machinectl" }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["--become-user"],
+      "d": "Privilege escalation user to use",
+      "a": [{ "n": "become user" }]
+    },
+    { "n": ["--ask-become-pass", "-K"], "d": "Prompt for privilege escalation password" },
+    { "n": ["--become", "-b"], "d": "Run operations with become" },
+    {
+      "n": ["--private-key", "--key-file"],
+      "d": "Use this fole to authenticate the connection",
+      "a": [{ "n": "private key", "t": "f" }]
+    },
+    {
+      "n": ["--scp-extra-args"],
+      "d": "Extra arguments to pass to (only) scp",
+      "a": [{ "n": "SCP extra args" }]
+    },
+    {
+      "n": ["--sftp-extra-args"],
+      "d": "Extra arguments to pass to (only) sftp",
+      "a": [{ "n": "SFTP extra args" }]
+    },
+    {
+      "n": ["-ssh-extra-args"],
+      "d": "Extra arguments to pass to (only) ssh",
+      "a": [{ "n": "SSH extra args" }]
+    },
+    {
+      "n": ["--ssh-common-args"],
+      "d": "Extra arguments to pass to sftp/scp/ssh",
+      "a": [{ "n": "SSH common args" }]
+    },
+    {
+      "n": ["--timeout", "-T"],
+      "d": "Override the connection timeout in seconds",
+      "a": [{ "n": "timeout" }]
+    },
+    {
+      "n": ["--connection", "-c"],
+      "d": "Connection type to use",
+      "a": [{ "n": "connection type" }]
+    },
+    { "n": ["--ask-pass", "-k"], "d": "Ask for connection password" },
+    { "n": ["--user", "-u"], "d": "Connect as this user", "a": [{ "n": "user" }] }
+  ],
+  "a": [{ "n": "pattern", "d": "Host pattern" }]
+}

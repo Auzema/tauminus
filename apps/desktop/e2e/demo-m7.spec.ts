@@ -7,7 +7,7 @@ import { GROUPS, HOSTS } from "./fixtures/index.ts";
 import { demoRepository } from "./fixtures/demo-repository.ts";
 import { frame, settings } from "./pages/index.ts";
 
-test("M7 saves and stages README, sends its line note to the chosen agent, and commits it", async ({
+test("M7 saves README, includes it, sends its line note to the chosen agent, and commits it", async ({
   page,
 }, info) => {
   test.slow();
@@ -92,12 +92,28 @@ test("M7 saves and stages README, sends its line note to the chosen agent, and c
   await expect(editor.getByText(/^Saved \d\d:\d\d$/u)).toBeVisible();
   await expect.poll(repository.contents).toBe(original + added + "\n");
 
-  await inspector.getByRole("checkbox", { name: "Stage README.md", exact: true }).click();
-  const staged = inspector.getByRole("region", { name: "Staged", exact: true });
-  await expect(staged.getByRole("checkbox", { name: "Unstage README.md" })).toBeChecked();
-  await staged.getByTitle("README.md", { exact: true }).click();
+  // The edit is included in the commit; Git's index changes only when it is made.
+  await expect(
+    inspector.getByRole("checkbox", { name: "Include README.md in the commit", exact: true }),
+  ).toBeChecked();
+  // Keep the user's uncommitted edit when another client switches branches
+  // after the destructive dialog opens, even when both branches share HEAD.
+  await inspector.getByRole("treeitem", { name: /^README\.md,/u }).click();
+  await inspector.getByRole("button", { name: "Roll back…" }).click();
+  const rollback = page.getByRole("dialog", { name: "Roll back 1 file?" });
+  await expect(rollback).toContainText("on main");
+  await repository.git("switch", "-qc", "other");
+  await rollback.getByRole("button", { name: "Roll back", exact: true }).click();
+  await expect(inspector.getByText(/Git branch, HEAD or upstream changed/u)).toBeVisible();
+  expect(await repository.contents()).toBe(original + added + "\n");
+  expect(await repository.git("diff", "--cached", "--name-only")).toBe("");
+  await repository.git("switch", "-q", "main");
+  await inspector.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(inspector.getByRole("textbox", { name: "Commit message for main" })).toBeVisible();
+
+  await inspector.getByTitle("README.md", { exact: true }).dblclick();
   const diff = page.getByRole("region", { name: "Diff for README.md" });
-  await expect(diff).toContainText("Staged diff");
+  await expect(diff).toContainText("Working tree diff");
   await expect(diff.getByText(added, { exact: false })).toBeVisible();
 
   const note = "QA-M7-reviewer-only";
@@ -126,7 +142,6 @@ test("M7 saves and stages README, sends its line note to the chosen agent, and c
   await expect(diff).toContainText(added);
   await expect(diff).not.toContainText(note);
   expect(await repository.contents()).toBe(original + added + "\n");
-  expect(await repository.git("show", ":README.md")).toBe(original + added + "\n");
   await reviewer.tab.click();
   await expect(ui.focusedPane).toHaveAttribute(ui.paneIdAttribute, reviewer.pane);
   await expect(ui.focusedScreen).toContainText("README.md:L2");
@@ -138,7 +153,7 @@ test("M7 saves and stages README, sends its line note to the chosen agent, and c
   const commitMessage = inspector.getByRole("textbox", { name: "Commit message for main" });
   await expect(commitMessage).toHaveValue("");
   await commitMessage.fill(message);
-  await inspector.getByRole("button", { name: "Commit (1)" }).click();
+  await inspector.getByRole("button", { name: "Commit", exact: true }).click();
   await expect(inspector.getByText("Working tree clean")).toBeVisible();
   expect((await repository.git("log", "-1", "--format=%B")).trimEnd()).toBe(message);
   expect(await repository.git("show", "HEAD:README.md")).toBe(original + added + "\n");

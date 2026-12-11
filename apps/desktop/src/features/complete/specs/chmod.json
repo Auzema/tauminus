@@ -1,1 +1,50 @@
-{"n":["chmod"],"d":"Change file modes or Access Control Lists","o":[{"n":["-f"],"d":"Do not display a diagnostic message if chmod could not modify the mode for file, nor modify the exit status to reflect …"},{"n":["-H"],"d":"If the -R option is specified, symbolic links on the command line are followed and hence unaffected by the command. (Sy…"},{"n":["-h"],"d":"If the file is a symbolic link, change the mode of the link itself rather than the file that the link points to"},{"n":["-L"],"d":"If the -R option is specified, all symbolic links are followed"},{"n":["-P"],"d":"If the -R option is specified, no symbolic links are followed. This is the default"},{"n":["-R"],"d":"Change the modes of the file hierarchies rooted in the files, instead of just the files themselves. Beware of unintenti…"},{"n":["-v"],"d":"Cause chmod to be verbose, showing filenames as the mode is modified. If the -v flag is specified more than once, the o…"}],"a":[{"n":"mode","s":[{"n":"u+x","d":"Give execute permission for the user"},{"n":"a+rx","d":"Adds read and execute permissions for all classes"},{"n":"744","d":"Sets read, write, and execute permissions for user, and sets read permission for Group and Others"},{"n":"664","d":"Sets read and write permissions for user and Group, and provides read to Others"},{"n":"777","d":"⚠️ allows all actions for all users"}]},{"t":"f"}]}
+{
+  "n": ["chmod"],
+  "d": "Change file modes or Access Control Lists",
+  "o": [
+    {
+      "n": ["-f"],
+      "d": "Do not display a diagnostic message if chmod could not modify the mode for file, nor modify the exit status to reflect …"
+    },
+    {
+      "n": ["-H"],
+      "d": "If the -R option is specified, symbolic links on the command line are followed and hence unaffected by the command. (Sy…"
+    },
+    {
+      "n": ["-h"],
+      "d": "If the file is a symbolic link, change the mode of the link itself rather than the file that the link points to"
+    },
+    { "n": ["-L"], "d": "If the -R option is specified, all symbolic links are followed" },
+    {
+      "n": ["-P"],
+      "d": "If the -R option is specified, no symbolic links are followed. This is the default"
+    },
+    {
+      "n": ["-R"],
+      "d": "Change the modes of the file hierarchies rooted in the files, instead of just the files themselves. Beware of unintenti…"
+    },
+    {
+      "n": ["-v"],
+      "d": "Cause chmod to be verbose, showing filenames as the mode is modified. If the -v flag is specified more than once, the o…"
+    }
+  ],
+  "a": [
+    {
+      "n": "mode",
+      "s": [
+        { "n": "u+x", "d": "Give execute permission for the user" },
+        { "n": "a+rx", "d": "Adds read and execute permissions for all classes" },
+        {
+          "n": "744",
+          "d": "Sets read, write, and execute permissions for user, and sets read permission for Group and Others"
+        },
+        {
+          "n": "664",
+          "d": "Sets read and write permissions for user and Group, and provides read to Others"
+        },
+        { "n": "777", "d": "⚠️ allows all actions for all users" }
+      ]
+    },
+    { "t": "f" }
+  ]
+}

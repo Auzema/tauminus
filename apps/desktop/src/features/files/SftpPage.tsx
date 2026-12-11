@@ -3,6 +3,7 @@
 
 import { createPortal } from "react-dom";
 import { Button } from "@/design/Button.tsx";
+import { ArrowLeft, ArrowRight, Info } from "@/design/icons.tsx";
 import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
@@ -499,7 +500,7 @@ export function SftpPage({
   return (
     <div className="sftp-page">
       {stopWaiting && (
-        <div className="sftp-actions">
+        <div className="sftp-group">
           <output>Waiting for transfer approval.</output>
           <Button onClick={stopWaiting}>Stop waiting</Button>
         </div>
@@ -507,8 +508,12 @@ export function SftpPage({
       {compact ? (
         <>
           <ol className="sftp-steps" aria-label="Transfer steps">
-            {steps.map((item) => (
-              <li key={item} aria-current={item === step ? "step" : undefined}>
+            {steps.map((item, i) => (
+              <li
+                key={item}
+                aria-current={item === step ? "step" : undefined}
+                data-done={i < steps.indexOf(step) || undefined}
+              >
                 {item}
               </li>
             ))}
@@ -517,7 +522,7 @@ export function SftpPage({
           {step === "Destination" && pane("Destination", destination, setDestination)}
           {step === "Review" && (
             <>
-              <dl>
+              <dl className="sftp-review">
                 <dt>From</dt>
                 <dd>{locationText(source)}</dd>
                 <dt>To</dt>
@@ -539,33 +544,35 @@ export function SftpPage({
             {pane("Source", source, setSourceHost)}
             <div className="sftp-arrows">
               <button
-                className="tm-btn"
+                className="tm-icon-btn tm-icon-btn-sm"
                 type="button"
                 aria-label="Copy selected to Destination"
+                data-tip={"Copy to " + transferHostName(hostNames, destination.host)}
                 disabled={
                   !source.ready || !destination.ready || !source.side.selected.size || working
                 }
                 onClick={() => void copy("Destination")}
               >
-                →
+                <ArrowRight />
               </button>
               <button
-                className="tm-btn"
+                className="tm-icon-btn tm-icon-btn-sm"
                 type="button"
                 aria-label="Copy selected to Source"
+                data-tip={"Copy to " + transferHostName(hostNames, source.host)}
                 disabled={
                   !source.ready || !destination.ready || !destination.side.selected.size || working
                 }
                 onClick={() => void copy("Source")}
               >
-                ←
+                <ArrowLeft />
               </button>
             </div>
             {pane("Destination", destination, setDestination)}
           </div>
         </>
       )}
-      {notice && <output>{notice}</output>}
+      {notice && <output className="sftp-notice">{notice}</output>}
       {pending && (
         <TransferConflicts
           verify={pending.verify}
@@ -585,8 +592,8 @@ export function SftpPage({
             ),
           )
           .map((group) => (
-            <div key={group.ids[0]} className="sftp-actions">
-              <span>
+            <div key={group.ids[0]} className="sftp-group">
+              <span className="sftp-group-text" title={group.path}>
                 {group.ids.length} items → {group.path}
               </span>
               {group.roots.length > 0 &&
@@ -595,7 +602,7 @@ export function SftpPage({
                 ) && (
                   <button
                     type="button"
-                    className="tm-btn"
+                    className="tm-btn tm-btn-sm"
                     disabled={working}
                     onClick={() => {
                       setRestart(group.ids[0]);
@@ -606,7 +613,7 @@ export function SftpPage({
                   </button>
                 )}
               <button
-                className="tm-btn"
+                className="tm-btn tm-btn-sm"
                 type="button"
                 onClick={() => void queue.cancelGroup(group.ids)}
               >
@@ -617,7 +624,7 @@ export function SftpPage({
       {expanded && restart && (
         <form
           aria-label="Restart transfer group"
-          className="grid gap-2"
+          className="sftp-restart"
           onSubmit={(e) => {
             e.preventDefault();
             const group = restart;
@@ -656,31 +663,37 @@ export function SftpPage({
             );
           }}
         >
-          <p>
-            Copy the original selection again into a new folder under {restart.path}. The previous
-            destination stays in place.
-          </p>
-          <label>
-            New folder name
-            <input
-              className="tm-input"
-              value={newFolder}
-              onChange={(e) => setNewFolder(e.target.value)}
-              required
-              disabled={working}
-            />
-          </label>
+          <div className="sftp-group">
+            <span className="sftp-group-text">Restart in a new folder</span>
+            <button
+              type="button"
+              className="tm-icon-btn tm-icon-btn-sm sftp-info"
+              aria-label="About restarting"
+              data-tip={`Copies the original selection again into a new folder under ${restart.path}. The previous destination stays in place.`}
+            >
+              <Info aria-hidden="true" />
+            </button>
+          </div>
+          <input
+            className="tm-input"
+            aria-label="New folder name"
+            placeholder="New folder name"
+            value={newFolder}
+            onChange={(e) => setNewFolder(e.target.value)}
+            required
+            disabled={working}
+          />
           {((restart.name === "Source" ? source : destination).host !== restart.host ||
             !(restart.name === "Source" ? source : destination).ready) && (
-            <p>
+            <p className="sftp-hint">
               Connect the {restart.name.toLowerCase()} pane to {restart.host || "This computer"} to
               restart.
             </p>
           )}
-          <div>
+          <div className="sftp-group">
             <button
               type="button"
-              className="tm-btn"
+              className="tm-btn tm-btn-sm"
               disabled={working}
               onClick={() => setRestart(undefined)}
             >
@@ -688,7 +701,7 @@ export function SftpPage({
             </button>
             <button
               type="submit"
-              className="tm-btn"
+              className="tm-btn tm-btn-sm tm-btn-primary"
               disabled={
                 working ||
                 !newFolder.trim() ||
@@ -710,7 +723,7 @@ export function SftpPage({
         reveal={showDestination}
         hostNames={hostNames}
       />
-      {queueNotice && <output>{queueNotice}</output>}
+      {queueNotice && <output className="sftp-notice">{queueNotice}</output>}
       {queuePrompt && (
         <PromptDialog
           key={queuePrompt.instance}

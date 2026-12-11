@@ -27,8 +27,8 @@ export const commands = {
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
 	deviceViewList: () => typedError<LocalDeviceViewTarget[], CommandError>(__TAURI_INVOKE("device_view_list")),
 	deviceViewCapture: (platform: LocalDeviceViewPlatform, id: string) => typedError<string, CommandError>(__TAURI_INVOKE("device_view_capture", { platform, id })),
-	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
-	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
+	preflightRun: (hostId: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
+	inventoryGet: (hostId: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
 	inventoryScan: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
 	/**
 	 *  Space IDs from the Core layout of one restored project's host. No window,
@@ -37,7 +37,7 @@ export const commands = {
 	inventoryHerdrSpaces: (hostId: string) => typedError<string[] | null, CommandError>(__TAURI_INVOKE("inventory_herdr_spaces", { hostId })),
 	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
 	inventorySetMapping: (hostId: string, key: SessionKeyView, projectId: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("inventory_set_mapping", { hostId, key, projectId })),
-	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
+	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
 	hostDependenciesGet: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_get", { hostId })),
 	hostDependenciesCheck: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_check", { hostId })),
 	runtimeUpdatePlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_update_plan", { hostId, runtime })),
@@ -191,6 +191,8 @@ export const commands = {
 	/**  Reports bytes the terminal view has finished parsing, for flow control. */
 	sessionAcknowledge: (id: SessionHandle, bytes: number) => typedError<null, CommandError>(__TAURI_INVOKE("session_acknowledge", { id, bytes })),
 	sessionClose: (id: SessionHandle) => typedError<null, CommandError>(__TAURI_INVOKE("session_close", { id })),
+	/**  Whether a local shell has foreground work and which known agent, if any, to mark. */
+	sessionForeground: (id: SessionHandle) => typedError<ForegroundView, CommandError>(__TAURI_INVOKE("session_foreground", { id })),
 	/**  Answers a prompt. Returns false when the prompt is no longer waiting. */
 	sshPromptReply: (id: number, answer: AnswerSpec) => __TAURI_INVOKE<boolean>("ssh_prompt_reply", { id, answer }),
 	hostOpenBegin: (hostId: string, kind: HostOpenKind) => typedError<number, CommandError>(__TAURI_INVOKE("host_open_begin", { hostId, kind })),
@@ -1128,9 +1130,21 @@ export const commands = {
 	notes: DiffNoteVersionSpec[],
 } | null, CommandError>(__TAURI_INVOKE("git_diff_notes_prepare_send", { projectId })),
 	gitDiffNotesConsume: (projectId: string, notes: DiffNoteVersionSpec[]) => typedError<number, CommandError>(__TAURI_INVOKE("git_diff_notes_consume", { projectId, notes })),
-	gitStage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_stage", { projectId, paths })),
-	gitUnstage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths })),
-	gitCommit: (projectId: string, message: string) => typedError<GitCommitView, CommandError>(__TAURI_INVOKE("git_commit", { projectId, message })),
+	gitStage: (projectId: string, paths: string[], review: GitBranchView) => typedError<null, CommandError>(__TAURI_INVOKE("git_stage", { projectId, paths, review })),
+	gitUnstage: (projectId: string, paths: string[], review: GitBranchView) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths, review })),
+	gitSelectCommitTree: (projectId: string, review: GitBranchView, selection: GitCommitSelection) => typedError<GitCommitTrees, CommandError>(__TAURI_INVOKE("git_select_commit_tree", { projectId, review, selection })),
+	gitCommit: (projectId: string, message: string, amend: boolean | null, review: GitBranchView, expectedTree: string | null) => typedError<GitCommitView, CommandError>(__TAURI_INVOKE("git_commit", { projectId, message, amend, review, expectedTree })),
+	/**  Pushes the current branch to its upstream, never forced. */
+	gitPush: (projectId: string, review: GitBranchView) => typedError<GitPushView, CommandError>(__TAURI_INVOKE("git_push", { projectId, review })),
+	/**  Returns tracked files to HEAD; their local changes are lost. */
+	gitRollback: (projectId: string, paths: string[], review: GitBranchView) => typedError<null, CommandError>(__TAURI_INVOKE("git_rollback", { projectId, paths, review })),
+	/**  The last commit's message, for an amend to start from. */
+	gitHeadMessage: (projectId: string) => typedError<string | null, CommandError>(__TAURI_INVOKE("git_head_message", { projectId })),
+	/**
+	 *  Which of `paths` (repository-relative) Git ignores, so the Files tree
+	 *  dims them. The entries of one listed folder at a time.
+	 */
+	gitIgnored: (projectId: string, paths: string[]) => typedError<string[], CommandError>(__TAURI_INVOKE("git_ignored", { projectId, paths })),
 	appLifecycleStatus: () => __TAURI_INVOKE<LifecycleStatus>("app_lifecycle_status"),
 	appLifecycleWatch: (events: Channel<LifecycleEvent>) => __TAURI_INVOKE<void>("app_lifecycle_watch", { events }),
 	appWindowMinimize: () => typedError<null, CommandError>(__TAURI_INVOKE("app_window_minimize")),
@@ -1466,7 +1480,7 @@ export type AzureMachine = {
 	expiry: number,
 };
 
-/**  An existing DevTest Lab in a specific subscription. */
+/**  An existing `DevTest` Lab in a specific subscription. */
 export type AzureScope = {
 	subscription: string,
 	group: string,
@@ -1882,10 +1896,24 @@ export type DirectoryWork = {
 	workPath: string,
 };
 
-export type DiscoveryView = {
+export type DiscoveryView = DiscoveryView_Serialize | DiscoveryView_Deserialize;
+
+export type DiscoveryView_Deserialize = {
 	name: string,
 	path: string,
 	version: string | null,
+	distroId?: string | null,
+	signedIn: string,
+	login: boolean,
+	args: string[],
+	observedMs: number | null,
+};
+
+export type DiscoveryView_Serialize = {
+	name: string,
+	path: string,
+	version: string | null,
+	distroId?: string | null,
 	signedIn: string,
 	login: boolean,
 	args: string[],
@@ -2177,6 +2205,15 @@ export type FolderView = {
 	project: ProjectMarkView | null,
 };
 
+/**  Fixed identifiers for the agent marks a local terminal can show. */
+export type ForegroundAgentView = "claude-code" | "codex" | "opencode" | "gemini-cli" | "hermes" | "omp" | "pi" | "cursor";
+
+/**  The activity needed for polling and the optional badge for a known agent. */
+export type ForegroundView = {
+	running: boolean,
+	agent: ForegroundAgentView | null,
+};
+
 /**
  *  The forge of a project's `origin` remote. The remote itself stays in the
  *  backend: it can hold a token.
@@ -2342,7 +2379,21 @@ export type GitBranchView = {
 	behind: number,
 };
 
+export type GitCommitSelection = {
+	stage: string[],
+	unstage: string[],
+	statusId: string,
+	expected: GitCommitTrees | null,
+};
+
+/**  Content-addressed index before the operation and the exact selected tree afterward. */
+export type GitCommitTrees = {
+	before: string,
+	after: string,
+};
+
 export type GitCommitView = {
+	oid: string,
 	summary: string,
 	branch: string | null,
 	fileCount: number | null,
@@ -2395,6 +2446,12 @@ export type GitDiffView_Serialize = {
 
 export type GitFileStateSpec = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
+export type GitPushView = {
+	branch: string,
+	upstream: string,
+	commits: number,
+};
+
 export type GitRefreshTriggerSpec = "openChanges" | "editorSaved" | "commandEnded" | "agentTurnEnded" | "manual";
 
 export type GitStatusEntryView = GitStatusEntryView_Serialize | GitStatusEntryView_Deserialize;
@@ -2420,6 +2477,7 @@ export type GitStatusEntryView_Serialize = {
 export type GitStatusView = GitStatusView_Serialize | GitStatusView_Deserialize;
 
 export type GitStatusView_Deserialize = {
+	reviewId: string,
 	repoRoot: string,
 	branch: GitBranchView,
 	entries: GitStatusEntryView_Deserialize[],
@@ -2428,6 +2486,7 @@ export type GitStatusView_Deserialize = {
 };
 
 export type GitStatusView_Serialize = {
+	reviewId: string,
 	repoRoot: string,
 	branch: GitBranchView,
 	entries: GitStatusEntryView_Serialize[],
@@ -3020,8 +3079,17 @@ export type InterruptedView = {
 	current: boolean,
 };
 
-export type InventoryView = {
-	probes: ProbeView[],
+export type InventoryView = InventoryView_Serialize | InventoryView_Deserialize;
+
+export type InventoryView_Deserialize = {
+	probes: ProbeView_Deserialize[],
+	defaultShell: string | null,
+	tmuxControl: CapabilityView,
+	herdrBackgroundSessions: CapabilityView,
+};
+
+export type InventoryView_Serialize = {
+	probes: ProbeView_Serialize[],
 	defaultShell: string | null,
 	tmuxControl: CapabilityView,
 	herdrBackgroundSessions: CapabilityView,
@@ -3522,13 +3590,24 @@ export type PreviewOpenedSpec = {
 	origin: string,
 };
 
-export type ProbeView = {
+export type ProbeView = ProbeView_Serialize | ProbeView_Deserialize;
+
+export type ProbeView_Deserialize = {
 	group: string,
 	status: string,
 	reason: string | null,
 	checkedMs: number | null,
 	observedMs: number | null,
-	data: DiscoveryView[],
+	data: DiscoveryView_Deserialize[],
+};
+
+export type ProbeView_Serialize = {
+	group: string,
+	status: string,
+	reason: string | null,
+	checkedMs: number | null,
+	observedMs: number | null,
+	data: DiscoveryView_Serialize[],
 };
 
 export type ProblemKind = "missing" | "notADirectory" | "unreadable" | "unreachable" | "timedOut";

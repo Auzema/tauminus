@@ -12,9 +12,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import type { HostMoveTarget, HostView, ProjectForge, ProjectView } from "@/ipc/index.ts";
+import type {
+  HostMoveTarget,
+  HostView,
+  InventoryView,
+  PreflightClient,
+  ProjectForge,
+  ProjectView,
+} from "@/ipc/index.ts";
 
 import { AvatarStore, RECHECK_MS } from "./avatar-store.ts";
+import { HostSystems, RETRY_MS } from "./host-systems.ts";
 import type { HostNode, TabRef } from "./host-tree.ts";
 import { HostTree, type HostTreeProps, PLACE_LABEL, VIRTUAL_AT } from "./HostTree.tsx";
 import { type MoveOutcome, reorder } from "./reorder.ts";
@@ -199,10 +207,14 @@ describe("HostTree", () => {
     await expect.element(item("api")).toHaveAttribute("aria-level", "2");
     await expect.element(item("api")).toHaveAttribute("aria-expanded", "false");
     await expect.element(item("web")).toHaveAttribute("aria-expanded", "true");
-    // Projects and tabs hang from guides.
-    expect(item("api").element().querySelectorAll("[data-guide]")).toHaveLength(1);
-    expect(item("Home").element().querySelectorAll("[data-guide]")).toHaveLength(1);
+    // Projects sit indented under their host, with one guide line down
+    // them under the host's mark, as in the reference.
+    const left = (name: string) => item(name).element().getBoundingClientRect().left;
+    expect(left("api") - left("web")).toBe(17);
+    expect(left("Home") - left("This computer")).toBe(17);
     expect(item("web").element().querySelectorAll("[data-guide]")).toHaveLength(0);
+    const guide = item("api").element().querySelector<HTMLElement>("[data-guide]");
+    expect(guide?.getBoundingClientRect().left).toBe(left("web") + 7);
   });
 
   it("shows or hides a host's projects on a click on the host, and closes no tab", async () => {
@@ -269,15 +281,75 @@ describe("HostTree", () => {
     expect(item("api").element().querySelector("[data-marker]")).toBeNull();
   });
 
-  it("gives hosts the secondary text and projects the brighter one in medium weight", async () => {
+  it("gives hosts the bright text and projects the secondary one, both in the regular weight", async () => {
     await show();
     const root = getComputedStyle(document.documentElement);
     expect(root.getPropertyValue("--tm-text")).not.toBe(root.getPropertyValue("--tm-text2"));
     const hostName = page.getByText("web", { exact: true }).element();
     const projectName = page.getByText("api", { exact: true }).element();
-    expect(getComputedStyle(hostName).color).toBe(probe("--tm-text2"));
-    expect(getComputedStyle(projectName).color).toBe(probe("--tm-text"));
-    expect(getComputedStyle(projectName).fontWeight).toBe("500");
+    expect(getComputedStyle(hostName).color).toBe(probe("--tm-text"));
+    expect(getComputedStyle(hostName).fontWeight).toBe("400");
+    expect(getComputedStyle(projectName).color).toBe(probe("--tm-text2"));
+    expect(getComputedStyle(projectName).fontWeight).toBe("400");
+    // Hosts and their projects share one size.
+    expect(getComputedStyle(hostName).fontSize).toBe("13px");
+    expect(getComputedStyle(projectName).fontSize).toBe("13px");
+  });
+
+  it("tags a production host prod in mono, neutral, and shows a host's own tag instead", async () => {
+    const { screen } = await show();
+    const tag = () => item("web").element().querySelector<HTMLElement>(".tm-host-tag");
+    expect(tag()?.textContent).toBe("prod");
+    expect(tag()?.dataset["color"]).toBe("neutral");
+    expect(tag()?.dataset["tip"]).toBe(
+      "Production host: the prod guard checks commands and agent tool calls",
+    );
+    const style = getComputedStyle(tag()!);
+    expect(style.fontFamily).toContain("JetBrains Mono");
+    expect([style.fontSize, style.fontWeight]).toEqual(["11px", "500"]);
+    expect(item("db").element().querySelector(".tm-host-tag")).toBeNull();
+    await screen.rerender(
+      <div style={{ width: 280, height: 600, display: "flex", flexDirection: "column" }}>
+        <HostTree
+          hosts={[LOCAL, WEB, DB]}
+          projects={PROJECTS}
+          tabs={TABS}
+          tree={new TreeState()}
+          localOs="Linux"
+          selectedProject={undefined}
+          activeTab="t1"
+          titleOf={(id) => ({ subscribe: () => () => {}, title: `title ${id}`, defaultTitle: "" })}
+          tagOf={(host) => (host.id === "db" ? { label: "edge", color: "blue" } : null)}
+          onSelectProject={() => {}}
+          onActivateTab={() => {}}
+          onNewTerminal={() => {}}
+          onAddProject={() => {}}
+          renderHostMenu={() => null}
+        />
+      </div>,
+    );
+    await expect.poll(() => tag()).toBeNull();
+    const own = item("db").element().querySelector<HTMLElement>(".tm-host-tag");
+    expect([own?.textContent, own?.dataset["color"], own?.dataset["tip"]]).toEqual([
+      "edge",
+      "blue",
+      "Host tag",
+    ]);
+  });
+
+  it("steps hosts other than the one in use back to 65%, and brings one back under the pointer or focus", async () => {
+    await show();
+    const opacity = (name: string) => getComputedStyle(item(name).element()).opacity;
+    // The selected project is on This computer.
+    await expect.poll(() => opacity("web")).toBe("0.65");
+    expect(opacity("api")).toBe("0.65");
+    expect(opacity("This computer")).toBe("1");
+    await page.getByText("db", { exact: true }).hover();
+    await expect.poll(() => opacity("db")).toBe("1");
+    expect(opacity("web")).toBe("0.65");
+    await userEvent.unhover(page.getByRole("tree"));
+    item("web").element().focus();
+    await expect.poll(() => opacity("web")).toBe("1");
   });
 
   it("shows a prod tag, a neutral status and the row buttons on hover or focus", async () => {
@@ -484,6 +556,17 @@ describe("HostTree", () => {
     });
     await expect.element(note).toHaveAttribute("aria-level", "2");
     await expect.element(note).toHaveAttribute("aria-posinset", "1");
+    // One line: a 12 px icon, the cause dim at 12 px, a text Retry; the message in full in the tooltip.
+    const cause = note.getByText("The host did not answer within 15 s").element();
+    expect(getComputedStyle(cause).fontSize).toBe("12px");
+    expect(getComputedStyle(cause).color).toBe(probe("--tm-muted"));
+    expect(cause.getAttribute("data-tip")).toBe(
+      "Can\u2019t list sessions: The host did not answer within 15 s",
+    );
+    expect(note.element().querySelector("[data-error-icon]")?.getAttribute("width")).toBe("12");
+    const retry = note.getByRole("button", { name: "Retry" }).element();
+    expect(retry.classList.contains("tm-btn")).toBe(false);
+    expect(note.element().getBoundingClientRect().height).toBe(30);
     await note.getByRole("button", { name: "Retry" }).click();
     expect(retried).toEqual(["web"]);
     // Enter on the row is the same Retry, since its button is out of the tab order.
@@ -532,24 +615,25 @@ describe("HostTree", () => {
     await expect.poll(() => tree.element().getBoundingClientRect().height).toBe(2000 * 44);
   });
 
-  it("hides the arrows at rest, dims them over the tree and shows them on a row", async () => {
+  it("hides the arrows at rest and shows one only on its hovered or focused row", async () => {
     await show();
     const arrow = (name: string) => {
       const el = item(name).element().querySelector("[data-chevron]");
       return el ? getComputedStyle(el).opacity : "missing";
     };
+    // As in the reference, a host row has no arrow: only a project's tabs fold.
+    expect(arrow("web")).toBe("missing");
     await userEvent.unhover(page.getByRole("tree"));
-    await expect.poll(() => arrow("web")).toBe("0");
-    expect(arrow("api")).toBe("0");
+    await expect.poll(() => arrow("api")).toBe("0");
+    expect(arrow("ui")).toBe("0");
     await page.getByText("db", { exact: true }).hover();
-    await expect.poll(() => arrow("web")).toBe("0.55");
-    expect(arrow("api")).toBe("0.55");
-    expect(arrow("db")).toBe("1");
+    await expect.poll(() => arrow("api")).toBe("0");
+    expect(arrow("ui")).toBe("0");
     await page.getByText("api", { exact: true }).hover();
     await expect.poll(() => arrow("api")).toBe("1");
     await userEvent.unhover(page.getByRole("tree"));
-    item("web").element().focus();
-    await expect.poll(() => arrow("web")).toBe("1");
+    item("ui").element().focus();
+    await expect.poll(() => arrow("ui")).toBe("1");
   });
 
   it("keeps the focused row and the tab stop when it scrolls out of a virtual list", async () => {
@@ -931,6 +1015,112 @@ function StatefulTree({
     </div>
   );
 }
+
+const systemInventory = (system?: string): InventoryView => {
+  const off = { enabled: false, needsUpdate: false, reason: null };
+  return {
+    defaultShell: null,
+    tmuxControl: off,
+    herdrBackgroundSessions: off,
+    probes: system
+      ? [
+          {
+            group: "os",
+            status: "found",
+            reason: null,
+            checkedMs: 1,
+            observedMs: 1,
+            data: [
+              {
+                name: system,
+                path: "x86_64",
+                version: null,
+                signedIn: "unknown",
+                login: false,
+                args: [],
+                observedMs: 1,
+              },
+            ],
+          },
+        ]
+      : [],
+  };
+};
+
+function systemsWith(get: PreflightClient["get"]) {
+  return new HostSystems({
+    get,
+    run: () => Promise.reject(new Error("not used")),
+    setDefaultShell: () => Promise.reject(new Error("not used")),
+  });
+}
+const markOf = (name: string) =>
+  rowOf(name).querySelector("[data-mark]")?.getAttribute("data-mark");
+
+describe("HostTree marks", () => {
+  it("shows This computer's system mark and keeps each row's name", async () => {
+    await show({ localOs: "Windows" });
+    expect(markOf("This computer")).toBe("Windows");
+    expect(rowOf("This computer").querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
+      "Windows",
+    );
+    expect(names()).toEqual(["This computer", "Home", "web", "api", "ui", "db", "Add project"]);
+  });
+
+  it("shows a saved host's checked system, and the server icon where none is known", async () => {
+    const systems = systemsWith(async (host) =>
+      systemInventory(host === "web" ? "Windows" : undefined),
+    );
+    await show({ systems });
+    await expect.poll(() => markOf("web")).toBe("Windows");
+    // db was never checked; This computer runs Linux, which has no mark.
+    expect(markOf("db")).toBeUndefined();
+    expect(rowOf("db").querySelector("[data-os]")?.getAttribute("data-os")).toBe("");
+    expect(markOf("This computer")).toBeUndefined();
+    expect(rowOf("This computer").querySelector("[data-os]")?.getAttribute("data-os")).toBe(
+      "Linux",
+    );
+  });
+
+  it("retries a failed inventory read while the same saved row stays mounted", async () => {
+    let fail!: (reason: Error) => void;
+    const pending = new Promise<InventoryView>((_, reject) => {
+      fail = reject;
+    });
+    const get = vi
+      .fn<PreflightClient["get"]>()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(systemInventory("Windows"));
+    const { screen } = await show({ systems: systemsWith(get), hosts: [WEB] });
+    expect(get).toHaveBeenCalledExactlyOnceWith("web");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      fail(new Error("Storage is temporarily unavailable"));
+      await vi.advanceTimersByTimeAsync(RETRY_MS - 1);
+      expect(get).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect.poll(() => markOf("web")).toBe("Windows");
+    await screen.unmount();
+  });
+
+  it("draws a tab row with the icon it is given, else the terminal icon", async () => {
+    const tree = new TreeState();
+    tree.setOpen(projectKey("home"), true);
+    tree.setOpen(projectKey("api"), true);
+    await show({
+      tree,
+      renderTabIcon: (id) => (id === "t2" ? <span data-testid="agent-mark" /> : undefined),
+    });
+    await expect.element(item("title t2")).toBeVisible();
+    expect(rowOf("title t2").querySelector('[data-testid="agent-mark"]')).not.toBeNull();
+    expect(rowOf("title t1").querySelector('[data-testid="agent-mark"]')).toBeNull();
+    expect(rowOf("title t1").querySelector("svg")).not.toBeNull();
+  });
+});
 
 describe("HostTree reordering", () => {
   it("drags a host below another with a 2 px drop line and announces the new position", async () => {

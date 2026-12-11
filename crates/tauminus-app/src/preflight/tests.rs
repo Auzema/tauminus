@@ -94,6 +94,50 @@ fn round(shell: &str) -> Vec<Result<ExecOutput, ExecError>> {
         output(""),
     ]
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn os_probe_reads_only_the_literal_linux_id_and_keeps_uname_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let uname =
+        r#"uname() { case "$1" in -s) echo "$TEST_OS";; -m) echo x86_64;; -r) echo 6.12;; esac; }"#;
+    let file = dir.path().join("os-release");
+    let argv = scripts::argv(OsFamily::Posix, "os");
+    let body = argv[2].replace("/etc/os-release", r#""$1""#);
+    let script = format!("{uname}\n{body}");
+    for (kernel, content, expected) in [
+        ("Linux", None, None),
+        ("Linux", Some("ID_LIKE=debian\nID=ubuntu"), Some("ubuntu")),
+        ("Linux", Some("ID=\"alpine\"\n"), Some("alpine")),
+        ("Linux", Some("ID='raspbian'\n"), Some("raspbian")),
+        ("Linux", Some("ID=fedora\n"), Some("fedora")),
+        ("Linux", Some("NAME=Ubuntu\nID_LIKE=debian\n"), None),
+        ("Linux", Some("ID=\"$(printf ubuntu)\"\n"), None),
+        ("Linux", Some("ID='debian\"\n"), None),
+        ("Linux", Some("ID=one\ttwo\n"), None),
+        ("Darwin", Some("ID=ubuntu\n"), None),
+    ] {
+        if let Some(content) = content {
+            std::fs::write(&file, content).unwrap();
+        }
+        let output = tokio::process::Command::new(&argv[0])
+            .args(["-c", &script, "sh"])
+            .arg(&file)
+            .env("TEST_OS", kernel)
+            .output()
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        let (status, _, data) = parse("os", &output.stdout).unwrap();
+        assert_eq!(status, CheckStatus::Found);
+        assert_eq!(data.len(), 1);
+        let os = &data[0];
+        assert_eq!(os.name, kernel);
+        assert_eq!(os.path, "x86_64");
+        assert_eq!(os.version.as_deref(), Some("6.12"));
+        assert_eq!(os.distro_id.as_deref(), expected, "{content:?}");
+    }
+}
+
 #[tokio::test]
 async fn linux_macos_windows_fixtures_preserve_paths_versions_login_and_readiness() {
     // Real banners of each platform, with the version a person reads off each one.
@@ -1758,6 +1802,7 @@ async fn a_non_interactive_entry_cannot_be_saved_as_the_default_shell() {
         name: "false".into(),
         path: "/bin/false".into(),
         version: None,
+        distro_id: None,
         signed_in: SignIn::Unknown,
         login: false,
         args: vec!["-l".into()],
@@ -2019,6 +2064,7 @@ fn fact(
         name: name.into(),
         path: path.into(),
         version: version.map(Into::into),
+        distro_id: None,
         signed_in,
         login,
         args: Vec::new(),

@@ -78,7 +78,8 @@ test("finds commands by their output, filters by exit, and inserts one", async (
   await expect(results.locator("pre")).toHaveText("needle in a haystack");
 
   await dialog.getByLabel("Search commands and output").fill("");
-  await dialog.getByLabel("Exit status").selectOption("failure");
+  await dialog.getByRole("button", { name: "Exit status", exact: true }).click();
+  await page.getByRole("listbox").locator('[role=option][data-value="failure"]').click();
   await expect(results.getByRole("listitem")).toHaveCount(1);
   await expect(results).toContainText("fail disk full");
   await expect(results).toContainText("exit 2");
@@ -164,18 +165,19 @@ test("deletion names every scope and removes only the confirmed tab", async ({ p
   await form.openWithShortcut();
   await form.group("History & recordings");
   const section = form.dialog.getByRole("region", { name: "History storage" });
-  const confirmScope = async (value: string, label: string) => {
-    await section.getByLabel("Delete scope").selectOption(value);
+  const confirmScope = async (label: string) => {
+    await section.getByRole("button", { name: "Delete scope" }).click();
+    await page.getByRole("option", { name: label }).click();
     await section.getByRole("button", { name: "Delete history and recordings" }).click();
     const button = section.getByRole("button", { name: `Delete for ${label}`, exact: false });
     await expect(button).toBeVisible();
     return button;
   };
-  await confirmScope("all", "Everything on this computer");
+  await confirmScope("Everything on this computer");
   await section.getByRole("button", { name: "Cancel" }).click();
-  await confirmScope("host", "This host");
+  await confirmScope("This host");
   await section.getByRole("button", { name: "Cancel" }).click();
-  await (await confirmScope("tab", "This tab")).click();
+  await (await confirmScope("This tab")).click();
   await expect(section.getByRole("status")).toContainText("Deleted 1 command");
   await page.keyboard.press("Escape");
   const dialog = await openHistoryWith(page, "keep-other-tab");

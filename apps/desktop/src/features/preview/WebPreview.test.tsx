@@ -123,8 +123,8 @@ it("opens one preview from the launcher, offers Add forward, and disables splitt
     )
     .toBeVisible();
   const first = f.app.workspace.activeTab!;
-  await expect.element(button("Split pane")).toBeDisabled();
-  await expect.element(button("Split pane")).toHaveAttribute("data-reason", PREVIEW_SPLIT_REASON);
+  await expect.element(button("Pane layout")).toBeDisabled();
+  await expect.element(button("Pane layout")).toHaveAttribute("data-reason", PREVIEW_SPLIT_REASON);
   await button("Add forward").click();
   await expect.element(page.getByRole("form", { name: "New tunnel" })).toBeVisible();
   expect(f.app.getState().hostTools?.tunnelProject).toBe(f.project.id);

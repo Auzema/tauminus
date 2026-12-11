@@ -18,9 +18,13 @@ test("a serial port opens with the settings chosen", async ({ page }) => {
     "USB: FTDI FT232R",
   );
   await expect(dialog.getByRole("combobox", { name: "Port" })).toHaveValue("/dev/ttyUSB0");
-  await dialog.getByLabel("Speed (baud)").selectOption("9600");
-  await dialog.getByLabel("Parity").selectOption("even");
-  await dialog.getByLabel("Data bits").selectOption("7");
+  // The pickers are drawn by the app: open one, then choose its option.
+  await dialog.getByRole("button", { name: "Speed (baud)", exact: true }).click();
+  await page.getByRole("option", { name: "9600", exact: true }).click();
+  await dialog.getByRole("button", { name: "Parity", exact: true }).click();
+  await page.getByRole("option", { name: "Even", exact: true }).click();
+  await dialog.getByRole("button", { name: "Data bits", exact: true }).click();
+  await page.getByRole("option", { name: "7", exact: true }).click();
   await dialog.getByRole("button", { name: "Open" }).click();
   await expect(dialog).toHaveCount(0);
   await expect(frame(page).tab({ name: /\/dev\/ttyUSB0 9600 7E1/u })).toHaveAttribute(

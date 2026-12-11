@@ -60,6 +60,17 @@ export class SettingsPage {
     await this.page.keyboard.press(keys);
   }
 
+  /** A host's Tag section in Connections & hosts, Host scope. */
+  get tag(): Locator {
+    return this.dialog.getByRole("region", { name: "Tag", exact: true });
+  }
+  get tagText(): Locator {
+    return this.tag.getByRole("textbox", { name: "Tag text" });
+  }
+  tagColour(name: string): Locator {
+    return this.tag.getByRole("radiogroup", { name: "Tag colour" }).getByRole("radio", { name });
+  }
+
   /** Picks `option` in the select that `field` labels (Theme, Density, Interface font). */
   async choose(field: string, option: string | RegExp): Promise<void> {
     await this.page.getByRole("button", { name: field }).click();

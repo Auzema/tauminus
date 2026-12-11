@@ -8,6 +8,7 @@ import { type Locator, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Workbench } from "@/app/workbench.ts";
+import { choose, expectPicked, picker } from "@/design/select-testing.ts";
 import { fakeSessions, fakeSessionsOver } from "@/ipc/fake.ts";
 import {
   FakeGuard,
@@ -88,6 +89,12 @@ const inheritedSets = (screen: Locator) =>
     .getByRole("listitem")
     .elements()
     .map((item) => item.textContent);
+
+/** Picks a target host by its label, as a user reads it. */
+async function chooseTarget(scope: Locator, label: string) {
+  await scope.getByRole("button", { name: "Target host" }).click();
+  await page.getByRole("option", { name: label, exact: true }).click();
+}
 
 /** Where Host tools opens: a host's edit form, or a group's form by name (`null` for a new one). */
 type At = { host: string } | { group: string | null };
@@ -215,9 +222,7 @@ describe("Host tools edit form", () => {
     const { screen, hosts, left } = await open(client, { host: "db" });
     expect(hosts()[0]!.guarded).toBe(false);
     await screen.getByText("Prod guard").click();
-    await screen
-      .getByRole("combobox", { name: "Check commands before they run" })
-      .selectOptions("on");
+    await choose(picker(screen, "Check commands before they run"), "on");
     await screen.getByLabelText(/Always ask before/).fill("systemctl stop *");
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
@@ -242,7 +247,7 @@ describe("Host tools edit form", () => {
       snippet("tmux"),
       snippet("env"),
     ]);
-    await screen.getByRole("combobox", { name: "Add" }).selectOptions("env");
+    await choose(picker(screen, "Add a startup snippet"), "env");
     await screen.getByRole("button", { name: "Run env earlier" }).click();
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
@@ -266,16 +271,14 @@ describe("Host tools edit form", () => {
     });
     const { screen, hosts, left } = await open(client, { host: "switch" });
     await screen.getByText("Session", { exact: true }).click();
-    const history = screen.getByRole("combobox", { name: "Record commands in the history" });
-    const encoding = screen.getByRole("combobox", { name: "Character set" });
+    const history = picker(screen, "Record commands in the history");
+    const encoding = picker(screen, "Character set");
     await expect.element(encoding).toBeVisible();
-    const chosen = (select: typeof history) =>
-      select.element().querySelector("option:checked")?.textContent;
-    expect(chosen(history)).toBe("Inherited from Ops: Off");
-    expect(chosen(encoding)).toBe("Inherited from Ops: UTF-8");
+    await expect.element(history).toHaveTextContent("Inherited from Ops: Off");
+    await expect.element(encoding).toHaveTextContent("Inherited from Ops: UTF-8");
     // Telnet connects without SSH: its agent, environment and forwards are not offered.
     for (const absent of [
-      screen.getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" }),
+      picker(screen, "Forward the SSH agent (ssh -A)"),
       screen.getByRole("textbox", { name: /^Environment variables/u }),
       screen.getByRole("list", { name: "Inherited environment variables" }),
       screen.getByText(/^Port forwarding/u),
@@ -283,8 +286,8 @@ describe("Host tools edit form", () => {
     ]) {
       expect(absent.query()).toBeNull();
     }
-    await encoding.selectOptions("windows-1252");
-    await history.selectOptions("on");
+    await choose(encoding, "windows-1252");
+    await choose(history, "on");
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     const saved = hosts()[0]!;
@@ -302,13 +305,11 @@ describe("Host tools edit form", () => {
     await client.saveHost({ label: "laptop", address: "laptop.lan", protocol: "mosh" });
     const { screen } = await open(client, { host: "laptop" });
     await screen.getByText("Session", { exact: true }).click();
-    await expect
-      .element(screen.getByRole("combobox", { name: "Record commands in the history" }))
-      .toBeVisible();
+    await expect.element(picker(screen, "Record commands in the history")).toBeVisible();
     await expect.element(screen.getByText(/A Mosh terminal is always UTF-8/u)).toBeVisible();
     for (const absent of [
-      screen.getByRole("combobox", { name: "Character set" }),
-      screen.getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" }),
+      picker(screen, "Character set"),
+      picker(screen, "Forward the SSH agent (ssh -A)"),
       screen.getByRole("textbox", { name: /^Environment variables/u }),
     ]) {
       expect(absent.query()).toBeNull();
@@ -327,8 +328,8 @@ describe("Host tools edit form", () => {
     });
     const first = await open(client, { host: "dev" });
     await first.screen.getByRole("button", { name: "Add Local (-L)" }).click();
-    await first.screen.getByLabelText("User (blank inherits)").fill("bob");
-    await first.screen.getByRole("combobox", { name: "Protocol" }).selectOptions("telnet");
+    await first.screen.getByRole("textbox", { name: /^User/u }).fill("bob");
+    await choose(picker(first.screen, "Protocol"), "telnet");
     await first.screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(first.left).toBe(true);
     const saved = first.hosts()[0]!;
@@ -338,10 +339,10 @@ describe("Host tools edit form", () => {
     await first.rendered.unmount();
 
     const { screen } = await open(client, { host: "dev" });
-    await screen.getByRole("combobox", { name: "Protocol" }).selectOptions("ssh");
+    await choose(picker(screen, "Protocol"), "ssh");
     await expect.element(screen.getByLabelText("Rule name")).toHaveValue("web");
     expect(screen.getByLabelText("Rule name").elements()).toHaveLength(1);
-    await expect.element(screen.getByLabelText("User (blank inherits)")).toHaveValue("alice");
+    await expect.element(screen.getByRole("textbox", { name: /^User/u })).toHaveValue("alice");
   });
 
   it("saves after a switch to Mosh with an incomplete environment line", async () => {
@@ -356,7 +357,7 @@ describe("Host tools edit form", () => {
     await first.screen
       .getByRole("textbox", { name: /^Environment variables/u })
       .fill("TERM=vt100\nBROKEN");
-    await first.screen.getByRole("combobox", { name: "Protocol" }).selectOptions("mosh");
+    await choose(picker(first.screen, "Protocol"), "mosh");
     await first.screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(first.left).toBe(true);
     const saved = first.hosts()[0]!;
@@ -365,7 +366,7 @@ describe("Host tools edit form", () => {
     await first.rendered.unmount();
 
     const { screen } = await open(client, { host: "dev" });
-    await screen.getByRole("combobox", { name: "Protocol" }).selectOptions("ssh");
+    await choose(picker(screen, "Protocol"), "ssh");
     await screen.getByText("Session", { exact: true }).click();
     await expect
       .element(screen.getByRole("textbox", { name: /^Environment variables/u }))
@@ -388,7 +389,7 @@ describe("Host tools edit form", () => {
       const env = first.screen.getByRole("textbox", { name: /^Environment variables/u });
       await expect.element(env).toHaveValue("LANG=C.UTF-8");
       await env.fill(draft);
-      await first.screen.getByRole("combobox", { name: "Protocol" }).selectOptions("mosh");
+      await choose(picker(first.screen, "Protocol"), "mosh");
       await first.screen.getByRole("button", { name: "Save" }).click();
       await expect.poll(first.left).toBe(true);
       const saved = first.hosts()[0]!;
@@ -397,7 +398,7 @@ describe("Host tools edit form", () => {
       await first.rendered.unmount();
 
       const { screen } = await open(client, { host: "dev" });
-      await screen.getByRole("combobox", { name: "Protocol" }).selectOptions("ssh");
+      await choose(picker(screen, "Protocol"), "ssh");
       await screen.getByText("Session", { exact: true }).click();
       await expect
         .element(screen.getByRole("textbox", { name: /^Environment variables/u }))
@@ -483,7 +484,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Add SOCKS (-D)" }).click();
     await screen.getByLabelText("Rule name").nth(0).fill("proxy");
     await screen.getByLabelText("Rule name").nth(1).fill("tunnel");
-    await screen.getByLabelText("Listen on this machine").nth(1).selectOptions("custom");
+    await choose(screen.getByLabelText("Listen on this machine").nth(1), "custom");
     const address = screen.getByLabelText("Listen address").nth(1);
     await address.fill("server.example");
     await screen.getByRole("button", { name: "Save" }).click();
@@ -672,8 +673,8 @@ describe("Host tools edit form", () => {
     await user.fill("-root");
     await port.fill("0");
     await screen.getByRole("button", { name: "Save" }).click();
-    await expect.element(user).toHaveFocus();
-    await expect.element(port).toHaveAttribute("aria-invalid", "true");
+    await expect.element(port).toHaveFocus();
+    await expect.element(user).toHaveAttribute("aria-invalid", "true");
     await expect.element(screen.getByText("Port must be 1 to 65535")).toBeVisible();
 
     await user.fill("root");
@@ -700,7 +701,7 @@ describe("Host tools edit form", () => {
     await client.saveHost({ label: "db", address: "db.lan", settings: { user: "root" } });
     const { screen, hosts, left } = await open(client, { host: "db" });
     await screen.getByRole("textbox", { name: /^User/u }).fill("-bad");
-    await screen.getByRole("combobox", { name: "Protocol" }).selectOptions("telnet");
+    await choose(picker(screen, "Protocol"), "telnet");
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     expect(hosts()[0]).toMatchObject({ protocol: "telnet", settings: { user: "root" } });
@@ -749,7 +750,7 @@ describe("Host tools edit form", () => {
     expect(left()).toBe(false);
     expect(hosts()[0]!.settings.env ?? []).toEqual([]);
 
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
+    await choose(picker(screen, "Group"), "");
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     expect(hosts()[0]!.settings.env).toHaveLength(3);
@@ -821,7 +822,7 @@ describe("Host tools edit form", () => {
     // The delete copied port and guard onto the host; the draft takes them,
     // and the user typed before stays.
     await expect.element(screen.getByLabelText("Port", { exact: true })).toHaveValue("2222");
-    await expect.element(screen.getByRole("combobox", { name: "Group" })).toHaveValue("");
+    await expectPicked(picker(screen, "Group"), "");
     await expect.element(user).toHaveValue("me");
     await screen.getByRole("textbox", { name: "Notes" }).fill("moved");
     await screen.getByRole("button", { name: "Save" }).click();
@@ -866,9 +867,9 @@ describe("Host tools edit form", () => {
         .poll(() => screen.getByText(/directory flush failed/).query() !== null)
         .toBe(failed);
       await expect.element(confirm).not.toBeInTheDocument();
-      await expect.element(screen.getByRole("combobox", { name: "Group" })).toHaveValue("parent");
+      await expectPicked(picker(screen, "Group"), "parent");
       await expect.element(screen.getByRole("textbox", { name: /^User/u })).toHaveValue("");
-      await expect.element(screen.getByText(/deploy/)).toBeVisible();
+      await expect.element(screen.getByText(/Inherited from Production: deploy/)).toBeVisible();
       await edit.click();
       await expect
         .element(screen.getByRole("heading", { name: "Edit group Production" }))
@@ -921,9 +922,7 @@ describe("Host tools edit form", () => {
     await client.saveHost({ label: "db", address: "db.lan", group });
     const { screen, hosts, groups, left } = await open(client, { host: "db" });
     await screen.getByText("Session").click();
-    await screen
-      .getByRole("combobox", { name: "Record commands in the history" })
-      .selectOptions("off");
+    await choose(picker(screen, "Record commands in the history"), "off");
     await screen.getByRole("button", { name: "Edit group" }).click();
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
@@ -966,7 +965,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Confirm delete" }).click();
     await expect.element(screen.getByText(/directory flush failed/)).toBeVisible();
     await screen.getByRole("button", { name: "Cancel" }).click();
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
+    await choose(picker(screen, "Group"), "");
     const save = screen.getByRole("button", { name: "Save", exact: true });
     await save.click();
     await expect.element(screen.getByRole("textbox", { name: /^Port/u })).toHaveValue("2222");
@@ -1096,9 +1095,8 @@ describe("Host tools edit form", () => {
       .poll(() => toasts)
       .toContainEqual(expect.stringMatching(/db: .*the folder could not be flushed/u));
     expect(screen.getByRole("heading", { name: "Edit db" }).elements()).toHaveLength(0);
-    const picker = screen.getByRole("combobox", { name: "Target host" });
-    await expect.element(picker).toBeEnabled();
-    await picker.selectOptions("web");
+    await expect.element(picker(screen, "Target host")).toBeEnabled();
+    await chooseTarget(screen, "web");
     await expect.element(screen.getByRole("heading", { name: "web" })).toBeVisible();
   });
 
@@ -1119,9 +1117,9 @@ describe("Host tools edit form", () => {
     await question.getByRole("button", { name: "Delete host" }).click();
     await expect.poll(() => hosts().map((item) => item.label)).toEqual(["web"]);
     expect(screen.getByRole("heading", { name: "Edit db" }).elements()).toHaveLength(0);
-    const picker = screen.getByRole("combobox", { name: "Target host" });
-    await expect.element(picker).toBeEnabled();
-    await expect.element(picker).toHaveValue("");
+    const target = picker(screen, "Target host");
+    await expect.element(target).toBeEnabled();
+    await expectPicked(target, "");
   });
 
   it("keeps the parent a deleted child group moved the host to, and its user", async () => {
@@ -1130,8 +1128,8 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Edit group" }).click();
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
-    const group = screen.getByRole("combobox", { name: "Group" });
-    await expect.element(group).toHaveValue(parent);
+    const group = picker(screen, "Group");
+    await expectPicked(group, parent);
     await screen.getByRole("textbox", { name: "Notes" }).fill("rack 4");
     await screen.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(left).toBe(true);
@@ -1168,7 +1166,7 @@ describe("Host tools edit form", () => {
     await expect.element(screen.getByText(/the folder could not be flushed/u)).toBeVisible();
     expect(screen.getByRole("heading", { name: "Edit group ops" }).elements()).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Confirm delete" }).elements()).toHaveLength(0);
-    await expect.element(screen.getByRole("combobox", { name: "Group" })).toHaveValue(parent);
+    await expectPicked(picker(screen, "Group"), parent);
     expect(groups().map((g) => g.id)).toEqual([parent]);
     // The parent's form starts again from Delete: one click deletes nothing.
     await screen.getByRole("button", { name: "Edit group" }).click();
@@ -1226,7 +1224,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Confirm delete" }).click();
     await committed.promise;
     await screen.getByRole("button", { name: "Cancel" }).click();
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
+    await choose(picker(screen, "Group"), "");
     expect((await base.list()).hosts[0]!.settings.port).toBe(2222);
     // The draft stays editable; Save says why it is off, and no path saves.
     const save = screen.getByRole("button", { name: "Save" });
@@ -1284,7 +1282,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Confirm delete" }).click();
     await expect.element(screen.getByText(/could not be flushed/u)).toBeVisible();
     await screen.getByRole("button", { name: "Cancel" }).click();
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
+    await choose(picker(screen, "Group"), "");
     const port = screen.getByRole("textbox", { name: /^Port/u });
     // The recovery list was the old one: the draft still shows no port.
     await expect.element(port).toHaveValue("");
@@ -1314,9 +1312,7 @@ describe("Host tools edit form", () => {
     const { screen, hosts, groups, left } = await open(client, { host: "db" });
     await screen.getByRole("textbox", { name: /^Port/u }).fill("2200");
     await screen.getByText("Prod guard").click();
-    await screen
-      .getByRole("combobox", { name: "Check commands before they run" })
-      .selectOptions("off");
+    await choose(picker(screen, "Check commands before they run"), "off");
     await screen.getByRole("button", { name: "Edit group" }).click();
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
@@ -1410,8 +1406,8 @@ describe("Host tools edit form", () => {
     const { screen, hosts } = await open(client, { host: "db" });
     expect(hosts()[0]!.guarded).toBe(false);
     await screen.getByText("Prod guard").click();
-    const choice = screen.getByRole("combobox", { name: "Check commands before they run" });
-    await expect.element(choice).toHaveDisplayValue("Inherit: Off (from ops)");
+    const choice = picker(screen, "Check commands before they run");
+    await expect.element(choice).toHaveTextContent("Inherit: Off (from ops)");
     await expect.element(screen.getByLabelText(/Always ask before/u)).toHaveValue("shutdown *");
     const items = (name: string) =>
       screen
@@ -1425,8 +1421,8 @@ describe("Host tools edit form", () => {
     expect(items("Groups also ask before")).toEqual(["rm * from ops", "reboot from all"]);
     expect(items("Groups also never ask before")).toEqual(["ls * from all"]);
     // Without a group the prod tag decides.
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
-    await expect.element(choice).toHaveDisplayValue("Inherit: On (tagged prod)");
+    await choose(picker(screen, "Group"), "");
+    await expect.element(choice).toHaveTextContent("Inherit: On (tagged prod)");
     expect(screen.getByRole("list", { name: "Groups also ask before" }).query()).toBeNull();
   });
 
@@ -1459,7 +1455,7 @@ describe("Host tools edit form", () => {
         await screen.getByRole("button", { name: "Confirm delete" }).click();
         await screen.getByRole("button", { name: "Cancel" }).click();
       }
-      await screen.getByRole("combobox", { name: "Target host" }).selectOptions("db");
+      await chooseTarget(screen, "db");
       await screen.getByRole("button", { name: "Edit host" }).click();
       const notes = screen.getByRole("textbox", { name: "Notes" });
       await notes.fill("newer");
@@ -1692,7 +1688,11 @@ describe("Host tools guard helper", () => {
     setFakeLink(id("dev"), { kind: "connected" });
     await render(<HostToolsDialog shell={app} initialHost={id("dev")} onClose={() => {}} />);
     await expect.element(page.getByRole("dialog", { name: "Host tools" })).toBeVisible();
-    await expect.element(page.getByText("d.lan").first()).toBeInTheDocument();
+    await expect
+      .poll(() => document.querySelector(".tm-host-tools")?.textContent ?? "none")
+      .toContain("d.lan");
+    // As the reference: an SSH host that is up offers no Reconnect.
+    expect(page.getByRole("button", { name: "Reconnect" }).elements()).toHaveLength(0);
     await expect.element(part).toMatchTextContent("not installed");
     await part.getByRole("button", { name: "Install helper" }).click();
     const dev = page.getByRole("dialog", { name: "Install guard helper on dev" });
@@ -1703,14 +1703,14 @@ describe("Host tools guard helper", () => {
     await expect.element(part).toMatchTextContent(`Version ${VERSION} is installed`);
     expect(guard.written).toEqual([id("prod-web"), id("dev")]);
     const expectNoHelper = async (label: string) => {
-      await page.getByRole("combobox", { name: "Target host" }).selectOptions(id(label));
+      await choose(picker(page, "Target host"), id(label));
       await expect.element(page.getByText(`${label}.lan`).first()).toBeVisible();
       await expect.element(part).not.toBeInTheDocument();
       expect(page.getByText("Shells", { exact: true }).elements()).toHaveLength(1);
-      expect(page.getByText("Runtimes", { exact: true }).elements()).toHaveLength(1);
+      expect(page.getByText("Runtimes found", { exact: true }).elements()).toHaveLength(1);
     };
     await expectNoHelper("telnet");
-    await page.getByRole("combobox", { name: "Target host" }).selectOptions(id("dev"));
+    await choose(picker(page, "Target host"), id("dev"));
     await expect.element(part).toMatchTextContent(`Version ${VERSION} is installed`);
     await expectNoHelper("mosh");
   });

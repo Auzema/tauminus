@@ -199,6 +199,8 @@ export function Select({
         // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- deprecated inherited aria-invalid, kept on purpose (see above)
         aria-invalid={ariaInvalid || undefined}
         data-invalid={ariaInvalid || undefined}
+        // The picked value, for tests and styling; the label is what is read out.
+        data-value={value}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
@@ -240,6 +242,7 @@ export function Select({
                   key={keys[i]}
                   id={`${listId}-${i}`}
                   data-i={i}
+                  data-value={o.value}
                   role="option"
                   aria-selected={i === current}
                   aria-disabled={o.disabled || undefined}

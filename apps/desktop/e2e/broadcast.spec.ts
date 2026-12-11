@@ -107,12 +107,15 @@ test("authentication input stays local when both broadcast panes ask for it", as
     await expect(commands).toContainText("echo after", { timeout: 1000 });
   }).toPass();
   const query = history.getByLabel("Search commands and output");
+  // Each search settles before the next one is typed.
+  /* oxlint-disable no-await-in-loop */
   for (const password of ["hunter2", "another-test-password"]) {
     await query.fill(password);
     await expect(history.getByText("No commands match.")).toBeVisible();
     await query.fill("after");
     await expect(commands).toContainText("echo after");
   }
+  /* oxlint-enable no-await-in-loop */
 });
 
 test("a snippet runs on several saved hosts, one pane each", async ({ page }) => {
@@ -122,7 +125,8 @@ test("a snippet runs on several saved hosts, one pane each", async ({ page }) =>
   await palette(page, "Snippets");
   const tools = dialogs(page).hostTools;
   const panel = tools.getByRole("tabpanel", { name: "Snippets" });
-  await tools.getByRole("combobox", { name: /target/i }).selectOption({ label: "web2" });
+  await tools.getByRole("button", { name: "Target host", exact: true }).click();
+  await page.getByRole("option", { name: /^web2/u }).click();
   await panel.getByRole("button", { name: "New snippet" }).click();
   const editor = panel.getByRole("form", { name: "New snippet" });
   await editor.getByLabel("Name", { exact: true }).fill("hello");

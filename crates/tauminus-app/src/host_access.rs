@@ -1943,7 +1943,7 @@ async fn run_admitted_exec(
     if let Some(sent) = receipt.sent {
         sent.store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    let mut stream = unsent.start(request.stdin.clone(), request.atomic_stdin);
+    let mut stream = unsent.start(remote_stdin(request), request.atomic_stdin);
     let read = read_exec(&mut stream.stream.events, &stream.stream.closed, request);
     let result = tokio::select! {
         biased;
@@ -2420,6 +2420,18 @@ pub(crate) fn remote_command(request: &ExecRequest) -> Result<String, ExecError>
     ))
 }
 
+fn remote_stdin(request: &ExecRequest) -> Option<Vec<u8>> {
+    let mut input = request.stdin.clone()?;
+    if let Some(selection) = request
+        .git_index_transaction
+        .as_ref()
+        .and_then(|tx| tx.selection.as_ref())
+    {
+        input.extend_from_slice(&selection.stage_paths);
+    }
+    Some(input)
+}
+
 /// Use control-free argv words for the login shell. The inner POSIX shell
 /// decodes each word in place, retaining trailing newlines before exec.
 fn extended_remote_command(
@@ -2465,7 +2477,10 @@ fn extended_remote_command(
     if buffered {
         append_atomic_input(
             &mut script,
-            request.stdin.as_ref().map_or(0, Vec::len),
+            request.stdin.as_ref().map_or(0, Vec::len)
+                + transaction
+                    .and_then(|tx| tx.selection.as_ref())
+                    .map_or(0, |plan| plan.stage_paths.len()),
             transaction.is_some(),
         );
     }
@@ -2568,6 +2583,11 @@ fn append_remote_index_transaction(
     }
     script.push_str("gd=$1; cdpath=$2; ref=$3; shift 3; gi=$gd/index; check_pins() { ");
     let env_words = words.len() - request.argv.len();
+    if transaction.selection.is_some() {
+        let prefix = crate::ports::GitIndexSelection::git_prefix_len(&request.argv)
+            .ok_or_else(pin_changed)?;
+        words.truncate(env_words + prefix);
+    }
     let pins = request.pins.len() + request.dispatch_pins.len();
     append_remote_pins(
         script,
@@ -2600,11 +2620,46 @@ fn append_remote_index_transaction(
         r#"trap 'exit 125' HUP INT TERM; check_pins "$@"; ti=$(mktemp -d "$gd/tm-index.XXXXXX") || exit 125; "#,
     ));
     append_git_file_copy(script);
+    let index_info = if transaction.selection.is_some() {
+        " update-index -z --index-info"
+    } else {
+        ""
+    };
     let _ = write!(
         script,
-        r#"run_index() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@" 3<&-; }}; "#
+        r#"run_index() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@"{index_info} 3<&-; }}; "#
     );
     script.push_str(r#"copy_git_file "$gi" "$ti/index"; had_index=; if test -f "$ti/index"; then had_index=1; fi; "#);
+    if let Some(selection) = &transaction.selection {
+        if !matches!(selection.before.len(), 40 | 64)
+            || !selection.before.bytes().all(|b| b.is_ascii_hexdigit())
+            || selection.after.as_ref().is_some_and(|s| {
+                s.len() != selection.before.len() || !s.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            return Err(pin_changed());
+        }
+        // All Git commands use the same locked index and repository arguments.
+        let _ = write!(
+            script,
+            concat!(
+                r#"review_tree() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@" write-tree; }}; "#,
+                r#"stage_selected() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@" update-index --add {remove} -z --stdin <"$ti/stage"; }}; "#,
+                r#"initial=$(review_tree "$@") || exit $?; test "$initial" = {before} || exit 123; "#,
+                r#"cat <&3 >"$ti/selection" && head -c {length} "$ti/selection" >"$ti/unstage" && tail -c {stage} "$ti/selection" >"$ti/stage" || exit 125; "#,
+                r#"exec 3<"$ti/unstage" 4<"$ti/unstage" || exit 125; "#
+            ),
+            pins = pins,
+            remove = if selection.stage_removals {
+                "--remove"
+            } else {
+                ""
+            },
+            before = selection.before,
+            length = request.stdin.as_ref().map_or(0, Vec::len),
+            stage = selection.stage_paths.len()
+        );
+    }
     if let Some(removed) = request.mixed_index_removal_bytes() {
         let size = request.stdin.as_ref().expect("mixed index input").len() - removed;
         let _ = write!(
@@ -2631,13 +2686,28 @@ fn append_remote_index_transaction(
             r#"while test "$count" -gt 0; do record=$1; shift; count=$((count-1)); case "$record" in "0 "*) continue;; esac; header=${{record%%"$tab"*}}; path=${{record#*"$tab"}}; mode=${{header%% *}}; oid=${{header#* }}; set -- "$@" --cacheinfo "$mode,$oid,$path"; changed=1; done; test -z "$changed" || "$@"' sh "$gd" <&4; }}; "#,
             r#"GIT_INDEX_FILE=$ti/index guard_index "$@" || exit 125; exec 4<&-; "#,
             r#"run_index "$@" <&3 || exit $?; check_pins "$@"; "#,
-            r#"if test -f "$ti/index" && ! test -L "$ti/index"; then "#,
-            r#"! test -L "$gi" && {{ ! test -e "$gi" || test -f "$gi"; }} && mv -f -- "$ti/index" "$gi" || exit 125; "#,
-            r#"else test -z "$had_index" && ! test -e "$gi" && ! test -L "$gi" || exit 125; fi; exit 0"#,
         ),
         pins = pins,
         env_words = env_words
     );
+    if let Some(selection) = &transaction.selection {
+        script.push_str(r#"if test -s "$ti/stage"; then stage_selected "$@" || exit $?; fi; tree=$(review_tree "$@") || exit $?; check_pins "$@"; "#);
+        if let Some(expected) = &selection.after {
+            let _ = write!(script, r#"test "$tree" = {expected} || exit 123; "#);
+        } else {
+            script.push_str(r#"printf '%s\n' "$tree"; exit 0"#);
+            return Ok(());
+        }
+    }
+    script.push_str(concat!(
+            r#"if test -f "$ti/index" && ! test -L "$ti/index"; then "#,
+            r#"! test -L "$gi" && { ! test -e "$gi" || test -f "$gi"; } && mv -f -- "$ti/index" "$gi" || exit 125; "#,
+            r#"else test -z "$had_index" && ! test -e "$gi" && ! test -L "$gi" || exit 125; fi; "#,
+    ));
+    if transaction.selection.is_some() {
+        script.push_str(r#"printf '%s\n' "$tree"; "#);
+    }
+    script.push_str("exit 0");
     Ok(())
 }
 

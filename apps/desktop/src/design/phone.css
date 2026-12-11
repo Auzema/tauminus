@@ -14,10 +14,27 @@
   min-height: var(--tm-touch-target);
 }
 
+/* The window's own title bar above a phone-sized window's frame (no native one). */
+.tm-window-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--tm-window-bar-height);
+  border-bottom: 1px solid var(--tm-line);
+  background: var(--tm-phone-base);
+}
+:root:has(.tm-window-bar) {
+  --tm-window-bar-height: 36px;
+}
+@media (pointer: coarse) {
+  :root:has(.tm-window-bar) {
+    --tm-window-bar-height: var(--tm-touch-target);
+  }
+}
 .tm-phone-frame {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
-  height: var(--tm-visible-height, 100dvh);
+  height: calc(var(--tm-visible-height, 100dvh) - var(--tm-window-bar-height, 0px));
   min-width: 0;
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   background: var(--tm-phone-base);
@@ -26,7 +43,7 @@
 
 .tm-phone-header {
   padding-top: env(safe-area-inset-top);
-  background: var(--tm-phone-surface);
+  background: var(--tm-phone-base);
   box-shadow: 0 1px var(--tm-phone-hairline);
 }
 
@@ -63,7 +80,7 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   padding-bottom: env(safe-area-inset-bottom);
   border-top: 1px solid var(--tm-phone-hairline);
-  background: var(--tm-phone-surface);
+  background: var(--tm-phone-base);
 }
 
 .tm-phone-nav button {
@@ -107,6 +124,9 @@
 }
 
 @media (orientation: landscape) and (height < 500px) {
+  :root:has(.tm-phone-frame) {
+    --tm-phone-nav-height: 48px;
+  }
   .tm-phone-nav-mark > svg {
     display: none;
   }

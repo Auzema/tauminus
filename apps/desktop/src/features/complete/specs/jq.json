@@ -1,1 +1,107 @@
-{"n":["jq"],"d":"Command-line JSON processor","o":[{"n":["--version"],"d":"Output the jq version and exit with zero"},{"n":["--seq"],"d":"Use the application/json-seq MIME type scheme for separating JSON texts in jq's input and output"},{"n":["--stream"],"d":"Parse the input in streaming fashion, outputting arrays of path and leaf values"},{"n":["--slurp","-s"],"d":"Instead of running the filter for each JSON object in the input, read the entire input stream into a large array and ru…"},{"n":["--raw-input","-R"],"d":"Don't parse the input as JSON. Instead, each line of text is passed to the filter as a string"},{"n":["--null-input","-n"],"d":"Don't read any input at all! Instead, the filter is run once using null as the input"},{"n":["--compact-output","-c"],"d":"By default, jq pretty-prints JSON output. Using this option will result in more compact output by instead putting each …"},{"n":["--tab"],"d":"Use a tab for each indentation level instead of two spaces"},{"n":["--indent"],"d":"Use the given number of spaces for indentation","a":[{"n":"n","d":"No more than 7"}]},{"n":["--color-output","-C"],"d":"By default, jq outputs colored JSON if writing to a terminal. You can force it to produce color even if writing to a pi…"},{"n":["--monochrome-output","-M"],"d":"Disable color"},{"n":["--ascii-output","-a"],"d":"Jq usually outputs non-ASCII Unicode codepoints as UTF-8, even if the input specified them as escape sequences"},{"n":["--unbuffered"],"d":"Flush the output after each JSON object is printed"},{"n":["--sort-keys","-S"],"d":"Output the fields of each object with the keys in sorted orde"},{"n":["--raw-output","-r"],"d":"If the filter's result is a string then it will be written directly to standard output rather than being formatted as a…"},{"n":["--join-output","-j"],"d":"Like -r but jq won't print a newline after each output"},{"n":["-f","--from-file"],"d":"Read filter from the file rather than from a command line","a":[{"n":"filename","t":"f"}]},{"n":["-L"],"d":"Prepend directory to the search list for modules","a":[{"n":"directory","t":"d"}]},{"n":["-e","--exit-status"],"d":"Sets the exit status of jq to 0 if the last output values was neither false nor null, 1 if the last output value was ei…"},{"n":["--arg"],"d":"This option passes a value to the jq program as a predefined variable","a":[{"n":"name"},{"n":"value"}]},{"n":["--argjson"],"d":"This option passes a JSON-encoded value to the jq program as a predefined variable","a":[{"n":"name"},{"n":"JSON-text"}]},{"n":["--slurpfile"],"d":"This option reads all the JSON texts in the named file and binds an array of the parsed JSON values to the given global…","a":[{"n":"variable name"},{"n":"filename","t":"f"}]},{"n":["--rawfile"],"d":"This option reads in the named file and binds its contents to the given global variable","a":[{"n":"variable name"},{"n":"filename","t":"f"}]},{"n":["--args"],"d":"Remaining arguments are positional string arguments. These are available to the jq program as $ARGS.positional[]"},{"n":["--jsonargs"],"d":"Remaining arguments are positional JSON text arguments. These are available to the jq program as $ARGS.positional[]"},{"n":["--run-tests"],"d":"Runs the tests in the given file or standard input. This must be the last option given and does not honor all preceding…","a":[{"n":"filename","o":1,"t":"f"}]}],"a":[{"n":"filter","d":"Must be enclosed in single quotes"},{"n":"files","o":1,"v":1,"t":"f"}]}
+{
+  "n": ["jq"],
+  "d": "Command-line JSON processor",
+  "o": [
+    { "n": ["--version"], "d": "Output the jq version and exit with zero" },
+    {
+      "n": ["--seq"],
+      "d": "Use the application/json-seq MIME type scheme for separating JSON texts in jq's input and output"
+    },
+    {
+      "n": ["--stream"],
+      "d": "Parse the input in streaming fashion, outputting arrays of path and leaf values"
+    },
+    {
+      "n": ["--slurp", "-s"],
+      "d": "Instead of running the filter for each JSON object in the input, read the entire input stream into a large array and ru…"
+    },
+    {
+      "n": ["--raw-input", "-R"],
+      "d": "Don't parse the input as JSON. Instead, each line of text is passed to the filter as a string"
+    },
+    {
+      "n": ["--null-input", "-n"],
+      "d": "Don't read any input at all! Instead, the filter is run once using null as the input"
+    },
+    {
+      "n": ["--compact-output", "-c"],
+      "d": "By default, jq pretty-prints JSON output. Using this option will result in more compact output by instead putting each …"
+    },
+    { "n": ["--tab"], "d": "Use a tab for each indentation level instead of two spaces" },
+    {
+      "n": ["--indent"],
+      "d": "Use the given number of spaces for indentation",
+      "a": [{ "n": "n", "d": "No more than 7" }]
+    },
+    {
+      "n": ["--color-output", "-C"],
+      "d": "By default, jq outputs colored JSON if writing to a terminal. You can force it to produce color even if writing to a pi…"
+    },
+    { "n": ["--monochrome-output", "-M"], "d": "Disable color" },
+    {
+      "n": ["--ascii-output", "-a"],
+      "d": "Jq usually outputs non-ASCII Unicode codepoints as UTF-8, even if the input specified them as escape sequences"
+    },
+    { "n": ["--unbuffered"], "d": "Flush the output after each JSON object is printed" },
+    {
+      "n": ["--sort-keys", "-S"],
+      "d": "Output the fields of each object with the keys in sorted orde"
+    },
+    {
+      "n": ["--raw-output", "-r"],
+      "d": "If the filter's result is a string then it will be written directly to standard output rather than being formatted as a…"
+    },
+    { "n": ["--join-output", "-j"], "d": "Like -r but jq won't print a newline after each output" },
+    {
+      "n": ["-f", "--from-file"],
+      "d": "Read filter from the file rather than from a command line",
+      "a": [{ "n": "filename", "t": "f" }]
+    },
+    {
+      "n": ["-L"],
+      "d": "Prepend directory to the search list for modules",
+      "a": [{ "n": "directory", "t": "d" }]
+    },
+    {
+      "n": ["-e", "--exit-status"],
+      "d": "Sets the exit status of jq to 0 if the last output values was neither false nor null, 1 if the last output value was ei…"
+    },
+    {
+      "n": ["--arg"],
+      "d": "This option passes a value to the jq program as a predefined variable",
+      "a": [{ "n": "name" }, { "n": "value" }]
+    },
+    {
+      "n": ["--argjson"],
+      "d": "This option passes a JSON-encoded value to the jq program as a predefined variable",
+      "a": [{ "n": "name" }, { "n": "JSON-text" }]
+    },
+    {
+      "n": ["--slurpfile"],
+      "d": "This option reads all the JSON texts in the named file and binds an array of the parsed JSON values to the given global…",
+      "a": [{ "n": "variable name" }, { "n": "filename", "t": "f" }]
+    },
+    {
+      "n": ["--rawfile"],
+      "d": "This option reads in the named file and binds its contents to the given global variable",
+      "a": [{ "n": "variable name" }, { "n": "filename", "t": "f" }]
+    },
+    {
+      "n": ["--args"],
+      "d": "Remaining arguments are positional string arguments. These are available to the jq program as $ARGS.positional[]"
+    },
+    {
+      "n": ["--jsonargs"],
+      "d": "Remaining arguments are positional JSON text arguments. These are available to the jq program as $ARGS.positional[]"
+    },
+    {
+      "n": ["--run-tests"],
+      "d": "Runs the tests in the given file or standard input. This must be the last option given and does not honor all preceding…",
+      "a": [{ "n": "filename", "o": 1, "t": "f" }]
+    }
+  ],
+  "a": [
+    { "n": "filter", "d": "Must be enclosed in single quotes" },
+    { "n": "files", "o": 1, "v": 1, "t": "f" }
+  ]
+}

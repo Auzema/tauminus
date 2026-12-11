@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { Button, IconButton } from "@/design/Button.tsx";
 import { Close } from "@/design/icons.tsx";
+import { paneIds } from "@/features/workspace/layout.ts";
 
 /**
  * The first-launch hint over a local terminal (spec 3, 3-R9): connect an
@@ -20,11 +21,11 @@ export function FirstLaunchHint({ shell }: { shell: Workbench }) {
     shell.start.subscribe,
     shell.start.getSnapshot,
   );
-  // The focused pane is a shell on This computer, as the status bar says "Local shell".
-  const local = useSyncExternalStore(
-    shell.workspace.subscribe,
-    () => shell.workspace.focusedSpec()?.kind === "local",
-  );
+  // Changing focus inside a mixed tab must not move its controls mid-click.
+  const local = useSyncExternalStore(shell.workspace.subscribe, () => {
+    const tab = shell.workspace.activeTab;
+    return !!tab && paneIds(tab.root).every((id) => shell.workspace.specOf(id)?.kind === "local");
+  });
   const { configAliases } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   if (!firstLaunch || hintHidden || !local) return null;
   const run = (id: string) => {
@@ -33,7 +34,7 @@ export function FirstLaunchHint({ shell }: { shell: Workbench }) {
   return (
     <section
       aria-label="Getting started"
-      className="mx-2 mt-2 flex flex-wrap items-center gap-2.5 rounded-md border border-line bg-surface-1 px-2.5 py-1.5 text-xs text-muted"
+      className="mx-2 mt-2 flex flex-wrap items-center gap-2.5 rounded-md border border-line bg-surface-1 px-2.5 py-[7px] text-[11px] text-muted [&_.tm-btn]:rounded-sm [&_.tm-btn]:font-normal [&_.tm-btn]:text-foreground"
     >
       <span>Local shell ready. Optional:</span>
       <Button size="sm" onClick={() => run("hosts.add")}>

@@ -32,9 +32,19 @@ export type Action =
   | "pane.focusRight"
   | "pane.focusUp"
   | "pane.focusDown"
+  | "pane.moveLeft"
+  | "pane.moveRight"
+  | "pane.moveUp"
+  | "pane.moveDown"
+  | "pane.flipLayout"
+  | "pane.nextLayout"
+  | "pane.equalize"
   | "terminal.copy"
   | "terminal.paste"
   | "terminal.clear"
+  | "terminal.zoomIn"
+  | "terminal.zoomOut"
+  | "terminal.zoomReset"
   | "app.settings"
   | "hosts.add"
   | "hosts.toggle"
@@ -84,9 +94,19 @@ export const ACTIONS: readonly Action[] = [
   "pane.focusRight",
   "pane.focusUp",
   "pane.focusDown",
+  "pane.moveLeft",
+  "pane.moveRight",
+  "pane.moveUp",
+  "pane.moveDown",
+  "pane.flipLayout",
+  "pane.nextLayout",
+  "pane.equalize",
   "terminal.copy",
   "terminal.paste",
   "terminal.clear",
+  "terminal.zoomIn",
+  "terminal.zoomOut",
+  "terminal.zoomReset",
   "app.settings",
   "hosts.add",
   "hosts.toggle",
@@ -142,9 +162,20 @@ const OTHER: Bindings = {
   "pane.focusRight": ["alt+arrowright"],
   "pane.focusUp": ["alt+arrowup"],
   "pane.focusDown": ["alt+arrowdown"],
+  "pane.moveLeft": ["alt+shift+arrowleft"],
+  "pane.moveRight": ["alt+shift+arrowright"],
+  "pane.moveUp": ["alt+shift+arrowup"],
+  "pane.moveDown": ["alt+shift+arrowdown"],
+  "pane.flipLayout": [],
+  // The reference's split shortcut: split a single pane, else the next layout.
+  "pane.nextLayout": ["ctrl+shift+backslash"],
+  "pane.equalize": [],
   "terminal.copy": ["ctrl+shift+c"],
   "terminal.paste": ["ctrl+shift+v"],
   "terminal.clear": ["ctrl+shift+k"],
+  "terminal.zoomIn": ["ctrl+equal"],
+  "terminal.zoomOut": ["ctrl+minus"],
+  "terminal.zoomReset": ["ctrl+0"],
   "app.settings": ["ctrl+comma"],
   // Quick connect (ADR 0040): Add host opens with it focused.
   "hosts.add": ["ctrl+shift+o"],
@@ -198,9 +229,19 @@ const MAC: Bindings = {
   "pane.focusRight": ["meta+alt+arrowright"],
   "pane.focusUp": ["meta+alt+arrowup"],
   "pane.focusDown": ["meta+alt+arrowdown"],
+  "pane.moveLeft": ["meta+alt+shift+arrowleft"],
+  "pane.moveRight": ["meta+alt+shift+arrowright"],
+  "pane.moveUp": ["meta+alt+shift+arrowup"],
+  "pane.moveDown": ["meta+alt+shift+arrowdown"],
+  "pane.flipLayout": [],
+  "pane.nextLayout": ["meta+backslash"],
+  "pane.equalize": [],
   "terminal.copy": ["meta+c"],
   "terminal.paste": ["meta+v"],
   "terminal.clear": ["meta+k"],
+  "terminal.zoomIn": ["meta+equal"],
+  "terminal.zoomOut": ["meta+minus"],
+  "terminal.zoomReset": ["meta+0"],
   "app.settings": ["meta+comma"],
   "hosts.add": ["meta+shift+o"],
   "hosts.toggle": ["meta+shift+h"],
@@ -526,6 +567,10 @@ function format(modifiers: ReadonlySet<Modifier>, key: string): string {
 function keyOf(event: Pick<KeyboardEvent, "key" | "code">): string | undefined {
   const { key, code } = event;
   if (/^[A-Za-z0-9]$/.test(key)) return key.toLowerCase();
+  // "-", "=" and "+" follow their label too: German puts "-" on Slash and
+  // "+" on BracketRight, AZERTY "-" on Digit6, and the numpad has its own.
+  const sign = SIGN_NAMES[key];
+  if (sign) return sign;
   if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
   if (/^Digit[0-9]$/.test(code)) return code.slice(5);
   const named = CODE_NAMES[code];
@@ -542,6 +587,8 @@ function keyOf(event: Pick<KeyboardEvent, "key" | "code">): string | undefined {
   }
   return isKey(lowered) ? lowered : undefined;
 }
+
+const SIGN_NAMES: Record<string, string> = { "-": "minus", "=": "equal", "+": "equal" };
 
 const CODE_NAMES: Record<string, string> = {
   Tab: "tab",

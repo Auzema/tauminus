@@ -1,1 +1,37 @@
-{"n":["htop"],"d":"Improved top (interactive process viewer)","o":[{"n":["--help","-h"],"d":"Show help for htop"},{"n":["--no-color","-C"],"d":"Use a monochrome color scheme"},{"n":["--delay","-d"],"d":"Delay between updates, in tenths of sec","a":[{"n":"delay","s":[{"n":"10"},{"n":"1"},{"n":"60"}]}]},{"n":["--filter","-F"],"d":"Filter commands","a":[{"n":"filter"}]},{"n":["--highlight-changes","-H"],"d":"Highlight new and old processes","a":[{"n":"delay","d":"Delay between updates of highlights, in tenths of sec","s":[{"n":"10"},{"n":"1"},{"n":"60"}],"o":1}]},{"n":["--no-mouse","-M"],"d":"Disable the mouse"},{"n":["--pid","-p"],"d":"Show only the given PIDs","a":[{"n":"PID","v":1}]},{"n":["--sort-key","-s"],"d":"Sort by COLUMN in list view","a":[{"n":"column"}]},{"n":["--tree","-t"],"d":"Show the tree view"},{"n":["--user","-u"],"d":"Show only processes for a given user (or $USER)","a":[{"n":"user","s":[{"n":"$USER"}],"o":1}]},{"n":["--no-unicode","-U"],"d":"Do not use unicode but plain ASCII"},{"n":["--version","-V"],"d":"Print version info"}]}
+{
+  "n": ["htop"],
+  "d": "Improved top (interactive process viewer)",
+  "o": [
+    { "n": ["--help", "-h"], "d": "Show help for htop" },
+    { "n": ["--no-color", "-C"], "d": "Use a monochrome color scheme" },
+    {
+      "n": ["--delay", "-d"],
+      "d": "Delay between updates, in tenths of sec",
+      "a": [{ "n": "delay", "s": [{ "n": "10" }, { "n": "1" }, { "n": "60" }] }]
+    },
+    { "n": ["--filter", "-F"], "d": "Filter commands", "a": [{ "n": "filter" }] },
+    {
+      "n": ["--highlight-changes", "-H"],
+      "d": "Highlight new and old processes",
+      "a": [
+        {
+          "n": "delay",
+          "d": "Delay between updates of highlights, in tenths of sec",
+          "s": [{ "n": "10" }, { "n": "1" }, { "n": "60" }],
+          "o": 1
+        }
+      ]
+    },
+    { "n": ["--no-mouse", "-M"], "d": "Disable the mouse" },
+    { "n": ["--pid", "-p"], "d": "Show only the given PIDs", "a": [{ "n": "PID", "v": 1 }] },
+    { "n": ["--sort-key", "-s"], "d": "Sort by COLUMN in list view", "a": [{ "n": "column" }] },
+    { "n": ["--tree", "-t"], "d": "Show the tree view" },
+    {
+      "n": ["--user", "-u"],
+      "d": "Show only processes for a given user (or $USER)",
+      "a": [{ "n": "user", "s": [{ "n": "$USER" }], "o": 1 }]
+    },
+    { "n": ["--no-unicode", "-U"], "d": "Do not use unicode but plain ASCII" },
+    { "n": ["--version", "-V"], "d": "Print version info" }
+  ]
+}

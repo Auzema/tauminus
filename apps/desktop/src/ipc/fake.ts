@@ -9,6 +9,7 @@ import type {
   AgentInputGateView,
   AgentInputGuardView,
   CommandError,
+  ForegroundView,
   ZmodemView,
 } from "./bindings.ts";
 import type { FakeProjects } from "./fake-projects.ts";
@@ -150,6 +151,8 @@ class FakeShell implements TerminalSession {
   #secret = false;
   /** Waiting on a question's line for its answer, after `ask`. */
   #asking = false;
+  /** An agent CLI typed at the prompt (`claude`, `codex`), until `/exit` or Ctrl+C. */
+  #running: ForegroundView["agent"] = null;
   #size: GridSize;
   #ended = false;
   /** After `integrate`: prompts carry OSC 133 marks, as bash's integration. */
@@ -239,6 +242,14 @@ class FakeShell implements TerminalSession {
         this.#asking = false;
         this.#print(`\r\nanswer: ${this.#line}\r\n${this.#prompt}`);
         this.#line = "";
+      } else if (char === "\r" && this.#running) {
+        if (this.#line.trim() === "/exit") {
+          this.#running = null;
+          this.#print(`\r\n${this.#prompt}`);
+        } else {
+          this.#print("\r\n> ");
+        }
+        this.#line = "";
       } else if (char === "\r") {
         this.#print(this.#marked ? "\r\n\u001b]133;C\u0007" : "\r\n");
         this.#run(this.#line.trim());
@@ -246,6 +257,7 @@ class FakeShell implements TerminalSession {
       } else if (char === "\u0003") {
         // As a shell does: drop the line and show a new prompt.
         this.#line = "";
+        this.#running = null;
         this.#print(`^C\r\n${this.#prompt}`);
       } else if (char === "\u007f") {
         if (this.#line.length > 0) {
@@ -267,6 +279,10 @@ class FakeShell implements TerminalSession {
 
   async acknowledge(): Promise<void> {}
 
+  async foreground(): Promise<ForegroundView> {
+    return { running: this.#running !== null, agent: this.#running };
+  }
+
   async close(): Promise<void> {
     this.#exit(null);
   }
@@ -284,6 +300,12 @@ class FakeShell implements TerminalSession {
       case "sudo":
         this.#secret = true;
         this.#print("[sudo] password for me: ");
+        return;
+      case "claude":
+      case "codex":
+        // An agent CLI typed by hand: it runs in front of the shell.
+        this.#running = command === "claude" ? "claude-code" : "codex";
+        this.#print(`${command} (fake): type /exit to leave\r\n> `);
         return;
       case "later":
         // Output that arrives a moment after the command, as from a build.

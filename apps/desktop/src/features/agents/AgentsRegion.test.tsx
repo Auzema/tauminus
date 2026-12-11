@@ -114,7 +114,7 @@ describe("AgentsRegion", () => {
     await show(app);
     const heading = region().getByRole("heading", { level: 2 });
     await expect.element(heading.getByRole("button", { name: "Agents" })).toBeVisible();
-    await expect.element(heading.getByText("1 need input")).toBeVisible();
+    await expect.element(heading.getByRole("img", { name: "1 need input" })).toBeVisible();
     const groups = region()
       .getByRole("heading", { level: 3 })
       .elements()
@@ -375,7 +375,7 @@ describe("AgentsRegion", () => {
     }
   });
 
-  it("joins a row's place and time with a comma", async () => {
+  it("shows a row's place and its time apart, as the reference does", async () => {
     const { app, agents } = await setup();
     const host = app.hosts.getSnapshot().view.hosts[0];
     if (!host) throw new Error("the fake saved a host");
@@ -394,7 +394,9 @@ describe("AgentsRegion", () => {
       agents.report(a, { activity: "working" });
       await show(app);
       const text = () => region().getByRole("listitem").element().textContent ?? "";
-      await expect.poll(text).toContain("web, now");
+      await expect.poll(text).toContain("web");
+      expect(text()).toContain("now");
+      expect(text()).not.toContain(", now");
       expect(text()).not.toContain("\u00b7");
     } finally {
       vi.useRealTimers();
@@ -410,8 +412,15 @@ describe("AgentsRegion", () => {
         <AgentsRegion store={store} shell={app} />
       </div>,
     );
-    await expect.element(region().getByText("Could not load agent sessions: boom")).toBeVisible();
+    // One line: the dim cause, a text Retry, and the whole message in the tooltip.
+    const alert = region().getByRole("alert");
+    await expect.element(alert).toHaveTextContent("boomRetry");
+    expect(alert.element().getAttribute("data-tip")).toBe("Could not load agent sessions: boom");
+    expect(getComputedStyle(alert.element()).fontSize).toBe("12px");
     expect(region().getByText("No agent sessions").elements()).toHaveLength(0);
+    await alert.getByRole("button", { name: "Retry" }).click();
+    // The client still refuses, so the error comes back.
+    await expect.element(region().getByRole("alert")).toHaveTextContent("boomRetry");
   });
 
   it("says nothing about sessions before the first event arrives", async () => {
@@ -468,7 +477,7 @@ describe("AgentsRegion", () => {
     expect(svgOf("Working")?.getAttribute("class")).toContain("text-muted");
   });
 
-  it("shows the session name as the main line and the input kind as text", async () => {
+  it("shows the session name as the main line and names the input kind in the status mark", async () => {
     const { app, agents } = await setup();
     agents.trackHooks(null);
     const a = await agents.start({
@@ -484,8 +493,11 @@ describe("AgentsRegion", () => {
     const row = region().getByRole("listitem").element();
     // The session name (the runtime id, with no inventory name) is the main line.
     expect(row.querySelector(".font-medium")?.textContent).toBe("$1");
-    // The input kind is visible text on the row (9.2-R6).
-    expect(row.textContent).toContain("permission");
+    // As in the reference, the desktop row has no status words; the mark names the kind (9.2).
+    expect(row.textContent).not.toContain("permission");
+    expect(region().getByRole("img", { name: "Needs input: permission" }).elements()).toHaveLength(
+      1,
+    );
     // The CLI's readable name is the mark's accessible name.
     expect(region().getByRole("img", { name: "Claude Code" }).elements()).toHaveLength(1);
   });

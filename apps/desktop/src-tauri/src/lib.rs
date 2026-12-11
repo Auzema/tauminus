@@ -127,6 +127,7 @@ macro_rules! registered_commands {
             commands::session_resize,
             commands::session_acknowledge,
             commands::session_close,
+            commands::session_foreground,
             ssh::ssh_prompt_reply,
             host_opens::host_open_begin,
             host_opens::host_open_cancel,
@@ -403,7 +404,12 @@ macro_rules! registered_commands {
             diff_notes::git_diff_notes_consume,
             git::git_stage,
             git::git_unstage,
+            git::git_select_commit_tree,
             git::git_commit,
+            git::git_push,
+            git::git_rollback,
+            git::git_head_message,
+            git::git_ignored,
             lifecycle::app_lifecycle_status::<tauri::Wry>,
             lifecycle::app_lifecycle_watch,
             lifecycle::app_window_minimize::<tauri::Wry>,
@@ -1601,6 +1607,8 @@ pub fn run() -> anyhow::Result<()> {
                         .map_err(|e| e.to_string())
                 }));
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "linux")]
+                lifecycle::install_resize_border(&window)?;
                 let focused = window.is_focused().unwrap_or(true);
                 app.state::<notices::Notices>().set_focused(focused);
                 app.state::<notices::agents::AgentNotices>().focus(focused);

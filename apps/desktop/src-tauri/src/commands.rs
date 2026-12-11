@@ -327,6 +327,61 @@ pub(crate) async fn session_close(
     Ok(sessions.close_and_wait(session_id).await?)
 }
 
+/// The activity needed for polling and the optional badge for a known agent.
+#[derive(Debug, Serialize, Type)]
+pub(crate) struct ForegroundView {
+    running: bool,
+    agent: Option<ForegroundAgentView>,
+}
+
+/// Fixed identifiers for the agent marks a local terminal can show.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ForegroundAgentView {
+    ClaudeCode,
+    Codex,
+    #[serde(rename = "opencode")]
+    OpenCode,
+    GeminiCli,
+    Hermes,
+    Omp,
+    Pi,
+    Cursor,
+}
+
+impl From<tauminus_app::ports::Foreground> for ForegroundView {
+    fn from(state: tauminus_app::ports::Foreground) -> Self {
+        use tauminus_app::ports::{Foreground, ForegroundAgent};
+        let agent = match state {
+            Foreground::Idle | Foreground::Running => None,
+            Foreground::Agent(agent) => Some(match agent {
+                ForegroundAgent::ClaudeCode => ForegroundAgentView::ClaudeCode,
+                ForegroundAgent::Codex => ForegroundAgentView::Codex,
+                ForegroundAgent::OpenCode => ForegroundAgentView::OpenCode,
+                ForegroundAgent::GeminiCli => ForegroundAgentView::GeminiCli,
+                ForegroundAgent::Hermes => ForegroundAgentView::Hermes,
+                ForegroundAgent::Omp => ForegroundAgentView::Omp,
+                ForegroundAgent::Pi => ForegroundAgentView::Pi,
+                ForegroundAgent::Cursor => ForegroundAgentView::Cursor,
+            }),
+        };
+        Self {
+            running: state != Foreground::Idle,
+            agent,
+        }
+    }
+}
+
+/// Whether a local shell has foreground work and which known agent, if any, to mark.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn session_foreground(
+    sessions: State<'_, Arc<SessionManager>>,
+    id: SessionHandle,
+) -> Result<ForegroundView, CommandError> {
+    Ok(sessions.foreground(id.into()).await?.into())
+}
+
 #[cfg(all(test, feature = "bench-mixed-profile"))]
 mod bench_path_tests {
     use std::ffi::OsStr;

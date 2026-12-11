@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useState } from "react";
+import { Refresh } from "@/design/icons.tsx";
 import { Button } from "@/design/index.ts";
+import { InfoTip, Pill } from "./parts.tsx";
 import type { AgentsClient, LaunchModeView } from "@/ipc/agents.ts";
 
 export function LocalAgentDefault({ agents }: { agents: () => Promise<AgentsClient> }) {
@@ -52,36 +54,47 @@ export function LocalAgentDefault({ agents }: { agents: () => Promise<AgentsClie
   }
 
   return (
-    <section aria-label="Local agent launch default">
-      <h3>Launch default for This computer</h3>
-      {mode ? (
-        <output>{mode === "supervised" ? "Supervised" : "Full access"}</output>
-      ) : (
-        !error && <output>Reading the launch default…</output>
-      )}
-      {mode === "fullAccess" && (
-        <>
-          <p>
-            Switch to Supervised for new launches and resumes. Running processes keep their launch
-            mode.
+    <section aria-label="Local agent launch default" className="tm-set-row tm-set-row-center">
+      <div className="tm-set-text">
+        <span className="tm-set-label tm-set-label-tip">
+          Launch mode
+          <InfoTip text="How new agent launches and resumes on This computer start. Running processes keep their launch mode." />
+        </span>
+        <p className="tm-set-meta">
+          <span>This computer</span>
+        </p>
+        {error && (
+          <p role="alert" className="tm-set-error">
+            {error}
           </p>
-          <Button size="sm" disabled={saving} onClick={() => void supervise()}>
+        )}
+      </div>
+      <div className="tm-set-ctl tm-set-ctl-row">
+        {mode ? (
+          <Pill tone={mode === "supervised" ? "ok" : "warn"}>
+            {mode === "supervised" ? "Supervised" : "Full access"}
+          </Pill>
+        ) : (
+          !error && <span className="tm-set-desc">Reading the launch default…</span>
+        )}
+        {mode === "fullAccess" && (
+          <Button size="sm" variant="primary" disabled={saving} onClick={() => void supervise()}>
             Use Supervised by default
           </Button>
-        </>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {!mode && error && (
-        <Button
-          size="sm"
-          onClick={() => {
-            setError("");
-            void readDefault();
-          }}
-        >
-          Retry
-        </Button>
-      )}
+        )}
+        {!mode && error && (
+          <Button
+            size="sm"
+            icon={<Refresh />}
+            onClick={() => {
+              setError("");
+              void readDefault();
+            }}
+          >
+            Retry
+          </Button>
+        )}
+      </div>
     </section>
   );
 }

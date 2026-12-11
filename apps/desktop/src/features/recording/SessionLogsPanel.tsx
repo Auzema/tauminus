@@ -5,6 +5,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { SessionCommandError, type RecordingView, type RecordingsClient } from "@/ipc/index.ts";
 import { Player, clock } from "./Player.tsx";
+import { Button, IconButton } from "@/design/Button.tsx";
+import { Select } from "@/design/Select.tsx";
+import { Download, Locked, Play, RecordMark, ScrollMark, Trash, Upload } from "@/design/icons.tsx";
+import "@/features/snippets/term-tools.css";
 
 interface Props {
   client: RecordingsClient;
@@ -112,24 +116,36 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
     );
   });
   return (
-    <section role="tabpanel" aria-label="Session logs" className="grid min-w-0 gap-3">
-      {locked && (
-        <p>
-          Unlock the vault to search, replay, or export logs. Recording can continue after its key
-          has been created.
+    <section role="tabpanel" aria-label="Session logs" className="tm-tt">
+      {(locked || allHosts || host === null) && (
+        <div className="tm-tt-bar">
+          {locked && (
+            <p
+              className="tm-tt-hint"
+              data-tip="Recording can continue after its key has been created."
+            >
+              <Locked />
+              <span>Unlock the vault to search, replay, or export logs.</span>
+            </p>
+          )}
+          {(allHosts || host === null) && (
+            <Button
+              size="sm"
+              className="tm-tt-push"
+              icon={<Upload />}
+              disabled={busy}
+              onClick={() => (locked ? onUnlock(() => void importCast()) : void importCast())}
+            >
+              Import recording
+            </Button>
+          )}
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="tm-tt-error">
+          {error}
         </p>
       )}
-      {(allHosts || host === null) && (
-        <button
-          type="button"
-          className="tm-btn tm-btn-sm justify-self-start"
-          disabled={busy}
-          onClick={() => (locked ? onUnlock(() => void importCast()) : void importCast())}
-        >
-          Import recording
-        </button>
-      )}
-      {error && <p role="alert">{error}</p>}
       <div
         className={
           playing
@@ -138,147 +154,140 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
         }
       >
         <div className="min-w-0">
-          {!records && !error && <output>Loading session logs…</output>}
+          {!records && !error && <output className="tm-tt-hint">Loading session logs…</output>}
           {records?.length === 0 && (
-            <p>
-              No recordings yet{allHosts ? "" : " for this host"}. Start recording from the terminal
-              tab menu.
-            </p>
+            <div className="tm-tt-empty">
+              <RecordMark />
+              <p>No recordings yet{allHosts ? "" : " for this host"}.</p>
+              <p className="tm-tt-hint">Start recording from the terminal tab menu.</p>
+            </div>
           )}
           {!!records?.length && (
-            <>
-              <div className="flex flex-wrap items-end gap-2">
-                <label>
-                  Project
-                  <select
-                    className="tm-input"
-                    value={project}
-                    onChange={(e) => setProject(e.target.value)}
-                  >
-                    <option value="">All projects</option>
-                    {options("project").map((value) => (
-                      <option key={value} value={value}>
-                        {projects?.find((p) => p.id === value)?.name ?? value}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Session
-                  <select
-                    className="tm-input"
-                    value={session}
-                    onChange={(e) => setSession(e.target.value)}
-                  >
-                    <option value="">All sessions</option>
-                    {options("session").map((value) => (
-                      <option key={value}>{value}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Recorded on
-                  <input
-                    type="date"
-                    className="tm-input"
-                    value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                  />
-                </label>
+            <div className="tm-tt">
+              <div className="tm-tt-bar">
+                <Select
+                  aria-label="Project"
+                  value={project}
+                  options={[
+                    { value: "", label: "All projects" },
+                    ...options("project").map((value) => ({
+                      value,
+                      label: projects?.find((p) => p.id === value)?.name ?? value,
+                    })),
+                  ]}
+                  onChange={setProject}
+                />
+                <Select
+                  aria-label="Session"
+                  value={session}
+                  options={[
+                    { value: "", label: "All sessions" },
+                    ...options("session").map((value) => ({ value, label: value })),
+                  ]}
+                  onChange={setSession}
+                />
+                <input
+                  type="date"
+                  aria-label="Recorded on"
+                  data-tip="Recorded on"
+                  className="tm-input"
+                  value={date}
+                  onChange={(e) => setDate(e.target.value)}
+                />
               </div>
-              {visible?.length === 0 && <p>No recordings match these filters.</p>}
-              <ul aria-label="Session logs" className="divide-y divide-line">
+              {visible?.length === 0 && (
+                <p className="tm-tt-hint">No recordings match these filters.</p>
+              )}
+              <ul aria-label="Session logs" className="tm-tt-rows">
                 {visible?.map((r) => (
-                  <li key={r.id} className="flex flex-wrap items-center gap-2 py-2">
-                    <div className="min-w-0 flex-1">
+                  <li key={r.id} aria-current={playing?.id === r.id || undefined}>
+                    <ScrollMark />
+                    <div className="tm-tt-main">
                       <strong>{r.title}</strong>
                       {allHosts && (
-                        <span className="ml-2 text-xs text-muted">
+                        <small>
                           {r.host === null
                             ? "This computer"
                             : (hosts?.find((h) => h.id === r.host)?.label ??
                               `Removed host (${r.host})`)}
-                        </span>
+                        </small>
                       )}
-                      <p className="break-words text-xs text-muted">
+                      <small>
                         {new Date(r.startedMs ?? 0).toLocaleString()} ·{" "}
                         {clock((r.durationMs ?? 0) / 1000)}
                         {r.project && ` · ${r.project}`}
                         {r.session && ` · Session ${r.session}`}
                         {!r.complete && " · In progress or interrupted"}
                         {r.truncated && " · Stopped early"}
-                      </p>
+                      </small>
                     </div>
-                    <button
-                      type="button"
-                      className="tm-btn tm-btn-ghost tm-btn-sm"
-                      aria-label={`Play ${r.title}`}
-                      aria-pressed={playing?.id === r.id}
-                      onClick={() => {
-                        setPlaying(r);
-                        setDeleting(undefined);
-                      }}
-                    >
-                      Replay
-                    </button>
-                    <button
-                      type="button"
-                      className="tm-btn tm-btn-ghost tm-btn-sm"
-                      disabled={busy}
-                      aria-label={`Export ${r.title}`}
-                      onClick={() => void download(r)}
-                    >
-                      Export
-                    </button>
-                    <button
-                      type="button"
-                      className="tm-btn tm-btn-ghost tm-btn-sm"
-                      disabled={busy}
-                      aria-label={`Delete ${r.title}`}
-                      onClick={() => setDeleting(r)}
-                    >
-                      Delete
-                    </button>
+                    <div className="tm-tt-acts">
+                      <Button
+                        size="sm"
+                        icon={<Play />}
+                        aria-label={`Play ${r.title}`}
+                        aria-pressed={playing?.id === r.id}
+                        onClick={() => {
+                          setPlaying(r);
+                          setDeleting(undefined);
+                        }}
+                      >
+                        Replay
+                      </Button>
+                      <IconButton
+                        size="sm"
+                        label={`Export ${r.title}`}
+                        icon={<Download />}
+                        disabled={busy}
+                        onClick={() => void download(r)}
+                      />
+                      <IconButton
+                        size="sm"
+                        variant="danger"
+                        label={`Delete ${r.title}`}
+                        icon={<Trash />}
+                        disabled={busy}
+                        onClick={() => setDeleting(r)}
+                      />
+                    </div>
                   </li>
                 ))}
               </ul>
               {deleting && (
-                <div>
+                <div className="tm-tt-box">
                   <p>Delete the recording “{deleting.title}” from this computer?</p>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="tm-btn"
-                    onClick={() => setDeleting(undefined)}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    className="tm-btn"
-                    onClick={() =>
-                      void (async () => {
-                        setBusy(true);
-                        try {
-                          await client.remove(deleting.id);
-                          if (alive.current) {
-                            setDeleting(undefined);
-                            reload();
+                  <div className="tm-tt-acts">
+                    <Button size="sm" disabled={busy} onClick={() => setDeleting(undefined)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      icon={<Trash />}
+                      disabled={busy}
+                      onClick={() =>
+                        void (async () => {
+                          setBusy(true);
+                          try {
+                            await client.remove(deleting.id);
+                            if (alive.current) {
+                              setDeleting(undefined);
+                              reload();
+                            }
+                          } catch (reason) {
+                            if (alive.current) setError(messageOf(reason));
+                          } finally {
+                            if (alive.current) setBusy(false);
                           }
-                        } catch (reason) {
-                          if (alive.current) setError(messageOf(reason));
-                        } finally {
-                          if (alive.current) setBusy(false);
-                        }
-                      })()
-                    }
-                  >
-                    Delete recording
-                  </button>
+                        })()
+                      }
+                    >
+                      Delete recording
+                    </Button>
+                  </div>
                 </div>
               )}
-            </>
+            </div>
           )}
         </div>
         {playing && (

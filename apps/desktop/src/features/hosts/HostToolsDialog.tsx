@@ -12,8 +12,21 @@ import { SnippetsPage } from "@/features/snippets/SnippetsPage.tsx";
 import { TunnelsPage } from "@/features/forwards/TunnelsPage.tsx";
 import { KeysPage } from "@/features/vault/KeysPage.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
-import type { AnswerSpec, HostLinkClient, LinkView, PromptKind } from "@/ipc/index.ts";
+import type { AnswerSpec, HostLinkClient, HostView, LinkView, PromptKind } from "@/ipc/index.ts";
 import { Dialog } from "@/design/Dialog.tsx";
+import { Select, type SelectOption } from "@/design/Select.tsx";
+import {
+  FolderOpen,
+  Funnel,
+  KeyMark,
+  Plus,
+  Refresh,
+  ScrollMark,
+  Server,
+  Star,
+  TerminalMark,
+  TunnelMark,
+} from "@/design/icons.tsx";
 import type { InventoryView, PreflightClient } from "@/ipc/preflight.ts";
 
 import { AddHostDialog } from "./AddHostDialog.tsx";
@@ -22,7 +35,10 @@ import { useEditorRun } from "./editor-run.ts";
 import { GroupForm, HostForm } from "./HostEditForm.tsx";
 import { inheritedConnection } from "./host-edit.ts";
 import { useHostSessions } from "./use-host-sessions.ts";
-import { hostAxes, observedAt } from "./host-axes.ts";
+import { InfoTip } from "@/features/settings-dialog/parts.tsx";
+
+import { hostPort } from "./add-host.ts";
+import { connectionState, hostAxes, observedAt } from "./host-axes.ts";
 import { connectionOf, knownText, runtimeFix } from "./host-status.ts";
 import { isProd } from "./hosts-store.ts";
 import { rescanReason } from "./inventory-store.ts";
@@ -62,9 +78,9 @@ function HostEnvironment({
   const [nowMs] = useState(Date.now);
   return (
     <dl>
-      {(["shells", "runtimes"] as const).map((group) => (
+      {(["runtimes", "shells"] as const).map((group) => (
         <div key={group}>
-          <dt>{group === "shells" ? "Shells" : "Runtimes"}</dt>
+          <dt>{group === "shells" ? "Shells" : "Runtimes found"}</dt>
           <dd>
             {probeText(
               inventory?.probes.find((item) => item.group === group),
@@ -177,6 +193,14 @@ function ReconnectHost({
 }
 
 const sections = ["Hosts", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"] as const;
+/** Each section's mark in the nav, as in the reference. */
+const sectionIcon = {
+  Hosts: Server,
+  SFTP: FolderOpen,
+  "Keys & vaults": KeyMark,
+  Tunnels: TunnelMark,
+  "Terminal tools": ScrollMark,
+} as const;
 type Section = (typeof sections)[number];
 export function HostToolsDialog({
   backToMore,
@@ -307,6 +331,14 @@ export function HostToolsDialog({
     .orderedHosts()
     .filter((item) => (!tag || item.tags.includes(tag)) && (!onlyFavourites || item.favourite));
   const tags = [...new Set(view.hosts.flatMap((item) => item.tags))].toSorted();
+  const targetOptions: SelectOption[] = [
+    { value: "", label: "This computer" },
+    ...(missing
+      ? [{ value: target, label: "Saved host unavailable", disabled: true, reason: "Removed" }]
+      : []),
+    ...(host && !listed.some((item) => item.id === target) ? [hostOption(host)] : []),
+    ...listed.map(hostOption),
+  ];
   const link = host ? hostLinks.get(host.id) : undefined;
   const hostDisabled = connectionOf(link)?.kind === "disabled";
   const hostInventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
@@ -439,89 +471,64 @@ export function HostToolsDialog({
           : undefined
       }
     >
-      <div className="tm-host-tools-target flex flex-wrap items-end gap-3 border-b border-line p-3">
-        <label>
-          Filter by tag
-          <select
-            className="tm-input"
-            disabled={
-              Boolean(editing) || tunnelEditing || snippetEditing || Boolean(savingFavourite)
-            }
-            value={tag}
-            onChange={(event) => {
-              const value = event.target.value;
-              setTag(value);
-              if (host && value && !host.tags.includes(value)) changeTarget("");
-            }}
-          >
-            <option value="">All tags</option>
-            {tags.map((item) => (
-              <option key={item}>{item}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Target host
-          <select
-            className="tm-input"
+      <div className="tm-host-tools-target">
+        <span className="tm-host-tools-pick">
+          <span id={`${titleId}-target`}>Target host</span>
+          <Select
+            aria-labelledby={`${titleId}-target`}
             disabled={Boolean(editing) || tunnelEditing || snippetEditing}
             value={target}
-            onChange={(event) => changeTarget(event.target.value)}
-          >
-            <option value="">This computer</option>
-            {missing && (
-              <option value={target} disabled>
-                Saved host unavailable
-              </option>
-            )}
-            {host && !listed.some((item) => item.id === target) && (
-              <option value={target}>
-                {host.label}
-                {isProd(host) ? " (production)" : ""}
-              </option>
-            )}
-            {listed.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-                {isProd(item) ? " (production)" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={onlyFavourites}
-            disabled={
-              Boolean(editing) || tunnelEditing || snippetEditing || Boolean(savingFavourite)
-            }
-            onChange={(event) => {
-              setOnlyFavourites(event.target.checked);
-              if (event.target.checked && host && !host.favourite) changeTarget("");
-            }}
-          />{" "}
-          Favourites only
-        </label>
+            options={targetOptions}
+            onChange={changeTarget}
+          />
+        </span>
         {host && !editing && (
           <button
-            className="tm-btn"
+            className="tm-host-tools-icon"
             type="button"
+            aria-label="Favourite"
+            data-tip={host.favourite ? "Remove from favourites" : "Add to favourites"}
             aria-pressed={host.favourite}
             disabled={Boolean(savingFavourite)}
             onClick={() => void toggleFavourite()}
           >
-            Favourite
+            <Star weight={host.favourite ? "fill" : "regular"} />
           </button>
         )}
-        {host && isProd(host) && (
-          <span className="rounded border border-warn px-2 text-warn">Production</span>
-        )}
-        <output>
-          {section === "Tunnels" &&
-            host &&
-            (host.protocol === "ssh" ? "Supervised SSH link: " : "Terminal connection: ")}
-          {connection}
+        <HostFilter
+          disabled={Boolean(editing) || tunnelEditing || snippetEditing || Boolean(savingFavourite)}
+          tagLabelId={`${titleId}-tag`}
+          tag={tag}
+          tags={tags}
+          onlyFavourites={onlyFavourites}
+          onTag={(value) => {
+            setTag(value);
+            if (host && value && !host.tags.includes(value)) changeTarget("");
+          }}
+          onFavourites={(only) => {
+            setOnlyFavourites(only);
+            if (only && host && !host.favourite) changeTarget("");
+          }}
+        />
+        <output
+          className="tm-host-tools-state"
+          data-state={stateTone(connection)}
+          data-tip={
+            (section === "Tunnels" && host
+              ? host.protocol === "ssh"
+                ? "Supervised SSH link: "
+                : "Terminal connection: "
+              : "") + connection
+          }
+        >
+          <span className="tm-host-tools-dot" aria-hidden="true" />
+          {host
+            ? `${hostAddress(host)}, ${stateWord(connection)}`
+            : missing
+              ? "Saved host unavailable"
+              : `Local, ${shell.localOs}`}
         </output>
+        {host && isProd(host) && <span className="tm-host-tools-prod">Production</span>}
       </div>
       {editing === "group" && (groupId === null || group) ? (
         <GroupForm
@@ -552,160 +559,109 @@ export function HostToolsDialog({
         />
       ) : (
         <div className="tm-host-tools-layout" data-level={level}>
-          <nav
-            ref={nav}
-            aria-label="Host tools sections"
-            className="flex flex-wrap gap-1 sm:flex-col"
-          >
-            {sections.map((item) => (
-              <button
-                type="button"
-                className="tm-btn"
-                aria-current={section === item ? "page" : undefined}
-                disabled={(tunnelEditing || snippetEditing) && section !== item}
-                key={item}
-                onClick={() => {
-                  if (item !== section) setNewTunnelProject(undefined);
-                  setSection(item);
-                  setLevel("page");
-                  if (compact) {
-                    requestAnimationFrame(() => page.current?.focus());
-                  }
-                  setMessage("");
-                }}
-              >
-                {item}
-              </button>
-            ))}
+          <nav ref={nav} aria-label="Host tools sections" className="tm-ht-nav">
+            {sections.map((item) => {
+              const Mark = sectionIcon[item];
+              return (
+                <button
+                  type="button"
+                  aria-current={section === item ? "page" : undefined}
+                  disabled={(tunnelEditing || snippetEditing) && section !== item}
+                  key={item}
+                  onClick={() => {
+                    if (item !== section) setNewTunnelProject(undefined);
+                    setSection(item);
+                    setLevel("page");
+                    if (compact) {
+                      requestAnimationFrame(() => page.current?.focus());
+                    }
+                    setMessage("");
+                  }}
+                >
+                  <Mark aria-hidden="true" />
+                  {item}
+                </button>
+              );
+            })}
           </nav>
           {(!compact || level === "page") && (
-            <section
-              ref={page}
-              tabIndex={-1}
-              className="min-w-0 flex-1 space-y-3"
-              aria-label={section}
-            >
+            <section ref={page} tabIndex={-1} className="tm-ht-page" aria-label={section}>
               {section === "Hosts" && (
                 <>
-                  <button
-                    className="tm-btn"
-                    type="button"
-                    disabled={targetPending}
-                    onClick={() => startEditing("add")}
-                  >
-                    Add host
-                  </button>
-                  {host && (
+                  <div className="tm-ht-head">
+                    <h3>{host?.label ?? (missing ? "Saved host unavailable" : "This computer")}</h3>
                     <button
                       className="tm-btn"
                       type="button"
                       disabled={targetPending}
-                      onClick={() => startEditing("edit")}
+                      onClick={() => startEditing("add")}
                     >
-                      Edit host
+                      <Plus aria-hidden="true" />
+                      Add host
                     </button>
+                  </div>
+                  {!missing && (
+                    // As the reference: one list of eight rows, where it
+                    // connects first; the protocol only when it is not SSH.
+                    <dl>
+                      <dt>Address</dt>
+                      <dd className="tm-ht-mono">
+                        {host
+                          ? host.protocol === "ssh" && host.target
+                            ? hostPort(hostAddress(host), host.target.destination.port)
+                            : hostAddress(host)
+                          : "Local, no SSH"}
+                      </dd>
+                      {!host && (
+                        <>
+                          <dt>Identity</dt>
+                          <dd>Not needed</dd>
+                        </>
+                      )}
+                      {host && host.protocol !== "ssh" && (
+                        <>
+                          <dt>Protocol</dt>
+                          <dd>{host.protocol.toUpperCase()}</dd>
+                        </>
+                      )}
+                      {host?.notes && (
+                        <>
+                          <dt>Notes</dt>
+                          <dd className="whitespace-pre-wrap break-words">{host.notes}</dd>
+                        </>
+                      )}
+                    </dl>
                   )}
-                  <h3>{host?.label ?? (missing ? "Saved host unavailable" : "This computer")}</h3>
                   {axes && (
                     <dl aria-label="Status">
                       <dt>Connection</dt>
-                      <dd>{axes.connection}</dd>
+                      <dd>
+                        {axes.connection}
+                        {link?.kind === "status" && (
+                          // What a session survives, as a tip that the
+                          // keyboard reaches too.
+                          <InfoTip
+                            text={`Survives logout: ${knownText(link.survivesLogout)}. Survives reboot: ${knownText(link.survivesReboot)}.`}
+                          />
+                        )}
+                      </dd>
                       <dt>Runtime</dt>
                       <dd>{axes.runtime}</dd>
                       <dt>Freshness</dt>
                       <dd>{axes.freshness}</dd>
-                      {link?.kind === "status" && (
-                        <>
-                          <dt>Survives logout</dt>
-                          <dd>{knownText(link.survivesLogout)}</dd>
-                          <dt>Survives reboot</dt>
-                          <dd>{knownText(link.survivesReboot)}</dd>
-                        </>
-                      )}
                       {axes.state !== undefined && (
                         <>
                           <dt>Host state</dt>
                           <dd>{axes.state}</dd>
                         </>
                       )}
-                    </dl>
-                  )}
-                  {host && (
-                    <dl>
-                      <dt>Address</dt>
-                      <dd>{host.address}</dd>
-                      <dt>Protocol</dt>
-                      <dd>{host.protocol.toUpperCase()}</dd>
-                      {host.notes && (
-                        <>
-                          <dt>Notes</dt>
-                          <dd className="whitespace-pre-wrap break-words">{host.notes}</dd>
-                        </>
-                      )}
-                      {host.protocol !== "telnet" && (
+                      {host && host.protocol !== "telnet" && (
                         <>
                           <dt>Identity</dt>
                           <dd>{identity ?? "Host defaults"}</dd>
                         </>
                       )}
                     </dl>
-                  )}
-                  {host &&
-                    (host.protocol === "ssh" ? (
-                      <ReconnectHost
-                        key={host.id}
-                        client={shell.hostLinks}
-                        host={host.id}
-                        disabled={hostDisabled}
-                        report={setMessage}
-                      />
-                    ) : (
-                      // Telnet and Mosh keep no host link: each failed pane
-                      // opens again through its own protocol, and live panes
-                      // stay as they are.
-                      <button
-                        type="button"
-                        className="tm-btn"
-                        disabled={!sessions?.retryable}
-                        title={
-                          sessions?.retryable
-                            ? undefined
-                            : "No terminal of this host failed or lost its connection"
-                        }
-                        onClick={() => {
-                          if (
-                            host.protocol === "ssh" ||
-                            shell.hostActions.retryFailedPanes(host.id, host.protocol) === 0
-                          )
-                            setMessage("No terminal of this host could be opened again.");
-                        }}
-                      >
-                        Reconnect
-                      </button>
-                    ))}
-                  {host && runtimeFixOf(link) && (
-                    // The runtime axis's fix (spec 2.4-R3): Updates and
-                    // dependencies installs and updates tmux and Herdr Core.
-                    <button
-                      type="button"
-                      className="tm-btn"
-                      onClick={() => {
-                        onClose();
-                        shell.settings.open({ group: "updates", host: host.id });
-                      }}
-                    >
-                      {runtimeFixOf(link)?.label}
-                    </button>
-                  )}
-                  {host && (
-                    <button
-                      className="tm-btn"
-                      type="button"
-                      disabled={deleting}
-                      onClick={() => askDelete(host.id)}
-                    >
-                      Delete host…
-                    </button>
                   )}
                   {!missing && (
                     <>
@@ -714,44 +670,132 @@ export function HostToolsDialog({
                         client={shell.preflight}
                         host={host?.id ?? null}
                       />
-                      {host?.protocol === "ssh" ? (
-                        <GuardHelperSection
-                          key={`guard-helper-${host.id}`}
-                          client={shell.guard}
-                          hostId={host.id}
-                          label={host.label}
-                          watch={loginWatch(host, link, vault.identities)}
-                        />
-                      ) : null}
-                      <h4>Projects</h4>
-                      <ul>
-                        {projects
-                          .filter((p) => p.host === (host?.id ?? null))
-                          .map((p) => (
-                            <li key={p.id}>{p.name}</li>
-                          ))}
-                      </ul>
+                      <dl>
+                        <dt>Projects</dt>
+                        <dd>
+                          {projects
+                            .filter((p) => p.host === (host?.id ?? null))
+                            .map((p) => p.name)
+                            .join(", ") || "None yet"}
+                        </dd>
+                      </dl>
+                    </>
+                  )}
+                  <div className="tm-ht-actions">
+                    {!missing && (
                       <button
                         className="tm-btn"
                         type="button"
                         disabled={hostDisabled}
                         onClick={() => void openTerminal()}
                       >
+                        <TerminalMark aria-hidden="true" />
                         Open terminal
                       </button>
-                      {host && (
+                    )}
+                    {host && (
+                      <button
+                        type="button"
+                        className="tm-btn"
+                        disabled={host.protocol === "telnet" || !shell.files}
+                        onClick={browse}
+                      >
+                        <FolderOpen aria-hidden="true" />
+                        Browse files
+                      </button>
+                    )}
+                    {host && !missing && (
+                      <button
+                        type="button"
+                        className="tm-btn"
+                        disabled={scanReason !== undefined}
+                        title={scanReason}
+                        onClick={() => void shell.inventory?.scan(host.id, { label: host.label })}
+                      >
+                        <Refresh aria-hidden="true" />
+                        Rescan sessions
+                      </button>
+                    )}
+                    {host &&
+                      (host.protocol === "ssh" ? (
+                        // As the reference: an SSH host that is up has nothing to reconnect.
+                        stateTone(connection) !== "on" && (
+                          <ReconnectHost
+                            key={host.id}
+                            client={shell.hostLinks}
+                            host={host.id}
+                            disabled={hostDisabled}
+                            report={setMessage}
+                          />
+                        )
+                      ) : (
+                        // Telnet and Mosh keep no host link: each failed pane
+                        // opens again through its own protocol, and live panes
+                        // stay as they are.
                         <button
                           type="button"
                           className="tm-btn"
-                          disabled={scanReason !== undefined}
-                          title={scanReason}
-                          onClick={() => void shell.inventory?.scan(host.id, { label: host.label })}
+                          disabled={!sessions?.retryable}
+                          title={
+                            sessions?.retryable
+                              ? undefined
+                              : "No terminal of this host failed or lost its connection"
+                          }
+                          onClick={() => {
+                            if (
+                              host.protocol === "ssh" ||
+                              shell.hostActions.retryFailedPanes(host.id, host.protocol) === 0
+                            )
+                              setMessage("No terminal of this host could be opened again.");
+                          }}
                         >
-                          Rescan sessions
+                          Reconnect
                         </button>
-                      )}
-                    </>
-                  )}
+                      ))}
+                    {host && runtimeFixOf(link) && (
+                      // The runtime axis's fix (spec 2.4-R3): Updates and
+                      // dependencies installs and updates tmux and Herdr Core.
+                      <button
+                        type="button"
+                        className="tm-btn"
+                        onClick={() => {
+                          onClose();
+                          shell.settings.open({ group: "updates", host: host.id });
+                        }}
+                      >
+                        {runtimeFixOf(link)?.label}
+                      </button>
+                    )}
+                    {host && (
+                      <button
+                        className="tm-btn"
+                        type="button"
+                        disabled={targetPending}
+                        onClick={() => startEditing("edit")}
+                      >
+                        Edit host
+                      </button>
+                    )}
+                    {host && (
+                      <button
+                        className="tm-btn tm-btn-danger"
+                        type="button"
+                        disabled={deleting}
+                        onClick={() => askDelete(host.id)}
+                      >
+                        Delete host…
+                      </button>
+                    )}
+                  </div>
+                  {!missing && host?.protocol === "ssh" ? (
+                    <GuardHelperSection
+                      key={`guard-helper-${host.id}`}
+                      client={shell.guard}
+                      hostId={host.id}
+                      label={host.label}
+                      watch={loginWatch(host, link, vault.identities)}
+                    />
+                  ) : null}
                 </>
               )}
               {section === "SFTP" && shell.files && (
@@ -767,16 +811,6 @@ export function HostToolsDialog({
                   footer={sftpFooter}
                   compact={compact}
                 />
-              )}
-              {section === "Hosts" && host && (
-                <button
-                  type="button"
-                  className="tm-btn"
-                  disabled={!host || host.protocol === "telnet" || !shell.files}
-                  onClick={browse}
-                >
-                  Browse files
-                </button>
               )}
               {section === "Keys & vaults" && (
                 <KeysPage
@@ -811,30 +845,41 @@ export function HostToolsDialog({
                 ))}
               {section === "Terminal tools" && (
                 <>
-                  <div role="tablist" aria-label="Terminal tools" className="flex gap-2">
-                    {(["Snippets", "Session logs", "History"] as const).map((tab) => (
-                      <button
-                        key={tab}
-                        role="tab"
-                        aria-selected={terminalTab === tab}
-                        className="tm-btn"
-                        disabled={snippetEditing && tab !== terminalTab}
-                        onClick={() => setTerminalTab(tab)}
+                  <div className="tm-tt-head">
+                    <div
+                      role="tablist"
+                      aria-label="Terminal tools"
+                      className="tm-keys-seg tm-tt-tabs"
+                    >
+                      {(["Snippets", "Session logs", "History"] as const).map((tab) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          role="tab"
+                          aria-selected={terminalTab === tab}
+                          disabled={snippetEditing && tab !== terminalTab}
+                          onClick={() => setTerminalTab(tab)}
+                        >
+                          {tab}
+                        </button>
+                      ))}
+                    </div>
+                    {(terminalTab === "Session logs" || terminalTab === "History") && (
+                      <label
+                        className="tm-tt-check"
+                        data-tip="Include all hosts, including removed hosts"
                       >
-                        {tab}
-                      </button>
-                    ))}
+                        <input
+                          type="checkbox"
+                          className="tm-checkbox"
+                          aria-label="Include all hosts, including removed hosts"
+                          checked={allRecords}
+                          onChange={(event) => setAllRecords(event.target.checked)}
+                        />
+                        All hosts
+                      </label>
+                    )}
                   </div>
-                  {(terminalTab === "Session logs" || terminalTab === "History") && (
-                    <label className="flex items-center gap-2 text-sm">
-                      <input
-                        type="checkbox"
-                        checked={allRecords}
-                        onChange={(event) => setAllRecords(event.target.checked)}
-                      />
-                      Include all hosts, including removed hosts
-                    </label>
-                  )}
                   {terminalTab === "Session logs" &&
                     (shell.recordings ? (
                       <SessionLogsPanel
@@ -911,5 +956,119 @@ export function HostToolsDialog({
         </div>
       )}
     </Dialog>
+  );
+}
+
+const hostOption = (item: HostView): SelectOption => ({
+  value: item.id,
+  label: item.label + (isProd(item) ? " (production)" : ""),
+});
+
+/** The host's address as `ssh` would show it: `user@host`, or the host alone. */
+function hostAddress(host: HostView): string {
+  // Only SSH resolves a user here; Telnet and Mosh show the address alone.
+  const user = host.protocol === "ssh" ? host.target?.destination.user : undefined;
+  return user ? `${user}@${host.address}` : host.address;
+}
+
+/** One short word for the header from the connection sentence; the sentence stays in the tooltip. */
+function stateWord(connection: string): string {
+  return connectionState(connection).word;
+}
+
+function stateTone(connection: string): string {
+  return connectionState(connection).tone;
+}
+
+/** Tag and favourite filters for the target list, behind one icon button. */
+function HostFilter({
+  disabled,
+  tagLabelId,
+  tag,
+  tags,
+  onlyFavourites,
+  onTag,
+  onFavourites,
+}: {
+  disabled: boolean;
+  tagLabelId: string;
+  tag: string;
+  tags: readonly string[];
+  onlyFavourites: boolean;
+  onTag: (tag: string) => void;
+  onFavourites: (only: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const away = (event: PointerEvent) => {
+      const target = event.target;
+      if (!open || !(target instanceof Node)) return;
+      // The tag list renders in a portal; a pick there is not a click away.
+      if (
+        box.current?.contains(target) ||
+        (target instanceof Element && target.closest('[role="listbox"]'))
+      )
+        return;
+      setOpen(false);
+    };
+    // Escape closes the panel unless a control inside used it (an open list).
+    const escape = (event: KeyboardEvent) => {
+      if (!open || event.key !== "Escape" || event.defaultPrevented) return;
+      if (!(event.target instanceof Node) || !box.current?.contains(event.target)) return;
+      event.stopPropagation();
+      setOpen(false);
+      // The panel goes away with focus in it: focus goes back to its button.
+      box.current?.querySelector<HTMLButtonElement>(".tm-host-tools-icon")?.focus();
+    };
+    document.addEventListener("pointerdown", away);
+    box.current?.addEventListener("keydown", escape);
+    const node = box.current;
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      node?.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  const active = tag !== "" || onlyFavourites;
+  return (
+    <span className="tm-host-tools-filter" ref={box}>
+      <button
+        className="tm-host-tools-icon"
+        type="button"
+        aria-label="Filter hosts"
+        data-tip="Filter hosts"
+        aria-expanded={open}
+        data-active={active || undefined}
+        onClick={() => setOpen(!open)}
+      >
+        <Funnel />
+      </button>
+      {open && (
+        <fieldset className="tm-host-tools-filter-panel">
+          <legend className="sr-only">Filter hosts</legend>
+          <span id={tagLabelId}>Filter by tag</span>
+          <Select
+            aria-labelledby={tagLabelId}
+            disabled={disabled}
+            value={tag}
+            options={[
+              { value: "", label: "All tags" },
+              ...tags.map((item) => ({ value: item, label: item })),
+            ]}
+            onChange={onTag}
+          />
+          <label className="tm-choice">
+            <input
+              type="checkbox"
+              className="tm-checkbox"
+              checked={onlyFavourites}
+              disabled={disabled}
+              onChange={(event) => onFavourites(event.target.checked)}
+            />{" "}
+            Favourites only
+          </label>
+        </fieldset>
+      )}
+    </span>
   );
 }
