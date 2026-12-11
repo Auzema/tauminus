@@ -285,9 +285,8 @@ export function Root({
     return undefined;
   }, [projectId, editor, phone]);
   const openPath = fileDoc?.path;
-  // A file opened is the preview tab, unless it is kept already; edited or
-  // saved, it is kept.
-  const keepIt = fileDoc !== undefined && (fileDoc.dirty || fileDoc.savedAt !== undefined);
+  const keepIt =
+    fileDoc !== undefined && (fileDoc.keepTab || fileDoc.dirty || fileDoc.savedAt !== undefined);
   useEffect(() => {
     if (projectId && openPath !== undefined)
       shell.tabs.fileTab(projectId, openPath, keepIt ? "keep" : "preview");

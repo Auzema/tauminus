@@ -447,14 +447,17 @@ function TreePane({
   if (fileActions.editAnchor === "" && !rootOpen) setRootOpen(true);
   // A file opens over the work area in the editor; a narrow window's sheet
   // goes away so it shows. Without an editor it opens in the preview.
-  const openFile = (file: string, edit = false) => {
-    if (!editor || (!phone && preferences.preview && !edit)) {
+  const openFile = (file: string, action?: "preview" | "keep" | "edit") => {
+    if (!editor || (!phone && preferences.preview && action !== "edit")) {
       setPreview({ path: file, diff: false });
       return;
     }
     setPreview(undefined);
     onOpenFile?.();
-    editor.open(editorRequest(editor, file));
+    editor.open({
+      ...editorRequest(editor, file),
+      ...(!phone && (action === "keep" || action === "preview") && { keepTab: action === "keep" }),
+    });
     if (!phone) frame.dismiss();
   };
   // Filtering/collapse may remove the focused row. Keep roving focus on a visible ancestor.
@@ -514,14 +517,41 @@ function TreePane({
           : `${row.count} ${row.count === 1 ? "change" : "changes"} inside`;
     return `${row.entry.name}, ${state.git === "ready" ? word : `${word} (last known)`}`;
   };
-  const open = (row: Row) => {
+  const pendingLink = useRef<{
+    path: string;
+    action: "preview" | "keep" | undefined;
+    valid: (path?: string) => boolean;
+  }>(undefined);
+  const open = (row: Row, action?: "preview" | "keep") => {
     setSelected(row.path);
+    if (
+      row.entry.kind === "link" &&
+      action === "keep" &&
+      !phone &&
+      !preferences.preview &&
+      (openDoc?.path === row.path ||
+        shell.getState().fileTabs.get(tree.project.id)?.preview === row.path)
+    ) {
+      // An existing file tab already identifies the link as a file, even behind another tab.
+      pendingLink.current = undefined;
+      openFile(row.path, action);
+      return;
+    }
+    const previous = pendingLink.current;
+    if (row.entry.kind === "link" && previous?.path === row.path && previous.valid(row.path)) {
+      if (action === "keep") previous.action = action;
+      return;
+    }
+    pendingLink.current = undefined;
     if (row.entry.kind === "noAccess") {
       shell.toast("Permission denied. Refresh or Retry the containing folder.");
       return;
     }
     if (row.entry.kind === "link") {
-      const current = tree.captureIntent();
+      const link = { path: row.path, action, valid: tree.captureIntent() };
+      pendingLink.current = link;
+      const current = (path?: string) =>
+        pendingLink.current === link && link.valid(row.path) && link.valid(path);
       void tree.client
         .linkTarget(tree.project.id, row.path)
         .then(async (target) => {
@@ -534,16 +564,20 @@ function TreePane({
               return;
             }
             if (await tree.openDirectory(target.path, current)) showRevealed(target.path);
-          } else openFile(row.path);
+          } else openFile(row.path, link.action);
         })
-        .catch((error: unknown) =>
-          shell.toast(
-            error instanceof Error ? error.message : "The link target could not be opened.",
-          ),
-        );
+        .catch((error: unknown) => {
+          if (current())
+            shell.toast(
+              error instanceof Error ? error.message : "The link target could not be opened.",
+            );
+        })
+        .finally(() => {
+          if (pendingLink.current === link) pendingLink.current = undefined;
+        });
     } else if (row.entry.kind === "dir") {
       if (canToggle(row)) void tree.toggle(row.path);
-    } else openFile(row.path);
+    } else openFile(row.path, action);
   };
   const key = (event: KeyboardEvent<HTMLElement>, index: number) => {
     const row = rows[index];
@@ -567,7 +601,7 @@ function TreePane({
         const parent = rows.findIndex((r) => r.path === parentOf(row.path));
         focus(parent);
       }
-    } else if (event.key === "Enter") open(row);
+    } else if (event.key === "Enter") open(row, "keep");
     else if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
       event.preventDefault();
       const rect = event.currentTarget.getBoundingClientRect();
@@ -1134,13 +1168,11 @@ function TreePane({
                     onDrop={
                       row.entry.kind === "dir" ? (e) => fileActions.drop(e, row.path) : undefined
                     }
-                    onClick={() => {
-                      if (preferences.doubleClick && row.entry.kind !== "dir")
+                    onClick={(event) => {
+                      if (event.detail === 2) open(row, "keep");
+                      else if (preferences.doubleClick && row.entry.kind !== "dir")
                         setSelected(row.path);
-                      else open(row);
-                    }}
-                    onDoubleClick={() => {
-                      if (preferences.doubleClick && row.entry.kind !== "dir") open(row);
+                      else open(row, event.detail === 1 ? "preview" : undefined);
                     }}
                     onFocus={() => setSelected(row.path)}
                     onKeyDown={(e) => key(e, start + offset)}
@@ -1262,7 +1294,7 @@ function TreePane({
           diff={preview.diff}
           key={JSON.stringify([preview.path, preview.diff])}
           onClose={() => setPreview(undefined)}
-          {...(editor ? { onEdit: () => openFile(preview.path, true) } : {})}
+          {...(editor ? { onEdit: () => openFile(preview.path, "edit") } : {})}
           onReveal={() => {
             setPreview(undefined);
             void revealTree(preview.path);

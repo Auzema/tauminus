@@ -589,6 +589,9 @@ function DocumentView({
           title={`Unsaved changes in ${name}`}
           description={`${plain(doc.host)}: ${plain(path)}`}
           onClose={() => answer("keep")}
+          {...(asking.fromPreviewClick && {
+            onOpenerDoubleClick: () => store.keepPendingTab(projectId),
+          })}
           footer={
             <>
               <Button data-autofocus onClick={() => answer("keep")}>

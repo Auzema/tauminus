@@ -46,6 +46,8 @@ export interface OpenRequest {
   readonly download?: () => Promise<void>;
   readonly openInTerminal?: () => void | Promise<void>;
   readonly path: string;
+  /** A tree gesture opened this tab. Its first click previews and its second click keeps. */
+  readonly keepTab?: boolean;
 }
 
 type DocBody =
@@ -83,6 +85,7 @@ export interface EditorDoc {
   readonly projectName: string;
   readonly host: string;
   readonly path: string;
+  readonly keepTab: boolean;
   readonly language: Language;
   readonly body: DocBody;
   /** The text differs from what was opened or last saved. */
@@ -139,7 +142,9 @@ export interface EditorSnapshot {
    * Unsaved text is about to go: the document's project, and the path that
    * would open in its place, or none when the editor would close.
    */
-  readonly asking?: { readonly projectId: string; readonly next?: string } | undefined;
+  readonly asking?:
+    | { readonly projectId: string; readonly next?: string; readonly fromPreviewClick?: boolean }
+    | undefined;
   readonly navigators: ReadonlyMap<string, Navigator>;
   /** Whether long lines soft wrap: the setting, or Alt+Z since it last changed. */
   readonly wrap: boolean;
@@ -604,6 +609,7 @@ export class EditorStore {
     this.#waiting.delete(request.projectId);
     this.#focus.add(request.projectId);
     if (current?.path === request.path) {
+      if (request.keepTab && !current.keepTab) this.#doc(request.projectId, { keepTab: true });
       this.#views.get(request.projectId)?.focus();
       return;
     }
@@ -619,7 +625,13 @@ export class EditorStore {
     }
     if (current?.dirty) {
       this.#next.set(request.projectId, request);
-      this.#set({ asking: { projectId: request.projectId, next: request.path } });
+      this.#set({
+        asking: {
+          projectId: request.projectId,
+          next: request.path,
+          fromPreviewClick: request.keepTab === false,
+        },
+      });
       return;
     }
     this.#replace(request);
@@ -635,6 +647,7 @@ export class EditorStore {
       projectName: request.projectName,
       host: request.host,
       path,
+      keepTab: request.keepTab ?? false,
       language: languageOf(path),
       body: { kind: "loading" },
       ...(savedAt !== undefined && { savedAt }),
@@ -1591,6 +1604,11 @@ export class EditorStore {
     }
     this.#remove(projectId);
     return "closed";
+  }
+
+  keepPendingTab(projectId: string): void {
+    const next = this.#next.get(projectId);
+    if (next?.keepTab === false) this.#next.set(projectId, { ...next, keepTab: true });
   }
 
   #drop(projectId: string): void {

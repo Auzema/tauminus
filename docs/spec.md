@@ -936,9 +936,10 @@ runtime reports):
   once the host confirms it.
 - An open file covers the project's work area and shows as a **file tab**
   after the project's terminal tabs, one tab per file. A file opened from the
-  tree is the **preview** tab, its name in italics: the next file opened takes
-  its place. Editing or saving it, or a double click on its tab, keeps it as
-  a tab of its own. Picking a terminal tab sends the file behind it, and
+  tree with a single click is the **preview** tab. Its name is in italics, and
+  the next single click on another file reuses it. A double click or Enter
+  on a file row keeps its tab. Editing or saving the file, or double-clicking
+  its tab, also keeps it. Picking a terminal tab sends the file behind it, and
   picking a file tab brings that file back; each project keeps which of them
   was in front. One file is open in the editor at a time: picking another
   file tab opens that file, asking first when the open one has unsaved

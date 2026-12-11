@@ -551,6 +551,149 @@ it("opens verified directory-link targets without alias recursion and shows inac
   await view.unmount();
 });
 
+async function delayedFileLinkFixture() {
+  const f = await fixture();
+  const editor = new EditorStore();
+  const alias = "link.txt";
+  const target = { path: "src/a.txt", directory: false };
+  await f.files.create(project.id, "next.txt", "file");
+  const list = vi.mocked(f.client.list).getMockImplementation()!;
+  vi.mocked(f.client.list).mockImplementation(async (id, path) => {
+    const listing = await list(id, path);
+    return path
+      ? listing
+      : { ...listing, entries: [...listing.entries, { ...listed(alias, "file"), kind: "link" }] };
+  });
+  vi.mocked(f.client.read).mockImplementation((id, path) =>
+    f.files.read(id, path === alias ? target.path : path),
+  );
+  const pending: Array<(result: typeof target) => void> = [];
+  const lookup = vi
+    .spyOn(f.client, "linkTarget")
+    .mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+  vi.spyOn(f.shell.projects, "getSnapshot").mockReturnValue({
+    status: "ready",
+    projects: [project],
+  });
+  f.shell.workspace.newTab({ host: null, project: project.id, kind: "terminal" });
+  const view = await render(
+    <div style={{ width: 1500, height: 800 }}>
+      <Root shell={f.shell} inspector={f.store} editor={editor} />
+    </div>,
+  );
+  const resolveLatest = () => pending.pop()!(target);
+  const finishLookups = async () => {
+    pending.forEach((resolve) => resolve(target));
+    await Promise.all(lookup.mock.results.map((result) => result.value));
+  };
+  return { view, editor, alias, lookup, resolveLatest, finishLookups };
+}
+
+async function openDelayedFileLink() {
+  const { view, editor, alias, lookup, resolveLatest, finishLookups } =
+    await delayedFileLinkFixture();
+  await view.getByRole("treeitem", { name: /^README/ }).click();
+  const draft = view.getByRole("textbox", { name: "Edit README" });
+  await draft.fill("unsaved draft");
+  await view.getByRole("treeitem", { name: alias }).dblClick();
+  const prompt = view.getByRole("dialog", { name: "Unsaved changes in README" });
+  await expect.element(prompt).not.toBeInTheDocument();
+  // A duplicate lookup returning late used to overwrite the keep request or reopen the prompt.
+  resolveLatest();
+  await expect.element(prompt).toBeVisible();
+  return { view, editor, prompt, draft, lookup, finishOlderLookups: finishLookups };
+}
+
+async function fileLinkPreview() {
+  const { view, alias, resolveLatest, finishLookups } = await delayedFileLinkFixture();
+  await view.getByRole("treeitem", { name: /^README/ }).dblClick();
+  const readme = view.getByRole("tab", { name: "README, file", exact: true });
+  await expect.element(readme).toHaveAttribute("aria-selected", "true");
+  const link = view.getByRole("treeitem", { name: alias });
+  await link.click();
+  resolveLatest();
+  const preview = view.getByRole("tab", { name: "link.txt, file, preview" });
+  await expect.element(preview).toHaveAttribute("aria-selected", "true");
+  return { view, readme, link, preview, finishLookups };
+}
+
+it.each([
+  ["selected", "double-click"],
+  ["selected", "Enter"],
+  ["background", "double-click"],
+  ["background", "Enter"],
+])(
+  "keeps a %s symlink preview on %s before another lookup finishes",
+  async (selection, gesture) => {
+    const { view, readme, link, finishLookups } = await fileLinkPreview();
+    if (selection === "background") await readme.click();
+    const selected =
+      selection === "background"
+        ? readme
+        : view.getByRole("tab", { name: "link.txt, file, preview" });
+    await expect.element(selected).toHaveAttribute("aria-selected", "true");
+    if (gesture === "double-click") await link.dblClick();
+    else {
+      await link.click();
+      await userEvent.keyboard("{Enter}");
+    }
+    await view.getByRole("treeitem", { name: "next.txt", exact: true }).click();
+    const next = view.getByRole("tab", { name: "next.txt, file, preview" });
+    await expect.element(next).toHaveAttribute("aria-selected", "true");
+    await finishLookups();
+    await expect
+      .element(view.getByRole("tab", { name: "link.txt, file", exact: true }))
+      .toBeVisible();
+    await expect.element(next).toHaveAttribute("aria-selected", "true");
+    await expect.element(view.getByRole("textbox", { name: "Edit next.txt" })).toHaveFocus();
+  },
+);
+
+it("asks before opening a background symlink preview over unsaved edits", async () => {
+  const { view, readme, link, preview, finishLookups } = await fileLinkPreview();
+  await readme.click();
+  const draft = view.getByRole("textbox", { name: "Edit README" });
+  await draft.fill("unsaved draft");
+  const prompt = view.getByRole("dialog", { name: "Unsaved changes in README" });
+  await link.dblClick();
+  await finishLookups();
+  await prompt.getByRole("button", { name: "Keep editing" }).click();
+  await expect.element(draft).toHaveTextContent("unsaved draft");
+  await expect.element(preview).toHaveAttribute("aria-selected", "false");
+
+  await link.dblClick();
+  await finishLookups();
+  await prompt.getByRole("button", { name: "Discard" }).click();
+  await expect
+    .element(view.getByRole("tab", { name: "link.txt, file", exact: true }))
+    .toHaveAttribute("aria-selected", "true");
+  await expect.element(view.getByRole("textbox", { name: "Edit link.txt" })).toHaveFocus();
+});
+
+it("dismisses a double-clicked file symlink once when the user keeps editing", async () => {
+  const { view, editor, prompt, draft, lookup, finishOlderLookups } = await openDelayedFileLink();
+  await prompt.getByRole("button", { name: "Keep editing" }).click();
+  await expect.element(prompt).not.toBeInTheDocument();
+  await finishOlderLookups();
+  expect(editor.getSnapshot().asking).toBeUndefined();
+  await expect.element(draft).toHaveTextContent("unsaved draft");
+  await expect.element(view.getByRole("tab", { name: /^link\.txt, file/ })).not.toBeInTheDocument();
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a double-clicked file symlink after discard and another preview", async () => {
+  const { view, prompt, lookup, finishOlderLookups } = await openDelayedFileLink();
+  await finishOlderLookups();
+  await prompt.getByRole("button", { name: "Discard" }).click();
+  const reopened = view.getByRole("textbox", { name: "Edit link.txt" });
+  await expect.element(reopened).toBeVisible();
+  await view.getByRole("treeitem", { name: "next.txt", exact: true }).click();
+  await expect.element(view.getByRole("tab", { name: "next.txt, file, preview" })).toBeVisible();
+  await view.getByRole("tab", { name: "link.txt, file", exact: true }).click();
+  await expect.element(reopened).toHaveFocus();
+  expect(lookup).toHaveBeenCalledTimes(1);
+});
+
 it("shows the saved editor file in Changes after its contents change on disk", async () => {
   const f = await fixture();
   const editor = new EditorStore();
@@ -1027,6 +1170,38 @@ it("Collapse all cancels a directory link while target resolution is pending", a
   );
   await view.unmount();
 });
+
+it.each(["resolved", "rejected"])(
+  "ignores a %s link lookup after its folder closes",
+  async (outcome) => {
+    const f = await fixture();
+    const list = vi.mocked(f.client.list).getMockImplementation()!;
+    vi.mocked(f.client.list).mockImplementation(async (id, path) => {
+      const listing = await list(id, path);
+      return path === "src"
+        ? {
+            ...listing,
+            entries: [...listing.entries, { ...listed("alias", "file"), kind: "link" }],
+          }
+        : listing;
+    });
+    const target = deferred<{ path: string; directory: boolean }>();
+    const lookup = vi.spyOn(f.client, "linkTarget").mockReturnValue(target.promise);
+    const toast = vi.spyOn(f.shell, "toast");
+    const view = await render(<Inspector {...f} project={project} visible />);
+    await view.getByRole("treeitem", { name: /^src/ }).click();
+    await view.getByRole("treeitem", { name: "alias" }).dblClick();
+    expect(lookup).toHaveBeenCalledOnce();
+    row("src").focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.element(view.getByRole("treeitem", { name: "alias" })).not.toBeInTheDocument();
+    if (outcome === "resolved") target.resolve({ path: "README", directory: false });
+    else target.reject(new Error("Late lookup failure"));
+    await userEvent.keyboard("{Home}");
+    expect(f.client.read).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalledWith("Late lookup failure");
+  },
+);
 
 it("scans only on request and forwards one suggestion into the selected project's tunnel list", async () => {
   const f = await fixture();
@@ -2613,6 +2788,7 @@ it("keeps the dirty editor and its selection when inspecting a conflicted POSIX 
 
 it("with Open files with set to Double click, a click only selects a file", async () => {
   const f = await fixture();
+  const editor = new EditorStore();
   const settings = f.shell.settings.fileSettings;
   vi.spyOn(f.shell.settings, "fileSettings", "get").mockReturnValue({
     ...settings,
@@ -2620,7 +2796,7 @@ it("with Open files with set to Double click, a click only selects a file", asyn
   });
   await render(
     <div style={{ height: 600, width: 340 }}>
-      <Inspector {...f} project={project} visible />
+      <Inspector {...f} project={project} visible editor={editor} />
     </div>,
   );
   await vi.waitFor(() => expect(row("README")).not.toBeNull());
@@ -2634,6 +2810,7 @@ it("with Open files with set to Double click, a click only selects a file", asyn
   await vi.waitFor(() =>
     expect(f.client.read).toHaveBeenCalledWith("p", "README", expect.anything()),
   );
+  expect(editor.getSnapshot().docs.get("p")?.keepTab).toBe(true);
 });
 
 it("marks the open file, locates it and colours names by Git state", async () => {

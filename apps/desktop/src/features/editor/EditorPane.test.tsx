@@ -462,16 +462,19 @@ it("opening another file over unsaved text asks first", async () => {
   f.store.open(f.request("src/app.ts"));
   await toEnd("src/app.ts");
   await userEvent.keyboard("// edit");
-  f.store.open(f.request("notes.txt"));
+  const keepNotes = { ...f.request("notes.txt"), keepTab: true };
+  f.store.open(keepNotes);
   const dialog = page.getByRole("dialog", { name: "Unsaved changes in app.ts" });
   await expect
     .element(dialog)
     .toMatchTextContent("Opening notes.txt without saving drops your edits.");
   await dialog.getByRole("button", { name: "Keep editing" }).click();
   expect((await viewOf("src/app.ts")).state.doc.toString()).toBe(`${SOURCE}// edit`);
-  f.store.open(f.request("notes.txt"));
+  expect(f.store.getSnapshot().docs.get("p")?.keepTab).toBe(false);
+  f.store.open(keepNotes);
   await dialog.getByRole("button", { name: "Discard" }).click();
   await expect.element(textbox("notes.txt")).toBeVisible();
+  expect(f.store.getSnapshot().docs.get("p")?.keepTab).toBe(true);
   expect(f.client.write).not.toHaveBeenCalled();
 });
 

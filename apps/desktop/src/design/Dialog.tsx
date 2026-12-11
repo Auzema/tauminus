@@ -22,6 +22,8 @@ interface DialogProps {
   description?: ReactNode;
   size?: DialogSize;
   onClose: () => void;
+  /** Finish a double click whose first click opened this dialog. */
+  onOpenerDoubleClick?: () => void;
   /** Mobile Back may return to a previous view inside this dialog. */
   onBack?: (() => void) | undefined;
   backBlocked?: string | undefined;
@@ -67,6 +69,7 @@ export function Dialog({
   description,
   size = "md",
   onClose,
+  onOpenerDoubleClick,
   onBack,
   backBlocked,
   onCompactChange,
@@ -82,6 +85,7 @@ export function Dialog({
   anchor = "center",
 }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
+  const firstClick = useRef(true);
   const scrim = useRef<HTMLDivElement>(null);
   useDialogViewport(scrim, onCompactChange);
   const confirmRef = useRef<HTMLDivElement>(null);
@@ -176,7 +180,18 @@ export function Dialog({
       onPointerDown={(e) => {
         // While the confirmation shows, outside presses leave it open: the
         // typed text is lost only by Discard.
-        if (e.target === e.currentTarget && !asking) tryClose();
+        if (e.target === e.currentTarget && !asking && !(onOpenerDoubleClick && firstClick.current))
+          tryClose();
+      }}
+      onClickCapture={(e) => {
+        if (!onOpenerDoubleClick || !firstClick.current) return;
+        firstClick.current = false;
+        // The second click can hit the scrim or an action the first click just revealed.
+        if (e.detail === 2) {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenerDoubleClick();
+        } else if (e.target === e.currentTarget && !asking) tryClose();
       }}
     >
       <div

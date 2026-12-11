@@ -85,6 +85,64 @@ test("opens a file over the work area as a file tab after the terminal tabs", as
   await expect(text(page, "notes.txt")).toHaveText("first line");
 });
 
+for (const gesture of ["double-click", "Enter"]) {
+  test(`keeps a clean Files preview after ${gesture} on its tree row`, async ({ page }) => {
+    await page.goto("/");
+    await newFile(page, "package.json");
+    await newFile(page, "vite.config.ts");
+    const work = frame(page);
+    const file = row(page, "package.json");
+    const kept = work.fileTab("package.json");
+    await file.click();
+    await expect(kept).toHaveAccessibleName("package.json, file, preview");
+    if (gesture === "double-click") await file.dblclick();
+    else await file.press("Enter");
+
+    await row(page, "vite.config.ts").click();
+    await expect(work.fileTab("vite.config.ts")).toHaveAccessibleName(
+      "vite.config.ts, file, preview",
+    );
+    await expect(kept).toHaveAccessibleName("package.json, file");
+    await kept.click();
+    await expect(text(page, "package.json")).toBeFocused();
+  });
+}
+
+test("keeps a double-clicked file after the user resolves unsaved edits", async ({ page }) => {
+  await page.goto("/");
+  await settings(page).openFromAppMenu();
+  await settings(page).group("Files & transfers");
+  await settings(page).choose("Auto save", "Off");
+  await page.keyboard.press("Escape");
+  await newFile(page, "a.txt");
+  await newFile(page, "b.txt");
+  await newFile(page, "c.txt");
+  await row(page, "a.txt").click();
+  await text(page, "a.txt").fill("unsaved draft");
+
+  const work = frame(page);
+  const target = row(page, "b.txt");
+  const prompt = page.getByRole("dialog", { name: "Unsaved changes in a.txt" });
+  await target.click();
+  await prompt.getByRole("button", { name: "Keep editing" }).click();
+  await expect(text(page, "a.txt")).toHaveText("unsaved draft");
+  await target.dblclick();
+  await expect(prompt).toBeVisible();
+  await prompt.getByRole("button", { name: "Keep editing" }).click();
+  await expect(text(page, "a.txt")).toHaveText("unsaved draft");
+  await expect(work.fileTab("b.txt")).toHaveCount(0);
+
+  // The browser still identifies a double click when the person uses a slower interval.
+  await target.dblclick({ delay: 650 });
+  await prompt.getByRole("button", { name: "Discard" }).click();
+  await expect(text(page, "b.txt")).toBeFocused();
+  await row(page, "c.txt").click();
+  await expect(work.fileTab("c.txt")).toHaveAccessibleName("c.txt, file, preview");
+  await expect(work.fileTab("b.txt")).toHaveAccessibleName("b.txt, file");
+  await work.fileTab("b.txt").click();
+  await expect(text(page, "b.txt")).toBeFocused();
+});
+
 test("keeps project file tabs reachable before its first terminal", async ({ page }) => {
   await page.addInitScript((seed) => {
     window.tauminusSeed = seed;
