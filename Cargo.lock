@@ -5791,9 +5791,10 @@ dependencies = [
 
 [[package]]
 name = "tauminus-guard"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
  "nix 0.31.3",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -51,7 +51,8 @@ function settle(): Promise<void> {
 
 /** The link while it reconnects. */
 const DOWN: LoginWatch = { key: "down", connected: false };
-const PATH = `/home/dev/.local/share/tauminus/guard/${VERSION}/tauminus-guard`;
+const HELPER_DIR = `/home/dev/.local/share/tauminus/guard/${VERSION}`;
+const PATH = `${HELPER_DIR}/tauminus`;
 
 async function section(guard: FakeGuard, label = "web") {
   const view = await render(
@@ -117,7 +118,7 @@ describe("GuardHelperSection", () => {
       );
     }
     const texts = items.elements().map((item) => item.textContent ?? "");
-    const partial = `${PATH}.partial-<16 random hex>`;
+    const partial = `${HELPER_DIR}/tauminus-guard.partial-<16 random hex>`;
     // The SSH exec lines: the conditional removal of an earlier partial, the
     // adapter's system lookup, the run of the partial before the link and the
     // run of the published file after it. Only one removal is listed, and no

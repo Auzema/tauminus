@@ -88,6 +88,7 @@ fn agent(n: u8) -> String {
 
 fn started(n: u8) -> AgentStarted {
     AgentStarted {
+        recovered: false,
         mode: None,
         session: None,
         key: session(n),

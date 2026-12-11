@@ -84,6 +84,8 @@
     "allow-agent-hook-entries",
     "allow-agent-hook-remove",
     "allow-agent-start",
+    "allow-agent-orchestration-active",
+    "allow-agent-orchestration-revoke",
     "allow-agent-host-mode",
     "allow-agent-set-host-mode",
     "allow-agent-set-session-mode",

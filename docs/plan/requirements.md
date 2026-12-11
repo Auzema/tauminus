@@ -603,7 +603,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 26-R1 A worktree per task, on this computer or on a remote host, with its own branch and folder. The user chooses the agent and the host for each worktree. A project can declare setup commands that run in a new worktree.
 - 26-R2 A worktree is created on the user's action, from New tab, from the palette, from an issue (section 29), or by an agent through the `tauminus` command. It shows in the tree under its project.
 - 26-R3 Fan-out: one prompt sent to several agents, each in its own worktree, with a view that compares their results and diffs.
-- 26-R4 The `tauminus` command: an agent can create worktrees and start workers through it. A worker stays on its parent's host and project, never gets more rights than its parent (never full access unless the parent has it), and at most a set number run at once per project (4 by default).
+- 26-R4 The `tauminus` command: an agent can create worktrees and start workers through it. A worker stays on its parent's host and project, never gets more rights than its parent (never full access unless the parent has it).
 - 26-R5 Starting a run with orchestration enabled authorizes it for that run and project, including the project's configured setup commands. The backend verifies each request against the authorized parent session. The grant ends when the run ends or the user revokes it.
 - 26-R6 Review loop: the diff of a worktree (section 12), line notes sent back to the agent, a drafted commit message and pull request from the diff, failing checks and review comments sent back to the agent (section 29).
 - 26-R7 An agent run can be replayed from its recording, with its tool calls on the timeline (section 16).

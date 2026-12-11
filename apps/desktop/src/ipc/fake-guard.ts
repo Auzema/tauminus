@@ -36,7 +36,7 @@ export const MAX_STREAMS = 8;
 /** Calls held at once on one host, as the broker caps them. */
 export const MAX_HELD = 16;
 
-export const VERSION = "0.0.3";
+export const VERSION = "0.0.4";
 export const SHA256 = "ab".repeat(32);
 const HOME = "/home/dev";
 /** An install step over SFTP, as the backend names it. */
@@ -61,7 +61,7 @@ export const CHECK_FAILED_REASON =
 export const PUBLISH_UNSUPPORTED_REASON =
   "Agents are unavailable on this guarded host: its SFTP server does not support hardlink@openssh.com, which puts the helper in place without replacing a file. OpenSSH 5.7 and later support it.";
 /** The helper's path on every fake host. */
-export const HELPER_PATH = `${HOME}/.local/share/tauminus/guard/${VERSION}/tauminus-guard`;
+export const HELPER_PATH = `${HOME}/.local/share/tauminus/guard/${VERSION}/tauminus`;
 /** The login a manual step names when the host sets no login. */
 export const ENDPOINT = "dev@web.lan:22";
 
@@ -360,7 +360,7 @@ export class FakeGuard implements GuardClient {
 
   #offer(state: HostState): InstallOfferView {
     const folder = `${HOME}/.local/share/tauminus/guard/${VERSION}`;
-    const path = `${folder}/tauminus-guard`;
+    const path = HELPER_PATH;
     const partial = `${folder}/tauminus-guard.partial-<16 random hex>`;
     // The order and the words of the backend's steps for one host.
     return {

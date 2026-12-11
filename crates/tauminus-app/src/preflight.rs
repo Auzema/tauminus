@@ -5,7 +5,6 @@
 
 use crate::ports::{BoxFuture, EXEC_OUTPUT, EXEC_TIMEOUT, ExecRequest, HostExec};
 use crate::state::StateError;
-use std::fmt::Write as _;
 use std::sync::Arc;
 use tauminus_domain::preflight::{CheckStatus, Discovery, HostInventory, ProbeResult, SignIn};
 use tauminus_domain::{HostRef, OsFamily};
@@ -680,12 +679,12 @@ impl std::fmt::Debug for Preflight {
 /// No credentials enter the inventory. Bind launch options to the resolved
 /// endpoint/account and identity, including route/auth configuration.
 pub fn login_binding(login: &crate::Login) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("{:?}{:?}", login.target, login.identity).as_bytes());
-    digest
-        .iter()
-        .fold(String::with_capacity(64), |mut text, byte| {
-            write!(text, "{byte:02x}").expect("formatting a String cannot fail");
-            text
-        })
+    target_binding(&login.target, login.identity.as_ref())
+}
+
+pub(crate) fn target_binding(
+    target: &tauminus_domain::SshTarget,
+    identity: Option<&tauminus_domain::IdentityId>,
+) -> String {
+    crate::ports::sha256_hex(format!("{target:?}{identity:?}").as_bytes())
 }

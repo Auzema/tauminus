@@ -36,6 +36,33 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const STATUS_LIMIT: usize = 8 * 1024 * 1024;
 const DIFF_LIMIT: usize = 2 * 1024 * 1024;
 
+/// Variables inherited from a parent Git operation that can select its checkout or index.
+pub const REPOSITORY_SELECTORS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INTERNAL_SUPER_PREFIX",
+];
+
+/// Git probes and reviewed setup also ignore inherited config overrides.
+pub(crate) fn repository_env() -> impl Iterator<Item = &'static str> {
+    REPOSITORY_SELECTORS.iter().copied().chain([
+        "GIT_CONFIG*",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    ])
+}
+
 /// Shared repository-discovery guard; callers choose whether a connection is required.
 pub(crate) fn request(
     path: &HostPath,
@@ -64,18 +91,6 @@ pub(crate) fn request(
         .map(|(k, v)| (k.into(), v.into()))
         .into();
     request.env_remove = [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",
-        "GIT_PREFIX",
-        "GIT_CONFIG*",
-        "GIT_CONFIG",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
         "GIT_SSH",
         "GIT_SSH_COMMAND",
         "GIT_EXTERNAL_DIFF",
@@ -86,8 +101,10 @@ pub(crate) fn request(
         "GIT_LITERAL_PATHSPECS",
         "GIT_ICASE_PATHSPECS",
     ]
+    .into_iter()
+    .chain(repository_env())
     .map(str::to_owned)
-    .into();
+    .collect();
     request
 }
 

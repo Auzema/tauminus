@@ -552,12 +552,15 @@ fn wait_process(process: &OwnedHandle) -> io::Result<i32> {
     Ok(i32::from_ne_bytes(code.to_ne_bytes()))
 }
 
-pub(super) fn spawn(request: &ExecRequest) -> Result<Spawned, ExecError> {
+pub(super) fn spawn(
+    request: &ExecRequest,
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
+) -> Result<Spawned, ExecError> {
     let program = request
         .argv
         .first()
         .ok_or_else(|| ExecError::Spawn("no command".into()))?;
-    launch(request, program).map_err(|error| match error {
+    launch(request, program, permit).map_err(|error| match error {
         LaunchError::Io(error) => ExecError::Spawn(format!("{program}: {error}")),
         LaunchError::Pin(error) => error,
     })
@@ -574,7 +577,11 @@ impl From<io::Error> for LaunchError {
     }
 }
 
-fn launch(request: &ExecRequest, program: &str) -> Result<Spawned, LaunchError> {
+fn launch(
+    request: &ExecRequest,
+    program: &str,
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
+) -> Result<Spawned, LaunchError> {
     // Serialize the brief period during which this adapter owns inheritable handles.
     static INHERITANCE: Mutex<()> = Mutex::new(());
     let (env, path) = environment(request)?;
@@ -627,7 +634,7 @@ fn launch(request: &ExecRequest, program: &str) -> Result<Spawned, LaunchError> 
     verify_pins(&request.dispatch_pins).map_err(LaunchError::Pin)?;
     // SAFETY: Every string is NUL-terminated, the UTF-16 environment is double-NUL terminated,
     // and the attribute list restricts inheritance to the three live standard handles.
-    let created = unsafe {
+    let created = super::dispatch_for_run(permit, || unsafe {
         CreateProcessW(
             program.as_ptr(),
             line.as_mut_ptr(),
@@ -640,7 +647,8 @@ fn launch(request: &ExecRequest, program: &str) -> Result<Spawned, LaunchError> 
             &raw const startup.startup,
             &raw mut process,
         )
-    };
+    })
+    .map_err(LaunchError::Pin)?;
     drop(attributes);
     if created == 0 {
         return Err(io::Error::last_os_error().into());

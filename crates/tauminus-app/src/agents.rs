@@ -95,6 +95,8 @@
 //! created on its server in that second. A lost link is O(R) over the records. The list streams as changes: a
 //! subscriber gets every row once, then one change per update.
 
+pub mod run_requests;
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -102,11 +104,15 @@ pub(crate) use tests::test_sessions;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::BuildHasher as _;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use tauminus_domain::agent_gate::{self, Refusal};
 use tauminus_domain::agent_launch::{AgentCli, AgentMode, LaunchToken};
+use tauminus_domain::agent_orchestration::{
+    AuthorizedWorker, AuthorizedWorktree, OrchestrationError, OrchestrationGrant,
+    WorkerSpawnRequest, WorktreeCreateRequest, authorize_worker_spawn, authorize_worktree_create,
+};
 use tauminus_domain::agent_status::{
     AgentState, Evidence, ExitCause, HostTime, ProcessReport, Source, Stamp,
 };
@@ -160,6 +166,8 @@ pub enum AgentError {
     Duplicate,
     #[error("this session has no conversation to resume")]
     NoConversation,
+    #[error(transparent)]
+    Orchestration(#[from] OrchestrationError),
     #[error(transparent)]
     Runtime(#[from] AgentRuntimeError),
 }
@@ -722,6 +730,117 @@ impl PendingInput {
     }
 }
 
+/// Orchestration configuration requested when starting a parent agent run
+/// (spec 26-R5).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OrchestrationStart {
+    /// The inventory entry, preset arguments and mode approved for this run.
+    pub reviewed_launch: Option<ReviewedParentLaunch>,
+    /// Backend binding of the verified SSH route and account. Local launches have none.
+    pub host_binding: Option<String>,
+    /// Physical identity of the saved root and its Git directories at parent launch.
+    pub root_directories: Vec<tauminus_domain::agent_orchestration::OrchestrationDirectory>,
+    /// Project's configured setup commands authorized for this grant.
+    pub setup_commands: Vec<String>,
+}
+
+/// The program receiving the grant, as shown by native confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewedParentLaunch {
+    pub cli: AgentCli,
+    pub mode: AgentMode,
+    pub agent: crate::ports::FoundAgent,
+    pub args: Vec<String>,
+}
+
+/// Request from an authorized parent session to start a worker agent (spec 26-R4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerStartRequest {
+    pub parent_session: SessionKey,
+    pub host: HostRef,
+    pub project: ProjectId,
+    pub cli: AgentCli,
+    pub requested_mode: Option<AgentMode>,
+    pub args: Vec<String>,
+    pub folder: Option<String>,
+    pub executable: Option<String>,
+}
+
+/// A grant checked again while the receiving adapter dispatches the mutation.
+#[derive(Debug, Clone)]
+pub struct OrchestrationPermit {
+    book: Weak<Mutex<Book>>,
+    parent: SessionKey,
+    launch: LaunchToken,
+    mode: Option<AgentMode>,
+    caller: Option<run_requests::VerifiedRunCaller>,
+}
+
+impl PartialEq for OrchestrationPermit {
+    fn eq(&self, other: &Self) -> bool {
+        self.book.ptr_eq(&other.book)
+            && self.parent == other.parent
+            && self.launch == other.launch
+            && self.mode == other.mode
+            && match (&self.caller, &other.caller) {
+                (Some(a), Some(b)) => a.same_registration(b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for OrchestrationPermit {}
+
+impl OrchestrationPermit {
+    pub(crate) fn bind_caller(
+        &mut self,
+        caller: &run_requests::VerifiedRunCaller,
+    ) -> Result<(), OrchestrationError> {
+        caller
+            .dispatch(&self.book, &self.parent, &self.launch, || ())
+            .map_err(|_| OrchestrationError::NotAuthorized)?;
+        self.caller = Some(caller.clone());
+        Ok(())
+    }
+
+    /// Orders one synchronous enqueue or process spawn against run termination and revocation.
+    pub fn dispatch<T>(&self, send: impl FnOnce() -> T) -> Result<T, crate::ports::Withheld> {
+        let book = self.book.upgrade().ok_or(crate::ports::Withheld::Stale)?;
+        let book = book.lock().unwrap_or_else(PoisonError::into_inner);
+        let record = book
+            .records
+            .get(&self.parent)
+            .ok_or(crate::ports::Withheld::Stale)?;
+        let grant = book
+            .orchestration
+            .grants
+            .get(&self.parent)
+            .and_then(Option::as_ref)
+            .ok_or(crate::ports::Withheld::Stale)?;
+        if record.agent.as_ref() != Some(&self.launch)
+            || record.state.has_exited()
+            || !grant.is_active()
+            || (self.mode == Some(AgentMode::FullAccess)
+                && (record.guarded_full_access || grant.parent_mode != AgentMode::FullAccess))
+        {
+            return Err(crate::ports::Withheld::Stale);
+        }
+        if let Some(caller) = &self.caller {
+            return caller.dispatch(&self.book, &self.parent, &self.launch, send);
+        }
+        Ok(send())
+    }
+}
+
+/// The backend's checkout evidence and grant for a worker's actual launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerDispatch {
+    pub permit: OrchestrationPermit,
+    /// Filled by the runtime for its receiving transport before the worker can be sent.
+    pub host_binding: Option<String>,
+}
+
 /// What to start: an agent CLI on a host, for a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartRequest {
@@ -732,6 +851,7 @@ pub struct StartRequest {
     pub project: Option<ProjectId>,
     pub folder: Option<String>,
     pub executable: Option<String>,
+    pub orchestration: Option<OrchestrationStart>,
 }
 
 #[derive(Debug, Clone)]
@@ -937,9 +1057,117 @@ struct Book {
     /// made.
     pollers: HashMap<HostRef, u64>,
     poller_count: u64,
+    /// The original orchestration decision for each session.
+    orchestration: OrchestrationBook,
+}
+
+#[derive(Debug, Default)]
+struct OrchestrationBook {
+    /// A known decision of None prevents a later recovery from granting that run authority.
+    grants: HashMap<SessionKey, Option<OrchestrationGrant>>,
+    /// Only the original parent and its live receiver can use a stored approval.
+    receivers: HashMap<SessionKey, watch::Receiver<()>>,
+}
+
+impl OrchestrationBook {
+    fn register_grant(&mut self, key: &SessionKey, grant: Option<OrchestrationGrant>) {
+        self.grants.entry(key.clone()).or_insert(grant);
+    }
+
+    fn revoke_grant(&mut self, parent: &SessionKey) -> bool {
+        let Some(grant) = self.grants.entry(parent.clone()).or_default() else {
+            return false;
+        };
+        let was_active = grant.is_active();
+        grant.revoke();
+        was_active
+    }
+
+    fn remove_session(&mut self, key: &SessionKey) {
+        self.grants.remove(key);
+        self.receivers.remove(key);
+    }
+
+    fn host_became_guarded(&mut self, host: &HostRef) {
+        for grant in self.grants.values_mut().flatten() {
+            if &grant.host_id == host {
+                grant.downgrade_to_supervised();
+            }
+        }
+    }
+}
+
+fn merge_launch_details(sessions: &SessionManager, existing: &mut Record, record: Record) {
+    existing.pane = existing.pane.or(record.pane);
+    let cli_before = existing.cli;
+    existing.cli = existing.cli.or(record.cli);
+    existing.launch_cli = record.launch_cli;
+    existing.launch_mode = existing.launch_mode.or(record.launch_mode);
+    if cli_before.is_none()
+        && let (Some(cli), Some(session)) = (existing.cli, existing.attached)
+    {
+        sessions.set_agent_of_tap(session, cli.id());
+    }
+    existing.project = existing.project.take().or(record.project);
+    existing.folder = existing.folder.take().or(record.folder);
+    existing.conversation = existing.conversation.take().or(record.conversation);
+}
+
+fn build_grant(
+    parent_session: &SessionKey,
+    host_id: &HostRef,
+    project_id: Option<&ProjectId>,
+    parent_mode: Option<AgentMode>,
+    orchestration: Option<&OrchestrationStart>,
+) -> Result<Option<OrchestrationGrant>, AgentError> {
+    let Some(orchestration) = orchestration else {
+        return Ok(None);
+    };
+    let parent_mode = parent_mode
+        .filter(|mode| {
+            orchestration
+                .reviewed_launch
+                .as_ref()
+                .is_none_or(|launch| launch.mode == *mode)
+        })
+        .ok_or_else(|| {
+            AgentRuntimeError::Unavailable(
+                "The run did not enforce the approved orchestration mode.".into(),
+            )
+        })?;
+    let project_id = project_id.cloned().ok_or(AgentError::Orchestration(
+        OrchestrationError::MissingProject,
+    ))?;
+    let mut grant = OrchestrationGrant::new(
+        parent_session.clone(),
+        project_id,
+        host_id.clone(),
+        parent_mode,
+        orchestration.setup_commands.clone(),
+    )?;
+    grant.host_binding.clone_from(&orchestration.host_binding);
+    grant
+        .root_directories
+        .clone_from(&orchestration.root_directories);
+    Ok(Some(grant))
 }
 
 impl Book {
+    fn active_orchestration(&self, parent_session: &SessionKey) -> Option<&OrchestrationGrant> {
+        if self
+            .records
+            .get(parent_session)
+            .is_some_and(|record| record.state.has_exited())
+        {
+            return None;
+        }
+        self.orchestration
+            .grants
+            .get(parent_session)
+            .and_then(Option::as_ref)
+            .filter(|grant| grant.is_active())
+    }
+
     fn offer_prompt(
         &mut self,
         id: SessionId,
@@ -1318,6 +1546,38 @@ impl AgentSessions {
         Ok(())
     }
 
+    /// Validates orchestration startup parameters before launching a runtime.
+    pub fn validate_orchestration_start(
+        project: Option<&ProjectId>,
+        orchestration: Option<&OrchestrationStart>,
+    ) -> Result<(), AgentError> {
+        let Some(orchestration) = orchestration else {
+            return Ok(());
+        };
+        let Some(project) = project else {
+            return Err(AgentError::Orchestration(
+                OrchestrationError::MissingProject,
+            ));
+        };
+        if project.is_home() {
+            return Err(AgentError::Orchestration(
+                OrchestrationError::MissingProject,
+            ));
+        }
+        if orchestration.setup_commands.len() > 8
+            || orchestration
+                .setup_commands
+                .iter()
+                .try_fold(0usize, |bytes, command| bytes.checked_add(command.len()))
+                .is_none_or(|bytes| bytes > 16 * 1024)
+        {
+            return Err(AgentError::Runtime(AgentRuntimeError::Unavailable(
+                "The project's orchestration setup exceeds eight commands or 16 KiB.".into(),
+            )));
+        }
+        Ok(())
+    }
+
     /// Starts an agent in a new runtime session and records it. Without a
     /// status source on the host the record starts Unknown, not Starting:
     /// nothing will confirm its readiness.
@@ -1337,9 +1597,34 @@ impl AgentSessions {
         request: StartRequest,
         link: Option<crate::ports::AgentLink>,
     ) -> Result<SessionKey, AgentError> {
-        let start = AgentStart {
+        self.start_in_checkout(request, link, None).await
+    }
+
+    /// Starts a project parent with the checkout and login that supplied its policy.
+    pub async fn start_in_checkout(
+        &self,
+        mut request: StartRequest,
+        link: Option<crate::ports::AgentLink>,
+        checked_checkout: Option<crate::ports::CheckedAgentCheckout>,
+    ) -> Result<SessionKey, AgentError> {
+        Self::validate_orchestration_start(
+            request.project.as_ref(),
+            request.orchestration.as_ref(),
+        )?;
+        if let (Some(policy), Some(checked)) = (&mut request.orchestration, &checked_checkout) {
+            if policy.host_binding.as_deref() != checked.host_binding() {
+                return Err(AgentError::Orchestration(
+                    OrchestrationError::CrossHostDenied,
+                ));
+            }
+            policy
+                .root_directories
+                .clone_from(&checked.root_directories);
+        }
+        let mut start = AgentStart {
             guard: None,
             host: request.host.clone(),
+            retry_binding: None,
             link,
             cli: request.cli,
             mode: request.mode,
@@ -1348,9 +1633,26 @@ impl AgentSessions {
             executable: request.executable,
             resume: None,
             project: request.project.clone(),
+            orchestration: request
+                .orchestration
+                .clone()
+                .map(crate::ports::AgentOrchestration::Parent),
+            worker_dispatch: None,
+            checked_checkout,
         };
-        let started = self.run_start(&start).await?;
-        self.record_started(
+        let started = self.run_start(&mut start).await?;
+        let grant = if started.recovered {
+            None
+        } else {
+            build_grant(
+                &started.key,
+                &request.host,
+                request.project.as_ref(),
+                started.mode,
+                request.orchestration.as_ref(),
+            )?
+        };
+        self.insert_with_hook(
             started.key,
             Record {
                 agent: Some(started.agent),
@@ -1376,7 +1678,264 @@ impl AgentSessions {
                 applied_restart: 0,
                 conversation: started.conversation,
             },
+            true,
+            false,
+            move |book, key| book.orchestration.register_grant(key, grant),
         )
+    }
+
+    /// Spawns a worker agent authorized by an active parent orchestration grant
+    /// (spec 26-R4, 26-R5).
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn spawn_worker(
+        &self,
+        request: WorkerStartRequest,
+    ) -> Result<SessionKey, AgentError> {
+        self.spawn_worker_on_link(request, None).await
+    }
+
+    /// Spawns a worker agent on the saved link captured by the caller before dispatch.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn spawn_worker_on_link(
+        &self,
+        request: WorkerStartRequest,
+        link: Option<crate::ports::AgentLink>,
+    ) -> Result<SessionKey, AgentError> {
+        self.spawn_worker_checked(request, link, None, None).await
+    }
+
+    /// Starts a worker in the project's verified checkout.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn spawn_project_worker_on_link(
+        &self,
+        request: WorkerStartRequest,
+        link: Option<crate::ports::AgentLink>,
+        checked: crate::ports::CheckedAgentCheckout,
+    ) -> Result<SessionKey, AgentError> {
+        if request.executable.is_some() || !request.args.is_empty() {
+            return Err(AgentError::Runtime(AgentRuntimeError::Unavailable(
+                "A worker uses its approved launcher's executable and arguments.".into(),
+            )));
+        }
+        self.spawn_worker_checked(request, link, Some(checked), None)
+            .await
+    }
+
+    async fn spawn_worker_checked(
+        &self,
+        request: WorkerStartRequest,
+        link: Option<crate::ports::AgentLink>,
+        checked_checkout: Option<crate::ports::CheckedAgentCheckout>,
+        caller: Option<&run_requests::VerifiedRunCaller>,
+    ) -> Result<SessionKey, AgentError> {
+        let (authorized, permit) =
+            self.worker_dispatch(&request, checked_checkout.as_ref(), caller)?;
+        let mut start = AgentStart {
+            guard: None,
+            host: authorized.host_id.clone(),
+            retry_binding: None,
+            link,
+            cli: request.cli,
+            mode: authorized.mode,
+            args: request.args,
+            folder: request.folder.clone(),
+            executable: request.executable,
+            resume: None,
+            project: Some(authorized.project_id.clone()),
+            orchestration: Some(crate::ports::AgentOrchestration::Worker(
+                authorized.parent_session,
+            )),
+            worker_dispatch: Some(WorkerDispatch {
+                permit,
+                host_binding: None,
+            }),
+            checked_checkout,
+        };
+        let started = self.run_start(&mut start).await?;
+        self.insert_with_hook(
+            started.key,
+            Record {
+                agent: Some(started.agent),
+                pane: started.pane,
+                cli: Some(request.cli),
+                launch_cli: Some(request.cli),
+                launch_mode: started.mode,
+                guarded_full_access: false,
+                project: Some(authorized.project_id),
+                folder: request.folder,
+                state: AgentState::launched(HostTime::default()),
+                attached: None,
+                seen_serial: [0; 2],
+                question: None,
+                answered_revision: None,
+                report_after_cancel: false,
+                cancel_report: 0,
+                witness: started.witness,
+                created_millis: started.created_millis,
+                order: String::new(),
+                confirmed_rule: None,
+                outranked_rule: None,
+                applied_restart: 0,
+                conversation: started.conversation,
+            },
+            true,
+            false,
+            |book, key| book.orchestration.register_grant(key, None),
+        )
+    }
+
+    fn worker_dispatch(
+        &self,
+        request: &WorkerStartRequest,
+        checked_checkout: Option<&crate::ports::CheckedAgentCheckout>,
+        caller: Option<&run_requests::VerifiedRunCaller>,
+    ) -> Result<(AuthorizedWorker, OrchestrationPermit), AgentError> {
+        let mut book = self.book();
+        if let Some(caller) = caller {
+            let grant = caller.current_grant(self, &book)?;
+            if grant.parent_session != request.parent_session {
+                return Err(OrchestrationError::NotAuthorized.into());
+            }
+        }
+        let parent_exited = book
+            .records
+            .get(&request.parent_session)
+            .is_some_and(|record| record.state.has_exited());
+        if parent_exited {
+            book.orchestration.revoke_grant(&request.parent_session);
+            return Err(AgentError::Orchestration(OrchestrationError::Revoked));
+        }
+        if book
+            .records
+            .get(&request.parent_session)
+            .is_some_and(|record| record.guarded_full_access)
+            && let Some(Some(grant)) = book.orchestration.grants.get_mut(&request.parent_session)
+        {
+            grant.downgrade_to_supervised();
+        }
+        let grant = book
+            .orchestration
+            .grants
+            .get(&request.parent_session)
+            .and_then(Option::as_ref)
+            .ok_or(AgentError::Orchestration(OrchestrationError::NotAuthorized))?;
+        if grant.host_binding.as_deref()
+            != checked_checkout.and_then(crate::ports::CheckedAgentCheckout::host_binding)
+        {
+            return Err(AgentError::Orchestration(
+                OrchestrationError::CrossHostDenied,
+            ));
+        }
+        if grant.root_directories.as_slice()
+            != checked_checkout.map_or(&[][..], |checkout| checkout.root_directories.as_slice())
+        {
+            return Err(AgentError::Orchestration(
+                OrchestrationError::CrossProjectDenied,
+            ));
+        }
+        let authorized = authorize_worker_spawn(
+            grant,
+            &WorkerSpawnRequest {
+                parent_session: request.parent_session.clone(),
+                project_id: request.project.clone(),
+                host_id: request.host.clone(),
+                requested_mode: request.requested_mode,
+            },
+        )?;
+        let mut permit =
+            self.orchestration_permit(&book, &request.parent_session, Some(authorized.mode))?;
+        permit.caller = caller.cloned();
+        Ok((authorized, permit))
+    }
+
+    /// Verifies a task worktree request against the parent session's active
+    /// orchestration grant (spec 26-R4, 26-R5).
+    pub fn authorize_worktree(
+        &self,
+        request: &WorktreeCreateRequest,
+    ) -> Result<AuthorizedWorktree, AgentError> {
+        self.worktree_dispatch(request)
+            .map(|(authorized, _)| authorized)
+    }
+
+    /// Returns the decision and the grant that must still hold when Git starts.
+    pub(crate) fn worktree_dispatch(
+        &self,
+        request: &WorktreeCreateRequest,
+    ) -> Result<(AuthorizedWorktree, OrchestrationPermit), AgentError> {
+        let mut book = self.book();
+        if book
+            .records
+            .get(&request.parent_session)
+            .is_some_and(|record| record.state.has_exited())
+        {
+            book.orchestration.revoke_grant(&request.parent_session);
+            return Err(AgentError::Orchestration(OrchestrationError::Revoked));
+        }
+        let grant = book
+            .orchestration
+            .grants
+            .get(&request.parent_session)
+            .and_then(Option::as_ref)
+            .ok_or(AgentError::Orchestration(OrchestrationError::NotAuthorized))?;
+        let authorized = authorize_worktree_create(grant, request)?;
+        let permit = self.orchestration_permit(&book, &request.parent_session, None)?;
+        Ok((authorized, permit))
+    }
+
+    fn orchestration_permit(
+        &self,
+        book: &Book,
+        parent: &SessionKey,
+        mode: Option<AgentMode>,
+    ) -> Result<OrchestrationPermit, AgentError> {
+        let launch = book
+            .records
+            .get(parent)
+            .and_then(|row| row.agent.clone())
+            .ok_or(AgentError::Orchestration(OrchestrationError::NotAuthorized))?;
+        Ok(OrchestrationPermit {
+            book: Arc::downgrade(&self.book),
+            parent: parent.clone(),
+            launch,
+            mode,
+            caller: None,
+        })
+    }
+
+    /// Returns the active orchestration grant for `parent_session`, if any.
+    #[must_use]
+    pub fn orchestration_grant(&self, parent_session: &SessionKey) -> Option<OrchestrationGrant> {
+        self.book().active_orchestration(parent_session).cloned()
+    }
+
+    /// Whether the original receiver can still exercise this parent's grant.
+    #[must_use]
+    pub fn orchestration_active(&self, parent_session: &SessionKey) -> bool {
+        let book = self.book();
+        book.active_orchestration(parent_session).is_some()
+            && book
+                .orchestration
+                .receivers
+                .get(parent_session)
+                .is_some_and(|receiver| matches!(receiver.has_changed(), Ok(false)))
+    }
+
+    /// Explicitly revokes an active orchestration grant (spec 26-R5).
+    /// Returns `true` if an active grant was revoked.
+    pub fn revoke_orchestration(&self, parent_session: &SessionKey) -> bool {
+        let mut book = self.book();
+        book.records.contains_key(parent_session) && book.orchestration.revoke_grant(parent_session)
+    }
+
+    /// Ends the run's orchestration grant.
+    pub fn end_run(&self, key: &SessionKey) -> Result<(), AgentError> {
+        let mut book = self.book();
+        if !book.records.contains_key(key) {
+            return Err(AgentError::NotFound);
+        }
+        book.orchestration.revoke_grant(key);
+        Ok(())
     }
 
     /// Asks the runtime to start. A host with as many unconfirmed starts as
@@ -1387,14 +1946,19 @@ impl AgentSessions {
     /// the start, with the runtime's words.
     async fn run_start(
         &self,
-        start: &AgentStart,
+        start: &mut AgentStart,
     ) -> Result<crate::ports::AgentStarted, AgentRuntimeError> {
         match self.runtime.start(start).await {
-            Err(AgentRuntimeError::Full(_)) => {
-                while let Ok(Some(found)) = self.runtime.reconcile_one(&start.host).await {
+            Err(AgentRuntimeError::Full { host_binding, .. }) => {
+                start.retry_binding = host_binding;
+                while let Ok(Some(found)) = self
+                    .runtime
+                    .reconcile_one(&start.host, start.retry_binding.as_deref())
+                    .await
+                {
                     // A row the session has already (the user attached it)
                     // is filled by the same rule as a retry's adoption.
-                    let _ = self.insert(
+                    let _ = self.insert_with_hook(
                         found.started.key.clone(),
                         Record {
                             agent: Some(found.started.agent),
@@ -1421,6 +1985,8 @@ impl AgentSessions {
                             conversation: found.started.conversation,
                         },
                         true,
+                        false,
+                        |book, key| book.orchestration.register_grant(key, None),
                     );
                 }
                 self.runtime.start(start).await
@@ -1461,7 +2027,7 @@ impl AgentSessions {
         link: Option<crate::ports::AgentLink>,
         current_default: AgentMode,
     ) -> Result<SessionKey, AgentError> {
-        let (start, project) = {
+        let (mut start, project) = {
             let book = self.book();
             let record = book.records.get(key).ok_or(AgentError::NotFound)?;
             let (Some(cli), Some(conversation)) = (record.cli, record.conversation.clone()) else {
@@ -1475,6 +2041,7 @@ impl AgentSessions {
             let start = AgentStart {
                 guard: None,
                 host: key.host.clone(),
+                retry_binding: None,
                 link,
                 cli,
                 mode,
@@ -1483,10 +2050,13 @@ impl AgentSessions {
                 executable: None,
                 resume: Some(conversation.clone()),
                 project: record.project.clone(),
+                orchestration: None,
+                worker_dispatch: None,
+                checked_checkout: None,
             };
             (start, record.project.clone())
         };
-        let started = self.run_start(&start).await?;
+        let started = self.run_start(&mut start).await?;
         self.record_started(
             started.key,
             Record {
@@ -1633,40 +2203,30 @@ impl AgentSessions {
     fn insert_with(
         &self,
         key: SessionKey,
-        mut record: Record,
+        record: Record,
         launched: bool,
         resync: bool,
     ) -> Result<SessionKey, AgentError> {
+        self.insert_with_hook(key, record, launched, resync, |_, _| {})
+    }
+
+    fn insert_with_hook(
+        &self,
+        key: SessionKey,
+        mut record: Record,
+        launched: bool,
+        resync: bool,
+        after_insert: impl FnOnce(&mut Book, &SessionKey),
+    ) -> Result<SessionKey, AgentError> {
         let mut book = self.book();
-        // A start (or the runtime's adoption of an unconfirmed one) of a launch the
-        // session's row already has, which the restart discovery made from the
-        // session's marker and its pane's tag: the launch identity matches, so the
-        // row is enriched with what the start knows (the agent CLI, the project, the
-        // folder, the pane and the conversation it lacks) and keeps its stream, its
-        // attached state, its status and its evidence. It is never replaced. A row
-        // with another launch key is no match and stays a duplicate.
+        // Enrich an existing row with matching launch identity (e.g. from restart discovery).
         if launched
             && let Some(agent) = &record.agent
             && book.by_agent.get(agent) == Some(&key)
             && let Some(existing) = book.records.get_mut(&key)
         {
-            existing.pane = existing.pane.or(record.pane);
-            let cli_before = existing.cli;
-            existing.cli = existing.cli.or(record.cli);
-            existing.launch_cli = record.launch_cli;
-            existing.launch_mode = existing.launch_mode.or(record.launch_mode);
-            // A pane attached while its agent was unknown reads its screen
-            // with the rules of "unknown": the model is told the CLI now, in
-            // place. The stream, the attached state, the status and the
-            // evidence are not touched.
-            if cli_before.is_none()
-                && let (Some(cli), Some(session)) = (existing.cli, existing.attached)
-            {
-                self.sessions.set_agent_of_tap(session, cli.id());
-            }
-            existing.project = existing.project.take().or(record.project);
-            existing.folder = existing.folder.take().or(record.folder);
-            existing.conversation = existing.conversation.take().or(record.conversation);
+            merge_launch_details(&self.sessions, existing, record);
+            after_insert(&mut book, &key);
             self.publish(&mut book, &key);
             return Ok(key);
         }
@@ -1674,21 +2234,11 @@ impl AgentSessions {
             .agent
             .as_ref()
             .is_some_and(|agent| book.by_agent.contains_key(agent));
-        // A launch key that is known belongs to the record that has it. A
-        // session a start made with the same key is still the host's, and
-        // listed: without the key, so the hook lines of the first launch
-        // stay with the first.
         if launched && launch_known {
             record.agent = None;
             launch_known = false;
         }
-        // A start that adopts a session whose key already has a bare row, one
-        // the attach of a marked session made when it was
-        // attached before the start's answer came, fills the row: the launch
-        // key, the agent, the pane, the project, the folder and the
-        // conversation it lacks. One row stays, and the retry is not refused
-        // for good. A row that has a launch key of its own is another
-        // launch's and a launch key that is known is a duplicate, as before.
+        // Adopt a bare row (attached before start answered) without replacing it.
         if launched
             && !launch_known
             && book
@@ -1700,23 +2250,11 @@ impl AgentSessions {
                 book.by_agent.insert(agent.clone(), key.clone());
             }
             if let Some(existing) = book.records.get_mut(&key) {
-                existing.agent = record.agent;
-                existing.pane = existing.pane.or(record.pane);
-                let cli_before = existing.cli;
-                existing.cli = existing.cli.or(record.cli);
-                existing.launch_cli = record.launch_cli;
-                existing.launch_mode = existing.launch_mode.or(record.launch_mode);
-                // As above: a pane attached while the CLI was unknown is told.
-                if cli_before.is_none()
-                    && let (Some(cli), Some(session)) = (existing.cli, existing.attached)
-                {
-                    self.sessions.set_agent_of_tap(session, cli.id());
-                }
-                existing.project = existing.project.take().or(record.project);
-                existing.folder = existing.folder.take().or(record.folder);
-                existing.conversation = existing.conversation.take().or(record.conversation);
+                existing.agent = record.agent.take();
+                merge_launch_details(&self.sessions, existing, record);
             }
             Self::release_held(&mut book, &key);
+            after_insert(&mut book, &key);
             self.publish(&mut book, &key);
             return Ok(key);
         }
@@ -1735,24 +2273,16 @@ impl AgentSessions {
         if resync {
             record.state = record.state.resync_hook();
         }
-        // The invariant of staleness: a row is stale if its host's link was
-        // down when the row was made or has been down since, and it stays so
-        // until evidence says otherwise. The link is read here, under the
-        // lock of the insert.
         if book.lost.contains(&key.host) {
             record.state = record.state.mark_stale();
         }
         if let Some(agent) = &record.agent {
             book.by_agent.insert(agent.clone(), key.clone());
         }
-        // The one place a record is made: it takes its creation order, once.
-        // The paths above that fill a record that is there keep its number.
         book.made += 1;
         if record.witness != 0
             && let Some(number) = tmux_session_number(&key)
         {
-            // Replies may cross in flight, and a scan has no fractional timestamp.
-            // The server's session numbers bound either observation.
             let starts = book
                 .tmux_starts
                 .entry((key.host.clone(), key.instance.clone(), record.witness))
@@ -1764,9 +2294,8 @@ impl AgentSessions {
         }
         record.order = order_of(&key, record.witness, record.created_millis, at, book.made);
         book.records.insert(key.clone(), record);
-        // The lines a hook wrote before this record was made, in order, in
-        // the same step as the insert.
         Self::release_held(&mut book, &key);
+        after_insert(&mut book, &key);
         self.publish(&mut book, &key);
         Ok(key)
     }
@@ -1798,6 +2327,7 @@ impl AgentSessions {
             book.attached -= 1;
         }
         book.attention.remove(key);
+        book.orchestration.remove_session(key);
         let _ = self.changes.send(AgentChange::Removed(key.clone()));
         Ok(())
     }
@@ -1833,6 +2363,7 @@ impl AgentSessions {
                 }
             }
         }
+        book.orchestration.host_became_guarded(host);
         for key in &changed {
             self.publish(&mut book, key);
         }
@@ -2215,7 +2746,11 @@ impl AgentSessions {
         }
         if let Some(record) = book.records.get(key) {
             let state = record.state.apply(Evidence::Process(stamp, report));
+            let exited = state.has_exited();
             self.publish_evidence(&mut book, key, state);
+            if exited {
+                book.orchestration.revoke_grant(key);
+            }
         }
         Ok(Applied::Taken)
     }
@@ -2579,7 +3114,14 @@ impl AgentSessions {
         conversation: Option<AgentRef>,
         launch_mode: Option<AgentMode>,
     ) -> Result<SessionKey, AgentError> {
-        self.record_started(
+        let grant = build_grant(
+            &key,
+            &request.host,
+            request.project.as_ref(),
+            launch_mode,
+            request.orchestration.as_ref(),
+        )?;
+        self.insert_with_hook(
             key,
             Record {
                 agent: Some(token),
@@ -2605,6 +3147,9 @@ impl AgentSessions {
                 applied_restart: 0,
                 conversation,
             },
+            true,
+            false,
+            move |book, key| book.orchestration.register_grant(key, grant),
         )
     }
 
@@ -3651,7 +4196,7 @@ impl AgentSessions {
 #[derive(Debug)]
 pub struct StreamSink<S> {
     inner: S,
-    sessions: std::sync::Weak<AgentSessions>,
+    sessions: Weak<AgentSessions>,
     handle: Arc<StreamHandle>,
 }
 
@@ -3736,7 +4281,7 @@ impl<S: OutputSink> OutputSink for StreamSink<S> {
 /// runtime; one that was cancelled leaves the loss as it is, for the next watcher's
 /// first pass to settle from the link.
 struct WatcherEnd {
-    sessions: std::sync::Weak<AgentSessions>,
+    sessions: Weak<AgentSessions>,
     host: HostRef,
     mine: u64,
     closed: bool,
@@ -3770,7 +4315,7 @@ impl Drop for WatcherEnd {
 /// the same when the task ended, was aborted or never started, and an older follower's
 /// end after a newer one was installed is a no-op.
 struct FollowerEnd {
-    sessions: std::sync::Weak<AgentSessions>,
+    sessions: Weak<AgentSessions>,
     host: HostRef,
     follower: u64,
 }
@@ -3786,7 +4331,7 @@ impl Drop for FollowerEnd {
 /// The end of a process poller, run by its drop: when it is still the host's
 /// current poller, the rows stop saying that process exits are checked.
 struct PollerEnd {
-    sessions: std::sync::Weak<AgentSessions>,
+    sessions: Weak<AgentSessions>,
     host: HostRef,
     poller: u64,
 }

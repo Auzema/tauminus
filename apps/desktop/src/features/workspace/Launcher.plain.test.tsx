@@ -7,6 +7,7 @@ import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
@@ -65,6 +66,9 @@ it.each([
           }}
         />,
       );
+      await expect
+        .element(view.getByRole("menuitemcheckbox", { name: "Allow worktrees and workers" }))
+        .not.toBeInTheDocument();
       await view
         .getByRole("menuitem", { name: custom ? "Custom command" : "Codex", exact: true })
         .click();
@@ -90,11 +94,86 @@ it.each([
         executable: custom ? "/tools/test agent" : null,
         args: hostId ? ["--model", "my model"] : [],
       });
+      expect(fakeAgents.starts.at(-1)?.orchestration).toBeUndefined();
       await expect(fakeSessions.open(spec, { cols: 80, rows: 24 }, events)).rejects.toThrow(
         "New tab",
       );
       await opened.close();
       expect(fakeAgents.rows()).not.toContain(row);
+    } finally {
+      app.dispose();
+    }
+  },
+);
+
+it.each(["OpenCode", "Custom command"])(
+  "disables %s only while worktree and worker access is selected",
+  async (name) => {
+    const hosts = fakeHosts();
+    const saved = await hosts.saveHost({ label: "build", address: "build.lan" });
+    const hostId = saved.hosts[0]!.id;
+    const preflight = new FakeInventory();
+    await preflight.run(hostId);
+    const settings = fakeSettings();
+    await settings.override(hostId, "agents.defaultRuntime", "tmux");
+    await settings.override(hostId, "agents.customExecutable", "/tools/test agent");
+    const app = new Workbench({
+      hosts,
+      preflight,
+      settings,
+      inventory: new FakeSessionInventory(),
+      sessions: fakeSessions,
+      vault: fakeVault(),
+      userAgent: "test",
+      storage: undefined,
+      root: document.documentElement,
+      clipboard: undefined,
+    });
+    try {
+      await app.hosts.load();
+      vi.spyOn(app.tabs, "launchPlace").mockReturnValue({
+        host: "build",
+        hostId,
+        path: "/work",
+        unavailable: undefined,
+      });
+      const view = await render(
+        <Launcher
+          shell={app}
+          launcher={{
+            at: { x: 0, y: 0, opener: document.body },
+            target: {
+              kind: "project",
+              project: {
+                id: "work",
+                host: hostId,
+                hostKnown: true,
+                path: "/work",
+                name: "work",
+                origin: { kind: "manual" },
+                order: 0,
+                home: false,
+              },
+            },
+            menuId: undefined,
+            fromStrip: true,
+          }}
+        />,
+      );
+      const access = view.getByRole("menuitemcheckbox", { name: "Allow worktrees and workers" });
+      const row = view.getByRole("menuitem", { name, exact: true });
+      await expect.element(access).not.toBeChecked();
+      await expect.element(row).not.toHaveAttribute("aria-disabled", "true");
+      await access.click();
+      await expect.element(access).toBeChecked();
+      await expect.element(row).toHaveAttribute("aria-disabled", "true");
+      await expect.element(row).toHaveAccessibleDescription(/cannot enforce the run mode/u);
+      await expect
+        .element(view.getByRole("menuitem", { name: "Codex", exact: true }))
+        .not.toHaveAttribute("aria-disabled", "true");
+      await access.click();
+      await expect.element(access).not.toBeChecked();
+      await expect.element(row).not.toHaveAttribute("aria-disabled", "true");
     } finally {
       app.dispose();
     }

@@ -170,6 +170,7 @@ macro_rules! registered_commands {
             projects::project_check,
             projects::project_task_worktrees,
             projects::project_create_worktree,
+            projects::project_orchestrated_create_worktree,
             projects::project_remove_worktree,
             projects::project_forge,
             projects::forge_avatar,
@@ -179,7 +180,12 @@ macro_rules! registered_commands {
             agents::agent_capabilities,
             hook_entries::agent_hook_entries,
             hook_entries::agent_hook_remove,
-            agents::agent_start,
+            agents::agent_start::<tauri::Wry>,
+            agents::agent_orchestration_active,
+            agents::agent_orchestration_grant,
+            agents::agent_orchestration_revoke,
+            agents::agent_orchestration_end_run,
+            agents::agent_orchestration_spawn_worker,
             agents::agent_host_mode,
             agents::agent_set_host_mode,
             agents::agent_set_session_mode,
@@ -1070,13 +1076,18 @@ fn manage_agents<R: tauri::Runtime>(
     let sources = test_sources(app, sources);
     let helper = Arc::clone(&sources.helper);
     let runtime: Arc<dyn tauminus_app::ports::AgentRuntime> = match (saved, preflight) {
-        (Some(saved), Some(preflight)) => Arc::new(
-            tauminus_agents::TmuxAgentRuntime::new(
-                Arc::new(agents::PreflightInventory(preflight)),
-                Arc::clone(saved) as Arc<dyn tauminus_app::ports::AgentTmux>,
+        (Some(saved), Some(preflight)) => {
+            let inventory: Arc<dyn tauminus_app::ports::AgentInventory> =
+                Arc::new(agents::PreflightInventory(preflight));
+            app.manage(Arc::clone(&inventory));
+            Arc::new(
+                tauminus_agents::TmuxAgentRuntime::new(
+                    inventory,
+                    Arc::clone(saved) as Arc<dyn tauminus_app::ports::AgentTmux>,
+                )
+                .with_journal(Arc::clone(&helper), watched.clone()),
             )
-            .with_journal(Arc::clone(&helper), watched.clone()),
-        ),
+        }
         _ => Arc::new(agents::Offline(
             "the saved hosts or their checks could not be read".into(),
         )),
@@ -1175,23 +1186,12 @@ fn manage_agents<R: tauri::Runtime>(
             }
         });
     }
-    let consent: Arc<dyn agents::FullAccessConsent> = {
-        #[cfg(test)]
-        {
-            app.try_state::<Arc<dyn agents::FullAccessConsent>>()
-                .map_or_else(
-                    || {
-                        Arc::new(agents::DialogFullAccessConsent(app.handle().clone()))
-                            as Arc<dyn agents::FullAccessConsent>
-                    },
-                    |c| Arc::clone(&c),
-                )
-        }
-        #[cfg(not(test))]
-        {
-            Arc::new(agents::DialogFullAccessConsent(app.handle().clone()))
-        }
-    };
+    let consent: Arc<dyn agents::AgentConsent> =
+        Arc::new(agents::DialogAgentConsent(app.handle().clone()));
+    #[cfg(test)]
+    let consent = app
+        .try_state::<Arc<dyn agents::AgentConsent>>()
+        .map_or(consent, |injected| Arc::clone(&injected));
     let state_store = app
         .state::<settings::StateDb>()
         .store

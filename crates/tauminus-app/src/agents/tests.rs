@@ -10,6 +10,8 @@ use tauminus_domain::{
 };
 use tokio::sync::mpsc;
 
+mod run_requests;
+
 use super::*;
 use crate::SessionConfig;
 use crate::ports::{BoxFuture, OutputSink, SinkClosed, TerminalEvent, TerminalStream, Terminator};
@@ -59,14 +61,19 @@ impl AgentRuntime for FakeRuntime {
         Box::pin(async move {
             if self.full.load(Ordering::Relaxed) {
                 self.starts.lock().unwrap().push(start.clone());
-                return Err(AgentRuntimeError::Full(
-                    "web has 16 unconfirmed starts".into(),
-                ));
+                return Err(AgentRuntimeError::Full {
+                    reason: "web has 16 unconfirmed starts".into(),
+                    host_binding: match &start.host {
+                        HostRef::Local => None,
+                        HostRef::Saved(id) => Some(id.as_str().to_owned()),
+                    },
+                });
             }
             let n = self.next.fetch_add(1, Ordering::Relaxed) + 1;
             self.starts.lock().unwrap().push(start.clone());
             let agent = self.same_agent.lock().unwrap().clone();
             Ok(crate::ports::AgentStarted {
+                recovered: false,
                 mode: Some(start.mode),
                 session: None,
                 key: key_on(&start.host, n),
@@ -111,6 +118,7 @@ impl AgentRuntime for FakeRuntime {
     fn reconcile_one<'a>(
         &'a self,
         _host: &'a HostRef,
+        _binding: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<crate::ports::Reconciled>, AgentRuntimeError>> {
         *self.reconciles.lock().unwrap() += 1;
         let found = {
@@ -167,6 +175,7 @@ impl AgentRuntime for HeldRuntime {
     fn reconcile_one<'a>(
         &'a self,
         _host: &'a HostRef,
+        _binding: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<crate::ports::Reconciled>, AgentRuntimeError>> {
         Box::pin(async { Ok(None) })
     }
@@ -211,6 +220,7 @@ fn request(on: &HostRef) -> StartRequest {
         project: Some(project()),
         folder: Some("/srv/web".into()),
         executable: None,
+        orchestration: None,
     }
 }
 
@@ -234,6 +244,13 @@ fn world() -> World {
 
 pub(crate) fn test_sessions() -> Arc<AgentSessions> {
     world().agents
+}
+
+impl AgentSessions {
+    pub(crate) fn test_worker_permit(&self, parent: &SessionKey) -> OrchestrationPermit {
+        self.orchestration_permit(&self.book(), parent, Some(AgentMode::Supervised))
+            .unwrap()
+    }
 }
 
 fn world_with_clock(clock: impl Fn() -> HostTime + Send + Sync + 'static) -> World {
@@ -408,6 +425,7 @@ async fn a_full_host_is_reconciled_then_the_start_goes_on_or_is_refused() {
             folder: Some("/srv/db".into()),
             project: Some(project()),
             started: crate::ports::AgentStarted {
+                recovered: true,
                 mode: None,
                 session: None,
                 key: found.clone(),
@@ -422,6 +440,7 @@ async fn a_full_host_is_reconciled_then_the_start_goes_on_or_is_refused() {
     assert_eq!(world.agents.rows().len(), 2);
     assert_eq!(row(&world.agents, &found).cli, Some(AgentCli::Codex));
     assert_eq!(row(&world.agents, &found).project, Some(project()));
+    assert_eq!(world.agents.orchestration_grant(&found), None);
     assert!(world.agents.rows().iter().any(|r| r.key == started));
     // The found session's hook line reaches it: its launch key is recorded.
     world.agents.journal(&web, hook(50, 1, HookReport::Working));
@@ -436,7 +455,7 @@ async fn a_full_host_is_reconciled_then_the_start_goes_on_or_is_refused() {
     assert!(
         matches!(
             &refused,
-            Err(AgentError::Runtime(AgentRuntimeError::Full(_)))
+            Err(AgentError::Runtime(AgentRuntimeError::Full { .. }))
         ),
         "{refused:?}"
     );
@@ -2814,6 +2833,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     // sessions were created in the same second.
     reply_younger
         .send(crate::ports::AgentStarted {
+            recovered: false,
             mode: None,
             session: None,
             key: key_on(&web, 2),
@@ -2827,6 +2847,7 @@ async fn two_starts_completed_in_reverse_order_sort_by_their_creation() {
     let younger = second_start.await.unwrap().unwrap();
     reply_older
         .send(crate::ports::AgentStarted {
+            recovered: false,
             mode: None,
             session: None,
             key: key_on(&web, 1),
@@ -3243,6 +3264,7 @@ impl AgentRuntime for FakeRuntimeAnswer {
         let key = self.key.clone().unwrap();
         Box::pin(async move {
             Ok(crate::ports::AgentStarted {
+                recovered: false,
                 mode: None,
                 session: None,
                 key,
@@ -3276,6 +3298,7 @@ impl AgentRuntime for FakeRuntimeAnswer {
     fn reconcile_one<'a>(
         &'a self,
         _host: &'a HostRef,
+        _binding: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<crate::ports::Reconciled>, AgentRuntimeError>> {
         Box::pin(async { Ok(None) })
     }
@@ -6073,4 +6096,490 @@ async fn host_became_guarded_marks_known_full_access_launches_for_attention() {
         row(&world.agents, &fresh_sup).launch_mode,
         Some(AgentMode::Supervised)
     );
+}
+
+#[tokio::test]
+async fn orchestration_refuses_a_worker_on_a_retargeted_saved_host() {
+    let world = world();
+    let host = host("web");
+    let policy = OrchestrationStart {
+        host_binding: Some("original-login".into()),
+        ..Default::default()
+    };
+    let checkout = |root: &str, binding: &str| {
+        crate::ports::CheckedAgentCheckout::for_test_directory(root).with_test_binding(binding)
+    };
+    let parent = world
+        .agents
+        .start_in_checkout(
+            StartRequest {
+                orchestration: Some(policy),
+                ..request(&host)
+            },
+            None,
+            Some(checkout("/srv/web", "original-login")),
+        )
+        .await
+        .unwrap();
+    let worker = WorkerStartRequest {
+        parent_session: parent,
+        host,
+        project: project(),
+        cli: AgentCli::Codex,
+        requested_mode: None,
+        args: Vec::new(),
+        folder: Some("/srv/web".into()),
+        executable: None,
+    };
+    let changed = checkout("/srv/web", "changed-login");
+    assert!(matches!(
+        world
+            .agents
+            .spawn_project_worker_on_link(worker.clone(), None, changed)
+            .await,
+        Err(AgentError::Orchestration(
+            OrchestrationError::CrossHostDenied
+        ))
+    ));
+    assert_eq!(world.runtime.starts.lock().unwrap().len(), 1);
+    let different_root = checkout("/srv/another-project", "original-login");
+    assert!(matches!(
+        world
+            .agents
+            .spawn_project_worker_on_link(worker.clone(), None, different_root)
+            .await,
+        Err(AgentError::Orchestration(
+            OrchestrationError::CrossProjectDenied
+        ))
+    ));
+    let mut replaced = checkout("/srv/web", "original-login");
+    replaced.root_directories[0].inode += 1;
+    assert!(matches!(
+        world
+            .agents
+            .spawn_project_worker_on_link(worker.clone(), None, replaced)
+            .await,
+        Err(AgentError::Orchestration(
+            OrchestrationError::CrossProjectDenied
+        ))
+    ));
+    assert_eq!(world.runtime.starts.lock().unwrap().len(), 1);
+    let original = checkout("/srv/web", "original-login");
+    world
+        .agents
+        .spawn_project_worker_on_link(worker, None, original)
+        .await
+        .unwrap();
+    assert_eq!(world.runtime.starts.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn orchestration_grant_enforces_scope_and_rights() {
+    use tauminus_domain::{OrchestrationError, WorktreeCreateRequest};
+
+    let world = world();
+    let web = host("web");
+    let other_host = host("other");
+    let web_project = project();
+    let other_project = ProjectId::parse("api").unwrap();
+
+    // Starting with orchestration without a project is refused before runtime start.
+    let no_project = StartRequest {
+        project: None,
+        orchestration: Some(OrchestrationStart::default()),
+        ..request(&web)
+    };
+    assert!(matches!(
+        world.agents.start(no_project).await,
+        Err(AgentError::Orchestration(
+            OrchestrationError::MissingProject
+        ))
+    ));
+    assert!(world.runtime.starts.lock().unwrap().is_empty());
+
+    let parent_req = StartRequest {
+        orchestration: Some(OrchestrationStart {
+            setup_commands: vec!["pnpm install".into()],
+            ..Default::default()
+        }),
+        ..request(&web)
+    };
+    let parent = world.agents.start(parent_req).await.unwrap();
+    let grant = world
+        .agents
+        .orchestration_grant(&parent)
+        .expect("grant should be active");
+    assert_eq!(grant.parent_mode, AgentMode::Supervised);
+    assert_eq!(grant.setup_commands, vec!["pnpm install"]);
+
+    let wt_ok = world
+        .agents
+        .authorize_worktree(&WorktreeCreateRequest {
+            parent_session: parent.clone(),
+            project_id: web_project.clone(),
+            host_id: web.clone(),
+            run_setup_commands: true,
+        })
+        .unwrap();
+    assert_eq!(wt_ok.setup_commands, vec!["pnpm install"]);
+
+    assert!(matches!(
+        world.agents.authorize_worktree(&WorktreeCreateRequest {
+            parent_session: parent.clone(),
+            project_id: other_project.clone(),
+            host_id: web.clone(),
+            run_setup_commands: false,
+        }),
+        Err(AgentError::Orchestration(
+            OrchestrationError::CrossProjectDenied
+        ))
+    ));
+
+    let worker_req =
+        |host_id: &HostRef, project_id: &ProjectId, mode: Option<AgentMode>| WorkerStartRequest {
+            parent_session: parent.clone(),
+            host: host_id.clone(),
+            project: project_id.clone(),
+            cli: AgentCli::Codex,
+            requested_mode: mode,
+            args: Vec::new(),
+            folder: Some("/srv/web-task-1".into()),
+            executable: None,
+        };
+    assert!(matches!(
+        world
+            .agents
+            .spawn_worker(worker_req(&other_host, &web_project, None))
+            .await,
+        Err(AgentError::Orchestration(
+            OrchestrationError::CrossHostDenied
+        ))
+    ));
+    assert!(matches!(
+        world
+            .agents
+            .spawn_worker(worker_req(&web, &other_project, None))
+            .await,
+        Err(AgentError::Orchestration(
+            OrchestrationError::CrossProjectDenied
+        ))
+    ));
+    assert!(matches!(
+        world
+            .agents
+            .spawn_worker(worker_req(&web, &web_project, Some(AgentMode::FullAccess)))
+            .await,
+        Err(AgentError::Orchestration(
+            OrchestrationError::ModeExceedsParent
+        ))
+    ));
+}
+
+#[test]
+fn a_parent_without_an_effective_mode_receives_no_grant() {
+    let host = host("web");
+    let project = project();
+    let key = key_on(&host, 1);
+    assert!(
+        build_grant(
+            &key,
+            &host,
+            Some(&project),
+            None,
+            Some(&OrchestrationStart::default())
+        )
+        .is_err()
+    );
+    assert_eq!(
+        build_grant(&key, &host, Some(&project), None, None).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn replaying_a_start_keeps_the_original_denial_and_revocation() {
+    let host = host("web");
+    let project = project();
+    let key = key_on(&host, 1);
+    let grant = build_grant(
+        &key,
+        &host,
+        Some(&project),
+        Some(AgentMode::Supervised),
+        Some(&OrchestrationStart::default()),
+    )
+    .unwrap()
+    .unwrap();
+    let mut book = OrchestrationBook::default();
+    book.register_grant(&key, None);
+    book.register_grant(&key, Some(grant.clone()));
+    assert_eq!(book.grants[&key], None);
+    book.remove_session(&key);
+    book.register_grant(&key, Some(grant.clone()));
+    assert!(book.revoke_grant(&key));
+    book.register_grant(&key, Some(grant));
+    assert!(!book.grants[&key].as_ref().unwrap().is_active());
+}
+
+#[tokio::test]
+async fn a_worker_that_exited_before_its_start_reply_stays_exited() {
+    let (asks, mut asked) = mpsc::unbounded_channel();
+    let agents = Arc::new(AgentSessions::new(
+        Arc::new(HeldRuntime {
+            asks: tokio::sync::Mutex::new(asks),
+        }),
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        || HostTime(7),
+    ));
+    let host = HostRef::Local;
+    let parent_token = token(42);
+    let parent = agents
+        .record_plain(
+            StartRequest {
+                orchestration: Some(OrchestrationStart::default()),
+                ..request(&host)
+            },
+            SessionKey::new(
+                host.clone(),
+                RuntimeInstance::plain_agent(&parent_token),
+                RuntimeId::parse("pty").unwrap(),
+            ),
+            parent_token,
+            None,
+            Some(AgentMode::Supervised),
+        )
+        .unwrap();
+    let request = WorkerStartRequest {
+        parent_session: parent,
+        host: host.clone(),
+        project: project(),
+        cli: AgentCli::Codex,
+        requested_mode: None,
+        args: Vec::new(),
+        folder: None,
+        executable: None,
+    };
+    let spawning = Arc::clone(&agents);
+    let start = tokio::spawn(async move { spawning.spawn_worker(request).await });
+    let reply = asked.recv().await.unwrap();
+    let worker = crate::ports::AgentStarted {
+        recovered: false,
+        key: key_on(&host, 1),
+        session: None,
+        mode: Some(AgentMode::Supervised),
+        agent: token(1),
+        conversation: None,
+        pane: Some(launch_pane(1)),
+        witness: 0,
+        created_millis: 0,
+    };
+    agents
+        .restored(
+            worker.key.clone(),
+            worker.agent.clone(),
+            launch_pane(1),
+            Some(AgentCli::Codex),
+            0,
+        )
+        .unwrap();
+    agents
+        .process(
+            &worker.key,
+            Stamp {
+                seq: 1,
+                at: HostTime(8),
+            },
+            ProcessReport::Exited(ExitCause::Exited { code: 0 }),
+        )
+        .unwrap();
+    reply.send(worker).unwrap();
+    let key = start.await.unwrap().unwrap();
+    assert!(row(&agents, &key).state.has_exited());
+    assert!(agents.orchestration_grant(&key).is_none());
+}
+
+#[tokio::test]
+async fn adopting_an_inventory_row_preserves_an_early_revocation_or_exit() {
+    let host = host("web");
+    for exited in [false, true] {
+        let world = world();
+        let key = key_on(&host, 1);
+        world
+            .agents
+            .restored(
+                key.clone(),
+                token(1),
+                launch_pane(10),
+                Some(AgentCli::ClaudeCode),
+                0,
+            )
+            .unwrap();
+        if exited {
+            world
+                .agents
+                .process(
+                    &key,
+                    Stamp {
+                        seq: 1,
+                        at: HostTime(8),
+                    },
+                    ProcessReport::Exited(ExitCause::Exited { code: 0 }),
+                )
+                .unwrap();
+        } else {
+            assert!(!world.agents.revoke_orchestration(&key));
+        }
+        let adopted = world
+            .agents
+            .start(StartRequest {
+                orchestration: Some(OrchestrationStart::default()),
+                ..request(&host)
+            })
+            .await
+            .unwrap();
+        assert_eq!(adopted, key);
+        assert!(world.agents.orchestration_grant(&adopted).is_none());
+    }
+}
+
+#[test]
+fn the_project_setup_policy_is_bounded_before_launch() {
+    for (commands, allowed) in [
+        (vec!["x".repeat(16 * 1024)], true),
+        (vec!["x".repeat(16 * 1024 + 1)], false),
+        (vec![String::new(); 9], false),
+    ] {
+        let policy = OrchestrationStart {
+            setup_commands: commands,
+            ..Default::default()
+        };
+        assert_eq!(
+            AgentSessions::validate_orchestration_start(Some(&project()), Some(&policy)).is_ok(),
+            allowed
+        );
+    }
+}
+
+#[tokio::test]
+async fn revocation_wins_before_a_waiting_dispatch() {
+    let world = world();
+    let host = host("web");
+    let parent = world
+        .agents
+        .start(StartRequest {
+            orchestration: Some(OrchestrationStart::default()),
+            ..request(&host)
+        })
+        .await
+        .unwrap();
+    let (_, worktree) = world
+        .agents
+        .worktree_dispatch(&WorktreeCreateRequest {
+            parent_session: parent.clone(),
+            host_id: host.clone(),
+            project_id: project(),
+            run_setup_commands: false,
+        })
+        .unwrap();
+    let worker = world.agents.test_worker_permit(&parent);
+    let calls = std::cell::Cell::new(0);
+    assert_eq!(worktree.dispatch(|| calls.set(calls.get() + 1)), Ok(()));
+    assert!(world.agents.revoke_orchestration(&parent));
+    for permit in [worktree, worker] {
+        assert_eq!(
+            permit.dispatch(|| calls.set(calls.get() + 1)),
+            Err(crate::ports::Withheld::Stale)
+        );
+    }
+    assert_eq!(calls.get(), 1);
+}
+
+#[tokio::test]
+async fn orchestration_grant_ends_on_parent_exit_end_run_and_host_guard() {
+    use tauminus_domain::OrchestrationError;
+
+    let world = world();
+    let web = host("web");
+    let proj = project();
+
+    // FullAccess parent allows Supervised or FullAccess workers until host becomes guarded.
+    let mut full_req = request(&web);
+    full_req.mode = AgentMode::FullAccess;
+    full_req.orchestration = Some(OrchestrationStart::default());
+    let parent_a = world.agents.start(full_req.clone()).await.unwrap();
+    let full_worker = world
+        .agents
+        .spawn_worker(WorkerStartRequest {
+            parent_session: parent_a.clone(),
+            host: web.clone(),
+            project: proj.clone(),
+            cli: AgentCli::ClaudeCode,
+            requested_mode: Some(AgentMode::FullAccess),
+            args: Vec::new(),
+            folder: None,
+            executable: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        row(&world.agents, &full_worker).launch_mode,
+        Some(AgentMode::FullAccess)
+    );
+
+    // Host becomes guarded -> grant downgrades to Supervised, FullAccess worker request is rejected.
+    let _ = world.agents.host_became_guarded(&web);
+    assert!(matches!(
+        world
+            .agents
+            .spawn_worker(WorkerStartRequest {
+                parent_session: parent_a.clone(),
+                host: web.clone(),
+                project: proj.clone(),
+                cli: AgentCli::ClaudeCode,
+                requested_mode: Some(AgentMode::FullAccess),
+                args: Vec::new(),
+                folder: None,
+                executable: None,
+            })
+            .await,
+        Err(AgentError::Orchestration(
+            OrchestrationError::ModeExceedsParent
+        ))
+    ));
+
+    // end_run ends the parent grant.
+    world.agents.end_run(&parent_a).unwrap();
+    assert!(world.agents.orchestration_grant(&parent_a).is_none());
+    assert!(matches!(
+        world
+            .agents
+            .spawn_worker(WorkerStartRequest {
+                parent_session: parent_a.clone(),
+                host: web.clone(),
+                project: proj.clone(),
+                cli: AgentCli::ClaudeCode,
+                requested_mode: None,
+                args: Vec::new(),
+                folder: None,
+                executable: None,
+            })
+            .await,
+        Err(AgentError::Orchestration(OrchestrationError::Revoked))
+    ));
+
+    // Parent process exit also ends the grant automatically.
+    let parent_b = world.agents.start(full_req).await.unwrap();
+    assert!(world.agents.orchestration_grant(&parent_b).is_some());
+    world
+        .agents
+        .process(
+            &parent_b,
+            Stamp {
+                seq: 1,
+                at: HostTime(20),
+            },
+            ProcessReport::Exited(ExitCause::Exited { code: 0 }),
+        )
+        .unwrap();
+    assert!(world.agents.orchestration_grant(&parent_b).is_none());
 }

@@ -2990,6 +2990,18 @@ impl GitIndexSelection {
 }
 
 impl GitReadSnapshot {
+    /// Configuration queries do not read the index. Comparisons build their own.
+    #[must_use]
+    pub fn copies_source_index(&self, argv: &[String]) -> bool {
+        self.blob_comparison.is_none()
+            && !self.untracked_comparison
+            && argv
+                .iter()
+                .position(|word| word == "-C")
+                .and_then(|at| argv.get(at + 2))
+                .is_none_or(|command| command != "config")
+    }
+
     #[must_use]
     pub fn untracked_setup(argv: &[String]) -> Option<(usize, usize)> {
         let command = argv.iter().position(|arg| arg == "-C")? + 2;
@@ -3214,6 +3226,16 @@ pub enum ExecError {
 
 /// An execution lease pinned to the same machine or SSH connection.
 pub trait BoundHostExec: Send + Sync + 'static {
+    /// Connection whose filesystem supplied this binding's directory and file identities.
+    fn ssh_connection(&self) -> Option<Arc<dyn SshConnection>> {
+        None
+    }
+
+    /// Effective SSH login and route used to open this filesystem lease.
+    fn ssh_binding(&self) -> Option<&str> {
+        None
+    }
+
     /// Host environment fallback for Git versions without the global config path query.
     fn default_git_ignore(&self) -> BoxFuture<'_, Result<Option<String>, ExecError>> {
         Box::pin(async { Ok(None) })
@@ -3259,6 +3281,33 @@ pub trait BoundHostExec: Send + Sync + 'static {
         Box::pin(async {
             Err(ExecError::Unresolved(
                 "guarded Git worktree move unavailable".into(),
+            ))
+        })
+    }
+
+    /// Run one reviewed argv in a pinned directory on the same admitted SSH lease.
+    fn run_worktree_setup(
+        &self,
+        _request: ExecRequest,
+        _directory: String,
+        _identity: DirIdentity,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::ScopeChanged(
+                "Cannot verify the setup checkout.".into(),
+            ))
+        })
+    }
+
+    /// Dispatches a checkout mutation only while its parent run retains its grant.
+    fn run_orchestrated(
+        &self,
+        _request: ExecRequest,
+        _permit: crate::agents::OrchestrationPermit,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::ScopeChanged(
+                "This host cannot verify the run at Git dispatch.".into(),
             ))
         })
     }
@@ -3314,6 +3363,20 @@ pub enum Run {
 }
 
 pub trait HostExec: Send + Sync + 'static {
+    /// Bind a registered run's mutations to the admitted checkout and original SSH connection.
+    fn bind_orchestrated<'a>(
+        &'a self,
+        _host: &'a HostRef,
+        _checkout: &'a CheckedAgentCheckout,
+        _permit: crate::agents::OrchestrationPermit,
+    ) -> BoxFuture<'a, Result<Arc<dyn BoundHostExec>, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::ScopeChanged(
+                "Cannot verify the parent at SSH dispatch.".into(),
+            ))
+        })
+    }
+
     fn run<'a>(
         &'a self,
         host: &'a HostRef,
@@ -4103,8 +4166,12 @@ pub enum AgentRuntimeError {
     /// The host has as many unconfirmed starts as the runtime keeps, so no
     /// start is sent: nothing was done. Not [`AgentRuntimeError::MayExist`],
     /// which is about this start.
-    #[error("too many agent starts on this host are unconfirmed: {0}")]
-    Full(String),
+    #[error("too many agent starts on this host are unconfirmed: {reason}")]
+    Full {
+        reason: String,
+        /// Capacity recovery and the ensuing retry belong to this login.
+        host_binding: Option<String>,
+    },
 }
 
 /// A session an unconfirmed start made, found by its own token: what the use
@@ -4145,11 +4212,131 @@ pub struct GuardSession {
     pub spool: String,
 }
 
+/// The authority attached to the original launch, also used when settling a lost reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentOrchestration {
+    Parent(crate::agents::OrchestrationStart),
+    Worker(tauminus_domain::SessionKey),
+}
+
+/// The receiver uses the same SSH connection that supplied these filesystem identities.
+#[derive(Clone)]
+pub struct CheckedAgentCheckout {
+    pub(crate) run_capture: Option<Arc<crate::agents::run_requests::RunCapture>>,
+    pub pins: Vec<PathPin>,
+    pub(crate) project: Option<Arc<crate::projects::SavedProjectBinding>>,
+    pub(crate) root_directories: Vec<tauminus_domain::agent_orchestration::OrchestrationDirectory>,
+    host_binding: Option<String>,
+    connection: Option<Arc<dyn SshConnection>>,
+}
+
+impl CheckedAgentCheckout {
+    pub(crate) fn new(
+        pins: Vec<PathPin>,
+        connection: Option<Arc<dyn SshConnection>>,
+        host_binding: Option<String>,
+        project: Arc<crate::projects::SavedProjectBinding>,
+        root_directories: Vec<tauminus_domain::agent_orchestration::OrchestrationDirectory>,
+    ) -> Self {
+        Self {
+            run_capture: None,
+            pins,
+            connection,
+            host_binding,
+            project: Some(project),
+            root_directories,
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn for_test_directory(path: &str) -> Self {
+        Self {
+            run_capture: None,
+            pins: vec![PathPin::Dir {
+                path: path.to_owned(),
+                id: DirIdentity {
+                    device: 1,
+                    inode: 1,
+                },
+            }],
+            connection: None,
+            host_binding: None,
+            project: None,
+            root_directories: vec![
+                tauminus_domain::agent_orchestration::OrchestrationDirectory {
+                    path: path.to_owned(),
+                    device: 1,
+                    inode: 1,
+                },
+            ],
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn with_test_binding(mut self, binding: &str) -> Self {
+        self.host_binding = Some(binding.to_owned());
+        self
+    }
+
+    /// Stable across reconnects to the same saved login.
+    #[must_use]
+    pub fn host_binding(&self) -> Option<&str> {
+        self.host_binding.as_deref()
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn for_test_connection(
+        mut self,
+        connection: Arc<dyn SshConnection>,
+        binding: &str,
+    ) -> Self {
+        self.connection = Some(connection);
+        self.host_binding = Some(binding.to_owned());
+        self
+    }
+
+    pub(crate) fn uses_connection(&self, actual: &Arc<dyn SshConnection>) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|validated| Arc::ptr_eq(validated, actual))
+    }
+}
+
+impl fmt::Debug for CheckedAgentCheckout {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CheckedAgentCheckout")
+            .field("pins", &self.pins)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CheckedAgentCheckout {
+    fn eq(&self, other: &Self) -> bool {
+        self.pins == other.pins
+            && self.project == other.project
+            && self.root_directories == other.root_directories
+            && self.host_binding == other.host_binding
+            && match (&self.connection, &other.connection) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for CheckedAgentCheckout {}
+
 /// What to start: one agent CLI in a new runtime session (spec 9.1-R1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStart {
     pub guard: Option<GuardSession>,
     pub host: HostRef,
+    /// The login of the first dispatch when retrying after capacity recovery.
+    pub retry_binding: Option<String>,
     /// The saved link this request was made on, when managed by the host monitor.
     pub link: Option<AgentLink>,
     pub cli: tauminus_domain::agent_launch::AgentCli,
@@ -4164,15 +4351,20 @@ pub struct AgentStart {
     pub executable: Option<String>,
     /// The conversation to resume (1-R15), `None` for a new one.
     pub resume: Option<tauminus_domain::AgentRef>,
-    /// The project the start is for. The runtime does not use it to launch or
-    /// to match a retry: it keeps it with an unconfirmed start so the row of a
-    /// session found later ([`Reconciled`]) is still the project's.
+    /// A recovered process belongs to its original project and grant decision.
     pub project: Option<tauminus_domain::ProjectId>,
+    pub orchestration: Option<AgentOrchestration>,
+    pub worker_dispatch: Option<crate::agents::WorkerDispatch>,
+    /// Project and working-directory identities checked when the worker actually runs.
+    pub checked_checkout: Option<CheckedAgentCheckout>,
 }
 
 /// A started agent session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStarted {
+    /// The runtime found this process after an earlier start lost its reply.
+    /// Recovery preserves its identity and cannot authorize a new receiver.
+    pub recovered: bool,
     /// The approval mode carried by the launched process's arguments.
     pub mode: Option<tauminus_domain::agent_launch::AgentMode>,
     /// The runtime launch token exported as `TAUMINUS_SESSION`.
@@ -4240,6 +4432,7 @@ pub trait AgentRuntime: Send + Sync + 'static {
     fn reconcile_one<'a>(
         &'a self,
         host: &'a HostRef,
+        host_binding: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>>;
 
     /// A link of the host was removed. Forget its pending attempts while
@@ -4300,6 +4493,9 @@ pub struct AgentTmuxStart {
     pub cli: tauminus_domain::agent_launch::AgentCli,
     /// The executable first, then its arguments, as words.
     pub argv: Vec<String>,
+    /// Authority and checkout evidence for a project worker.
+    pub worker_dispatch: Option<crate::agents::WorkerDispatch>,
+    pub checked_checkout: Option<CheckedAgentCheckout>,
 }
 
 /// A tmux session the host made for an agent: the key and the creation
@@ -4355,6 +4551,7 @@ pub enum Withheld {
 pub struct AdmissionFence {
     revision: watch::Receiver<u64>,
     order: Arc<std::sync::Mutex<()>>,
+    pub(crate) orchestration: Option<crate::agents::OrchestrationPermit>,
 }
 
 impl AdmissionFence {
@@ -4362,7 +4559,11 @@ impl AdmissionFence {
     /// `order` lock the list publishes its changes under.
     #[must_use]
     pub const fn new(revision: watch::Receiver<u64>, order: Arc<std::sync::Mutex<()>>) -> Self {
-        Self { revision, order }
+        Self {
+            revision,
+            order,
+            orchestration: None,
+        }
     }
 
     /// Resolves when the decision may no longer hold.
@@ -4392,6 +4593,9 @@ impl QueueFence for AdmissionFence {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.revision.has_changed().unwrap_or(true) {
             return Err(Withheld::Stale);
+        }
+        if let Some(permit) = &self.orchestration {
+            return permit.dispatch(queue);
         }
         queue();
         Ok(())
@@ -4465,11 +4669,19 @@ pub async fn submit<F: std::future::Future>(
 /// an agent, and send a key to one by its verified key. Never attaches and
 /// never opens a shell channel, so no agent forwarding is asked for.
 pub trait AgentTmux: Send + Sync + 'static {
-    /// Makes a detached session that runs `start.argv`.
+    /// Resolves the SSH route, account and identity used by this saved host.
+    fn login_binding<'a>(
+        &'a self,
+        host: &'a tauminus_domain::HostId,
+    ) -> BoxFuture<'a, Result<String, AgentRuntimeError>>;
+
+    /// Makes a detached session that runs `start.argv`. A saved-host lease must
+    /// match `host_binding` before the create is queued.
     fn start<'a>(
         &'a self,
         host: &'a HostRef,
         link: Option<&'a AgentLink>,
+        host_binding: Option<&'a str>,
         start: &'a AgentTmuxStart,
     ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>>;
 
@@ -4493,11 +4705,14 @@ pub trait AgentTmux: Send + Sync + 'static {
     /// is that session, alive; `None` is a host that listed its sessions and
     /// none carries the token; an error is a host that could not be asked,
     /// which settles nothing. The pane of a session found is the one that
-    /// carries `agent`, the start's launch key.
+    /// carries `agent`, the start's launch key. A saved-host lookup must use the
+    /// original login. Only a checked launch also requires proof of its final exec.
     fn find<'a>(
         &'a self,
         host: &'a HostRef,
         link: Option<&'a AgentLink>,
+        host_binding: Option<&'a str>,
+        checked_exec: bool,
         session: &'a tauminus_domain::agent_launch::LaunchToken,
         agent: &'a tauminus_domain::agent_launch::LaunchToken,
     ) -> BoxFuture<'a, Result<Option<AgentTmuxCreated>, AgentRuntimeError>>;

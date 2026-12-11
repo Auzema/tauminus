@@ -218,11 +218,19 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     // The helper that runs on a guarded host (ADR 0045): a binary of its
     // own that reuses the domain's guard and depends on no adapter, the app
     // crate or an async runtime. nix: peer credentials, flock and umask
-    // through safe wrappers. serde and serde_json: the strict wire format.
+    // through safe wrappers. rustix provides Linux pidfds and socket messages
+    // with owned descriptors. serde and serde_json: the strict wire format.
     // sha2: the spool's command digests and the helper's own hash.
     (
         "tauminus-guard",
-        &["nix", "serde", "serde_json", "sha2", "tauminus-domain"],
+        &[
+            "nix",
+            "rustix",
+            "serde",
+            "serde_json",
+            "sha2",
+            "tauminus-domain",
+        ],
     ),
 ];
 
@@ -472,6 +480,7 @@ mod tests {
             { "name": "tauminus-guard", "dependencies": [
                 { "name": "tauminus-domain", "kind": null },
                 { "name": "nix", "kind": null },
+                { "name": "rustix", "kind": null, "target": "cfg(target_os = \"linux\")" },
             ] },
         ] })
     }

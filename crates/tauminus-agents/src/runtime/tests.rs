@@ -50,6 +50,7 @@ impl AgentInventory for Inventory {
 /// does, and records what it was asked.
 #[derive(Default)]
 struct Tmux {
+    login: Mutex<String>,
     next: AtomicU8,
     starts: Mutex<Vec<(HostRef, AgentTmuxStart)>>,
     keys: Mutex<Vec<(SessionKey, Option<LaunchPane>, CancelKey)>>,
@@ -59,8 +60,8 @@ struct Tmux {
     answer: Mutex<Option<AgentRuntimeError>>,
     /// Makes the session on this host whatever host was asked.
     elsewhere: Mutex<Option<HostRef>>,
-    /// The sessions the host holds, by the token each was made with.
-    made: Mutex<Vec<(LaunchToken, AgentTmuxCreated)>>,
+    /// Each SSH login lists only the sessions created on it.
+    made: Mutex<Vec<(LaunchToken, AgentTmuxCreated, Option<String>)>>,
     /// The next starts make their session and answer that the reply is lost.
     lose_reply: Mutex<bool>,
     /// The host cannot be asked to look for a session.
@@ -79,13 +80,38 @@ struct Tmux {
     start_release: tokio::sync::Notify,
 }
 
+impl Tmux {
+    fn on_login(&self, host: &HostRef, binding: Option<&str>) -> bool {
+        match host {
+            HostRef::Local => binding.is_none(),
+            HostRef::Saved(_) => Some(self.login.lock().unwrap().as_str()) == binding,
+        }
+    }
+}
+
 impl AgentTmux for Tmux {
+    fn login_binding<'a>(
+        &'a self,
+        _host: &'a HostId,
+    ) -> BoxFuture<'a, Result<String, AgentRuntimeError>> {
+        Box::pin(async { Ok(self.login.lock().unwrap().clone()) })
+    }
+
     fn start<'a>(
         &'a self,
         host: &'a HostRef,
-        _link: Option<&'a tauminus_app::ports::AgentLink>,
+        _link: Option<&'a AgentLink>,
+        host_binding: Option<&'a str>,
         start: &'a AgentTmuxStart,
     ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>> {
+        if !self.on_login(host, host_binding)
+            || start
+                .checked_checkout
+                .as_ref()
+                .is_some_and(|checkout| checkout.host_binding() != host_binding)
+        {
+            return Box::pin(async { Err(AgentRuntimeError::Unavailable("login changed".into())) });
+        }
         self.starts
             .lock()
             .unwrap()
@@ -112,9 +138,17 @@ impl AgentTmux for Tmux {
                 ),
                 witness: 1_700_000_100,
                 created_millis: 0,
-                pane: Some(launch_pane(7)),
+                pane: Some(launch_pane(if start.worker_dispatch.is_some() {
+                    u32::from(id) + 10
+                } else {
+                    7
+                })),
             };
-            self.made.lock().unwrap().push((session, created.clone()));
+            self.made.lock().unwrap().push((
+                session,
+                created.clone(),
+                host_binding.map(str::to_owned),
+            ));
             if *self.hold_starts.lock().unwrap() {
                 self.start_entered.notify_one();
                 self.start_release.notified().await;
@@ -128,11 +162,25 @@ impl AgentTmux for Tmux {
 
     fn find<'a>(
         &'a self,
-        _host: &'a HostRef,
-        _link: Option<&'a tauminus_app::ports::AgentLink>,
+        host: &'a HostRef,
+        _link: Option<&'a AgentLink>,
+        host_binding: Option<&'a str>,
+        checked_exec: bool,
         session: &'a LaunchToken,
         _agent: &'a LaunchToken,
     ) -> BoxFuture<'a, Result<Option<AgentTmuxCreated>, AgentRuntimeError>> {
+        if !self.on_login(host, host_binding) {
+            return Box::pin(async { Err(AgentRuntimeError::Unavailable("login changed".into())) });
+        }
+        if let Some((_, start)) = self
+            .starts
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, start)| &start.session == session)
+        {
+            assert_eq!(checked_exec, start.checked_checkout.is_some());
+        }
         let answered = {
             let mut finds = self.finds.lock().unwrap();
             *finds += 1;
@@ -149,14 +197,14 @@ impl AgentTmux for Tmux {
             .lock()
             .unwrap()
             .iter()
-            .find(|(token, _)| token == session)
-            .map(|(_, created)| created.clone());
+            .find(|(token, _, binding)| token == session && binding.as_deref() == host_binding)
+            .map(|(_, created, _)| created.clone());
         Box::pin(async move {
             if *self.hold_finds.lock().unwrap() {
                 self.find_entered.notify_one();
                 self.find_release.notified().await;
             }
-            if failed {
+            if failed || !self.on_login(host, host_binding) {
                 return Err(AgentRuntimeError::Unavailable("not connected".into()));
             }
             Ok(found)
@@ -208,7 +256,10 @@ fn world() -> World {
             },
         );
     }
-    let tmux = Arc::new(Tmux::default());
+    let tmux = Arc::new(Tmux {
+        login: Mutex::new("original-login".into()),
+        ..Tmux::default()
+    });
     let counter = AtomicU8::new(0);
     let runtime = TmuxAgentRuntime::with_entropy(
         Arc::clone(&inventory) as Arc<dyn AgentInventory>,
@@ -226,8 +277,28 @@ fn web() -> HostRef {
     HostRef::Saved(HostId::parse("web-1").unwrap())
 }
 
+fn reviewed_codex(args: &[String]) -> tauminus_app::agents::ReviewedParentLaunch {
+    tauminus_app::agents::ReviewedParentLaunch {
+        cli: AgentCli::Codex,
+        mode: AgentMode::Supervised,
+        agent: FoundAgent {
+            executable: "/usr/bin/codex".into(),
+            version: Some("0.143.0".into()),
+        },
+        args: args.to_vec(),
+    }
+}
+
+fn checked_checkout() -> tauminus_app::ports::CheckedAgentCheckout {
+    tauminus_app::ports::CheckedAgentCheckout::for_test_directory("/srv/web")
+        .with_test_binding("original-login")
+}
+
 fn start(cli: AgentCli, args: &[&str]) -> AgentStart {
     AgentStart {
+        worker_dispatch: None,
+        retry_binding: None,
+        checked_checkout: None,
         guard: None,
         link: None,
         host: web(),
@@ -238,6 +309,7 @@ fn start(cli: AgentCli, args: &[&str]) -> AgentStart {
         executable: None,
         resume: None,
         project: None,
+        orchestration: None,
     }
 }
 
@@ -958,7 +1030,7 @@ async fn a_local_retry_with_different_mode_cannot_adopt_another_process() {
     let second = world.runtime.start(&request).await.unwrap();
     let original = world
         .runtime
-        .reconcile_one(&HostRef::Local)
+        .reconcile_one(&HostRef::Local, None)
         .await
         .unwrap()
         .unwrap();
@@ -969,6 +1041,100 @@ async fn a_local_retry_with_different_mode_cannot_adopt_another_process() {
     assert_eq!(original.started.mode, Some(AgentMode::Supervised));
     assert_eq!(second.agent, calls[1].1.agent);
     assert_eq!(second.mode, Some(AgentMode::FullAccess));
+}
+
+#[tokio::test]
+async fn a_parent_requires_the_reviewed_executable_arguments_and_an_enforced_mode() {
+    use tauminus_app::agents::OrchestrationStart;
+    use tauminus_app::ports::AgentOrchestration::Parent;
+
+    let world = world();
+    let mut parent = start(AgentCli::Codex, &["--model", "reviewed"]);
+    let launch = reviewed_codex(&parent.args);
+    let approved = |launch| {
+        Some(Parent(OrchestrationStart {
+            reviewed_launch: Some(launch),
+            host_binding: Some("original-login".into()),
+            ..OrchestrationStart::default()
+        }))
+    };
+    parent.checked_checkout = Some(checked_checkout());
+    parent.orchestration = approved(launch.clone());
+    let mut different_args = parent.clone();
+    different_args.args[1] = "changed".into();
+    assert!(
+        world
+            .runtime
+            .start(&different_args)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("changed")
+    );
+    let installed = |cli, program: &str, version| {
+        world.inventory.found.lock().unwrap().insert(
+            cli,
+            FoundAgent {
+                executable: program.to_owned(),
+                version,
+            },
+        );
+    };
+    installed(
+        AgentCli::Codex,
+        "/opt/other/codex",
+        launch.agent.version.clone(),
+    );
+    assert!(
+        world
+            .runtime
+            .start(&parent)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("changed")
+    );
+    let mut unenforced = parent.clone();
+    unenforced.cli = AgentCli::OpenCode;
+    let mut review = launch.clone();
+    review.cli = AgentCli::OpenCode;
+    review.agent = FoundAgent {
+        executable: "/usr/bin/opencode".into(),
+        version: None,
+    };
+    unenforced.orchestration = approved(review);
+    assert!(
+        world
+            .runtime
+            .start(&unenforced)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("cannot enforce")
+    );
+    assert!(world.tmux.starts.lock().unwrap().is_empty());
+    installed(
+        AgentCli::Codex,
+        &launch.agent.executable,
+        launch.agent.version,
+    );
+    assert_eq!(
+        world.runtime.start(&parent).await.unwrap().mode,
+        Some(AgentMode::Supervised)
+    );
+}
+
+#[tokio::test]
+async fn a_supervised_worker_requires_enforced_approval_before_tmux_starts() {
+    let world = world();
+    let mut ordinary = start(AgentCli::Custom, &[]);
+    ordinary.executable = Some("/usr/bin/true".into());
+    let parent = world.runtime.start(&ordinary).await.unwrap();
+    let mut worker = ordinary;
+    worker.orchestration = Some(tauminus_app::ports::AgentOrchestration::Worker(parent.key));
+    let error = world.runtime.start(&worker).await.unwrap_err();
+    assert!(error.to_string().contains("cannot enforce"));
+    assert_eq!(world.tmux.starts.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1020,7 +1186,7 @@ async fn the_unconfirmed_starts_are_bounded_and_a_removed_host_drops_its_own() {
         .start(&start(AgentCli::Codex, &["--more"]))
         .await;
     assert!(
-        matches!(refused, Err(AgentRuntimeError::Full(_))),
+        matches!(refused, Err(AgentRuntimeError::Full { .. })),
         "{refused:?}"
     );
     assert_eq!(world.tmux.starts.lock().unwrap().len(), before);
@@ -1052,7 +1218,7 @@ async fn a_start_at_the_cap_beside_a_reconcile_in_progress_says_to_try_again() {
     *world.tmux.lookup_fails.lock().unwrap() = false;
     *world.tmux.hold_finds.lock().unwrap() = true;
     let host = web();
-    let reconcile = world.runtime.reconcile_one(&host);
+    let reconcile = world.runtime.reconcile_one(&host, None);
     let second = async {
         // The reconcile has claimed its entry and waits for the host.
         world.tmux.find_entered.notified().await;
@@ -1067,7 +1233,7 @@ async fn a_start_at_the_cap_beside_a_reconcile_in_progress_says_to_try_again() {
     let (settled, refused) = tokio::join!(reconcile, second);
     assert!(matches!(settled, Ok(Some(_))), "{settled:?}");
     assert!(
-        matches!(&refused, Err(AgentRuntimeError::Full(why))
+        matches!(&refused, Err(AgentRuntimeError::Full { reason: why, .. })
             if why.contains("another start is settling") && why.contains("try again")
                 && !why.contains("none could be settled")),
         "{refused:?}"
@@ -1102,6 +1268,214 @@ fn request_with(flag: &str) -> tauminus_app::agents::StartRequest {
     }
 }
 
+#[tokio::test]
+async fn a_retry_cannot_give_a_recovered_run_another_projects_grant() {
+    use tauminus_app::agents::OrchestrationStart;
+
+    let (sessions, tmux) = use_case(world());
+    let original = request_with("--model=default");
+    *tmux.lose_reply.lock().unwrap() = true;
+    *tmux.lookup_fails.lock().unwrap() = true;
+    assert!(matches!(
+        sessions.start(original.clone()).await,
+        Err(AgentError::Runtime(AgentRuntimeError::MayExist(_)))
+    ));
+    let original_key = tmux.made.lock().unwrap()[0].1.key.clone();
+    *tmux.lose_reply.lock().unwrap() = false;
+    *tmux.lookup_fails.lock().unwrap() = false;
+
+    for changed in [
+        tauminus_app::agents::StartRequest {
+            orchestration: Some(OrchestrationStart {
+                reviewed_launch: Some(reviewed_codex(&original.args)),
+                host_binding: Some("original-login".into()),
+                ..OrchestrationStart::default()
+            }),
+            ..original.clone()
+        },
+        tauminus_app::agents::StartRequest {
+            project: Some(ProjectId::parse("library").unwrap()),
+            ..original.clone()
+        },
+    ] {
+        let checked = changed.orchestration.as_ref().map(|_| checked_checkout());
+        assert_ne!(
+            sessions
+                .start_in_checkout(changed, None, checked)
+                .await
+                .unwrap(),
+            original_key
+        );
+        assert!(sessions.orchestration_grant(&original_key).is_none());
+    }
+    let recovered = sessions.start(original.clone()).await.unwrap();
+    assert_eq!(recovered, original_key);
+    assert_eq!(sessions.row(&recovered).unwrap().project, original.project);
+    assert!(sessions.orchestration_grant(&recovered).is_none());
+}
+
+#[test]
+fn worker_retry_keys_distinguish_parent_sessions_and_parent_launches() {
+    use tauminus_app::agents::OrchestrationStart;
+    use tauminus_app::ports::AgentOrchestration::{Parent, Worker};
+
+    let parent = key();
+    let other = SessionKey::new(
+        parent.host.clone(),
+        parent.instance.clone(),
+        RuntimeId::parse("$9").unwrap(),
+    );
+    let attempt = |role| {
+        let mut start = start(AgentCli::Codex, &[]);
+        start.project = Some(ProjectId::parse("web").unwrap());
+        start.checked_checkout = Some(checked_checkout());
+        start.orchestration = Some(role);
+        AttemptKey::of(&start, Some("original-login".into())).unwrap()
+    };
+    let worker = attempt(Worker(parent));
+    assert_ne!(worker, attempt(Worker(other)));
+    assert_ne!(worker, attempt(Parent(OrchestrationStart::default())));
+}
+
+#[tokio::test]
+async fn a_parent_retry_preserves_its_root_and_setup() {
+    use tauminus_app::agents::OrchestrationStart;
+    use tauminus_app::ports::AgentOrchestration::Parent;
+
+    let policy = OrchestrationStart {
+        reviewed_launch: Some(reviewed_codex(&[])),
+        host_binding: Some("original-login".into()),
+        ..Default::default()
+    };
+    let changes = [
+        (
+            Parent(policy.clone()),
+            Parent(OrchestrationStart {
+                root_directories: vec![
+                    tauminus_domain::agent_orchestration::OrchestrationDirectory {
+                        path: "/different-repo".into(),
+                        device: 2,
+                        inode: 7,
+                    },
+                ],
+                ..policy.clone()
+            }),
+        ),
+        (
+            Parent(policy.clone()),
+            Parent(OrchestrationStart {
+                setup_commands: vec!["/usr/bin/true".into()],
+                ..policy
+            }),
+        ),
+    ];
+    for (original_role, changed_role) in changes {
+        let world = world();
+        let mut original = start(AgentCli::Codex, &[]);
+        original.project = Some(ProjectId::parse("web").unwrap());
+        original.checked_checkout = Some(checked_checkout());
+        original.orchestration = Some(original_role);
+        *world.tmux.lose_reply.lock().unwrap() = true;
+        *world.tmux.lookup_fails.lock().unwrap() = true;
+        assert!(matches!(
+            world.runtime.start(&original).await,
+            Err(AgentRuntimeError::MayExist(_))
+        ));
+        let original_key = world.tmux.made.lock().unwrap()[0].1.key.clone();
+        *world.tmux.lose_reply.lock().unwrap() = false;
+        *world.tmux.lookup_fails.lock().unwrap() = false;
+        let mut other_launch = original.clone();
+        other_launch.checked_checkout = Some(checked_checkout());
+        other_launch.orchestration = Some(changed_role);
+        assert_ne!(
+            world.runtime.start(&other_launch).await.unwrap().key,
+            original_key
+        );
+        assert_eq!(
+            world.runtime.start(&original).await.unwrap().key,
+            original_key
+        );
+        assert_eq!(world.tmux.starts.lock().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_checked_parent_retry_after_reconnect_adopts_the_original_process_without_access() {
+    use tauminus_app::ports::{
+        BoxFuture, CheckedAgentCheckout, ConnectError, ForwardHandle, SftpPort, SshConnection,
+        TerminalStream, TunnelError,
+    };
+    use tauminus_domain::{Forward, SessionOptions, TerminalSize};
+
+    struct Connection;
+    impl SshConnection for Connection {
+        fn open_shell<'a>(
+            &'a self,
+            _: TerminalSize,
+            _: &'a SessionOptions,
+        ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+            Box::pin(async { Err(ConnectError::Cancelled) })
+        }
+        fn start_forward<'a>(
+            &'a self,
+            _: &'a Forward,
+        ) -> BoxFuture<'a, Result<ForwardHandle, TunnelError>> {
+            Box::pin(async { Err(TunnelError::Closed) })
+        }
+        fn open_control<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<TerminalStream, ConnectError>> {
+            Box::pin(async { Err(ConnectError::Cancelled) })
+        }
+        fn open_sftp(&self) -> BoxFuture<'_, Result<Arc<dyn SftpPort>, ConnectError>> {
+            Box::pin(async { Err(ConnectError::Cancelled) })
+        }
+        fn is_open(&self) -> bool {
+            true
+        }
+        fn closed(&self) -> BoxFuture<'_, ()> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    let (sessions, tmux) = use_case(world());
+    let sessions = Arc::new(sessions);
+    let parent = tauminus_app::agents::StartRequest {
+        orchestration: Some(tauminus_app::agents::OrchestrationStart {
+            reviewed_launch: Some(reviewed_codex(&[])),
+            host_binding: Some("original-login".into()),
+            ..Default::default()
+        }),
+        project: Some(ProjectId::parse("web").unwrap()),
+        ..request()
+    };
+    let checkout = || {
+        CheckedAgentCheckout::for_test_directory("/srv/web")
+            .for_test_connection(Arc::new(Connection), "original-login")
+    };
+    *tmux.lose_reply.lock().unwrap() = true;
+    *tmux.lookup_fails.lock().unwrap() = true;
+    assert!(matches!(
+        sessions
+            .start_with_run_receiver(parent.clone(), None, checkout(), [1; 16])
+            .await,
+        Err(AgentError::Runtime(AgentRuntimeError::MayExist(_)))
+    ));
+    let original = tmux.made.lock().unwrap()[0].1.key.clone();
+    *tmux.lose_reply.lock().unwrap() = false;
+    *tmux.lookup_fails.lock().unwrap() = false;
+    let (recovered, receiver) = sessions
+        .start_with_run_receiver(parent, None, checkout(), [2; 16])
+        .await
+        .unwrap();
+    assert_eq!(recovered, original);
+    assert!(receiver.is_none());
+    assert!(!sessions.orchestration_active(&recovered));
+    assert_eq!(sessions.orchestration_grant(&recovered), None);
+    assert_eq!(tmux.starts.lock().unwrap().len(), 1);
+}
+
 /// Fills the host with `MAX_PENDING` unconfirmed starts whose sessions exist.
 async fn fill_the_host(sessions: &tauminus_app::agents::AgentSessions, tmux: &Tmux) {
     *tmux.lose_reply.lock().unwrap() = true;
@@ -1132,7 +1506,7 @@ async fn a_start_at_the_cap_lists_the_sessions_of_unconfirmed_starts_and_ends_no
         .lock()
         .unwrap()
         .iter()
-        .map(|(_, created)| created.key.clone())
+        .map(|(_, created, _)| created.key.clone())
         .collect();
     assert_eq!(sessions_made.len(), MAX_PENDING);
     // The user found the oldest in the host's sessions and attached it: the
@@ -1189,7 +1563,7 @@ async fn a_start_at_the_cap_on_a_host_that_cannot_be_asked_is_refused_and_ends_n
     let before = tmux.starts.lock().unwrap().len();
     let refused = sessions.start(request_with("--more")).await;
     assert!(
-        matches!(&refused, Err(AgentError::Runtime(AgentRuntimeError::Full(why)))
+        matches!(&refused, Err(AgentError::Runtime(AgentRuntimeError::Full { reason: why, .. }))
             if why.contains("host web-1") && why.contains("start the same agent again")),
         "{refused:?}"
     );
@@ -1250,13 +1624,176 @@ async fn one_host_full_of_unconfirmed_starts_does_not_stop_another_from_starting
         .start(&start(AgentCli::Codex, &["--more"]))
         .await;
     assert!(
-        matches!(refused, Err(AgentRuntimeError::Full(_))),
+        matches!(refused, Err(AgentRuntimeError::Full { .. })),
         "{refused:?}"
     );
 }
 
-/// Through the use case: a start that errors makes no row, and the retry that
-/// adopts the session makes exactly one.
+#[tokio::test]
+async fn ordinary_and_orchestrated_starts_share_one_login_limit() {
+    use tauminus_app::agents::OrchestrationStart;
+    use tauminus_app::ports::AgentOrchestration;
+
+    let world = world();
+    let checked_parent = |args: &[String]| {
+        AgentOrchestration::Parent(OrchestrationStart {
+            reviewed_launch: Some(reviewed_codex(args)),
+            host_binding: Some("original-login".into()),
+            ..OrchestrationStart::default()
+        })
+    };
+    *world.tmux.lose_reply.lock().unwrap() = true;
+    for i in 0..MAX_PENDING {
+        let mut request = start(AgentCli::Codex, &[&format!("--n{i}")]);
+        if i % 2 == 1 {
+            request.project = Some(ProjectId::parse("web").unwrap());
+            request.orchestration = Some(checked_parent(&request.args));
+            request.checked_checkout = Some(checked_checkout());
+        }
+        assert!(matches!(
+            world.runtime.start(&request).await,
+            Err(AgentRuntimeError::MayExist(_))
+        ));
+    }
+    let mut next = start(AgentCli::Codex, &["--more"]);
+    for checked in [false, true] {
+        if checked {
+            next.project = Some(ProjectId::parse("web").unwrap());
+            next.orchestration = Some(checked_parent(&next.args));
+            next.checked_checkout = Some(checked_checkout());
+        }
+        assert!(matches!(
+            world.runtime.start(&next).await,
+            Err(AgentRuntimeError::Full { .. })
+        ));
+    }
+    assert_eq!(world.tmux.starts.lock().unwrap().len(), MAX_PENDING);
+}
+
+#[tokio::test]
+async fn unconfirmed_starts_remain_with_their_original_login_after_a_saved_host_edit() {
+    let world = world();
+    *world.tmux.lose_reply.lock().unwrap() = true;
+    for i in 0..MAX_PENDING {
+        assert!(matches!(
+            world
+                .runtime
+                .start(&start(AgentCli::Codex, &[&format!("--n{i}")]))
+                .await,
+            Err(AgentRuntimeError::MayExist(_))
+        ));
+    }
+    let original = world.tmux.made.lock().unwrap()[0].1.key.clone();
+    *world.tmux.login.lock().unwrap() = "replacement".into();
+    let before = *world.tmux.finds.lock().unwrap();
+    *world.tmux.lose_reply.lock().unwrap() = false;
+    let current = start(AgentCli::Codex, &["--n0"]);
+    assert_ne!(world.runtime.start(&current).await.unwrap().key, original);
+    assert!(
+        world
+            .runtime
+            .reconcile_one(&current.host, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        world
+            .runtime
+            .reconcile_one(&current.host, Some("original-login"))
+            .await,
+        Err(AgentRuntimeError::Unavailable(_))
+    ));
+    assert_eq!(*world.tmux.finds.lock().unwrap(), before);
+    assert_eq!(world.tmux.starts.lock().unwrap().len(), MAX_PENDING + 1);
+    assert_eq!(world.runtime.registry().entries.len(), MAX_PENDING);
+    *world.tmux.login.lock().unwrap() = "original-login".into();
+    assert!(matches!(
+        world
+            .runtime
+            .start(&start(AgentCli::Codex, &["--more"]))
+            .await,
+        Err(AgentRuntimeError::Full { .. })
+    ));
+    assert_eq!(world.runtime.start(&current).await.unwrap().key, original);
+    assert_eq!(world.tmux.starts.lock().unwrap().len(), MAX_PENDING + 1);
+}
+
+#[tokio::test]
+async fn an_ordinary_capacity_retry_cannot_dispatch_after_a_saved_login_change() {
+    let (sessions, tmux) = use_case(world());
+    fill_the_host(&sessions, &tmux).await;
+    *tmux.lookup_fails.lock().unwrap() = false;
+    *tmux.lose_reply.lock().unwrap() = false;
+    *tmux.hold_finds.lock().unwrap() = true;
+    let retry = sessions.start(request_with("--more"));
+    let retarget = async {
+        tmux.find_entered.notified().await;
+        *tmux.login.lock().unwrap() = "replacement".into();
+        *tmux.hold_finds.lock().unwrap() = false;
+        tmux.find_release.notify_one();
+    };
+    let (result, ()) = tokio::join!(retry, retarget);
+    assert!(matches!(
+        result,
+        Err(AgentError::Runtime(AgentRuntimeError::Unavailable(_)))
+    ));
+    assert_eq!(
+        sessions.rows(),
+        Vec::<tauminus_app::agents::AgentRow>::new()
+    );
+    assert_eq!(tmux.starts.lock().unwrap().len(), MAX_PENDING);
+    *tmux.login.lock().unwrap() = "original-login".into();
+    sessions.start(request_with("--more")).await.unwrap();
+    assert_eq!(sessions.rows().len(), MAX_PENDING + 1);
+}
+
+#[tokio::test]
+async fn uncertain_starts_across_logins_stay_bounded_until_an_original_attempt_settles() {
+    let world = world();
+    *world.tmux.lose_reply.lock().unwrap() = true;
+    *world.tmux.lookup_fails.lock().unwrap() = true;
+    let request = |login: usize, n: usize| {
+        let mut start = start(AgentCli::Codex, &[&format!("--n{n}")]);
+        start.checked_checkout = Some(
+            tauminus_app::ports::CheckedAgentCheckout::for_test_directory("/srv/web")
+                .with_test_binding(&format!("login-{login}")),
+        );
+        start
+    };
+    for n in 0..MAX_PENDING_PER_HOST {
+        *world.tmux.login.lock().unwrap() = format!("login-{}", n / MAX_PENDING);
+        assert!(matches!(
+            world.runtime.start(&request(n / MAX_PENDING, n)).await,
+            Err(AgentRuntimeError::MayExist(_))
+        ));
+    }
+    let next = request(MAX_PENDING_PER_HOST / MAX_PENDING, 0);
+    *world.tmux.login.lock().unwrap() = format!("login-{}", MAX_PENDING_PER_HOST / MAX_PENDING);
+    let sends = world.tmux.starts.lock().unwrap().len();
+    let lookups = *world.tmux.finds.lock().unwrap();
+    assert!(matches!(
+        world.runtime.start(&next).await,
+        Err(AgentRuntimeError::Full { .. })
+    ));
+    assert_eq!(world.tmux.starts.lock().unwrap().len(), sends);
+    assert_eq!(*world.tmux.finds.lock().unwrap(), lookups);
+    *world.tmux.lose_reply.lock().unwrap() = false;
+    *world.tmux.lookup_fails.lock().unwrap() = false;
+    *world.tmux.login.lock().unwrap() = "login-0".into();
+    assert!(
+        world
+            .runtime
+            .reconcile_one(&next.host, Some("login-0"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    *world.tmux.login.lock().unwrap() = format!("login-{}", MAX_PENDING_PER_HOST / MAX_PENDING);
+    world.runtime.start(&next).await.unwrap();
+    assert_eq!(world.tmux.starts.lock().unwrap().len(), sends + 1);
+}
+
 #[tokio::test]
 async fn a_lost_reply_then_a_reconnect_and_a_retry_leave_one_session_and_one_row() {
     use tauminus_app::agents::{AgentSessions, StartRequest};
@@ -1278,6 +1815,7 @@ async fn a_lost_reply_then_a_reconnect_and_a_retry_leave_one_session_and_one_row
         project: None,
         folder: Some("/srv/web".into()),
         executable: None,
+        orchestration: None,
     };
     *tmux.lose_reply.lock().unwrap() = true;
     *tmux.lookup_fails.lock().unwrap() = true;
@@ -1428,6 +1966,7 @@ fn request() -> tauminus_app::agents::StartRequest {
         project: None,
         folder: Some("/srv/web".into()),
         executable: None,
+        orchestration: None,
     }
 }
 
@@ -1512,14 +2051,14 @@ async fn replay(sequence: &[Event]) {
                         .lock()
                         .unwrap()
                         .iter()
-                        .map(|(token, _)| token.as_str().to_owned()),
+                        .map(|(token, _, _)| token.as_str().to_owned()),
                 );
             }
         }
         let rows: Vec<_> = sessions.rows().into_iter().map(|row| row.key).collect();
         let made = tmux.made.lock().unwrap().clone();
         let entries = runtime.registry().entries.clone();
-        for (token, created) in &made {
+        for (token, created, _) in &made {
             let has_row = rows.contains(&created.key);
             let has_entry = entries.iter().any(|e| &e.tokens.session == token);
             assert!(
@@ -1535,7 +2074,7 @@ async fn replay(sequence: &[Event]) {
         assert_eq!(unique.len(), rows.len(), "two rows for one session: {step}");
         assert!(
             rows.iter()
-                .all(|key| made.iter().any(|(_, created)| &created.key == key)),
+                .all(|key| made.iter().any(|(_, created, _)| &created.key == key)),
             "a row for a session that does not exist: {step}"
         );
         assert!(

@@ -8,7 +8,7 @@
 // Unavailable rows stay, and Up, Down, Home and End stop on them so their
 // reasons are read (24-R4).
 
-import type { AgentCapabilitiesView, AgentKeyView } from "@/ipc/agents.ts";
+import type { AgentCapabilitiesView, AgentStartResultView, AgentStartView } from "@/ipc/agents.ts";
 import { parseAgentArguments } from "@/ipc/agent-arguments.ts";
 import { HOME_PROJECT } from "./workspace.ts";
 import { tauriLinks } from "@/ipc/links.ts";
@@ -191,7 +191,21 @@ export function agentRows(
 }
 
 /** The same launcher opens under the tab strip button or a project row's opener. */
-const unclaimedStarts = new WeakMap<Workbench, Map<string, Promise<AgentKeyView>>>();
+interface UnattachedAgent {
+  request: AgentStartView;
+  label: string;
+  start: Promise<AgentStartResultView>;
+  result?: AgentStartResultView;
+}
+
+function accessDescription(result: AgentStartResultView): string {
+  if (result.orchestrationActive === true) return "Worktrees and workers enabled";
+  if (result.orchestrationActive === false)
+    return "Worktree and worker access is inactive. Start a new run and approve access to enable it.";
+  return "Worktree and worker access could not be verified. Check Session Info for this session.";
+}
+
+const unclaimedStarts = new WeakMap<Workbench, Map<string, UnattachedAgent>>();
 
 export function Launcher({
   shell,
@@ -224,23 +238,35 @@ export function Launcher({
   );
 
   const [expanded, setExpanded] = useState(false);
-  const [custom, setCustom] = useState<{ host: string | null; executable: string }>();
+  const [preferences, setPreferences] = useState<{
+    host: string | null;
+    executable?: string | undefined;
+    runtime?: string | undefined;
+  }>();
+  const [orchestrationChoice, setOrchestrationChoice] = useState<{
+    launcher: TabLauncher;
+    path: string | undefined;
+  }>();
   useEffect(() => {
     let active = true;
     void shell.settings.client?.list(hostId ?? undefined).then(
       (rows) => {
-        const value = rows.find((row) => row.id === "agents.customExecutable")?.value;
-        if (active) setCustom(value?.text ? { host: hostId, executable: value.text } : undefined);
+        if (active)
+          setPreferences({
+            host: hostId,
+            executable: rows.find((row) => row.id === "agents.customExecutable")?.value.text,
+            runtime: rows.find((row) => row.id === "agents.defaultRuntime")?.value.text,
+          });
       },
       () => {
-        if (active) setCustom(undefined);
+        if (active) setPreferences(undefined);
       },
     );
     return () => {
       active = false;
     };
   }, [shell, hostId]);
-  const customExecutable = custom?.host === hostId ? custom.executable : undefined;
+  const customExecutable = preferences?.host === hostId ? preferences.executable : undefined;
   const [inventory, setInventory] = useState<{ host: string | null; value: InventoryView }>();
   useEffect(() => {
     let active = true;
@@ -307,18 +333,153 @@ export function Launcher({
     };
   }, [hostId, shell]);
 
+  const probes = inventory?.host === hostId ? inventory.value.probes : [];
+  const found = (group: string, name: string) =>
+    probes.some(
+      (probe) =>
+        probe.group === group &&
+        probe.status === "found" &&
+        probe.data.some((entry) => entry.name === name),
+    );
+  const canOrchestrate =
+    target.kind === "project" &&
+    target.project.id !== HOME_PROJECT &&
+    hostId !== null &&
+    place.path?.startsWith("/") &&
+    !place.unavailable &&
+    shell.inventory !== undefined &&
+    shell.hosts
+      .getSnapshot()
+      .view.hosts.some((host) => host.id === hostId && host.protocol === "ssh") &&
+    (!shell.settings.client || preferences?.host === hostId) &&
+    shell.tabs.agentRuntime(hostId, preferences?.runtime) === "tmux" &&
+    found("os", "Linux") &&
+    found("runtimes", "tmux");
+  const orchestration = Boolean(
+    canOrchestrate &&
+    orchestrationChoice?.launcher === launcher &&
+    orchestrationChoice.path === place.path,
+  );
+
+  const projectId = target.kind === "project" ? target.project.id : null;
+  const retries = [...(unclaimedStarts.get(shell) ?? [])].filter(
+    ([, agent]) =>
+      agent.request.hostId === hostId &&
+      agent.request.projectId === projectId &&
+      agent.request.folder === (place.path ?? null),
+  );
+  const attachStarted = async (identity: string, agent: UnattachedAgent) => {
+    const pending = unclaimedStarts.get(shell);
+    const retry = agent.result !== undefined;
+    const result = agent.result ?? (await agent.start);
+    const { orchestrationActive, ...key } = result;
+    agent.result = result;
+    const store = shell.inventory;
+    const original = agent.request;
+    if (!pending || pending.get(identity) !== agent) return;
+    if (!original.hostId || key.hostId !== original.hostId || !store)
+      throw new Error("The started agent's tmux session inventory is unavailable.");
+    const startedHost = original.hostId;
+    const samePlace = () => {
+      const latest = shell.tabs.launchPlace(target);
+      return (
+        latest.hostId === startedHost &&
+        (latest.path ?? null) === original.folder &&
+        !latest.unavailable
+      );
+    };
+    if (!samePlace()) throw new Error("The launch target changed before the agent could attach.");
+    if (
+      original.orchestration &&
+      orchestrationActive !== false &&
+      (retry || orchestrationActive == null)
+    ) {
+      const active = await shell
+        .agents()
+        .then((client) => client.orchestrationActive(key))
+        .catch(() => undefined);
+      agent.result = active === undefined ? key : { ...key, orchestrationActive: active };
+    }
+    const notice =
+      original.orchestration && agent.result.orchestrationActive !== true
+        ? accessDescription(agent.result)
+        : undefined;
+    const retryMessage = [
+      `To retry attaching this session, open New tab and choose “Retry attaching ${agent.label}”.`,
+      notice,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    // A scan already underway may predate the successful start.
+    const joined = store.state(startedHost).scanning;
+    try {
+      await store.scan(startedHost);
+    } catch (error) {
+      throw new Error(retryMessage, { cause: error });
+    }
+    const state = store.state(startedHost);
+    const row = state.view?.sessions.find(
+      (item) => item.instance === key.instance && item.id === key.runtimeId,
+    );
+    const view = state.view;
+    const confirmed =
+      view !== undefined &&
+      !view.scanning &&
+      !state.scanning &&
+      !state.error &&
+      !view.failure &&
+      state.confirmedScanMs !== undefined &&
+      state.confirmedScanMs === view.scannedMs;
+    // The native agent launcher starts tmux sessions. A scan can succeed
+    // for another runtime while tmux itself is unconfirmed.
+    const tmux = view?.runtimes.find((runtime) => runtime.kind === "tmux");
+    const listed = tmux?.state === "running" || tmux?.state === "notRunning";
+    if (
+      !row &&
+      confirmed &&
+      listed &&
+      (tmux.sessionListComplete ?? view.skipped === 0) &&
+      !joined &&
+      pending.get(identity) === agent
+    ) {
+      pending.delete(identity);
+      throw new Error(
+        "The started agent session has ended. Select the agent again to start a new session.",
+      );
+    }
+    if (!confirmed || tmux?.state !== "running" || row?.witness == null) {
+      throw new Error(retryMessage);
+    }
+    if (pending.get(identity) !== agent) return;
+    if (!samePlace()) throw new Error("The launch target changed before the agent could attach.");
+    const attached = shell.tabs.attachRuntimeSession(
+      startedHost,
+      { instance: key.instance, runtimeId: key.runtimeId },
+      row.witness,
+      { host: startedHost, project: original.projectId ?? HOME_PROJECT, kind: "agent" },
+    );
+    if (!attached.ok) throw new Error(`${attached.reason}. ${retryMessage}`);
+    pending.delete(identity);
+    if (notice) shell.toast(`Opened ${agent.label} session ${key.runtimeId}. ${notice}`);
+  };
+
   const launch = async (group: string) => {
     const store = shell.inventory;
     const current = shell.tabs.launchPlace(target);
     if (current.hostId !== hostId || current.unavailable) return;
-    const project = target.kind === "project" ? target.project.id : null;
+    const project = projectId;
     try {
       const settings = await shell.settings.client?.list(hostId ?? undefined);
       const saved = settings?.find((item) => item.id === `agents.${group}Args`)?.value;
       const args = parseAgentArguments(saved && "text" in saved ? saved.text : "");
       if (!args) throw new Error("Check the agent's launch arguments in Settings.");
       const placeNow = shell.tabs.launchPlace(target);
-      if (placeNow.hostId !== hostId || placeNow.path !== current.path || placeNow.unavailable)
+      if (
+        placeNow.hostId !== hostId ||
+        placeNow.path !== current.path ||
+        placeNow.unavailable ||
+        (orchestration && current.path !== place.path)
+      )
         throw new Error("The launch target changed before the agent could start.");
       const executable =
         group === "custom"
@@ -334,9 +495,12 @@ export function Launcher({
         cli: cliId(group),
         executable: executable ?? null,
         args,
+        ...(orchestration && { orchestration: {} }),
       };
       const defaultRuntime = settings?.find((item) => item.id === "agents.defaultRuntime")?.value;
       if (shell.tabs.agentRuntime(hostId, defaultRuntime?.text) === "plain") {
+        if (orchestration)
+          throw new Error("The launch runtime changed. Reopen New tab to review it.");
         shell.tabs.openPlainAgent(
           request,
           group === "custom"
@@ -354,71 +518,26 @@ export function Launcher({
         group,
         executable,
         args,
+        orchestration,
       ]);
       let pending = unclaimedStarts.get(shell);
       if (!pending) {
         pending = new Map();
         unclaimedStarts.set(shell, pending);
       }
-      let start = pending.get(identity);
-      if (!start) {
-        start = shell.agents().then((client) => client.start(request));
-        pending.set(identity, start);
+      let agent = pending.get(identity);
+      if (!agent) {
+        const start = shell.agents().then((client) => client.start(request));
+        const label = agentTools.find(([id]) => id === group)?.[1] ?? "Custom command";
+        const created: UnattachedAgent = { request, label, start };
+        agent = created;
+        pending.set(identity, created);
         const attempts = pending;
         void start.catch(() => {
-          if (attempts.get(identity) === start) attempts.delete(identity);
+          if (attempts.get(identity) === created) attempts.delete(identity);
         });
       }
-      const key = await start;
-      if (key.hostId !== hostId) throw new Error("Started session belongs to another host");
-      // A scan already underway may predate the successful start.
-      const joined = store.state(hostId).scanning;
-      await store.scan(hostId);
-      const state = store.state(hostId);
-      const row = state.view?.sessions.find(
-        (item) => item.instance === key.instance && item.id === key.runtimeId,
-      );
-      const view = state.view;
-      const confirmed =
-        view !== undefined &&
-        !view.scanning &&
-        !state.scanning &&
-        !state.error &&
-        !view.failure &&
-        state.confirmedScanMs !== undefined &&
-        state.confirmedScanMs === view.scannedMs;
-      // The native agent launcher starts tmux sessions. A scan can succeed
-      // for another runtime while tmux itself is unconfirmed.
-      const tmux = view?.runtimes.find((runtime) => runtime.kind === "tmux");
-      const listed = tmux?.state === "running" || tmux?.state === "notRunning";
-      if (
-        !row &&
-        confirmed &&
-        listed &&
-        (tmux.sessionListComplete ?? view.skipped === 0) &&
-        !joined &&
-        pending.get(identity) === start
-      ) {
-        pending.delete(identity);
-        throw new Error(
-          "The started agent session has ended. Select the agent again to start a new session.",
-        );
-      }
-      if (!confirmed || tmux?.state !== "running" || row?.witness == null) {
-        throw new Error(
-          "Agent started. Select this agent again to retry attaching its existing session.",
-        );
-      }
-      const latest = shell.tabs.launchPlace(target);
-      if (latest.hostId !== hostId || latest.path !== current.path || latest.unavailable)
-        throw new Error("The launch target changed before the agent could attach.");
-      const attached = shell.tabs.attachRuntimeSession(
-        hostId,
-        { instance: key.instance, runtimeId: key.runtimeId },
-        row.witness,
-        { host: hostId, project: project ?? HOME_PROJECT, kind: "agent" },
-      );
-      if (attached.ok && pending.get(identity) === start) pending.delete(identity);
+      await attachStarted(identity, agent);
     } catch (error) {
       shell.hosts.notify(error instanceof Error ? error.message : String(error));
     }
@@ -451,6 +570,12 @@ export function Launcher({
   };
   // Why no agent row runs: the place, or the host's guard helper.
   const reasonForAgent = (group: string) => {
+    const waiting = retries.find(
+      ([, agent]) => agent.request.cli === cliId(group) && agent.request.orchestration,
+    );
+    if (waiting) return `Choose Retry attaching ${waiting[1].label} to open its existing session.`;
+    if (orchestration && (group === "custom" || group === "opencode"))
+      return "This agent cannot enforce the run mode required for worktree and worker access.";
     if (place.unavailable || !guarded) return place.unavailable;
     if (guard.reason) return guard.reason;
     if (helper?.host === hostId && helper.readFailed)
@@ -474,6 +599,44 @@ export function Launcher({
     shells,
     actions,
     [
+      ...retries.map(([identity, agent]) => {
+        const item: MenuItem = {
+          label: `Retry attaching ${agent.label}`,
+          hint: [
+            agent.result?.runtimeId,
+            agent.request.orchestration && agent.result && accessDescription(agent.result),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        };
+        if (place.unavailable) item.reason = place.unavailable;
+        else
+          item.run = () => {
+            void attachStarted(identity, agent).catch((error: unknown) =>
+              shell.hosts.notify(error instanceof Error ? error.message : String(error)),
+            );
+          };
+        return item;
+      }),
+      ...(canOrchestrate
+        ? [
+            {
+              label: "Allow worktrees and workers",
+              hint: "For this run",
+              toggled: orchestration,
+              icon: (
+                <span
+                  aria-hidden="true"
+                  className="inline-flex size-4 items-center justify-center rounded-sm border"
+                >
+                  {orchestration ? "✓" : ""}
+                </span>
+              ),
+              run: () =>
+                setOrchestrationChoice(orchestration ? undefined : { launcher, path: place.path }),
+            },
+          ]
+        : []),
       ...(inventory?.host === hostId
         ? agentRows(
             inventory.value,
@@ -492,8 +655,8 @@ export function Launcher({
               label: "Custom command",
               hint: customExecutable,
               icon: <AgentMark />,
-              ...(place.unavailable
-                ? { reason: place.unavailable }
+              ...(reasonForAgent("custom")
+                ? { reason: reasonForAgent("custom")! }
                 : { run: () => void launch("custom") }),
             },
           ]
@@ -528,8 +691,11 @@ export function Launcher({
               type="button"
               disabled={!item.run}
               aria-expanded={item.expanded}
+              role={item.toggled === undefined ? undefined : "checkbox"}
+              aria-checked={item.toggled}
               onClick={() => {
-                if (item.expanded === undefined) shell.tabs.closeTabLauncher(false);
+                if (item.expanded === undefined && item.toggled === undefined)
+                  shell.tabs.closeTabLauncher(false);
                 item.run?.();
               }}
             >

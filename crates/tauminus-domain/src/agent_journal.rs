@@ -15,7 +15,7 @@
 /// the version"). Bump this with the tauminus-guard package whenever a new
 /// binary needs its own install directory. The real helper's version test
 /// compares its package version with this desktop requirement.
-pub const HELPER_VERSION: &str = "0.0.3";
+pub const HELPER_VERSION: &str = "0.0.4";
 /// The wire protocol number of the helper. The helper prints it, and the broker
 /// frames carry it.
 pub const HELPER_PROTOCOL: u64 = 2;
@@ -23,8 +23,8 @@ pub const HELPER_PROTOCOL: u64 = 2;
 /// and the version folder: `~/.local/share/tauminus/guard/<version>/` and then
 /// this file name (ADR 0045, "Installing and checking the version").
 pub const HELPER_FOLDER: &str = ".local/share/tauminus/guard";
-/// The helper's file name in its version folder.
-pub const HELPER_FILE: &str = "tauminus-guard";
+/// The installed helper also serves the agent's public command.
+pub const HELPER_FILE: &str = "tauminus";
 
 /// The journal's folder, relative to the home folder of the host's user.
 pub const FOLDER: &str = ".local/state/tauminus/agents";

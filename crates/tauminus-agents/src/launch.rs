@@ -82,6 +82,10 @@ pub const CLAUDE_HOOK_EVENTS: [&str; 9] = [
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LaunchError {
+    #[error(
+        "The parent program or its arguments changed after confirmation. Review the launch again."
+    )]
+    ParentChanged,
     #[error("Not installed on {host}")]
     NotInstalled { cli: AgentCli, host: String },
     #[error("the executable is empty or holds a control character")]
@@ -618,6 +622,38 @@ impl Launcher {
             });
         };
         guarded_codex::supervised_with_helper(found, request, &helper, *host == HostRef::Local)
+    }
+
+    /// Use the same inventory entry and preset that the operator approved.
+    pub(super) async fn plan_parent(
+        &self,
+        host: &HostRef,
+        request: &LaunchRequest,
+        reviewed: &tauminus_app::agents::ReviewedParentLaunch,
+        guarded: Option<(&str, &tauminus_app::ports::GuardSession)>,
+    ) -> Result<LaunchPlan, LaunchError> {
+        check_mode(host, request.cli, request.mode)?;
+        if request.cli != reviewed.cli
+            || request.mode != reviewed.mode
+            || request.args != reviewed.args
+            || request.executable.is_some()
+            || self.inventory.find(host, request.cli).await?.as_ref() != Some(&reviewed.agent)
+        {
+            return Err(LaunchError::ParentChanged);
+        }
+        match guarded {
+            Some((helper, guard)) => plan_guarded_codex(
+                &reviewed.agent,
+                request,
+                helper,
+                &guard.socket,
+                &guard.spool,
+            ),
+            None => {
+                self.plan_installed(host, &reviewed.agent, request, false)
+                    .await
+            }
+        }
     }
 
     /// Plans from stored inventory and resolves the verified helper on the

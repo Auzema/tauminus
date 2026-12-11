@@ -16,6 +16,7 @@ import {
   type AgentListEventView,
   type AgentRowView,
   type AgentsClient,
+  type AgentStartResultView,
   type AgentStartView,
   type LaunchModeView,
   agentKeyId,
@@ -143,6 +144,7 @@ export class FakeAgents implements AgentsClient {
   now = 1_700_000_000_000;
   /** Every start asked for, in order, and every cancel. */
   readonly starts: AgentStartView[] = [];
+  readonly #orchestration = new Set<string>();
   readonly cancels: AgentKeyView[] = [];
   readonly #awaitingReport = new Set<string>();
   /** Every key this device was told it showed, in order. */
@@ -286,9 +288,20 @@ export class FakeAgents implements AgentsClient {
     return Promise.resolve(this.capabilityRows ?? defaultCapabilities(family));
   }
 
-  async start(request: AgentStartView): Promise<AgentKeyView> {
+  async start(request: AgentStartView): Promise<AgentStartResultView> {
     this.starts.push(request);
-    return this.#add(request, null);
+    const key = this.#add(request, null);
+    if (!request.orchestration) return key;
+    this.#orchestration.add(agentKeyId(key));
+    return { ...key, orchestrationActive: true };
+  }
+
+  orchestrationActive(key: AgentKeyView): Promise<boolean> {
+    return Promise.resolve(this.#orchestration.has(agentKeyId(key)));
+  }
+
+  revokeOrchestration(key: AgentKeyView): Promise<boolean> {
+    return Promise.resolve(this.#orchestration.delete(agentKeyId(key)));
   }
 
   openPlain(request: AgentStartView): AgentKeyView {
@@ -417,6 +430,7 @@ export class FakeAgents implements AgentsClient {
   remove(key: AgentKeyView): void {
     this.#row(key);
     this.#rows.delete(agentKeyId(key));
+    this.#orchestration.delete(agentKeyId(key));
     this.#awaitingReport.delete(agentKeyId(key));
     this.#emit({ kind: "removed", key });
   }

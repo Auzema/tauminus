@@ -84,7 +84,7 @@ impl HostExec for LocalHost {
         request: ExecRequest,
     ) -> BoxFuture<'a, Result<ExecOutput, ExecError>> {
         if *host == HostRef::Local {
-            local_run(&self.slots, request, None, None)
+            local_run(&self.slots, request, None, None, None)
         } else {
             Box::pin(async { Err(ExecError::Unreachable(REMOTE.to_owned())) })
         }
@@ -240,7 +240,15 @@ impl BoundHostExec for LocalBoundExec {
         request: ExecRequest,
         cancel: Option<watch::Receiver<bool>>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.0, request, cancel, None)
+        local_run(&self.0, request, cancel, None, None)
+    }
+
+    fn run_orchestrated(
+        &self,
+        request: ExecRequest,
+        permit: tauminus_app::agents::OrchestrationPermit,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        local_run(&self.0, request, None, None, Some(permit))
     }
 
     fn run_worktree_move(
@@ -248,7 +256,7 @@ impl BoundHostExec for LocalBoundExec {
         request: ExecRequest,
         git_dir: String,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
-        local_run(&self.0, request, None, Some(git_dir))
+        local_run(&self.0, request, None, Some(git_dir), None)
     }
 }
 
@@ -412,6 +420,7 @@ fn local_run(
     request: ExecRequest,
     cancel: Option<watch::Receiver<bool>>,
     move_git_dir: Option<String>,
+    permit: Option<tauminus_app::agents::OrchestrationPermit>,
 ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
     Box::pin(async move {
         let deadline = tokio::time::Instant::now() + request.timeout;
@@ -447,7 +456,7 @@ fn local_run(
                     Ok::<_, ExecError>(locks)
                 })
                 .transpose()?;
-            Box::pin(run_local(request, deadline, cancellation)).await
+            Box::pin(run_local(request, deadline, cancellation, permit.as_ref())).await
         })
         .await
         .map_err(|e| ExecError::Spawn(e.to_string()))?
@@ -459,6 +468,7 @@ async fn run_local(
     mut request: ExecRequest,
     deadline: tokio::time::Instant,
     cancellation: impl Future<Output = ()>,
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
     forward_path(&mut request);
     tokio::pin!(cancellation);
@@ -486,7 +496,7 @@ async fn run_local(
         .as_mut()
         .and_then(|tx| tx.selection.take());
     if let Some(selection) = &selection {
-        let output = transaction_tree(&request, deadline, cancellation.as_mut()).await?;
+        let output = transaction_tree(&request, deadline, cancellation.as_mut(), permit).await?;
         if output.code != Some(0) || output.post_pin_error.is_some() {
             return Ok(output);
         }
@@ -501,7 +511,8 @@ async fn run_local(
         let restorations = removals.split_off(removed);
         let mut first = request.clone();
         first.stdin = Some(removals);
-        let output = run_local_process(first, deadline, cancellation.as_mut(), None).await?;
+        let output =
+            run_local_process(first, deadline, cancellation.as_mut(), None, permit).await?;
         if output.code != Some(0) || output.post_pin_error.is_some() {
             return Ok(output);
         }
@@ -513,6 +524,67 @@ async fn run_local(
     {
         return Ok(failed);
     }
+    let snapshot = prepare_git_snapshot(&mut request, deadline, cancellation.as_mut()).await?;
+    if let Some(selection) = selection {
+        let transaction = transaction.as_ref().expect("review uses private Git index");
+        let output = run_local_process(
+            request.clone(),
+            deadline,
+            cancellation.as_mut(),
+            None,
+            permit,
+        )
+        .await?;
+        if output.code != Some(0) || output.post_pin_error.is_some() {
+            return Ok(output);
+        }
+        if !selection.stage_paths.is_empty() {
+            let mut stage = request.clone();
+            let command = selection_prefix_len(&stage)?;
+            stage.argv.truncate(command);
+            stage
+                .argv
+                .extend(["update-index", "--add"].map(str::to_owned));
+            if selection.stage_removals {
+                stage.argv.push("--remove".into());
+            }
+            stage.argv.extend(["-z", "--stdin"].map(str::to_owned));
+            stage.stdin = Some(selection.stage_paths);
+            let output =
+                run_local_process(stage, deadline, cancellation.as_mut(), None, permit).await?;
+            if output.code != Some(0) || output.post_pin_error.is_some() {
+                return Ok(output);
+            }
+        }
+        let output = transaction_tree(&request, deadline, cancellation.as_mut(), permit).await?;
+        if output.code == Some(0)
+            && output.post_pin_error.is_none()
+            && let Some(expected) = selection.after
+        {
+            if output.stdout.trim_ascii() != expected.as_bytes() {
+                return Ok(stale_index(output));
+            }
+            transaction.publish(&request.pins, &request.dispatch_pins)?;
+        }
+        return Ok(output);
+    }
+    let output = run_local_process(
+        request,
+        deadline,
+        cancellation,
+        transaction.as_ref(),
+        permit,
+    )
+    .await;
+    drop(snapshot);
+    output
+}
+
+async fn prepare_git_snapshot(
+    request: &mut ExecRequest,
+    deadline: tokio::time::Instant,
+    cancellation: impl Future<Output = ()>,
+) -> Result<Option<GitSnapshotDir>, ExecError> {
     if request.git_snapshot.is_some() {
         verify_pins(&request.pins)?;
     }
@@ -532,17 +604,11 @@ async fn run_local(
             .as_ref()
             .is_some_and(|s| s.untracked_comparison);
         let setup = if untracked {
-            snapshot.untracked_index_request(&mut request)?
+            snapshot.untracked_index_request(request)?
         } else {
-            snapshot.comparison_index_request(&mut request)?
+            snapshot.comparison_index_request(request)?
         };
-        let output = Box::pin(run_local_process(
-            setup,
-            deadline,
-            cancellation.as_mut(),
-            None,
-        ))
-        .await?;
+        let output = Box::pin(run_local_process(setup, deadline, cancellation, None, None)).await?;
         if let Some(error) = output.post_pin_error {
             return Err(error);
         }
@@ -553,48 +619,10 @@ async fn run_local(
             )));
         }
         if !untracked {
-            git_snapshot::verify_comparison_file(&request)?;
+            git_snapshot::verify_comparison_file(request)?;
         }
     }
-    if let Some(selection) = selection {
-        let transaction = transaction.as_ref().expect("review uses private Git index");
-        let output =
-            run_local_process(request.clone(), deadline, cancellation.as_mut(), None).await?;
-        if output.code != Some(0) || output.post_pin_error.is_some() {
-            return Ok(output);
-        }
-        if !selection.stage_paths.is_empty() {
-            let mut stage = request.clone();
-            let command = selection_prefix_len(&stage)?;
-            stage.argv.truncate(command);
-            stage
-                .argv
-                .extend(["update-index", "--add"].map(str::to_owned));
-            if selection.stage_removals {
-                stage.argv.push("--remove".into());
-            }
-            stage.argv.extend(["-z", "--stdin"].map(str::to_owned));
-            stage.stdin = Some(selection.stage_paths);
-            let output = run_local_process(stage, deadline, cancellation.as_mut(), None).await?;
-            if output.code != Some(0) || output.post_pin_error.is_some() {
-                return Ok(output);
-            }
-        }
-        let output = transaction_tree(&request, deadline, cancellation.as_mut()).await?;
-        if output.code == Some(0)
-            && output.post_pin_error.is_none()
-            && let Some(expected) = selection.after
-        {
-            if output.stdout.trim_ascii() != expected.as_bytes() {
-                return Ok(stale_index(output));
-            }
-            transaction.publish(&request.pins, &request.dispatch_pins)?;
-        }
-        return Ok(output);
-    }
-    let output = run_local_process(request, deadline, cancellation, transaction.as_ref()).await;
-    drop(snapshot);
-    output
+    Ok(snapshot)
 }
 
 fn selection_prefix_len(request: &ExecRequest) -> Result<usize, ExecError> {
@@ -606,12 +634,13 @@ async fn transaction_tree(
     request: &ExecRequest,
     deadline: tokio::time::Instant,
     cancellation: impl Future<Output = ()>,
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
     let mut cmd = request.clone();
     cmd.argv.truncate(selection_prefix_len(request)?);
     cmd.argv.push("write-tree".into());
     cmd.stdin = None;
-    run_local_process(cmd, deadline, cancellation, None).await
+    Box::pin(run_local_process(cmd, deadline, cancellation, None, permit)).await
 }
 
 fn stale_index(mut output: ExecOutput) -> ExecOutput {
@@ -674,7 +703,14 @@ async fn guard_index_restores(
             let mut guard = ExecRequest::new(args).with_stderr(request.max_stderr);
             guard.env.clone_from(&request.env);
             guard.env_remove.clone_from(&request.env_remove);
-            let out = run_local_process(guard, deadline, cancellation.as_mut(), None).await?;
+            let out = Box::pin(run_local_process(
+                guard,
+                deadline,
+                cancellation.as_mut(),
+                None,
+                None,
+            ))
+            .await?;
             if out.code != Some(0) {
                 return Ok(Some(out));
             }
@@ -688,9 +724,10 @@ async fn run_local_process(
     deadline: tokio::time::Instant,
     cancellation: impl Future<Output = ()>,
     transaction: Option<&IndexTransaction>,
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<ExecOutput, ExecError> {
     tokio::pin!(cancellation);
-    let (mut child, mut stdin, stdout, stderr, group) = spawn_process(&request)?;
+    let (mut child, mut stdin, stdout, stderr, group) = spawn_process(&request, permit)?;
     let input = request.stdin.take();
     let write_input = async {
         if let (Some(pipe), Some(bytes)) = (stdin.as_mut(), input) {
@@ -754,8 +791,23 @@ type Spawned = (
     ProcessGroup,
 );
 
+fn dispatch_for_run<T>(
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
+    spawn: impl FnOnce() -> T,
+) -> Result<T, ExecError> {
+    match permit {
+        Some(permit) => permit.dispatch(spawn).map_err(|_| {
+            ExecError::ScopeChanged("The orchestration grant ended before Git started.".into())
+        }),
+        None => Ok(spawn()),
+    }
+}
+
 #[cfg(unix)]
-fn spawn_process(request: &ExecRequest) -> Result<Spawned, ExecError> {
+fn spawn_process(
+    request: &ExecRequest,
+    permit: Option<&tauminus_app::agents::OrchestrationPermit>,
+) -> Result<Spawned, ExecError> {
     let Some((program, arguments)) = request.argv.split_first() else {
         return Err(ExecError::Spawn("no command".to_owned()));
     };
@@ -784,8 +836,7 @@ fn spawn_process(request: &ExecRequest) -> Result<Spawned, ExecError> {
     command.process_group(0);
     verify_pins(&request.pins)?;
     verify_pins(&request.dispatch_pins)?;
-    let mut child = command
-        .spawn()
+    let mut child = dispatch_for_run(permit, || command.spawn())?
         .map_err(|e| ExecError::Spawn(format!("{program}: {e}")))?;
     let group = ProcessGroup { pid: child.id() };
     let stdout = child
@@ -6539,7 +6590,7 @@ exec git "$@"
                         ["sh", "-c", script, "sh", path.to_str().unwrap()].map(str::to_owned),
                     );
                 }
-                let result = local_run(&self.local.slots, request, cancel, None).await;
+                let result = local_run(&self.local.slots, request, cancel, None, None).await;
                 if let Some(effect) = effect {
                     effect.await?;
                 }

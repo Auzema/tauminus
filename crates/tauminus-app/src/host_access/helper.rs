@@ -10,7 +10,7 @@
 //! that an install put in the one place the ADR names, and only after it
 //! checked it:
 //!
-//! - **Where.** `<home>/.local/share/tauminus/guard/<version>/tauminus-guard`,
+//! - **Where.** `<home>/.local/share/tauminus/guard/<version>/tauminus`,
 //!   with `<home>` read by SFTP `realpath` and `<version>` the helper version
 //!   this app is built with. Nothing is looked up on a `PATH` (`command -v`
 //!   would find what a project folder puts there), and `~` is never expanded:
@@ -906,6 +906,23 @@ impl crate::guard_broker::BrokerTransport for SshBroker {
             });
             Ok(crate::guard_broker::Opened { stream, socket })
         })
+    }
+}
+
+impl SshHosts {
+    pub(super) async fn run_helper_on(
+        &self,
+        host: &HostId,
+        original: &Arc<dyn SshConnection>,
+    ) -> Option<String> {
+        let link = self.agent_link(&HostRef::Saved(host.clone())).await.ok()?;
+        if !Arc::ptr_eq(&link.connection, original) {
+            return None;
+        }
+        let found = self.verified_helper(&link).await?;
+        self.still_the_same(&link, &found)
+            .await
+            .then_some(found.path)
     }
 }
 
