@@ -5,17 +5,20 @@ machine, and the exact command, so it can be repeated.
 
 ## Four-pane mixed load
 
-The opt-in Linux `Mixed-load bench` workflow builds the release desktop with
-`VITE_TAUMINUS_BENCH=1 pnpm exec vite build --mode bench-mixed`. Three panes run
-`xtask flood yes 60` while the fourth measures input-to-paint latency. One local
+The opt-in `Mixed-load bench` workflow builds the release desktop on Linux,
+macOS and Windows with `VITE_TAUMINUS_BENCH=1 pnpm exec vite build --mode bench-mixed`.
+Three panes run `xtask flood yes 60` while the fourth measures input-to-paint latency. One local
 fixture process reports Working through its agent PTY once a second. The Files
 queue copies a selected remote file into an empty local folder using the Files
 page's copy command. The read-only loopback SFTP server paces the 32 MiB download at 256 KiB/s.
-The measured desktop has only the loopback network interface.
+Linux runs the desktop in a network namespace with only the loopback interface.
+Windows restricts outbound traffic from the benchmark processes and checks the
+firewall log. macOS checks a packet capture for traffic outside loopback.
 
-The runner samples the backend and its WebKit descendants about once per second.
-The RSS budget applies to the sum of WebKit RSS. Every in-flood sample must be
-within 50,000,000 bytes of the four-pane idle median taken before starting the
+The runner samples the backend and the desktop's webview processes about once
+per second. The RSS budget applies to the combined resident memory of the
+webview processes (WebKit on Linux and macOS, WebView2 on Windows). Every
+in-flood sample must be within 50,000,000 bytes of the four-pane idle median taken before starting the
 agent and download. The process identities must match throughout both windows.
 Dropped frames must stay below 5% using per-gap drops, lost frames relative to
 60 Hz, and the fraction of completed 60 Hz deadlines with no matching callback.
@@ -31,7 +34,9 @@ reach within 2.5 s of both ends of the flood (one sample plus scheduling). The r
 the actual values, terminal session IDs, agent key, transfer ID and timed progress
 samples. It also checks that all three flood commands finish and verifies the
 published download against the source. Run the workflow manually or push a
-`measure/mixed-load/**` branch. Its artifact contains `mixed.json` and the logs.
+`measure/mixed-load/**` branch. Look for the logs in `mixed-load-linux`,
+`mixed-load-macos` or `mixed-load-windows`. When the collector writes a report,
+the same artifact contains `mixed.json`.
 
 ## Large-list budgets
 
