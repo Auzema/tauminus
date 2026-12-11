@@ -141,6 +141,19 @@ fn local_session_remembers_only_whether_a_proxy_password_was_configured() {
 }
 
 #[test]
+fn malformed_saved_port_is_reported_without_echoing_its_value() {
+    for field in ["PortNumber", "ProxyPort"] {
+        for value in ["private-fixture-value", "-1", "4294967296"] {
+            let text = format!(
+                "HostName=db.example\nProxyMethod=6\nProxyHost=relay.example\n{field}={value}"
+            );
+            let host = session_file("db", &text).unwrap();
+            assert_eq!(host.problem, Some(format!("{field} is not a valid port")));
+        }
+    }
+}
+
+#[test]
 fn names_unescape_in_either_case_and_keep_a_stray_percent() {
     assert_eq!(unescape("a%20b%2fc"), "a b/c");
     assert_eq!(unescape("100%"), "100%");

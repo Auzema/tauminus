@@ -90,7 +90,12 @@ pub fn session<S: std::hash::BuildHasher>(
     };
     let mut problem = None;
     let mut port = |key: &str| match number(key) {
-        None => None,
+        None => {
+            if matches!(values.get(key), Some(Value::Text(value)) if !value.trim().is_empty()) {
+                problem.get_or_insert_with(|| format!("{key} is not a valid port"));
+            }
+            None
+        }
         Some(n) => u16::try_from(n).ok().or_else(|| {
             problem.get_or_insert_with(|| format!("the port {n} is out of range"));
             None

@@ -163,6 +163,62 @@ async fn local_sessions_wait_for_confirmation_and_report_the_chosen_duplicate() 
 }
 
 #[tokio::test]
+async fn malformed_local_putty_port_is_disabled_and_reported_on_retry() {
+    let dir = scratch("putty-malformed-port");
+    let sessions = dir.join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    for (name, text) in [
+        ("web", "HostName=web.example\nPortNumber=2222"),
+        ("db", "HostName=db.example\nPortNumber=invalid"),
+    ] {
+        std::fs::write(sessions.join(name), text).unwrap();
+    }
+    let book = book_in(&dir).await;
+    let import = CsvImport::default();
+    let review = preview(&dir, &import, &book, 20).await;
+    assert_eq!(review.rows.len(), 2);
+    let db = review.rows.iter().find(|row| row.name == "db").unwrap();
+    let reason = "PortNumber is not a valid port";
+    assert_eq!(db.problem.as_deref(), Some(reason));
+    let web = review
+        .rows
+        .iter()
+        .position(|row| row.name == "web")
+        .unwrap();
+    assert!(review.rows[web].problem.is_none());
+
+    assert!(
+        apply(&import, &book, review.token, vec![0, 1])
+            .await
+            .is_err()
+    );
+    assert_eq!(book_in(&dir).await.snapshot().await.hosts().count(), 0);
+
+    let done = apply(
+        &import,
+        &book,
+        review.token,
+        vec![u32::try_from(web).unwrap()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.result.added, 1);
+    assert_eq!(done.result.skipped_count, 1);
+    assert_eq!(done.result.skipped[0].alias, "db");
+    assert_eq!(
+        done.result.skipped[0].reason,
+        format!("item {}: {reason}", db.source_item)
+    );
+    let saved = book_in(&dir).await.snapshot().await;
+    assert_eq!(saved.hosts().count(), 1);
+    let host = saved.hosts().next().unwrap();
+    assert_eq!(host.label.as_str(), "web");
+    assert_eq!(host.address.as_str(), "web.example");
+    assert_eq!(host.settings.port, Some(2222));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn identical_local_sessions_show_the_route_that_will_be_saved() {
     let dir = scratch("putty-duplicate-routes");
     let sessions = dir.join("sessions");
