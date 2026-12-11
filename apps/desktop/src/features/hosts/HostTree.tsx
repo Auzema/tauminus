@@ -960,11 +960,6 @@ interface ItemProps extends RowProps {
   menu?: ((props: MenuPresentation) => ReactNode) | undefined;
   rowRef?: RefObject<HTMLDivElement | null>;
   rowActions?: ReactNode;
-  /**
-   * The row's buttons float over the end of its name, after its own content
-   * and before `trailing`, so at rest they take no room from the name.
-   */
-  floatActions?: boolean;
   /** Shown at the row's right edge, after its buttons: a host's status. */
   trailing?: ReactNode;
   children: ReactNode;
@@ -1017,7 +1012,6 @@ function Item({
   menu,
   rowRef,
   rowActions,
-  floatActions = false,
   trailing,
   children,
 }: ItemProps) {
@@ -1108,9 +1102,9 @@ function Item({
       ))}
       {children}
       {(menu || rowActions || trailing) && (
-        <span className="ml-auto flex max-w-[50%] min-w-0 items-center self-stretch bg-inherit">
+        <span className="ml-auto flex max-w-[50%] min-w-0 items-center self-stretch">
           {(menu || rowActions) && (
-            <RowActions float={floatActions}>
+            <RowActions>
               {rowActions}
               {menu && (
                 <IconButton
@@ -1149,28 +1143,18 @@ function Item({
 }
 
 /** Buttons at a row's end: shown on hover, on focus, with a menu open and on a coarse pointer. */
-function RowActions({ children, float }: { children: ReactNode; float: boolean }) {
-  const shown =
-    "flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100";
-  if (!float)
-    return (
-      <span data-row-actions className={shown}>
-        {children}
-      </span>
-    );
-  // A zero-width anchor: the buttons reach left over the name's end, on the
-  // row's own background, and on a touch screen sit in line as usual.
+function RowActions({ children, compact }: { children: ReactNode; compact?: boolean }) {
   return (
-    <span className="relative w-0 self-stretch bg-inherit pointer-coarse:w-auto">
-      <span
-        data-row-actions
-        className={cx(
-          shown,
-          "absolute inset-y-0 right-0 bg-inherit pl-1 pointer-coarse:static pointer-coarse:pl-0",
-        )}
-      >
-        {children}
-      </span>
+    <span
+      data-row-actions
+      className={cx(
+        "flex shrink-0 items-center opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100",
+        // A session leaves the room to its name and reason until its buttons are shown.
+        compact &&
+          "w-0 overflow-clip group-focus-within:w-auto group-hover:w-auto pointer-coarse:w-auto",
+      )}
+    >
+      {children}
     </span>
   );
 }
@@ -1539,7 +1523,8 @@ function SessionRow({
         className={cx(
           "truncate",
           !session.confirmed && "italic",
-          waiting ? "max-w-[45%] shrink-0" : "min-w-0",
+          "min-w-0",
+          waiting && "max-w-[45%]",
         )}
         data-tip={`${session.runtime} session ${session.name}, ${detail}`}
       >
@@ -1554,10 +1539,9 @@ function SessionRow({
           {session.reason}
         </span>
       ) : (
-        <span className="shrink-0 text-xs text-faint">{detail}</span>
+        <span className="min-w-0 truncate text-xs text-faint">{detail}</span>
       )}
-      {/* Over the row's end on hover or focus, as the other rows' buttons are. */}
-      <RowActions float>
+      <RowActions compact>
         {waiting && (
           <Button
             size="sm"

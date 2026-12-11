@@ -160,27 +160,6 @@ export function labelsOf(
   };
 }
 
-/**
- * Buttons at a row's end. They show at rest on every pointer (D18): a row a
- * person scans shows its menu button before any hover or focus.
- */
-function RowActions({ children, float = false }: { children: React.ReactNode; float?: boolean }) {
-  return (
-    <span
-      data-row-actions
-      className={cx(
-        "flex shrink-0 items-center",
-        // An agent row shows its menu button over its end on hover or focus, as the reference does.
-        float
-          ? "absolute top-1 right-2 rounded-sm bg-hover opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
-          : "ml-auto",
-      )}
-    >
-      {children}
-    </span>
-  );
-}
-
 export interface OpenRow {
   readonly row: AgentRowView;
   readonly session: string;
@@ -529,7 +508,7 @@ function AgentRow({
       className={cx(
         "flex min-w-0 flex-1 gap-2 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-border",
         // The reference's row: two lines, the time at the end of the second.
-        !phone && "min-h-[42px] items-start rounded-sm px-2 py-[5px] hover:bg-hover",
+        !phone && "min-h-[42px] items-start rounded-sm px-2 py-[5px]",
         phone && "items-center",
       )}
     >
@@ -612,16 +591,19 @@ function AgentRow({
       </PhoneAgentRow>
     );
   return (
-    <li className="group relative flex items-center px-1">
+    <li className="group mx-1 flex items-center rounded-sm hover:bg-hover">
       {content}
-      <RowActions float>
+      <span
+        data-row-actions
+        className="mt-1 flex shrink-0 items-center self-start opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:mt-0 pointer-coarse:self-center pointer-coarse:opacity-100"
+      >
         <IconButton
           size="sm"
           label={`Actions for ${session}`}
           icon={<More />}
           {...menu.buttonProps}
         />
-      </RowActions>
+      </span>
       {menu.at && (
         <Menu
           {...(menuId ? { id: menuId } : {})}

@@ -168,6 +168,7 @@ macro_rules! registered_commands {
             projects::project_remove,
             projects::project_move,
             projects::project_move_relative,
+            projects::project_open_folder,
             projects::project_check,
             projects::project_task_worktrees,
             projects::project_create_worktree,

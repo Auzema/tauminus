@@ -424,25 +424,86 @@ describe("scope", () => {
 });
 
 describe("reset", () => {
-  it("asks in place, resets the group in App scope and keeps other groups", async () => {
+  afterEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it.each([1280, 360])(
+    "keeps Appearance reset actions together and usable at %i px",
+    async (width) => {
+      await page.viewport(width, 900);
+      const client = fakeSettings();
+      await client.set("appearance.theme", "dark");
+      await client.set("workspace.railLabels", false);
+      const screen = await render(
+        <SettingsDialog
+          group="appearance"
+          client={client}
+          hosts={HOSTS}
+          onClose={() => undefined}
+        />,
+      );
+      await expect.element(screen.getByRole("button", { name: "Reset group" })).toBeVisible();
+      await screen.getByRole("button", { name: "Reset group" }).click();
+      await expect.element(screen.getByText("Reset Appearance to defaults?")).toBeVisible();
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      const reset = screen.getByRole("button", { name: "Reset", exact: true });
+      const cancelRect = cancel.element().getBoundingClientRect();
+      const resetRect = reset.element().getBoundingClientRect();
+      expect(resetRect.top).toBeCloseTo(cancelRect.top);
+      expect(resetRect.left).toBeGreaterThanOrEqual(cancelRect.right);
+      await expect.element(cancel).toHaveFocus();
+      await userEvent.keyboard("{Escape}");
+      await expect.element(screen.getByRole("button", { name: "Reset group" })).toHaveFocus();
+      await screen.getByRole("button", { name: "Reset group" }).click();
+      await cancel.click();
+      expect(await value(client, "appearance.theme")).toBe("dark");
+      await screen.getByRole("button", { name: "Reset group" }).click();
+      await screen.getByRole("button", { name: "Reset", exact: true }).click();
+      await expect.poll(() => value(client, "appearance.theme")).toBe("system");
+      expect(await value(client, "workspace.railLabels")).toBe(false);
+      await expect
+        .element(screen.getByText("Appearance reset to defaults. Host overrides kept."))
+        .toBeVisible();
+    },
+  );
+
+  it("keeps both reset actions visible beside each other when a long host name wraps", async () => {
+    await page.viewport(360, 740);
+    const host = { id: "long-host", name: "development-".repeat(10) };
     const client = fakeSettings();
-    await client.set("appearance.theme", "dark");
-    await client.set("workspace.railLabels", false);
-    const screen = await render(
-      <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+    await client.override(host.id, "terminal.scrollback", 30000);
+    const view = await render(
+      <SettingsDialog
+        client={client}
+        hosts={[host]}
+        host={host.id}
+        group="terminal"
+        onClose={() => undefined}
+      />,
     );
-    await expect.element(screen.getByRole("button", { name: "Reset group" })).toBeVisible();
-    await screen.getByRole("button", { name: "Reset group" }).click();
-    await expect.element(screen.getByText("Reset Appearance to defaults?")).toBeVisible();
-    await screen.getByRole("button", { name: "Cancel" }).click();
-    expect(await value(client, "appearance.theme")).toBe("dark");
-    await screen.getByRole("button", { name: "Reset group" }).click();
-    await screen.getByRole("button", { name: "Reset", exact: true }).click();
-    await expect.poll(() => value(client, "appearance.theme")).toBe("system");
-    expect(await value(client, "workspace.railLabels")).toBe(false);
-    await expect
-      .element(screen.getByText("Appearance reset to defaults. Host overrides kept."))
-      .toBeVisible();
+    await view.getByRole("button", { name: "Reset overrides" }).click();
+    const group = view.getByRole("group", { name: "Confirm reset" });
+    const cancel = group.getByRole("button", { name: "Cancel" });
+    const reset = group.getByRole("button", { name: "Reset", exact: true });
+    await expect.element(cancel).toHaveFocus();
+    const buttons = [cancel.element(), reset.element()];
+    // Exercise longer translations in the real layout without changing the product copy.
+    const labels = ["Änderungen vorerst beibehalten", "Standardeinstellungen wiederherstellen"];
+    buttons.forEach((button, index) => {
+      const text = button.querySelector<HTMLElement>(".tm-btn-text")!;
+      text.textContent = labels[index]!;
+      expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth + 1);
+      expect(text.scrollHeight).toBeLessThanOrEqual(text.clientHeight + 1);
+    });
+    const [a, b] = buttons.map((button) => button.getBoundingClientRect()) as [DOMRect, DOMRect];
+    expect(b.top).toBeCloseTo(a.top);
+    expect(b.left).toBeGreaterThanOrEqual(a.right);
+    expect(a.left).toBeGreaterThanOrEqual(0);
+    expect(b.right).toBeLessThanOrEqual(innerWidth);
+    expect(group.element().scrollWidth).toBeLessThanOrEqual(group.element().clientWidth + 1);
+    await userEvent.keyboard("{Tab}{Enter}");
+    await expect.poll(() => value(client, "terminal.scrollback", host.id)).not.toBe(30000);
   });
 
   it("disables Reset with its reason when nothing changed", async () => {

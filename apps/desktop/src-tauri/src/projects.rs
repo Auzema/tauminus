@@ -615,6 +615,53 @@ pub(crate) async fn project_move_relative(
     })
 }
 
+/// Opens the saved local project directory in the desktop file manager.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_open_folder(
+    state: State<'_, ProjectsState>,
+    id: String,
+) -> Result<(), CommandError> {
+    let folder = state.projects()?.shell_folder(&project_id(&id)?).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::Path::new(folder.as_str());
+        #[cfg(target_os = "macos")]
+        {
+            use std::process::Stdio;
+
+            let status = finder_folder_command(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !status.success() {
+                return Err(std::io::Error::other(format!(
+                    "Finder request returned {status}"
+                )));
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        open::that_detached(path)
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?
+    .map_err(|e| {
+        CommandError::new(
+            ErrorCode::Unavailable,
+            format!("Could not open the folder: {e}"),
+        )
+    })
+}
+
+// Package directories have associated applications, so address Finder by bundle ID.
+#[cfg(any(target_os = "macos", test))]
+fn finder_folder_command(path: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/open");
+    command.args(["-b", "com.apple.finder", "--"]).arg(path);
+    command
+}
+
 /// Whether the project's folder works now, and its Git root and branch.
 #[tauri::command]
 #[specta::specta]

@@ -624,6 +624,31 @@ describe("phone terminal with a saved host", () => {
 });
 
 describe("HostsPanel", () => {
+  it("opens the chosen local project folder and explains unavailable and remote folders", async () => {
+    const { app, api, projects } = await setup();
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    const open = vi.spyOn(app.projects, "openFolder");
+    const toast = vi.spyOn(app, "toast");
+    await show(app);
+    const action = page.getByRole("menuitem", { name: "Open in file manager" });
+    const localMenu = page.getByRole("button", { name: "More actions for Notes" });
+    await localMenu.click();
+    await action.click();
+    expect(open).toHaveBeenCalledExactlyOnceWith(added.id);
+
+    projects.removeFolder(null, added.path);
+    await localMenu.click();
+    await action.click();
+    await expect
+      .poll(() => toast.mock.calls.flat().join(" "))
+      .toContain("the folder does not exist");
+
+    await page.getByRole("button", { name: `More actions for ${api.name}` }).click();
+    await expect.element(action).toBeDisabled();
+    await expect.element(action).toHaveAccessibleDescription("The project folder is on web");
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
   it("draws no line beside the sidebar, and Edit Tag… opens the host's Connections & hosts", async () => {
     const { app, web } = await setup({ prod: true, settings: true });
     await show(app);

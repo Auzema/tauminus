@@ -364,6 +364,8 @@ describe("HostTree", () => {
     expect(actions()).toBe("0");
     await web.hover();
     expect(actions()).toBe("1");
+    const end = web.element().querySelector("[data-row-actions]")!.parentElement!;
+    expect(getComputedStyle(end).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     await page.getByText("db", { exact: true }).hover();
     expect(actions()).toBe("0");
     const addProject = page.getByRole("button", { name: "Add project on web" });

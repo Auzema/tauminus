@@ -16,6 +16,7 @@ declare global {
     m7Stage: Repository["stage"];
     m7Unstage: Repository["unstage"];
     m7SelectCommitTree: Repository["selectCommitTree"];
+    m7CommitTreeChanges: Repository["commitTreeChanges"];
     m7Commit: Repository["commit"];
     m7Push: Repository["push"];
     m7Rollback: Repository["rollback"];
@@ -194,6 +195,15 @@ export async function demoRepository(page: Page, root: string, original: string)
         await rm(scratch, { recursive: true, force: true });
       }
     },
+    commitTreeChanges: async (project, tree, parent) => {
+      verify(project);
+      if (!parent || parent !== (await branch()).oid) throw changedIndex();
+      // The demo starts with one committed README and only edits that file.
+      const status = (await git("diff", "--name-status", parent, tree, "--", path)).trimEnd();
+      if (!status) return [];
+      if (status !== `M\t${path}`) throw Error("Unexpected demo tree change: " + status);
+      return [{ path, origPath: null, staged: true, exactPath: true, state: "modified" }];
+    },
     commit: async (project, message, amend, review, expectedTree) => {
       await verifyReview(review);
       verify(project);
@@ -235,6 +245,7 @@ export async function demoRepository(page: Page, root: string, original: string)
     page.exposeFunction("m7Stage", repo.stage),
     page.exposeFunction("m7Unstage", repo.unstage),
     page.exposeFunction("m7SelectCommitTree", repo.selectCommitTree),
+    page.exposeFunction("m7CommitTreeChanges", repo.commitTreeChanges),
     page.exposeFunction("m7Commit", repo.commit),
     page.exposeFunction("m7Push", repo.push),
     page.exposeFunction("m7Rollback", repo.rollback),
@@ -250,6 +261,7 @@ export async function demoRepository(page: Page, root: string, original: string)
       stage: (...args) => window.m7Stage(...args),
       unstage: (...args) => window.m7Unstage(...args),
       selectCommitTree: (...args) => window.m7SelectCommitTree(...args),
+      commitTreeChanges: (...args) => window.m7CommitTreeChanges(...args),
       commit: (...args) => window.m7Commit(...args),
       push: (...args) => window.m7Push(...args),
       rollback: (...args) => window.m7Rollback(...args),

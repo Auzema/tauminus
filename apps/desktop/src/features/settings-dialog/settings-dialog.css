@@ -162,6 +162,23 @@
   margin-bottom: var(--tm-space-1);
 }
 
+.tm-set-head:has(> .tm-set-confirm) {
+  flex-wrap: wrap;
+}
+
+.tm-set-head > .tm-set-confirm {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, max-content));
+  align-items: stretch;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.tm-set-head > .tm-set-confirm > span {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
 .tm-set-head h2 {
   margin: 0;
   font-size: var(--tm-fs-lg);
@@ -773,6 +790,13 @@ fieldset.tm-set-confirm {
   height: var(--tm-ctl-h-sm);
   padding: 0 var(--tm-space-2);
   font-size: var(--tm-fs-xs);
+}
+
+.tm-set-main .tm-set-head > .tm-set-confirm .tm-btn {
+  height: auto;
+  min-height: var(--tm-ctl-h-sm);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .tm-set-main .tm-set-ctl > .tm-btn {

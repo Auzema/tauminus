@@ -123,13 +123,15 @@ export function TerminalView({
         Sized by the layout alone: with size containment the terminal's own
         width cannot widen the pane, which fit would answer with more columns
         and a wider terminal, a loop that ran 30 times a second on macOS.
-        Inline, so no stylesheet can lose it. During folder repair the failed
+        FitAddon reads this host's computed width and height. Content-box keeps its
+        padding outside the grid, including the last row of a full-screen TUI.
+        During folder repair the failed
         terminal is inert so focusing its pane cannot steal the repair field's input.
       */}
       <div
         ref={hostRef}
         inert={status.kind === "failed" && status.projectFolder === true}
-        className={`terminal-host min-h-0 flex-1 ${HOST_PAD} pb-1`}
+        className={`terminal-host box-content min-h-0 flex-1 ${HOST_PAD} pb-1`}
         style={{ minWidth: 0, contain: "strict" }}
         data-testid="terminal-host"
         {...{ [PRESS_FOCUS_ATTR]: "" }}

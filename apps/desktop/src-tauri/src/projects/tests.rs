@@ -20,6 +20,24 @@ fn entry(host: HostRef, known: bool, origin: ProjectOrigin) -> ProjectEntry {
 }
 
 #[test]
+fn finder_opens_regular_and_package_directories_by_their_full_path() {
+    use std::{ffi::OsStr, path::Path};
+
+    for folder in [
+        "/Users/test/Work/My Project",
+        "/Users/test/Work/My Project.xcodeproj",
+        "/Applications/My App.app",
+    ] {
+        let command = finder_folder_command(Path::new(folder));
+        assert_eq!(command.get_program(), OsStr::new("/usr/bin/open"));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-b", "com.apple.finder", "--", folder].map(OsStr::new)
+        );
+    }
+}
+
+#[test]
 fn a_view_shows_the_host_by_id_and_flags_a_missing_one() {
     let local = view(&entry(HostRef::Local, true, ProjectOrigin::Manual));
     assert_eq!(local.host, None);

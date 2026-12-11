@@ -300,6 +300,8 @@ export const commands = {
 	 *  cannot misplace it.
 	 */
 	projectMoveRelative: (id: string, target: ProjectMoveTargetSpec) => typedError<ProjectMoveResult, CommandError>(__TAURI_INVOKE("project_move_relative", { id, target })),
+	/**  Opens the saved local project directory in the desktop file manager. */
+	projectOpenFolder: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("project_open_folder", { id })),
 	/**  Whether the project's folder works now, and its Git root and branch. */
 	projectCheck: (id: string) => typedError<ProjectCheck, CommandError>(__TAURI_INVOKE("project_check", { id })),
 	projectTaskWorktrees: (id: string) => typedError<TaskWorktreeView_Serialize[], CommandError>(__TAURI_INVOKE("project_task_worktrees", { id })),
