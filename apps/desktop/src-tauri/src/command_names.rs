@@ -80,6 +80,7 @@ const COMMANDS: &[&str] = &[
     "project_remove",
     "project_move",
     "project_move_relative",
+    "project_open_folder",
     "project_check",
     "project_task_worktrees",
     "project_create_worktree",

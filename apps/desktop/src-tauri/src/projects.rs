@@ -615,6 +615,27 @@ pub(crate) async fn project_move_relative(
     })
 }
 
+/// Opens the saved local project directory in the desktop file manager.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_open_folder(
+    state: State<'_, ProjectsState>,
+    id: String,
+) -> Result<(), CommandError> {
+    let folder = state.projects()?.shell_folder(&project_id(&id)?).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        open::that_detached(std::path::Path::new(folder.as_str()))
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?
+    .map_err(|e| {
+        CommandError::new(
+            ErrorCode::Unavailable,
+            format!("Could not open the folder: {e}"),
+        )
+    })
+}
+
 /// Whether the project's folder works now, and its Git root and branch.
 #[tauri::command]
 #[specta::specta]
