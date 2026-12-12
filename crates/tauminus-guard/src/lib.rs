@@ -18,7 +18,7 @@
 //!
 //! No mode prints a caller's command, working directory or frame.
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod codex;
 #[cfg(unix)]
 mod journal;
@@ -32,6 +32,8 @@ mod sys;
 mod tail;
 #[cfg(all(test, unix))]
 mod testdir;
+#[cfg(windows)]
+pub mod windows_image;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -181,13 +183,6 @@ pub fn main_entry() -> ExitCode {
         );
         return ExitCode::from(USAGE);
     };
-    #[cfg(not(unix))]
-    if matches!(mode, Mode::Journal { .. } | Mode::SupervisedCodex { .. }) {
-        say(
-            io::stderr(),
-            format_args!("platform-unsupported: tauminus-guard runs on Linux and macOS"),
-        );
-    }
     run(mode)
 }
 
@@ -204,11 +199,23 @@ fn run_exit(success: bool) -> ExitCode {
     }
 }
 
+#[cfg(any(unix, windows))]
+fn run_supervised(executable: &std::path::Path, args: &[OsString]) -> ExitCode {
+    codex::supervised(executable, args).unwrap_or_else(|reason| {
+                say(io::stderr(), format_args!("Cannot verify supervised Codex startup ({}). Check the Codex and helper versions and the host's approval requirements.", reason.id()));
+                ExitCode::from(DENY)
+            })
+}
+
 #[cfg(unix)]
 fn run(mode: Mode) -> ExitCode {
     match mode {
         #[cfg(target_os = "linux")]
-        Mode::RunParent { commitment, executable, args } => run_exit(run_receiver::parent(&commitment, &executable, &args).is_ok()),
+        Mode::RunParent {
+            commitment,
+            executable,
+            args,
+        } => run_exit(run_receiver::parent(&commitment, &executable, &args).is_ok()),
         #[cfg(target_os = "linux")]
         Mode::RunReceiver => run_exit(run_receiver::receiver().is_ok()),
         #[cfg(target_os = "linux")]
@@ -223,12 +230,7 @@ fn run(mode: Mode) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Mode::SupervisedCodex { executable, args } => {
-            codex::supervised(&executable, &args).unwrap_or_else(|reason| {
-                say(io::stderr(), format_args!("Cannot verify supervised Codex startup ({}). Check the Codex and helper versions and the host's approval requirements.", reason.id()));
-                ExitCode::from(DENY)
-            })
-        }
+        Mode::SupervisedCodex { executable, args } => run_supervised(&executable, &args),
         Mode::Status => {
             let env = status::Env {
                 agent: std::env::var_os("TAUMINUS_AGENT").and_then(|v| v.into_string().ok()),
@@ -282,12 +284,14 @@ fn run_journal(from: Option<Position>) -> ExitCode {
     }
 }
 
-/// The helper runs on Linux and macOS hosts only. Elsewhere only `version`
-/// and `status` succeed.
+/// Windows also supports local supervised Codex.
 #[cfg(not(unix))]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the same signature as the Unix version"
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::needless_pass_by_value,
+        reason = "platform implementations share this signature"
+    )
 )]
 fn run(mode: Mode) -> ExitCode {
     match mode {
@@ -301,7 +305,25 @@ fn run(mode: Mode) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
-        Mode::Journal { .. } | Mode::SupervisedCodex { .. } => ExitCode::from(1),
+        #[cfg(windows)]
+        Mode::SupervisedCodex { executable, args } => run_supervised(&executable, &args),
+        #[cfg(not(windows))]
+        Mode::SupervisedCodex { .. } => {
+            say(
+                io::stderr(),
+                format_args!(
+                    "platform-unsupported: supervised Codex requires Linux, macOS or Windows"
+                ),
+            );
+            ExitCode::from(1)
+        }
+        Mode::Journal { .. } => {
+            say(
+                io::stderr(),
+                format_args!("platform-unsupported: the journal requires Linux or macOS"),
+            );
+            ExitCode::from(1)
+        }
         // The status hook never fails a CLI, also where it cannot write.
         Mode::Status => ExitCode::SUCCESS,
     }

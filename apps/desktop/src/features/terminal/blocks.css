@@ -1,0 +1,108 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* The hover actions of a command's block (the reference's .td-blk-*). Colours
+   come from tokens.css only. */
+
+/* A finished command under the pointer: a quiet tint over its rows, actions on its first. */
+.tm-block-tint {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  z-index: 1;
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--tm-text) 3%, transparent);
+  pointer-events: none;
+}
+/* Only its buttons take the pointer: a click on its label reaches the terminal under it. */
+.tm-block-bar {
+  pointer-events: none;
+  position: absolute;
+  right: 12px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 2px 0 8px;
+  border-radius: 6px;
+  background: var(--tm-elev);
+  font-size: 12px;
+  color: var(--tm-dim);
+}
+.tm-block-head {
+  margin-right: 4px;
+  white-space: nowrap;
+}
+.tm-block-failed {
+  color: var(--tm-red);
+}
+.tm-block-bar > button {
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--tm-muted);
+}
+.tm-block-bar > button:hover {
+  background: var(--tm-hover);
+  color: var(--tm-text);
+}
+.tm-block-bar > button > svg {
+  width: 13px;
+  height: 13px;
+}
+/* A block whose command scrolled above the view: its command line, kept at the top.
+   Only the command takes the pointer; the wheel and a selection reach the terminal. */
+.tm-block-sticky {
+  pointer-events: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--tm-line);
+  background: var(--terminal-background);
+  color: var(--tm-text);
+}
+/* Only the command's own text: a selection may start beside it. */
+.tm-block-sticky-command {
+  pointer-events: auto;
+  flex: 0 1 auto;
+  min-width: 3ch;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tm-block-sticky-command:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--tm-line-strong);
+}
+/* The command keeps priority: the folder and time give way in a narrow pane. */
+.tm-block-sticky > .tm-block-head {
+  flex: 0 1 auto;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 40%;
+  margin-right: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--tm-font-ui);
+  font-size: 12px;
+  color: var(--tm-dim);
+}

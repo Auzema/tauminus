@@ -66,7 +66,10 @@ use tauminus_app::{
     HostBook, LocalShells, SessionConfig, SessionManager, SnippetBook, SshSessions, TriggerBook,
 };
 use tauminus_domain::{HostPath, OsFamily};
-use tauminus_pty::{LocalHost, LocalProjectFs, NativePtyLauncher, NativeShellFinder};
+use tauminus_pty::{
+    IntegratedPtyLauncher, LocalHost, LocalProjectFs, NativePtyLauncher, NativeShellFinder,
+    ShellIntegration,
+};
 use tauminus_ssh::{AgentSource, HostKeyStore, OpenSshConfig, RusshConnector, SshHostFs};
 use tauminus_store::vault::VaultFile;
 use tauminus_store::{
@@ -83,7 +86,7 @@ use tracing_subscriber::{
 macro_rules! registered_commands {
     ($registry:ident) => {
         $registry![
-            commands::session_open,
+            commands::session_open::<tauri::Wry>,
             commands::local_shells,
             device_view::device_view_list,
             device_view::device_view_capture,
@@ -1070,10 +1073,12 @@ fn manage_agents<R: tauri::Runtime>(
         || Arc::new(agents::NoHelperKnown) as Arc<dyn tauminus_app::ports::HelperLocator>,
         |saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::HelperLocator>,
     );
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let helper: Arc<dyn tauminus_app::ports::HelperLocator> = Arc::new(agents::AgentHelpers {
         saved: helper,
         resources: app.path().resource_dir().ok(),
+        #[cfg(windows)]
+        native_image: std::sync::OnceLock::new(),
     });
     let sources = agents::Sources {
         process: saved.map(|saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::ProcessCheck>),
@@ -1199,8 +1204,13 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         NativeShellFinder,
     )));
     app.manage(
-        LocalShells::new(Arc::new(NativePtyLauncher), Arc::clone(&sessions))
-            .with_finder(Arc::new(NativeShellFinder)),
+        LocalShells::new(
+            Arc::new(IntegratedPtyLauncher::new(ShellIntegration::new(
+                local_data_dir.join("shell-integration"),
+            ))),
+            Arc::clone(&sessions),
+        )
+        .with_finder(Arc::new(NativeShellFinder)),
     );
     app.manage(Arc::new(ssh::PromptBroker::default()));
     app.manage(clipboard::Clipboard::default());

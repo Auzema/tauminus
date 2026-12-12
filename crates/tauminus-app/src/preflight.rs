@@ -534,11 +534,8 @@ fn record_of(group: &str, fields: &[&str], version: &str) -> Result<Discovery, R
         "os" => outcome::release(version),
         _ => outcome::version(&name, version),
     };
-    let args = if group == "shells"
-        && !path.to_ascii_lowercase().ends_with(".exe")
-        && !scripts::NO_LOGIN_FLAG.contains(&name.as_str())
-    {
-        vec!["-l".to_owned()]
+    let args = if group == "shells" {
+        tauminus_domain::preflight::shell_launch_args(&name, &path)
     } else {
         Vec::new()
     };

@@ -23,6 +23,8 @@ interface SelectProps {
   value: string | undefined;
   onChange: (value: string) => void;
   options: readonly SelectOption[];
+  /** Announce the current choice alongside a separate field label. */
+  describeValue?: boolean;
   /** Unavailable. The trigger stays focusable (aria-disabled) so `reason` can show. */
   disabled?: boolean;
   reason?: string;
@@ -51,6 +53,7 @@ export function Select({
   value,
   onChange,
   options,
+  describeValue,
   disabled = false,
   reason,
   id,
@@ -70,6 +73,7 @@ export function Select({
   const reasonId = useId();
   const fallbackId = useId();
   const triggerId = id ?? fallbackId;
+  const valueId = describeValue ? `${triggerId}-value` : undefined;
   const listId = useId();
   const keys = uniqueKeys(options.map((o) => o.value));
   const enabled = options.flatMap((o, i) => (o.disabled ? [] : [i]));
@@ -188,7 +192,11 @@ export function Select({
         className={cx("tm-select", className)}
         aria-disabled={disabled || undefined}
         data-reason={disabled ? reason : undefined}
-        aria-describedby={describedBy(ariaDescribedBy, disabled && reason ? reasonId : undefined)}
+        aria-describedby={describedBy(
+          valueId,
+          ariaDescribedBy,
+          disabled && reason ? reasonId : undefined,
+        )}
         // WAI-ARIA 1.2 lists aria-invalid for the button role as inherited and
         // deprecated, which is what this lint rule reports. It stays because a
         // Field passes its invalid state to the control it wraps and assistive
@@ -214,7 +222,9 @@ export function Select({
           }
         }}
       >
-        <span className="tm-select-value">{options[current]?.label ?? placeholder}</span>
+        <span id={valueId} className="tm-select-value">
+          {options[current]?.label ?? placeholder}
+        </span>
         <ChevronDown className="tm-select-chev" />
       </button>
       {disabled && reason ? (

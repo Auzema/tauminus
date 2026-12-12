@@ -294,6 +294,10 @@ fieldset.tm-set-confirm {
   white-space: nowrap;
 }
 
+.tm-set-text > .tm-set-agent-mode-desc {
+  white-space: normal;
+}
+
 .tm-set-over {
   color: var(--tm-accent);
 }
@@ -555,6 +559,11 @@ fieldset.tm-set-confirm {
   }
   .tm-set-row {
     flex-direction: column;
+  }
+
+  .tm-set-text > .tm-set-desc {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .tm-set-ctl {
@@ -1087,10 +1096,16 @@ fieldset.tm-set-confirm {
 
 .tm-set-card-title {
   display: inline-flex;
-  flex: 1;
+  /* Reserve space for the title, help and status before wrapping actions. */
+  flex: auto;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.tm-set-card-title .tm-set-info {
+  align-items: center;
+  justify-content: center;
 }
 
 .tm-set-card-h {

@@ -42,7 +42,8 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "ti
 [target.'cfg(windows)'.dependencies]
 # Maintained by Microsoft, MIT OR Apache-2.0; preserves DACLs of captured files.
 # Toolhelp lists what runs below a shell, for the mark of an agent CLI typed in it.
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemServices"] }
+# Console clears an inherited ignore-Ctrl+C flag before a shell starts.
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemServices"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 filedescriptor = "0.8.3"

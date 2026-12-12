@@ -11,7 +11,6 @@ import { type Page, expect, test } from "@playwright/test";
 
 import { type ScenarioName, bootScenario } from "./fixtures/index.ts";
 import { phoneNav, runPhoneDemo } from "./fixtures/phone-demo.ts";
-import { commandInput } from "./pages/command-input.ts";
 import { dialogs, frame, palette } from "./pages/index.ts";
 
 const OUT = process.env["TAUMINUS_SCREENS"];
@@ -56,7 +55,6 @@ export const SCREENS: readonly Screen[] = [
     scenario: "first-launch",
     open: async (page) => {
       await page.keyboard.type("integrate\n");
-      await commandInput(page).ready();
       await page.keyboard.type("git checkou");
       await expect(frame(page).focusedScreen).toContainText("$ git checkou");
     },

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { FakeGitClient } from "@/ipc/fake-git.ts";
@@ -114,6 +115,195 @@ function row(id: string, kind: string | null) {
 const attaches = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("attach"));
 
 describe("named workspaces", () => {
+  it.each([
+    ["diff", "connected"],
+    ["diff", "retired"],
+    ["preview", "connected"],
+    ["preview", "retired"],
+  ] as const)(
+    "returns focus after opening a %s with a %s Search commands opener",
+    async (kind, openerState) => {
+      const app = shell(undefined, undefined, undefined, fakeProjects({ home: "/demo" }));
+      await app.projects.load();
+      await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
+      if (kind === "diff") {
+        app.workspace.openDiff({ id: "home", host: null, path: "/demo" }, "file.ts", "unstaged");
+      } else {
+        app.workspace.openPreview(HOME_TERMINAL, "service");
+      }
+      await app.savedWorkspaces.saveNamedWorkspace("Work");
+      const inspector = new InspectorStore(
+        { ...tauriInspector, context: async () => "test" },
+        new FakeGitClient(),
+      );
+      const view = await render(<Root shell={app} inspector={inspector} />);
+      const search = view.getByRole("button", { name: "Search commands", exact: true });
+      const opener = search.element();
+      opener.focus();
+      await userEvent.keyboard("{Enter}");
+      const query = view.getByRole("combobox", { name: "Search commands" });
+      await query.fill("Open workspace");
+      await userEvent.keyboard("{Enter}");
+      const dialog = view.getByRole("dialog", { name: "Open workspace" });
+      const open = dialog.getByRole("button", { name: "Open", exact: true });
+      await expect.element(open).toBeEnabled();
+      const retired = openerState === "retired";
+      if (retired) {
+        const { innerWidth, innerHeight } = window;
+        try {
+          await page.viewport(390, 844);
+          await vi.waitUntil(() => !opener.isConnected);
+        } finally {
+          await page.viewport(innerWidth, innerHeight);
+        }
+      }
+      await expect.element(search).toBeVisible();
+      expect(opener.isConnected).toBe(!retired);
+      open.element().focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(app.workspace.activeTab?.kind).toBe(kind);
+      expect(app.activeController()).toBeUndefined();
+      const target = retired ? view.getByRole("main").element() : opener;
+      expect(document.activeElement, `Focus landed on ${document.activeElement?.tagName}`).toBe(
+        target,
+      );
+      await userEvent.keyboard(retired ? "{Tab}" : "{Enter}");
+      const next = retired ? view.getByRole("main").getByRole("tab", { selected: true }) : query;
+      await expect.element(next).toHaveFocus();
+    },
+  );
+
+  it.each([0, 1])(
+    "restores keyboard writes to saved serial port %i across an open from its sibling",
+    async (saved) => {
+      const paths = ["COM41", "COM42"];
+      const received = new Map(paths.map((path) => [path, [] as string[]]));
+      const opens: string[] = [];
+      const app = shell(undefined, {
+        ...fakeSessions,
+        async open(spec, size, events) {
+          const session = await fakeSessions.open(spec, size, events);
+          if (spec.kind === "serial") {
+            opens.push(spec.port.path);
+            const device = received.get(spec.port.path)!;
+            vi.spyOn(session, "write").mockImplementation(async (data) => {
+              device.push(data);
+            });
+          }
+          return session;
+        },
+      });
+      const store = fakeWorkspace();
+      await store.save({
+        activeTab: "cables",
+        tabs: [
+          {
+            id: "cables",
+            projectId: "home",
+            hostId: null,
+            kind: "terminal",
+            title: "Cables",
+            tree: {
+              kind: "split",
+              direction: "row",
+              sizes: [1, 1],
+              children: paths.map((path) => ({
+                kind: "pane",
+                launch: {
+                  kind: "serial",
+                  port: {
+                    path,
+                    baud: 9600,
+                    dataBits: 8,
+                    parity: "none",
+                    stopBits: 1,
+                    flow: "none",
+                  },
+                },
+              })),
+            },
+          },
+        ],
+      });
+      await app.savedWorkspaces.restoreWorkspace(store);
+      const view = await render(<Root shell={app} />);
+      await vi.waitFor(() => expect(opens).toHaveLength(2));
+      const inputs = view.getByRole("textbox", { name: "Terminal input" });
+      const savedInput = inputs.nth(saved).element();
+      const opener = inputs.nth(1 - saved).element();
+      savedInput.focus();
+      await app.savedWorkspaces.saveNamedWorkspace("Cables");
+      opener.focus();
+      await userEvent.keyboard("c");
+      const sibling = received.get(paths[1 - saved]!)!;
+      const selected = received.get(paths[saved]!)!;
+      await vi.waitFor(() => expect(sibling).toEqual(["c"]));
+      app.setPaletteOpen(true);
+      await view
+        .getByRole("option", { name: /Open workspace/u })
+        .first()
+        .click();
+      await view.getByRole("button", { name: "Open", exact: true }).click();
+      await vi.waitFor(() => expect(app.getState().workspaceAction).toBeUndefined());
+      await userEvent.keyboard("a");
+      await userEvent.keyboard("b");
+      expect(opener.isConnected && savedInput.isConnected).toBe(true);
+      expect(opens).toHaveLength(2);
+      expect({ selected, sibling }).toEqual({ selected: ["a", "b"], sibling: ["c"] });
+    },
+  );
+
+  it("returns to the opener on cancel or failure and respects the next focus change after Open", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.savedWorkspaces.restoreWorkspace(store);
+    const view = await render(<Root shell={app} />);
+    await app.savedWorkspaces.saveNamedWorkspace("Desk");
+    const input = view.getByRole("textbox", { name: "Terminal input" });
+    const openDialog = async () => {
+      app.setPaletteOpen(true);
+      await view
+        .getByRole("option", { name: /Open workspace/u })
+        .first()
+        .click();
+      return view.getByRole("dialog", { name: "Open workspace" });
+    };
+    const opener = input.element();
+    opener.focus();
+    const cancel = await openDialog();
+    await cancel.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(input).toHaveFocus();
+
+    vi.spyOn(store, "loadNamed").mockRejectedValueOnce(new Error("Unavailable snapshot"));
+    const failed = await openDialog();
+    await failed.getByRole("button", { name: "Open", exact: true }).click();
+    await expect.element(failed.getByText("Unavailable snapshot")).toBeVisible();
+    await failed.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(input).toHaveFocus();
+
+    const dialog = await openDialog();
+    const modal = dialog.element();
+    const search = view.getByRole("button", { name: "Search commands", exact: true });
+    const next = search.element();
+    const observer = new MutationObserver(() => {
+      if (modal.isConnected) return;
+      observer.disconnect();
+      next.focus();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      await dialog.getByRole("button", { name: "Open", exact: true }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      expect(document.activeElement).toBe(next);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it("saves and deletes a named layout from the palette and reports an invalid name in its field", async () => {
     const store = fakeWorkspace();
     const app = shell();

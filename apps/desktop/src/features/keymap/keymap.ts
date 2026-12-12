@@ -42,6 +42,10 @@ export type Action =
   | "terminal.copy"
   | "terminal.paste"
   | "terminal.clear"
+  | "terminal.previousCommand"
+  | "terminal.nextCommand"
+  | "terminal.copyCommand"
+  | "terminal.copyOutput"
   | "terminal.zoomIn"
   | "terminal.zoomOut"
   | "terminal.zoomReset"
@@ -104,6 +108,10 @@ export const ACTIONS: readonly Action[] = [
   "terminal.copy",
   "terminal.paste",
   "terminal.clear",
+  "terminal.previousCommand",
+  "terminal.nextCommand",
+  "terminal.copyCommand",
+  "terminal.copyOutput",
   "terminal.zoomIn",
   "terminal.zoomOut",
   "terminal.zoomReset",
@@ -173,6 +181,11 @@ const OTHER: Bindings = {
   "terminal.copy": ["ctrl+shift+c"],
   "terminal.paste": ["ctrl+shift+v"],
   "terminal.clear": ["ctrl+shift+k"],
+  // Free in shells (editing.test), as VS Code's terminal binds them.
+  "terminal.previousCommand": ["ctrl+arrowup"],
+  "terminal.nextCommand": ["ctrl+arrowdown"],
+  "terminal.copyCommand": [],
+  "terminal.copyOutput": [],
   "terminal.zoomIn": ["ctrl+equal"],
   "terminal.zoomOut": ["ctrl+minus"],
   "terminal.zoomReset": ["ctrl+0"],
@@ -239,6 +252,10 @@ const MAC: Bindings = {
   "terminal.copy": ["meta+c"],
   "terminal.paste": ["meta+v"],
   "terminal.clear": ["meta+k"],
+  "terminal.previousCommand": ["meta+arrowup"],
+  "terminal.nextCommand": ["meta+arrowdown"],
+  "terminal.copyCommand": [],
+  "terminal.copyOutput": [],
   "terminal.zoomIn": ["meta+equal"],
   "terminal.zoomOut": ["meta+minus"],
   "terminal.zoomReset": ["meta+0"],

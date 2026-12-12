@@ -56,8 +56,8 @@ import type { ZmodemHub, ZmodemState } from "./zmodem.ts";
 import { TaskPortDiagnostics, type TaskPortChecker } from "./task-port-diagnostic.ts";
 import { sanitizeTitle } from "./title.ts";
 import { ForegroundWatch } from "./foreground.ts";
-import { BlockTracker, lastLine } from "./command-blocks.ts";
-import { placeOf, remember, runTime } from "./term-input.ts";
+import { BlockTracker, type CommandBlock, lastLine, placeOf, runTime } from "./command-blocks.ts";
+
 import { ShellMarks } from "./shell-marks.ts";
 import {
   historySuffix,
@@ -155,22 +155,6 @@ type AcceptListener = (
 ) => Promise<boolean> | undefined;
 
 /** The completion list a pane shows, at the cursor's cell. */
-/** What the command input under a shell pane shows (see Composer.tsx). */
-interface ComposerState {
-  /**
-   * The pane's shell marks its prompts (OSC 133), so the input has its
-   * place under the terminal; it keeps that place, so the grid's size does
-   * not change with every command.
-   */
-  readonly integrated: boolean;
-  /** The shell waits for a command at a marked prompt, on the normal screen. */
-  readonly active: boolean;
-  /** The shell's name for its chip, when the pane knows it. */
-  readonly shell: string | undefined;
-  /** The folder the prompt reported (OSC 7), for its chip. */
-  readonly folder: string | undefined;
-}
-
 /** A finished command under the pointer, in rows of the visible screen. */
 export interface BlockView {
   readonly id: number;
@@ -183,13 +167,8 @@ export interface BlockView {
   readonly hasOutput: boolean;
 }
 
-/** Pane kinds that run a shell the input can type into. */
-const COMPOSER_KINDS: ReadonlySet<SessionSpec["kind"]> = new Set([
-  "local",
-  "host",
-  "mosh",
-  "telnet",
-]);
+/** Pane kinds that run a shell, whose marked commands form blocks. */
+const SHELL_KINDS: ReadonlySet<SessionSpec["kind"]> = new Set(["local", "host", "mosh", "telnet"]);
 
 export interface CompletionState {
   items: Suggestion[];
@@ -697,25 +676,9 @@ export class TerminalController {
   getTaskPortConflict = this.#taskPorts.getNotice;
   /** Commands and their output, from the same marks. */
   readonly #blocks: BlockTracker;
-  /** Commands the input sent and blocks read, newest last, for Up and Down. */
-  #composerHistory: string[] = [];
-  /** What the input held when its view went away, so a tab switch keeps it. */
-  #composerDraft = "";
-  #composerFocus: (() => void) | undefined;
-  /**
-   * Whether the user takes commands in the input rather than the terminal
-   * itself, in this pane: yes until they type at a prompt in the terminal or
-   * leave the input with Escape, and again once they use the input.
-   */
-  #composerChosen = true;
-  /** Lines of a command the input sent one by one that have yet to end. */
-  #sentLines = 0;
-  #composerState: ComposerState = {
-    integrated: false,
-    active: false,
-    shell: undefined,
-    folder: undefined,
-  };
+  /** The id of the block a jump chose. */
+  #chosen: number | undefined;
+  readonly #chosenListeners = new Set<() => void>();
   readonly #suggestions: HistorySuggestionSource | undefined;
   readonly #paths: PathSource | undefined;
   #directoryReportsAllowed = true;
@@ -1109,8 +1072,6 @@ export class TerminalController {
     });
     this.terminal.onWriteParsed(() => {
       this.#checkFill();
-      // The input steps aside once the shell's own line holds text, and back when it clears.
-      if (this.#composerState.active !== this.#composerActive()) this.#notify();
       const listing = this.#readingDirectory;
       if (listing?.edit && listing.current()) {
         const line = this.#completionLine(listing.edit.erased);
@@ -1142,8 +1103,46 @@ export class TerminalController {
       commandText: (command, x, until) =>
         this.#bufferText(command.line, x, until ? until.line : command.line + 1),
     });
-    // The input steps aside while a full-screen program has the screen.
+    // Clearing the screen takes the blocks it blanked. ED 2 blanks the shown
+    // lines and xterm drops their markers after this handler, which would
+    // leave a block begun in the scrollback ending nowhere: every block that
+    // reaches the screen goes, and so does a command still running, whose
+    // output so far ends at the cursor. ED 0 from the top-left corner, as
+    // Node's console.clear() sends, blanks the same lines. ED 0 lower down
+    // blanks the lines below the cursor, and the cursor's own line when it
+    // stands at its start: a block reaching them goes, but a command still
+    // running goes only with its command line, since a progress display
+    // redraws its output that way. ED 3 drops the scrollback, whose blocks go
+    // with their markers; ConPTY's `cls` first blanks each shown line with
+    // EL, which keeps markers, so a shown block whose command line is blank
+    // goes too. A full-screen program clears its own screen, not this one.
+    this.terminal.parser.registerCsiHandler({ final: "J" }, (params) => {
+      const screen = this.terminal.buffer.active;
+      if (screen.type !== "normal" || !SHELL_KINDS.has(this.#spec.kind)) return false;
+      const cursor = screen.baseY + screen.cursorY;
+      const below = cursor + (screen.cursorX > 0 ? 1 : 0);
+      const whole = params[0] === 2 || (params[0] === 0 && below === screen.baseY);
+      const gone = whole
+        ? (_first: number, last: number) => last >= screen.baseY
+        : params[0] === 0
+          ? (_first: number, last: number) => last >= below
+          : params[0] === 3
+            ? (first: number) => !screen.getLine(first)?.translateToString(true).trim()
+            : undefined;
+      // Past ED 2's and ED 0's whole screen, a running command is judged by its command line.
+      const openEnd = whole ? cursor : -1;
+      if (gone && this.#blocks.erased(gone, openEnd)) this.#notify();
+      return false;
+    });
+    // A reset (RIS) replaces the buffers but keeps their markers where they
+    // were: the blocks would frame what is written there next.
+    this.terminal.parser.registerEscHandler({ final: "c" }, () => {
+      this.#forgetBlocks();
+      return false;
+    });
+    // Blocks and completions are offered on the normal screen only.
     this.terminal.buffer.onBufferChange(() => this.#notify());
+    this.terminal.onScroll(() => this.#keepChoiceInView());
     // The completion list's keys, until the app adds its own shortcuts.
     this.setKeyHandler(() => false);
     // Its place is a cell, which a resize moves.
@@ -1239,15 +1238,8 @@ export class TerminalController {
           this.#firstDirectoryPrompt = false;
           this.#nextDirectory = undefined;
         }
-        if (COMPOSER_KINDS.has(this.#spec.kind)) {
-          const changed = this.#blocks.handle(data, this.#promptDirectory?.path);
-          const block = changed ? this.#blocks.blocks.at(-1) : undefined;
-          // A command the input sent is in the history already.
-          if (block && block.sent === undefined && this.#sentLines > 0) this.#sentLines -= 1;
-          else if (block && block.sent === undefined) {
-            const typed = this.#blockText(block.id, "command");
-            if (typed) this.#composerHistory = remember(this.#composerHistory, typed);
-          }
+        if (SHELL_KINDS.has(this.#spec.kind)) {
+          this.#blocks.handle(data, this.#promptDirectory?.path);
           this.#notify();
         }
       }
@@ -1282,13 +1274,8 @@ export class TerminalController {
     this.terminal.onData((raw) => {
       const fromUser = userInput;
       userInput = false;
-      // Keys typed into the terminal itself at a prompt choose it over the
-      // command input for this pane; keys for a running command do not.
-      if (
-        (tracksUserInput ? fromUser : !raw.startsWith("\u001b")) &&
-        this.#marks.atPrompt !== false
-      )
-        this.#composerChosen = false;
+      // A key for the shell ends the choice a jump made.
+      if (fromUser && this.#chosen !== undefined) this.#choose(undefined);
       if (this.inputLocked) {
         // An opening PTY can issue a device query before open resolves. Only
         // the emulator's own replies belong to this pending session.
@@ -3272,119 +3259,16 @@ export class TerminalController {
 
   getStatus = (): TerminalStatus => this.#status;
 
-  /** What the command input shows; the same object until that changes. */
-  getComposer = (): ComposerState => {
-    const shellPane = COMPOSER_KINDS.has(this.#spec.kind);
-    const integrated =
-      shellPane && this.#config.shellIntegration && this.#marks.atPrompt !== undefined;
-    const active = integrated && this.#composerActive();
-    const shell = shellPane ? this.#shellName() : undefined;
-    const folder = shellPane ? placeOf(this.#promptDirectory?.path) || undefined : undefined;
-    const last = this.#composerState;
-    if (
-      last.integrated === integrated &&
-      last.active === active &&
-      last.shell === shell &&
-      last.folder === folder
-    )
-      return last;
-    this.#composerState = { integrated, active, shell, folder };
-    return this.#composerState;
-  };
-
-  /**
-   * Whether the input takes the next command: a shell pane at a prompt its
-   * shell marked, on the normal screen, not asking for a secret, with its
-   * own line still empty. Text on that line (typed in the terminal, recalled
-   * by the shell) keeps the terminal's own keys, suggestions and completion.
-   */
-  #composerActive(): boolean {
-    if (!COMPOSER_KINDS.has(this.#spec.kind) || !this.#config.shellIntegration) return false;
-    if (this.#status.kind !== "running" || this.inputLocked || this.#marks.atPrompt !== true)
-      return false;
-    const buffer = this.terminal.buffer.active;
-    const input = this.#marks.input;
-    if (buffer.type !== "normal" || !input || this.atSecretPrompt) return false;
-    if (buffer.baseY + buffer.cursorY !== input.line || buffer.cursorX !== input.x) return false;
-    return !buffer.getLine(input.line)?.translateToString(true, input.x).trim();
-  }
-
-  /** The shell's name for the input's chip: what it reported, else the program the pane started. */
-  #shellName(): string | undefined {
-    if (this.#integratedShell) return this.#integratedShell;
-    const program = this.#spec.kind === "local" ? this.#spec.shell : undefined;
-    const name = program
-      ?.split(/[\\/]/u)
-      .at(-1)
-      ?.replace(/\.exe$/iu, "");
-    return name || undefined;
-  }
-
-  /** What the command input held last; a remounted input starts from it. */
-  get composerDraft(): string {
-    return this.#composerDraft;
-  }
-
-  setComposerDraft(draft: string): void {
-    this.#composerDraft = draft;
-  }
-
-  /** Commands sent or seen in this pane, newest last. */
-  get composerHistory(): readonly string[] {
-    return this.#composerHistory;
-  }
-
-  /**
-   * Sends what the input holds as one command, as typed keys (the history
-   * and broadcast see it as they see keys). Several lines go as one
-   * bracketed paste where the shell asked for it, so Enter runs them all;
-   * otherwise line by line. `false` when the shell is not at its prompt.
-   */
-  submitComposer(text: string): boolean {
-    if (!this.getComposer().active) return false;
-    // Without bracketed paste the shell runs each line as its own command:
-    // the first block holds the first line, and the others' blocks add
-    // nothing to the history, which keeps the command as it was sent.
-    const together = !text.includes("\n") || this.terminal.modes.bracketedPasteMode;
-    if (text.trim()) {
-      this.#blocks.submitted(together ? text : (text.split("\n")[0] ?? ""));
-      this.#composerHistory = remember(this.#composerHistory, text);
-      this.#sentLines = together ? 0 : text.split("\n").length - 1;
-    }
-    const body = together
-      ? text.includes("\n")
-        ? asPaste(text, true)
-        : text
-      : text.replaceAll("\n", "\r");
-    this.type(`${body}\r`, { broadcast: true });
-    return true;
-  }
-
-  /** Whether focus at a prompt goes to the command input; see `#composerChosen`. */
-  get composerChosen(): boolean {
-    return this.#composerChosen;
-  }
-
-  /** The user chose the command input (`true`) or the terminal itself (`false`) for this pane. */
-  chooseComposer(chosen: boolean): void {
-    this.#composerChosen = chosen;
-  }
-
-  /** The input's view says how to give it focus; `undefined` when it goes. */
-  setComposerFocus(focus: (() => void) | undefined): void {
-    this.#composerFocus = focus;
-  }
-
-  /** Focuses the terminal itself, past the command input: raw keys reach the shell. */
-  focusTerminal(): void {
-    if (this.#prompts.length > 0 || this.#pasteQueue.length > 0) return;
-    this.terminal.focus();
+  /** The folder the shell's prompt reported (OSC 7), for a shell pane. */
+  get folder(): string | undefined {
+    if (!SHELL_KINDS.has(this.#spec.kind)) return undefined;
+    return placeOf(this.#promptDirectory?.path) || undefined;
   }
 
   /** The finished command at a point of the screen, for its hover actions. */
   blockAtPoint(clientX: number, clientY: number): BlockView | undefined {
     const screen = this.terminal.element?.querySelector(".xterm-screen");
-    if (!screen || !COMPOSER_KINDS.has(this.#spec.kind)) return undefined;
+    if (!screen || !SHELL_KINDS.has(this.#spec.kind)) return undefined;
     if (this.terminal.buffer.active.type !== "normal") return undefined;
     const rect = screen.getBoundingClientRect();
     const { height } = this.cellSize();
@@ -3393,11 +3277,14 @@ export class TerminalController {
     const viewport = this.terminal.buffer.active.viewportY;
     const line = viewport + Math.floor((clientY - rect.top) / height);
     const block = this.#blocks.at(line);
-    if (!block) return undefined;
+    return block && this.#view(block);
+  }
+
+  #view(block: CommandBlock): BlockView {
     const first = block.command.line;
     return {
       id: block.id,
-      firstRow: first - viewport,
+      firstRow: first - this.terminal.buffer.active.viewportY,
       rows: lastLine(block) - first + 1,
       place: placeOf(block.folder),
       time: block.ms === undefined ? undefined : runTime(block.ms),
@@ -3409,28 +3296,145 @@ export class TerminalController {
     };
   }
 
-  /** Copies a block's command or output; `false` when there is none or no clipboard. */
-  async copyBlock(id: number, part: "command" | "output"): Promise<boolean> {
+  /** Whether the pane can move between its commands: a shell's normal screen with a finished one. */
+  get canJump(): boolean {
+    return (
+      SHELL_KINDS.has(this.#spec.kind) &&
+      this.terminal.buffer.active.type === "normal" &&
+      this.#blocks.blocks.length > 0
+    );
+  }
+
+  /**
+   * Scrolls the previous (-1) or next (1) command to the top and chooses its
+   * block. It counts from the chosen block, else from the top of the view;
+   * a view that follows the output counts from below the last command. Past
+   * the last command the view goes back to the end. Says whether the pane
+   * could jump. O(b).
+   */
+  jumpToCommand(step: -1 | 1): boolean {
+    if (!this.canJump) return false;
+    const buffer = this.terminal.buffer.active;
+    const blocks = this.#blocks.blocks;
+    const chosen = blocks.find((block) => block.id === this.#chosen);
+    const following = buffer.viewportY >= buffer.baseY;
+    let from = buffer.viewportY;
+    if (chosen) from = chosen.command.line;
+    // Following the output, there is nothing after it; back is the last command.
+    else if (following && step > 0) return true;
+    else if (following) from = Number.POSITIVE_INFINITY;
+    const target =
+      step < 0
+        ? blocks.findLast((block) => block.command.line < from)
+        : blocks.find((block) => block.command.line > from);
+    if (target) {
+      this.showBlock(target.id);
+      return true;
+    }
+    if (step > 0) {
+      this.terminal.scrollToBottom();
+      this.#choose(undefined);
+    }
+    return true;
+  }
+
+  /** Scrolls block `id`'s command line to the top and chooses the block. */
+  showBlock(id: number): void {
+    const block = this.#blocks.blocks.find((b) => b.id === id);
+    if (!block) return;
+    this.terminal.scrollToLine(block.command.line);
+    this.#choose(id);
+  }
+
+  /** After a reset: the buffer's lines hold new text, so no mark stands where it was. */
+  #forgetBlocks(): void {
+    this.#blocks.dispose();
+    // The line being typed is marked again at the next prompt.
+    this.#marks.dispose();
+    this.#stickyText = undefined;
+    this.#choose(undefined);
+    this.#notify();
+  }
+
+  /** A scroll that takes the chosen block out of view ends the choice. */
+  #keepChoiceInView(): void {
+    const block = this.#blocks.blocks.find((b) => b.id === this.#chosen);
+    if (!block) return;
+    const buffer = this.terminal.buffer.active;
+    const bottom = buffer.viewportY + this.terminal.rows - 1;
+    if (lastLine(block) < buffer.viewportY || block.command.line > bottom) this.#choose(undefined);
+  }
+
+  #choose(id: number | undefined): void {
+    if (this.#chosen === id) return;
+    this.#chosen = id;
+    for (const listener of this.#chosenListeners) listener();
+  }
+
+  /** Calls `listener` when a jump chooses a block or the choice ends. */
+  onChosen(listener: () => void): () => void {
+    this.#chosenListeners.add(listener);
+    return () => this.#chosenListeners.delete(listener);
+  }
+
+  /** The block a jump chose, until a key goes to the shell or the block goes. */
+  get chosenBlock(): BlockView | undefined {
+    if (this.terminal.buffer.active.type !== "normal") return undefined;
+    const block = this.#blocks.blocks.find((b) => b.id === this.#chosen);
+    return block && this.#view(block);
+  }
+
+  /**
+   * The block whose rows run past the top of the view while its command line
+   * is above it, with that line, for a header that keeps it in sight. O(b).
+   */
+  stickyBlock(): { block: BlockView; command: string } | undefined {
+    if (!this.canJump) return undefined;
+    const top = this.terminal.buffer.active.viewportY;
+    const block = this.#blocks.at(top);
+    if (!block || block.command.line >= top) return undefined;
+    // Read once per block: this runs on every write while the header shows.
+    if (this.#stickyText?.id !== block.id) {
+      const lines = this.#blockText(block.id, "command")?.split("\n") ?? [];
+      const first = lines[0] ?? "";
+      this.#stickyText = { id: block.id, text: lines.length > 1 && first ? `${first} …` : first };
+    }
+    const command = this.#stickyText.text;
+    return command ? { block: this.#view(block), command } : undefined;
+  }
+
+  /** The header's command line, by block. */
+  #stickyText: { id: number; text: string } | undefined;
+
+  /** The block a keyboard copy takes: the chosen one, else the last. */
+  get copyTarget(): BlockView | undefined {
+    if (this.terminal.buffer.active.type !== "normal") return undefined;
+    const blocks = this.#blocks.blocks;
+    const block = blocks.find((b) => b.id === this.#chosen) ?? blocks.at(-1);
+    return SHELL_KINDS.has(this.#spec.kind) && block ? this.#view(block) : undefined;
+  }
+
+  /** Copies a block's command or output: `blank` when it has no text, `failed` without a clipboard. */
+  async copyBlock(id: number, part: "command" | "output"): Promise<"copied" | "blank" | "failed"> {
     const text = this.#blockText(id, part);
-    if (!text) return false;
+    if (!text?.trim()) return "blank";
     if (this.#copy) {
       this.#copy(text);
-      return true;
+      return "copied";
     }
     try {
       await navigator.clipboard.writeText(text);
-      return true;
+      return "copied";
     } catch {
-      return false;
+      return "failed";
     }
   }
 
-  /** A block's command as sent or typed, or its output, from the buffer. */
+  /** A block's command as typed, or its output, from the buffer. */
   #blockText(id: number, part: "command" | "output"): string | undefined {
     const block = this.#blocks.blocks.find((b) => b.id === id);
     if (!block) return undefined;
     if (part === "command") {
-      if (block.sent !== undefined) return block.sent;
       const until = block.output ? block.output.line : block.command.line + 1;
       return this.#bufferText(block.command.line, block.commandX, until);
     }
@@ -3440,7 +3444,8 @@ export class TerminalController {
 
   /** Text of buffer lines `from` (at column `fromX`) up to `to` (to its column `toX`), wrapped rows joined. */
   #bufferText(from: number, fromX: number, to: number, toX = 0): string {
-    const buffer = this.terminal.buffer.active;
+    // Blocks live on the normal screen, also while a full-screen program has the other.
+    const buffer = this.terminal.buffer.normal;
     const lines: string[] = [];
     const lastY = toX > 0 ? to : to - 1;
     for (let y = Math.max(0, from); y <= lastY; y += 1) {
@@ -3540,7 +3545,10 @@ export class TerminalController {
     // After a lost connection the screen is the user's work: keep it,
     // through as many retries as it takes.
     this.#afterLoss = this.#status.afterLoss === true;
-    if (!this.#afterLoss) this.terminal.reset();
+    if (!this.#afterLoss) {
+      this.terminal.reset();
+      this.#forgetBlocks();
+    }
     this.#setStatus({ kind: "starting" });
     this.#open();
     if (options?.focus !== false) this.focus();
@@ -3747,11 +3755,6 @@ export class TerminalController {
   /** Focuses the terminal, unless a prompt is open: the prompt keeps focus. */
   focus(): void {
     if (this.#prompts.length > 0 || this.#pasteQueue.length > 0) return;
-    // A shell at its prompt takes commands in the input under it.
-    if (this.#composerFocus && this.#composerChosen && this.getComposer().active) {
-      this.#composerFocus();
-      return;
-    }
     this.terminal.focus();
   }
 

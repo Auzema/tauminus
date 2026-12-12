@@ -16,6 +16,7 @@ export const TOOLTIP_LEAVE_MS = 150;
 interface Tip {
   text: string;
   kbd: string | undefined;
+  preferAbove: boolean;
   /** The anchor's box, read when the tooltip was scheduled. */
   left: number;
   right: number;
@@ -124,6 +125,7 @@ export function TooltipLayer() {
         setTip({
           text,
           kbd: el.dataset["kbd"],
+          preferAbove: el.dataset["tipSide"] === "top",
           left: r.left,
           right: r.right,
           top: r.top,
@@ -251,16 +253,18 @@ export function TooltipLayer() {
     };
   }, []);
 
-  // Place the tooltip centred under its anchor, above when the window has no
-  // room below, and 8 px inside the window. Constant work per show.
+  // Keep the tooltip on the preferred side when it fits. A toolbar above
+  // a list can put tips above its buttons to keep the first row clickable.
   useLayoutEffect(() => {
     const el = box.current;
     if (!tip || !el) return;
     const w = el.offsetWidth;
     const h = el.offsetHeight;
-    const below = tip.bottom + 6 + h + 8 <= window.innerHeight || tip.top - 6 - h < 8;
+    const above = tip.top - 6 - h;
+    const below = tip.bottom + 6;
+    const useAbove = above >= 8 && (tip.preferAbove || below + h + 8 > window.innerHeight);
     el.style.left = `${clampAxis((tip.left + tip.right) / 2 - w / 2, w, window.innerWidth)}px`;
-    el.style.top = `${clampAxis(below ? tip.bottom + 6 : tip.top - 6 - h, h, window.innerHeight)}px`;
+    el.style.top = `${clampAxis(useAbove ? above : below, h, window.innerHeight)}px`;
   }, [tip]);
 
   if (!tip) return null;

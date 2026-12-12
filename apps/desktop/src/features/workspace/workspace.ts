@@ -189,6 +189,7 @@ function withName(tab: Tab, name: string): Tab {
 
 /** What a new tab starts with besides its placement. */
 interface TabOptions {
+  readonly focusedPaneIndex?: number;
   readonly previewRule?: string;
   readonly folder?: string;
   readonly diff?: Tab["diff"];
@@ -498,12 +499,13 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
       },
       () => this.#id("split"),
     );
-    const [first] = root ? paneIds(root) : [];
-    if (!root || !first) return EMPTY;
+    const panes = root ? paneIds(root) : [];
+    const focused = panes[options?.focusedPaneIndex ?? 0] ?? panes[0];
+    if (!root || !focused) return EMPTY;
     if (this.paneCount + fresh.size > MAX_PANES) return ALL_FULL;
     for (const [id, spec] of fresh) this.#newPane(spec, id);
     for (const id of retained) this.#resumePane(id);
-    this.#add(placement, root, first, options);
+    this.#add(placement, root, focused, options);
     return OPENED;
   }
 

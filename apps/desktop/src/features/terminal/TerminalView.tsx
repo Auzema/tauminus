@@ -16,7 +16,6 @@ import type {
   TerminalStatus,
 } from "./controller.ts";
 import { BlockLayer } from "./BlockLayer.tsx";
-import { Composer } from "./Composer.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
 import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
@@ -33,8 +32,6 @@ interface TerminalViewProps {
   project?: string | undefined;
   /** The tab's shown name, for paste target confirmation. */
   tab?: string | undefined;
-  /** The Git branch of the pane's project, for the command input's chip. */
-  branch?: string | undefined;
   /** Ctrl+wheel (Cmd+wheel on macOS) over the terminal: one font step up or down. */
   onZoom?: ((direction: -1 | 1) => void) | undefined;
 }
@@ -55,7 +52,6 @@ export function TerminalView({
   onFixRuntime,
   project,
   tab,
-  branch,
   onZoom,
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -98,12 +94,11 @@ export function TerminalView({
       return undefined;
     }
     controller.attach(host);
-    // A click at a marked prompt goes to the command input, as the reference
-    // has it; a drag that selected text keeps its selection.
+    // The host's own padding, outside the terminal's cells, focuses the pane
+    // too; a drag that selected text keeps its selection.
     const click = (event: MouseEvent) => {
       if (event.button !== 0 || controller.terminal.hasSelection()) return;
-      // The host's own padding, outside the terminal's cells, focuses the pane too.
-      if (controller.getComposer().active || event.target === host) controller.focus();
+      if (event.target === host) controller.focus();
     };
     host.addEventListener("mouseup", click);
     return () => {
@@ -141,7 +136,6 @@ export function TerminalView({
         {...{ [PRESS_FOCUS_ATTR]: "" }}
       />
       <BlockLayer controller={controller} area={rootRef} />
-      <Composer controller={controller} branch={branch} />
       {conversation && controller.resumeConversation && (
         <button
           type="button"
@@ -335,8 +329,9 @@ export function TerminalView({
       {recording && (
         <output
           data-testid="recording-status"
-          // Below the Broadcast badge when the pane has one, so both show.
-          className="inline-flex items-center rounded-full px-1.5 text-xs bg-prod-fill font-bold text-on-primary absolute top-2 right-3 in-data-[broadcast=true]:top-9"
+          // Below the Broadcast badge when the pane has one, so both show; above a
+          // command's header.
+          className="inline-flex items-center rounded-full px-1.5 text-xs bg-prod-fill font-bold text-on-primary absolute top-2 right-3 z-[4] in-data-[broadcast=true]:top-9"
           title="This pane is being recorded"
         >
           ● REC

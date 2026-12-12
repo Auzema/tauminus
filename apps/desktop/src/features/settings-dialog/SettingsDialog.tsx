@@ -27,6 +27,7 @@ import {
 import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
 import { Search, Undo } from "@/design/icons.tsx";
 import {
+  type IdentityView,
   type InstallClient,
   type PreflightClient,
   type SettingValue,
@@ -86,6 +87,7 @@ interface SettingsDialogProps {
   client: SettingsClient;
   /** The hosts the Scope picker offers. */
   hosts: readonly HostChoice[];
+  identities?: readonly IdentityView[] | undefined;
   /** Where to open: a group, and a host for Host scope. */
   group?: GroupId | undefined;
   host?: string | undefined;
@@ -197,6 +199,7 @@ export function SettingsDialog({
   backToMore,
   client,
   hosts,
+  identities,
   group: initialGroup,
   host: initialHost,
   onClose,
@@ -715,7 +718,7 @@ export function SettingsDialog({
         />
       );
     }
-    return <SettingRow key={entry.id} {...props} />;
+    return <SettingRow key={entry.id} {...props} identities={identities} />;
   };
 
   const goto = (g: GroupId) => {

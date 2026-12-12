@@ -97,6 +97,7 @@ tracing-subscriber.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+tauminus-guard = { path = "../../../crates/tauminus-guard" }
 # Already locked through the native adapters. GetProcessTimes binds a
 # credential-free emulator selection to the owner process's creation time.
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

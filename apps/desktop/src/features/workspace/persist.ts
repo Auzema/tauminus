@@ -87,7 +87,8 @@ function treeOf(
   launch: (pane: PaneId) => PaneLaunchSpec,
   session: (pane: PaneId) => string | undefined,
   seen: Map<string, PaneLaunchSpec>,
-): PaneTreeSpec | undefined {
+  isFocused: (pane: PaneId, session: string | undefined) => boolean,
+): { tree: PaneTreeSpec; focused: boolean } | undefined {
   if (root.kind === "pane") {
     const key = session(root.id);
     const current = launch(root.id);
@@ -109,20 +110,25 @@ function treeOf(
       }
       seen.set(key, current);
     }
-    return { kind: "pane", launch: current };
+    return { tree: { kind: "pane", launch: current }, focused: isFocused(root.id, key) };
   }
   const kept = root.children.flatMap((child, index) => {
-    const tree = treeOf(child, launch, session, seen);
-    return tree ? [{ tree, size: root.sizes[index] ?? 1 }] : [];
+    const saved = treeOf(child, launch, session, seen, isFocused);
+    return saved ? [{ ...saved, size: root.sizes[index] ?? 1 }] : [];
   });
   if (kept.length === 0) return undefined;
   const [only] = kept;
-  if (kept.length === 1 && only) return only.tree;
+  if (kept.length === 1 && only) return only;
+  const focusedChild = kept.findIndex((child) => child.focused);
   return {
-    kind: "split",
-    direction: root.direction,
-    sizes: kept.map((k) => k.size),
-    children: kept.map((k) => k.tree),
+    focused: focusedChild >= 0,
+    tree: {
+      kind: "split",
+      direction: root.direction,
+      sizes: kept.map((k) => k.size),
+      children: kept.map((k) => k.tree),
+      ...(focusedChild > 0 ? { focusedChild } : {}),
+    },
   };
 }
 
@@ -142,6 +148,7 @@ export function workspaceSpecOf(
   const activeTab = active?.id;
   return {
     tabs: tabs.map((tab) => {
+      const focusedSession = sessionOf(specOf(tab.focused));
       return {
         id: tab.id,
         // Only a name the user gave is kept. A tab without one is named by
@@ -172,7 +179,9 @@ export function workspaceSpecOf(
                   (pane) => launchOf(specOf(pane), detachedOf(pane)),
                   (pane) => sessionOf(specOf(pane)),
                   new Map(),
-                ) ?? { kind: "pane", launch: { kind: "local" } }),
+                  (pane, session) =>
+                    pane === tab.focused || (session !== undefined && session === focusedSession),
+                )?.tree ?? { kind: "pane", launch: { kind: "local" } }),
       };
     }),
     activeTab: tabs.some((tab) => tab.id === activeTab) ? (activeTab ?? null) : null,

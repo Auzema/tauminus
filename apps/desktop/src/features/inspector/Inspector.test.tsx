@@ -857,6 +857,40 @@ it("keeps the filter and the tree tools on one row in the default 248 px dock", 
   expect(filter.right).toBeLessThanOrEqual(tools.left);
 });
 
+it.each([200, 248, 448])(
+  "keeps the project name readable beside a long path at %i px",
+  async (width) => {
+    const f = await fixture();
+    const path = "/home/" + "long-directory/".repeat(10);
+    const view = await render(
+      <div style={{ height: 600, width }}>
+        <Inspector {...f} project={{ ...project, name: "Home", path }} visible />
+      </div>,
+    );
+    const name = view.getByRole("tree").getByText("Home", { exact: true }).element();
+    const location = view.getByRole("tree").getByText(path, { exact: true }).element();
+    expect(name.clientWidth).toBe(name.scrollWidth);
+    expect(location.clientWidth).toBeGreaterThan(0);
+    expect(location.clientWidth).toBeLessThan(location.scrollWidth);
+  },
+);
+
+it("keeps a path hint and contains a long project name in the minimum dock", async () => {
+  const f = await fixture();
+  const longName = "project-".repeat(80);
+  const view = await render(
+    <div style={{ height: 600, width: 200 }}>
+      <Inspector {...f} project={{ ...project, name: longName }} visible />
+    </div>,
+  );
+  const root = view.getByRole("treeitem", { name: new RegExp(longName) });
+  const name = root.getByText(longName, { exact: true }).element();
+  const path = root.getByText(project.path, { exact: true }).element();
+  expect(name.clientWidth).toBeLessThan(name.scrollWidth);
+  expect(path.clientWidth).toBeGreaterThan(0);
+  expect(root.element().scrollWidth).toBe(root.element().clientWidth);
+});
+
 it("heads Files with the filter, icon tools and the project folder as the first row", async () => {
   const f = await fixture();
   const view = await render(

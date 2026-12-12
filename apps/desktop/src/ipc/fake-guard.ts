@@ -22,7 +22,7 @@ import type {
   InstallRequestView,
 } from "./guard.ts";
 
-export const VERSION = "0.0.5";
+export const VERSION = "0.0.6";
 export const SHA256 = "ab".repeat(32);
 const HOME = "/home/dev";
 /** An install step over SFTP, as the backend names it. */
@@ -35,7 +35,7 @@ const exec = (action: string, when: string | null = null) =>
 export const OS_LOOKUP = `sh -c 'printf "%s\\n" "__TAUMINUS_OS_BEGIN__"; PATH=/usr/bin:/bin uname -s; rc=$?; printf "%s\\n" "__TAUMINUS_OS_END__"; exit "$rc"'`;
 
 /** What a Windows host says, as the backend says it. */
-export const WINDOWS_REASON = "The guard helper has no Windows build.";
+export const WINDOWS_REASON = "The Windows helper supports supervised Codex on this computer only.";
 /** What a host whose home folder runs nothing says, as the backend says it. */
 export const NOEXEC_REASON =
   "The guard helper cannot run on this host: its home folder does not allow running programs (noexec). A sudo-free install has nowhere else to go.";

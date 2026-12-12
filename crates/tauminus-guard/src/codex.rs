@@ -11,26 +11,48 @@ mod admission;
 mod history;
 mod proxy;
 mod websocket;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use uds_windows::UnixStream;
+#[cfg(windows)]
+use windows::{ServerInput, SocketDir, peer_matches, signal_watcher, spawn_server};
+#[cfg(unix)]
+type ServerInput = UnixStream;
 
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder};
-use std::io::{self, BufReader, Write};
+use std::fs;
+#[cfg(unix)]
+use std::fs::DirBuilder;
+#[cfg(unix)]
+use std::io::Write;
+use std::io::{self, BufReader};
+#[cfg(unix)]
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+#[cfg(unix)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use nix::sys::signal::{SigSet, Signal};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use tauminus_domain::agent_launch::{SUPERVISED_CODEX_VERSIONS, is_plain_path};
+#[cfg(windows)]
+const SUPERVISED_CODEX_VERSIONS: &[&str] = &["0.175.0"];
 
+#[cfg(unix)]
 use crate::sys;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -79,7 +101,15 @@ impl Reason {
 /// Only a separately verified interactive thread may send its first turn
 /// through the supervised proxy.
 pub(crate) fn supervised(executable: &Path, args: &[OsString]) -> Result<ExitCode, Reason> {
-    if !plain(executable) || !safe_tui_args(args) {
+    #[cfg(windows)]
+    let image = windows::vendor_image(executable).map_err(failed)?;
+    #[cfg(windows)]
+    let executable = image.path();
+    #[cfg(unix)]
+    if !plain(executable) {
+        return Err(Reason::BadInput);
+    }
+    if !safe_tui_args(args) {
         return Err(Reason::BadInput);
     }
     let stop = signal_watcher().map_err(failed)?;
@@ -98,6 +128,7 @@ fn failed<T>(_error: T) -> Reason {
     Reason::CheckFailed
 }
 
+#[cfg(unix)]
 fn plain(path: &Path) -> bool {
     path.is_absolute() && path.file_name().is_some() && path.to_str().is_some_and(is_plain_path)
 }
@@ -141,7 +172,10 @@ impl Rules {
             return Err(invalid());
         }
         rules_absent(&self.home.join("rules"))?;
+        #[cfg(unix)]
         rules_absent(Path::new("/etc/codex/rules"))?;
+        #[cfg(windows)]
+        windows::check_system_rules()?;
         let resolved = cwd.canonicalize()?;
         for ancestor in cwd.ancestors().chain(resolved.ancestors()) {
             rules_absent(&ancestor.join(".codex/rules"))?;
@@ -160,11 +194,19 @@ fn rules_absent_depth(folder: &Path, remaining: usize) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    #[cfg(windows)]
+    if windows::is_reparse(&metadata) {
+        return Err(invalid());
+    }
     if !metadata.is_dir() || remaining == 0 {
         return Err(invalid());
     }
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
+        #[cfg(windows)]
+        if windows::is_reparse(&fs::symlink_metadata(entry.path())?) {
+            return Err(invalid());
+        }
         let file_type = entry.file_type()?;
         if file_type.is_symlink() {
             return Err(invalid());
@@ -172,16 +214,20 @@ fn rules_absent_depth(folder: &Path, remaining: usize) -> io::Result<()> {
         let path = entry.path();
         if file_type.is_dir() {
             rules_absent_depth(&path, remaining - 1)?;
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == "rules")
-        {
+        } else if path.extension().is_some_and(|extension| {
+            if cfg!(windows) {
+                extension.eq_ignore_ascii_case("rules")
+            } else {
+                extension == "rules"
+            }
+        }) {
             return Err(invalid());
         }
     }
     Ok(())
 }
 
+#[cfg(unix)]
 fn signal_watcher() -> io::Result<Arc<AtomicBool>> {
     let mut signals = SigSet::empty();
     for signal in [Signal::SIGHUP, Signal::SIGTERM, Signal::SIGINT] {
@@ -197,9 +243,14 @@ fn signal_watcher() -> io::Result<Arc<AtomicBool>> {
     Ok(stop)
 }
 
+#[cfg(unix)]
 struct SocketDir(PathBuf);
 
+#[cfg(unix)]
 impl SocketDir {
+    fn socket_path(&self) -> PathBuf {
+        self.0.join("app.sock")
+    }
     fn bind() -> io::Result<(Self, UnixListener)> {
         let path = Path::new("/tmp").join(format!("tauminus-codex-{}", sys::random_hex(16)?));
         DirBuilder::new().mode(0o700).create(&path)?;
@@ -210,6 +261,7 @@ impl SocketDir {
     }
 }
 
+#[cfg(unix)]
 impl Drop for SocketDir {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.0.join("app.sock"));
@@ -234,7 +286,7 @@ fn run_session(
 ) -> io::Result<ExitCode> {
     let (directory, listener) = SocketDir::bind()?;
     let (mut server, initialized, disabled_mcp) = start_server(executable, &rules, stop)?;
-    let endpoint = format!("unix://{}", directory.0.join("app.sock").display());
+    let endpoint = format!("unix://{}", directory.socket_path().display());
     let mut tui = Process(
         // A remote resume rejects permission overrides on the TUI. Its
         // authoritative app server receives them and attests the thread.
@@ -253,13 +305,18 @@ fn run_session(
             return Err(invalid());
         }
         match listener.accept() {
-            Ok((stream, _)) if sys::peer_uid(&stream)? == sys::euid() => break stream,
+            Ok((stream, _)) if peer_matches(&stream, &tui.0)? => {
+                stream.set_nonblocking(false)?;
+                break stream;
+            }
             Ok(_) => return Err(invalid()),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => thread::sleep(POLL),
             Err(error) => return Err(error),
         }
     };
     drop(listener);
+    #[cfg(windows)]
+    drop(directory);
     let (input, send, events) = server.transport;
     let (ended, end) = mpsc::sync_channel(1);
     thread::Builder::new().spawn(move || {
@@ -308,6 +365,11 @@ fn run_session(
     }
 }
 
+#[cfg(unix)]
+fn peer_matches(stream: &UnixStream, _tui: &Child) -> io::Result<bool> {
+    Ok(sys::peer_uid(stream)? == sys::euid())
+}
+
 fn hardened(executable: &Path, disabled_mcp: &[String], remote_tui: bool) -> Command {
     let mut command = Command::new(executable);
     if !remote_tui {
@@ -340,7 +402,23 @@ fn hardened(executable: &Path, disabled_mcp: &[String], remote_tui: bool) -> Com
 
 struct Server {
     process: Process,
-    transport: (UnixStream, SyncSender<proxy::Event>, Receiver<proxy::Event>),
+    transport: (
+        ServerInput,
+        SyncSender<proxy::Event>,
+        Receiver<proxy::Event>,
+    ),
+}
+
+#[cfg(unix)]
+fn spawn_server(command: &mut Command) -> io::Result<(ServerInput, Process)> {
+    let (input, server_stdin) = UnixStream::pair()?;
+    server_stdin.shutdown(Shutdown::Write)?;
+    let process = Process(
+        command
+            .stdin(Stdio::from(OwnedFd::from(server_stdin)))
+            .spawn()?,
+    );
+    Ok((input, process))
 }
 
 fn start_server(
@@ -350,17 +428,12 @@ fn start_server(
 ) -> io::Result<(Server, Value, Vec<String>)> {
     let mut disabled = Vec::new();
     for attempt in 0..=1 {
-        // Keep stdio JSONL on fd 0 while allowing a stalled write to expire.
-        let (input, server_stdin) = UnixStream::pair()?;
-        server_stdin.shutdown(Shutdown::Write)?;
-        let mut process = Process(
-            hardened(executable, &disabled, false)
-                .args(["app-server", "--stdio"])
-                .stdin(Stdio::from(OwnedFd::from(server_stdin)))
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
+        let mut command = hardened(executable, &disabled, false);
+        command
+            .args(["app-server", "--stdio"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let (input, mut process) = spawn_server(&mut command)?;
         let mut output = BufReader::new(process.0.stdout.take().ok_or_else(invalid)?);
         let (send, events) = mpsc::sync_channel(8);
         let reader = send.clone();
@@ -429,7 +502,7 @@ fn start_server(
 }
 
 fn startup_rpc(
-    input: &UnixStream,
+    input: &ServerInput,
     events: &Receiver<proxy::Event>,
     stop: &AtomicBool,
     deadline: Instant,
@@ -531,22 +604,31 @@ fn unsafe_managed_layer(layer: &Value) -> bool {
     })
 }
 
-fn write_rpc(out: &UnixStream, message: &Value, deadline: Instant) -> io::Result<()> {
+fn write_rpc(out: &ServerInput, message: &Value, deadline: Instant) -> io::Result<()> {
     let mut body = serde_json::to_vec(message).map_err(|_| invalid())?;
     if body.len() >= websocket::MAX_MESSAGE {
         return Err(invalid());
     }
     body.push(b'\n');
-    Deadline::new(out, deadline).write_all(&body)
+    #[cfg(unix)]
+    {
+        Deadline::new(out, deadline).write_all(&body)
+    }
+    #[cfg(windows)]
+    {
+        out.write(body, deadline)
+    }
 }
 
 /// Writes on a stream that give up at one deadline for the whole transfer,
 /// not per call, so a peer that stops reading cannot stretch it.
+#[cfg(unix)]
 struct Deadline<'a> {
     stream: &'a UnixStream,
     deadline: Instant,
 }
 
+#[cfg(unix)]
 impl<'a> Deadline<'a> {
     fn new(stream: &'a UnixStream, deadline: Instant) -> Self {
         Self { stream, deadline }
@@ -562,6 +644,7 @@ impl<'a> Deadline<'a> {
     }
 }
 
+#[cfg(unix)]
 impl Write for Deadline<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         self.stream.set_write_timeout(Some(self.remaining()?))?;
@@ -577,7 +660,7 @@ fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use nix::sys::socket::{setsockopt, sockopt::SndBuf};

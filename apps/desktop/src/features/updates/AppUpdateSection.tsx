@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { phoneLayout } from "@/app/phone-layout.ts";
 import { Button } from "@/design/Button.tsx";
 import { CheckCircle, Download, Offline, Refresh, WarningCircle } from "@/design/icons.tsx";
 import type { QuitImpact } from "@/features/lifecycle/quit-impact.ts";
@@ -19,7 +20,7 @@ interface AppUpdateSectionProps {
   impact?: QuitImpact | undefined;
   /** Starts refreshing live forwards and transfers while the restart list is shown. */
   onWatchImpact?: (() => () => void) | undefined;
-  /** Shows a toast when the user postpones restart. */
+  /** Confirms postponement on desktop. Phones use the inline status. */
   notify?: ((text: string) => void) | undefined;
 }
 
@@ -48,6 +49,7 @@ export function AppUpdateSection({
 }: AppUpdateSectionProps) {
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [askingRestart, setAskingRestart] = useState(false);
+  const postponedNotice = useRef<HTMLParagraphElement>(null);
 
   const showImpact = state.phase === "ready" && askingRestart;
   useEffect(() => {
@@ -289,7 +291,13 @@ export function AppUpdateSection({
                       onClick={() => {
                         const version = state.update?.version ?? "";
                         void store.postpone().then((ok) => {
-                          if (ok) {
+                          if (!ok) return;
+                          // A toast can cover the restart warning and actions on a phone.
+                          if (phoneLayout()) {
+                            requestAnimationFrame(() => {
+                              postponedNotice.current?.scrollIntoView({ block: "nearest" });
+                            });
+                          } else {
                             notify?.(
                               `Tauminus ${version} installs on next restart. Nothing restarts now.`,
                             );
@@ -302,7 +310,7 @@ export function AppUpdateSection({
                   </p>
                   {state.error && <p className="tm-set-error">{state.error}</p>}
                   {state.postponed && (
-                    <p className="tm-set-desc">
+                    <p ref={postponedNotice} className="tm-set-desc">
                       Tauminus {state.update.version} will be used on next start. Nothing restarts
                       now.
                     </p>

@@ -11,8 +11,8 @@ use serde::Serialize;
 use specta::Type;
 use tauminus_app::{LocalShells, ProjectsError, SessionManager, UnknownShell};
 use tauminus_domain::{LocalShell, OsFamily, ProjectError, ProjectId, TerminalSize};
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Manager, State};
 
 use crate::ipc::{
     ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
@@ -39,10 +39,9 @@ const LOCAL_FAMILY: OsFamily = if cfg!(windows) {
     clippy::too_many_arguments,
     reason = "Tauri injects independent state and terminal channels into the IPC command"
 )]
-pub(crate) async fn session_open(
+pub(crate) async fn session_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     shells: State<'_, LocalShells>,
-    windows: State<'_, crate::windows_shells::WindowsShells>,
-    cache: State<'_, crate::preflight::InventoryCache>,
     projects: State<'_, ProjectsState>,
     project: String,
     size: GridSize,
@@ -51,12 +50,15 @@ pub(crate) async fn session_open(
     on_output: Channel<OutputChunk>,
     on_exit: Channel<SessionExit>,
 ) -> Result<SessionHandle, CommandError> {
+    let windows = app.state::<crate::windows_shells::WindowsShells>();
+    let cache = app.state::<crate::preflight::InventoryCache>();
     let size = TerminalSize::try_from(size)?;
     let project = ProjectId::parse(&project).map_err(invalid)?;
     let mut base = match folder {
         Some(folder) => restored_local_shell(&folder).await?,
         None => local_shell(&projects, &project).await?,
     };
+    base.integration = shell_integration(&app.state::<crate::settings::Settings>());
     // bench_mixed.py only sets the desktop process's PATH. portable-pty starts
     // Windows shells from the registry's login environment unless the shell env
     // carries PATH itself, so forward it to reach the benchmark's xtask.
@@ -219,6 +221,18 @@ impl From<UnknownShell> for CommandError {
     fn from(error: UnknownShell) -> Self {
         Self::new(ErrorCode::InvalidArgument, error.to_string())
     }
+}
+
+/// Whether a new shell on This computer is set up to mark its prompts: the
+/// App value of Shell integration. Settings that cannot be read leave it on,
+/// its default, as the pane reading the marks does.
+fn shell_integration(settings: &crate::settings::Settings) -> bool {
+    !matches!(
+        settings
+            .book()
+            .map(|book| book.get("terminal.shellIntegration", None)),
+        Ok(Ok((tauminus_domain::settings::Value::Bool(false), _)))
+    )
 }
 
 /// Restores an explicitly saved local directory, including for a Home tab.

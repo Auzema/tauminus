@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test, type Page } from "@playwright/test";
+import { openPhoneDemoProject } from "./fixtures/phone-demo.ts";
 import { frame, palette } from "./pages/index.ts";
 
 const phone = { width: 390, height: 844 };
@@ -14,6 +15,74 @@ async function enter(page: Page, command: string) {
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
 }
+
+for (const { name, native, update } of [
+  { name: "touch", native: false, update: false },
+  { name: "touch with an update", native: false, update: true },
+  { name: "window controls and an update", native: true, update: true },
+]) {
+  test.describe(name, () => {
+    test.use({ hasTouch: !native, viewport: { width: 568, height: 320 } });
+
+    test("keeps first-launch output and Dismiss hint in view on a short phone", async ({
+      page,
+    }) => {
+      if (native) await page.addInitScript(() => Object.assign(window, { isTauri: true }));
+      if (update) await page.addInitScript(() => localStorage.setItem("e2e.tauminus.update", "1"));
+      await page.goto("/");
+      if (native)
+        await expect(page.getByRole("group", { name: "Window", exact: true })).toBeVisible();
+      if (update) await expect(page.getByTestId("update-status-mark")).toBeInViewport();
+      const hint = page.getByRole("region", { name: "Getting started" });
+      const dismiss = hint.getByRole("button", { name: "Dismiss hint" });
+      const screen = frame(page).focusedScreen;
+      const prompt = screen.getByText("$", { exact: true }).last();
+      const output = screen.getByText("LAYOUT", { exact: true });
+      await expect(prompt).toBeInViewport({ ratio: 1 });
+      await expect(dismiss).toBeInViewport({ ratio: 1 });
+      await page.getByRole("textbox", { name: "Command" }).fill("echo LAYOUT");
+      const send = page.getByRole("button", { name: "Send", exact: true });
+      if (native) await send.click();
+      else await send.tap();
+      await expect(output).toBeInViewport({ ratio: 1 });
+      await expect(prompt).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize({ width: 320, height: 568 });
+      await expect(output).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize({ width: 568, height: 320 });
+      await expect(dismiss).toBeInViewport({ ratio: 1 });
+      if (native) await dismiss.click();
+      else await dismiss.tap();
+      await expect(hint).toHaveCount(0);
+      await expect(prompt).toBeInViewport({ ratio: 1 });
+    });
+  });
+}
+
+test("keeps the command and its output together when the phone keyboard opens", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await page.addInitScript(() => localStorage.setItem("e2e.tauminus.update", "1"));
+  await page.goto("/");
+  await expect(page.getByTestId("update-status-mark")).toBeInViewport();
+  const command = page.getByRole("textbox", { name: "Command" });
+  await command.fill("echo SHORT");
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, value: 244 });
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() => send.evaluate((el) => el.getBoundingClientRect().bottom))
+    .toBeLessThanOrEqual(244);
+  await send.click();
+  const output = frame(page).focusedScreen.getByText("SHORT", { exact: true });
+  await expect(output).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Dismiss hint" }).click();
+  await expect(output).toBeInViewport({ ratio: 1 });
+});
 
 test("composition candidates leave Ctrl armed until a direct keystroke", async ({ page }) => {
   await page.setViewportSize(phone);
@@ -35,6 +104,31 @@ test("composition candidates leave Ctrl armed until a direct keystroke", async (
   await command.press("c");
   await expect(ctrl).toHaveAttribute("aria-pressed", "false");
   await expect(command).toHaveValue("");
+});
+
+test.describe("phone agent answers", () => {
+  test.use({ hasTouch: true });
+
+  for (const width of [320, 390]) {
+    test(`shows the whole focused answer beside Stop at ${width} px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 568 });
+      const { ui, agentTab } = await openPhoneDemoProject(page);
+      await agentTab.tap();
+      await page.getByRole("button", { name: /^release-review\./u }).tap();
+      const answers = page.getByRole("toolbar", { name: "Agent answers" });
+      const yes = answers.getByRole("button", { name: "y Use short notes, answer" });
+      const no = answers.getByRole("button", { name: "n Keep the draft, answer" });
+      await yes.focus();
+      await page.keyboard.press("Tab");
+      await expect(no).toBeFocused();
+      await expect(no).toBeInViewport({ ratio: 1 });
+      await expect(no.getByText("Keep the draft", { exact: true })).toBeInViewport({ ratio: 1 });
+      await expect(answers.getByRole("button", { name: "Stop" })).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Enter");
+      await expect(ui.focusedScreen).toContainText("Answer received: Keep the draft");
+      await expect(agentTab).toHaveAccessibleName("Agents, 1 need input");
+    });
+  }
 });
 
 test.describe("focused phone arrow touch targets", () => {

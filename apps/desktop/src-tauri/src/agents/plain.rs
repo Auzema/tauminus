@@ -113,6 +113,7 @@ fn start_of(
             args: argv.collect(),
             cwd: folder.map(Into::into),
             env,
+            integration: false,
         },
         stop,
     ))
@@ -397,7 +398,7 @@ mod tests {
                 error["message"]
                     .as_str()
                     .unwrap()
-                    .contains("requires a POSIX host"),
+                    .contains("local Windows x64 with Codex 0.175.0"),
                 "{error}"
             );
             return;

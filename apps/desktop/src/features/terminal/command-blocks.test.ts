@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { BlockTracker, type LineMarker, lastLine } from "./command-blocks.ts";
+import { BlockTracker, type LineMarker, lastLine, placeOf, runTime } from "./command-blocks.ts";
 
 /** A screen whose cursor the test moves; markers stay on their line. */
 function screen() {
@@ -64,15 +64,15 @@ describe("BlockTracker", () => {
     expect(markers.every((m) => m.isDisposed)).toBe(true);
   });
 
-  it("keeps the command the input sent, and a failed status", () => {
+  it("keeps a failed status", () => {
     const { state, tracker } = screen();
+    state.typed = "make";
     tracker.handle("A", undefined);
     tracker.handle("B", undefined);
-    tracker.submitted("make \\\n  all");
     tracker.handle("C", undefined);
     state.line = 2;
     tracker.handle("D;2", undefined);
-    expect(tracker.blocks[0]).toMatchObject({ sent: "make \\\n  all", exit: 2 });
+    expect(tracker.blocks[0]).toMatchObject({ exit: 2 });
   });
 
   it("keeps the newest blocks and forgets those the scrollback dropped", () => {
@@ -89,6 +89,47 @@ describe("BlockTracker", () => {
     expect(tracker.blocks.map((b) => b.id)).toEqual([2, 3]);
     tracker.blocks[0]?.command.dispose();
     expect(tracker.blocks.map((b) => b.id)).toEqual([3]);
+  });
+
+  it("forgets the blocks a cleared screen erased, and the command that cleared it", () => {
+    const { state, tracker, markers } = screen();
+    state.typed = "x";
+    const run = (from: number, code: string) => {
+      state.line = from;
+      tracker.handle("A", undefined);
+      tracker.handle("B", undefined);
+      tracker.handle("C", undefined);
+      state.line = from + 1;
+      tracker.handle(code, undefined);
+    };
+    run(0, "D;0");
+    run(1, "D;0");
+    // `clear` starts on line 2; the screen shown starts on line 1.
+    state.line = 2;
+    tracker.handle("A", undefined);
+    tracker.handle("B", undefined);
+    state.typed = "clear";
+    tracker.handle("C", undefined);
+    expect(tracker.erased((_first, last) => last >= 1, 2)).toBe(true);
+    expect(tracker.blocks.map((b) => b.command.line)).toEqual([0]);
+    state.line = 3;
+    expect(tracker.handle("D;0", undefined)).toBe(false);
+    expect(tracker.blocks).toHaveLength(1);
+    expect(markers.filter((m) => !m.isDisposed).map((m) => m.line)).toEqual([0, 0, 1]);
+    expect(tracker.erased((_first, last) => last >= 5, 3)).toBe(false);
+  });
+
+  it("drops a running command whose output, not its command, is on the erased screen", () => {
+    const { state, tracker } = screen();
+    state.typed = "seq";
+    tracker.handle("A", undefined);
+    tracker.handle("B", undefined);
+    tracker.handle("C", undefined);
+    // Its command line went up into the history; its output reaches line 40.
+    expect(tracker.erased(fromLine30, 40)).toBe(true);
+    state.line = 41;
+    expect(tracker.handle("D;0", undefined)).toBe(false);
+    expect(tracker.blocks).toHaveLength(0);
   });
 
   it("ends a command at the next prompt for a shell that sends no D", () => {
@@ -116,3 +157,23 @@ describe("BlockTracker", () => {
     expect(tracker.blocks).toEqual([]);
   });
 });
+
+describe("a block's header", () => {
+  it("shows run times as the reference does", () => {
+    expect(runTime(70)).toBe("0.07s");
+    expect(runTime(1400)).toBe("1.4s");
+    expect(runTime(125_000)).toBe("2m 05s");
+  });
+
+  it("names a folder under home with ~", () => {
+    expect(placeOf("/home/me/src", "/home/me")).toBe("~/src");
+    expect(placeOf("/srv", "/home/me")).toBe("/srv");
+    expect(placeOf(undefined)).toBe("");
+    expect(placeOf("/C:/work/app")).toBe("C:\\work\\app");
+  });
+});
+
+/** An erase of the screen that shows lines 30 on. */
+function fromLine30(_first: number, last: number): boolean {
+  return last >= 30;
+}

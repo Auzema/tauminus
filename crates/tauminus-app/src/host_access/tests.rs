@@ -3242,7 +3242,9 @@ async fn listening_ports_use_one_fixed_command_on_a_live_windows_lease() {
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
     r.hosts.preflight_lease(&r.web).await.unwrap();
     let windows = r.hosts.install_lease(&r.web).await.unwrap();
-    let request = crate::listeners::request(OsFamily::Windows);
+    let request = crate::listeners::request(&r.web, OsFamily::Windows);
+    let local_scan = crate::listeners::request(&HostRef::Local, OsFamily::Windows);
+    assert!(windows.run(&r.web, local_scan).await.is_err());
     let wire = request.argv.join(" ");
     r.conn
         .reply_with("powershell.exe", Reply::Out("n127.0.0.1:8080", 0));

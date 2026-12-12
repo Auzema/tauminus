@@ -10,6 +10,7 @@ fn every_kind() -> PaneTree {
     port.flow = SerialFlow::Hardware;
     port.encoding = Encoding::Koi8R;
     PaneTree::Split {
+        focused_child: 1,
         direction: Direction::Row,
         sizes: vec![30.0, 70.0],
         children: vec![
@@ -17,6 +18,7 @@ fn every_kind() -> PaneTree {
                 folder: Some("/srv/api".into()),
             }),
             PaneTree::Split {
+                focused_child: 2,
                 direction: Direction::Column,
                 sizes: vec![1.0, 1.0, 1.0, 1.0],
                 children: vec![
@@ -305,6 +307,7 @@ fn a_split_saved_with_the_removed_tmux_transport_keeps_its_siblings_and_ratios()
     assert_eq!(
         tree,
         PaneTree::Split {
+            focused_child: 0,
             direction: Direction::Row,
             sizes: vec![25.0, 50.0, 25.0],
             children: vec![
@@ -313,6 +316,7 @@ fn a_split_saved_with_the_removed_tmux_transport_keeps_its_siblings_and_ratios()
                 }),
                 unavailable.clone(),
                 PaneTree::Split {
+                    focused_child: 0,
                     direction: Direction::Column,
                     sizes: vec![1.0, 3.0],
                     children: vec![

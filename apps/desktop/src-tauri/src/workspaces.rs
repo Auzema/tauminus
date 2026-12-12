@@ -212,6 +212,8 @@ pub(crate) enum PaneTreeSpec {
     },
     Split {
         direction: SplitDirectionSpec,
+        #[serde(default, rename = "focusedChild")]
+        focused_child: u8,
         sizes: Vec<f64>,
         children: Vec<PaneTreeSpec>,
     },
@@ -400,6 +402,7 @@ fn tree_of(spec: PaneTreeSpec) -> Result<PaneTree, CommandError> {
         PaneTreeSpec::Pane { launch } => PaneTree::Pane(launch_of(launch)?),
         PaneTreeSpec::Split {
             direction,
+            focused_child,
             sizes,
             children,
         } => PaneTree::Split {
@@ -407,6 +410,7 @@ fn tree_of(spec: PaneTreeSpec) -> Result<PaneTree, CommandError> {
                 SplitDirectionSpec::Row => Direction::Row,
                 SplitDirectionSpec::Column => Direction::Column,
             },
+            focused_child,
             sizes,
             children: children
                 .into_iter()
@@ -546,6 +550,7 @@ fn tree_spec(tree: PaneTree) -> PaneTreeSpec {
         },
         PaneTree::Split {
             direction,
+            focused_child,
             sizes,
             children,
         } => PaneTreeSpec::Split {
@@ -553,6 +558,7 @@ fn tree_spec(tree: PaneTree) -> PaneTreeSpec {
                 Direction::Row => SplitDirectionSpec::Row,
                 Direction::Column => SplitDirectionSpec::Column,
             },
+            focused_child,
             sizes,
             children: children.into_iter().map(tree_spec).collect(),
         },
@@ -793,7 +799,7 @@ mod tests {
           "tabs": [{
             "id": "t1", "title": "api", "hostId": "web", "projectId": "alpha",
             "kind": "agent",
-            "tree": {"kind": "split", "direction": "row", "sizes": [1, 1], "children": [
+            "tree": {"kind": "split", "direction": "row", "focusedChild": 1, "sizes": [1, 1], "children": [
               {"kind": "pane", "launch": {"kind": "session", "hostId": "web",
                 "instance": "tmux:1:1", "runtimeId": "$2", "witness": 5, "detached": true,
                 "conversation": {"cli":"codex","id":"thread-7","hostId":"web"}}},
@@ -808,6 +814,7 @@ mod tests {
         let doc = doc_of(spec).unwrap();
         let back = workspace_spec(doc.clone());
         let persisted = serde_json::to_value(&back).unwrap();
+        assert_eq!(persisted["tabs"][0]["tree"]["focusedChild"], 1);
         let launch = &persisted["tabs"][0]["tree"]["children"][0]["launch"];
         assert_eq!(
             launch["conversation"],

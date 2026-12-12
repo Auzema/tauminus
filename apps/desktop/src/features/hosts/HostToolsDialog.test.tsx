@@ -1534,10 +1534,10 @@ describe("Host tools on This computer", () => {
 describe("Host tools guard helper", () => {
   it("offers the supervised helper an update and records the confirmed versioned destination", async () => {
     const { app, guard, shown } = await helperTools();
-    guard.setHost(shown.id, { older: "0.0.2" });
+    guard.setHost(shown.id, { older: "0.0.5" });
     await render(<HostToolsDialog shell={app} initialHost={shown.id} onClose={() => {}} />);
     const part = page.getByRole("region", { name: "Guard helper" });
-    await expect.element(part).toMatchTextContent("the host has 0.0.2");
+    await expect.element(part).toMatchTextContent("the host has 0.0.5");
     await part.getByRole("button", { name: "Update helper" }).click();
     const dialog = page.getByRole("dialog", { name: "Update guard helper on prod-web" });
     await expect.element(dialog).toMatchTextContent(HELPER_PATH);

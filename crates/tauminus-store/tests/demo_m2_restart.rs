@@ -302,6 +302,7 @@ fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
                 kind: TabKind::Terminal,
                 folder: Some(first.path.as_str().into()),
                 tree: PaneTree::Split {
+                    focused_child: 1,
                     direction: Direction::Row,
                     sizes: vec![40.0, 60.0],
                     children: vec![pane.clone(), pane],

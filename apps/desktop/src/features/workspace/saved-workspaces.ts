@@ -67,6 +67,18 @@ function paneCountOf(tree: PaneTreeSpec): number {
   return tree.kind === "pane" ? 1 : tree.children.reduce((sum, c) => sum + paneCountOf(c), 0);
 }
 
+/** Leaf order survives template normalization and the assignment of fresh pane IDs. */
+function focusedPaneIndex(tree: PaneTreeSpec): number {
+  if (tree.kind === "pane") return 0;
+  const index = tree.focusedChild ?? 0;
+  const child = tree.children[index];
+  if (!child) return 0;
+  return (
+    tree.children.slice(0, index).reduce((sum, c) => sum + paneCountOf(c), 0) +
+    focusedPaneIndex(child)
+  );
+}
+
 /** A restored pane that opens nothing and says why. */
 function unavailablePane(label: string, message: string, saved: PaneLaunchSpec): SessionSpec {
   return { kind: "unavailable", label, message, saved };
@@ -759,6 +771,7 @@ export class SavedWorkspaces {
             restored: true,
             savedId: tab.id,
             ...(tab.folder != null ? { folder: tab.folder } : {}),
+            focusedPaneIndex: focusedPaneIndex(tab.tree),
           },
           serialPanes
             ? (spec) =>
@@ -901,7 +914,7 @@ export class SavedWorkspaces {
 
   #switchingNamed = false;
 
-  async openNamedWorkspace(id: string): Promise<void> {
+  async openNamedWorkspace(id: string): Promise<boolean> {
     if (this.#switchingNamed) throw new Error("Another workspace is opening.");
     this.#switchingNamed = true;
     try {
@@ -910,7 +923,7 @@ export class SavedWorkspaces {
       const loaded = await client.loadNamed(id);
       if (loaded.failedTabs.length) throw new Error(loaded.failedTabs[0]!.why);
       await this.#drainWorkspace?.();
-      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return;
+      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return false;
       this.#planNamedSwitch(loaded);
       const opening: Promise<void>[] = [];
       this.#app.workspace.forEachTerminal((terminal) =>
@@ -934,7 +947,7 @@ export class SavedWorkspaces {
             this.#app.tabs.showTab(tab.id);
             this.#app.workspace.focusPane(pending);
             this.#app.toast("Answer the SSH prompt, then open the workspace again.");
-            return;
+            return false;
           }
         }
         throw error;
@@ -948,7 +961,7 @@ export class SavedWorkspaces {
       const failure = outcomes.find((outcome) => outcome.status === "rejected");
       if (failure)
         throw new Error(`Could not detach the current session: ${messageOf(failure.reason)}`);
-      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return;
+      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return false;
       // A process can exit or a tab can change while the backend detaches its client.
       for (
         let pending = this.#app.terminalInput.broadcast.clearForLayoutChange();
@@ -957,7 +970,8 @@ export class SavedWorkspaces {
       ) {
         // oxlint-disable-next-line no-await-in-loop -- a pane may rejoin while a previous removal is pending.
         await pending;
-        if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return;
+        if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open")
+          return false;
       }
       const reuse = this.#planNamedSwitch(loaded);
       this.#stopSaving?.();
@@ -966,7 +980,8 @@ export class SavedWorkspaces {
       const result = this.#openSaved(loaded, undefined, reuse);
       if (result.saving) this.#startSaving(client);
       this.#app.start.setRestore({ kind: "open" });
-      this.closeStart();
+      this.closeStart(false);
+      return true;
     } finally {
       this.#switchingNamed = false;
     }

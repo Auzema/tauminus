@@ -12,10 +12,16 @@ import { Info } from "@/design/icons.tsx";
 import "./info-tip.css";
 
 /** An explanation kept out of the page: an info icon whose tooltip holds it. */
-export function InfoTip({ text }: { text: string }) {
+export function InfoTip({ text, toggle }: { text: string; toggle?: boolean }) {
   return (
     // A button, so the tooltip also shows from the keyboard; its name is the text.
-    <button type="button" className="tm-set-info" aria-label={text} data-tip={text}>
+    <button
+      type="button"
+      className="tm-set-info"
+      aria-label={text}
+      data-tip={text}
+      data-tip-toggle={toggle ? "" : undefined}
+    >
       <Info aria-hidden="true" />
     </button>
   );
@@ -132,7 +138,7 @@ export function Card({
       </span>
       <span className="tm-set-card-title">
         <h3 className="tm-set-card-h">{title}</h3>
-        {tip ? <InfoTip text={tip} /> : null}
+        {tip ? <InfoTip text={tip} toggle /> : null}
         {status}
       </span>
       {children ? <span className="tm-set-card-actions">{children}</span> : null}

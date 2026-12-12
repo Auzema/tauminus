@@ -169,6 +169,8 @@ pub enum PaneTree {
     Pane(PaneLaunch),
     Split {
         direction: Direction,
+        /// Child on the path to the focused pane. Earlier layouts default to the first.
+        focused_child: u8,
         /// One share per child. Only their ratio counts.
         sizes: Vec<f64>,
         children: Vec<PaneTree>,
@@ -434,6 +436,7 @@ impl PaneTree {
             }
             Self::Split {
                 direction,
+                focused_child,
                 sizes,
                 children,
             } => {
@@ -450,12 +453,18 @@ impl PaneTree {
                 } else {
                     vec![1.0; children.len()]
                 };
+                let focused_child = if usize::from(focused_child) < children.len() {
+                    focused_child
+                } else {
+                    0
+                };
                 let children = children
                     .into_iter()
                     .map(Self::repair)
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(Self::Split {
                     direction,
+                    focused_child,
                     sizes,
                     children,
                 })

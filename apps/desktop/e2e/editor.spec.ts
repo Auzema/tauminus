@@ -430,19 +430,20 @@ test("Markdown switches between source, split and preview, remembers it, and kee
   await expect(text(page, "notes.md")).not.toHaveClass(/cm-lineWrapping/u);
 });
 
+const PIXEL_PNG = Array.from(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/S64AAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
+
 test("opens a PNG from project bytes without requesting an image over HTTP", async ({ page }) => {
   const name = "pixel.png";
-  const bytes = Array.from(
-    Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/S64AAAAASUVORK5CYII=",
-      "base64",
-    ),
-  );
   await page.addInitScript(
     (seed: Seed) => {
       window.tauminusSeed = seed;
     },
-    { groups: [], hosts: [], projects: [], files: [{ project: "home", name, bytes }] },
+    { groups: [], hosts: [], projects: [], files: [{ project: "home", name, bytes: PIXEL_PNG }] },
   );
   await page.goto("/");
   const file = row(page, name);
@@ -463,6 +464,37 @@ test("opens a PNG from project bytes without requesting an image over HTTP", asy
     }),
   ).toEqual([1, 1]);
   expect(imageRequests).toEqual([]);
+});
+
+test("reports a truncated PNG in the editor and recovers on the next image", async ({ page }) => {
+  await page.addInitScript(
+    (seed: Seed) => {
+      window.tauminusSeed = seed;
+    },
+    {
+      groups: [],
+      hosts: [],
+      projects: [],
+      files: [
+        // Keep the PNG signature and IHDR but omit the pixel data.
+        { project: "home", name: "incomplete.png", bytes: PIXEL_PNG.slice(0, 33) },
+        { project: "home", name: "pixel.png", bytes: PIXEL_PNG },
+      ],
+    },
+  );
+  await page.goto("/");
+  await row(page, "incomplete.png").click();
+  const broken = editor(page, "incomplete.png");
+  await expect(broken.getByRole("alert")).toBeVisible();
+  await expect(broken.getByRole("alert")).toHaveText("This image could not be opened.");
+  await expect(broken.getByRole("img")).toBeHidden();
+
+  await row(page, "pixel.png").click();
+  const valid = editor(page, "pixel.png");
+  const image = valid.getByRole("img", { name: "pixel.png" });
+  await expect(image).toBeVisible();
+  await expect(image).toHaveJSProperty("naturalWidth", 1);
+  await expect(valid.getByRole("alert")).toHaveCount(0);
 });
 
 test("retries the embedded JavaScript grammar after a failed request and another Markdown edit", async ({

@@ -5,7 +5,6 @@
 // fake shell, whose `integrate` makes its prompts carry OSC 133 marks.
 
 import { type Page, expect, test } from "@playwright/test";
-import { commandInput } from "./pages/command-input.ts";
 import { frame } from "./pages/index.ts";
 
 const pane = (page: Page) => frame(page).focusedPane;
@@ -16,9 +15,6 @@ async function run(page: Page, command: string) {
   await expect(frame(page).terminalInput).toBeFocused();
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
-  // Marked prompts give the pane its command input; keys typed in the
-  // terminal keep the terminal's own completion.
-  if (command === "integrate") await commandInput(page).ready();
 }
 
 test.beforeEach(async ({ page }) => {

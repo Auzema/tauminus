@@ -290,31 +290,44 @@ pub(crate) async fn recording_read(
 ) -> Result<ReadDone, CommandError> {
     // Frames are 64 KiB: gather them into larger messages, and send what
     // is left once the read is done.
-    let gathered = Arc::new(std::sync::Mutex::new(Vec::with_capacity(READ_CHUNK)));
+    let gathered = Arc::new(std::sync::Mutex::new(Some(Vec::with_capacity(READ_CHUNK))));
     let filling = Arc::clone(&gathered);
     let sending = on_chunk.clone();
     let complete = recordings
         .read(id, move |bytes| {
-            let mut buffer = filling
+            let mut pending = filling
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(buffer) = pending.as_mut() else {
+                return false;
+            };
             buffer.extend_from_slice(bytes);
             if buffer.len() < READ_CHUNK {
                 return true;
             }
-            let chunk = std::mem::replace(&mut *buffer, Vec::with_capacity(READ_CHUNK));
-            sending.send(OutputChunk(chunk)).is_ok()
+            let chunk = std::mem::replace(buffer, Vec::with_capacity(READ_CHUNK));
+            if sending.send(OutputChunk(chunk)).is_err() {
+                *pending = None;
+                return false;
+            }
+            true
         })
         .await?;
-    let rest = std::mem::take(
-        &mut *gathered
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
+    let unavailable = || CommandError::new(ErrorCode::Unavailable, "Recording channel closed");
+    let rest = gathered
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .ok_or_else(unavailable)?;
     if !rest.is_empty() {
-        // The view may be gone already.
-        let _ = on_chunk.send(OutputChunk(rest));
+        on_chunk
+            .send(OutputChunk(rest))
+            .map_err(|_| unavailable())?;
     }
+    // Channel delivery is ordered, but the command reply can overtake a binary fetch.
+    on_chunk
+        .send(OutputChunk(Vec::new()))
+        .map_err(|_| unavailable())?;
     Ok(ReadDone { complete })
 }
 
