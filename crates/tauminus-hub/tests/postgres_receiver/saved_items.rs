@@ -154,6 +154,44 @@ impl Member<'_> {
     }
 }
 
+pub(super) fn prepare_owner(dir: &Path) -> DeviceKeys {
+    assert!(fixture(dir, "prepare").status().unwrap().success());
+    member(dir, "owner", 51)
+}
+
+pub(super) fn share_after_extension(
+    dir: &Path,
+    db: &mut Client,
+    admin: &DeviceKeys,
+    log: &Log,
+    entries: &[Entry],
+) {
+    use tauminus_hub::saved::{Selection, encode};
+    fs::write(dir.join("history"), framed_membership(entries)).unwrap();
+    let (_server, url) = serve(dir);
+    let sender = Member {
+        dir,
+        url: url.trim(),
+        who: "owner",
+    };
+    let (id, version) = sender.publish(log, &["share", "host", "one"], HOST);
+    let rows = stored(db, log.vault());
+    assert_eq!(rows.len(), 2);
+    let item = rows
+        .iter()
+        .map(|wire| tauminus_team::SealedItem::from_bytes(wire).unwrap())
+        .find(|item| hex(&item.digest()) == version)
+        .unwrap();
+    assert_eq!(hex(&item.header.item), id);
+    assert_eq!((item.header.seq, item.header.head), log.head());
+    assert_eq!(item.header.writer, admin.id());
+    let ring = Keyring::open(log, admin).unwrap();
+    assert_eq!(
+        item.open(log, &ring).unwrap().as_slice(),
+        encode(Selection::Host("one"), HOST).unwrap().as_slice()
+    );
+}
+
 fn check_contents(dir: &Path) {
     let csv = fs::read_to_string(dir.join("host")).unwrap();
     let rows = tauminus_import::csv::hosts(&csv);
@@ -351,6 +389,25 @@ fn three_member_receipts_match_their_sealed_rows() {
     let item = SealedItem::from_bytes(&items[0]).unwrap();
     assert_eq!(hex(&item.header.item), host);
     assert_eq!(hex(digest(&SHA256, &items[0]).as_ref()), item_version);
+    // Replay the exact member upload through the operator transport.
+    ok(&invoke(&["put-item"], &items[0]));
+    let actor = hex(&owner.id().0);
+    let vault_hex = hex(&vault.0);
+    let mut audit = vec!["audit-vault", &vault_hex, &actor, "--event", "share"];
+    assert_eq!(
+        success(invoke(&audit, &[])),
+        format!("1\tshare\t{actor}\t{host}\t{item_version}\t0\n").as_bytes()
+    );
+    let outsider = hex(&device("not-an-admin").id().0);
+    refused(
+        &invoke(
+            &["audit-vault", &vault_hex, &outsider, "--event", "share"],
+            &[],
+        ),
+        "only a current vault admin may read its membership audit",
+    );
+    audit.extend(["--after", "1"]);
+    ok(&invoke(&audit, &[]));
     let ring = Keyring::open(&log, &owner).unwrap();
     let opened = item.open(&log, &ring).unwrap();
     let csv = saved::decode(Kind::Host, &opened).unwrap();

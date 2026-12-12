@@ -38,6 +38,17 @@ CREATE TABLE IF NOT EXISTS tauminus_hub.item_versions (
     envelope bytea NOT NULL CHECK (octet_length(envelope) BETWEEN 1 AND 4194304),
     PRIMARY KEY (vault, digest)
 );
+-- Allocate share ordinals under the same vault lock as the item write.
+CREATE TABLE IF NOT EXISTS tauminus_hub.share_events (
+    vault bytea NOT NULL REFERENCES tauminus_hub.vaults(id),
+    ordinal bigint NOT NULL CHECK (ordinal > 0),
+    membership_sequence bigint NOT NULL CHECK (membership_sequence >= 0),
+    actor_device bytea NOT NULL CHECK (octet_length(actor_device) = 16),
+    item_id bytea NOT NULL CHECK (octet_length(item_id) = 16),
+    digest bytea NOT NULL CHECK (octet_length(digest) = 32),
+    PRIMARY KEY (vault, ordinal),
+    UNIQUE (vault, digest)
+);
 -- Session logs are distinct from shared vault items. Neither personal recordings
 -- nor the generic item-use path can address these versions.
 CREATE TABLE IF NOT EXISTS tauminus_hub.team_log_versions (

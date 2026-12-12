@@ -157,12 +157,13 @@ fn database_config() -> postgres::Config {
 }
 
 #[test]
-#[ignore = "requires an isolated local PostgreSQL database named tauminus_hub_test"]
+#[ignore = "requires isolated PostgreSQL, Python 3, and OpenSSL (ci/hub-postgres.sh)"]
 fn admin_can_revoke_using_a_bounded_extension_of_a_long_verified_history() {
     let config = database_config();
     ok(&invoke(&["init-db"], &[]));
     let mut db = config.connect(NoTls).unwrap();
-    let admin = device("fixture-admin");
+    let temp = tempfile::tempdir().unwrap();
+    let admin = saved_items::prepare_owner(temp.path());
     let member = device("fixture-member");
     let vault = VaultId::random().unwrap();
     let (mut log, first) = Log::create(vault, &admin).unwrap();
@@ -213,6 +214,11 @@ fn admin_can_revoke_using_a_bounded_extension_of_a_long_verified_history() {
         &invoke(&read, &[]),
         "not allowed: the device is not a current vault member",
     );
+
+    let log = log.append(&change).unwrap();
+    prefix.extend(change);
+    assert_eq!(prefix.len(), 4097);
+    saved_items::share_after_extension(temp.path(), &mut db, &admin, &log, &prefix);
 }
 
 #[test]

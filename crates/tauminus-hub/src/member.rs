@@ -3,7 +3,7 @@
 
 //! The signed-in client runs on the member's device, separately from the operator.
 
-use super::{MAX_ENTRY, parse_hash, parse_hex, read_entries};
+use super::{MAX_ENTRY, parse_hash, parse_hex, read_entry};
 use crate::client::{HubConfig, ItemClient, hex};
 use crate::saved::{self, Kind, Selection};
 use ring::rand::{SecureRandom as _, SystemRandom};
@@ -48,8 +48,19 @@ fn membership() -> Result<Log, Error> {
         head: parse_hash(&setting("HEAD")?)?,
     };
     let history = File::open(setting("MEMBERSHIP")?)?;
-    let log = Log::join(&pin, &read_entries(BufReader::new(history))?)?;
-    if log.invite() != pin {
+    verify_history(BufReader::new(history), pin)
+}
+
+fn verify_history(mut history: impl io::BufRead, pin: Invite) -> Result<Log, Error> {
+    // A local history may span many uploads. Verify one record at a time up to the trusted head.
+    let (first, _) = read_entry(&mut history, MAX_ENTRY)?;
+    let mut log = Log::verify(&pin.first, [&first])?;
+    drop(first);
+    for _ in 0..pin.seq {
+        let (entry, _) = read_entry(&mut history, MAX_ENTRY)?;
+        log = log.append([&entry])?;
+    }
+    if log.invite() != pin || !history.fill_buf()?.is_empty() {
         return Err("membership does not match the trusted checkpoint".into());
     }
     Ok(log)
@@ -260,6 +271,29 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn membership_requires_the_exact_pinned_history() {
+        use tauminus_team::{Entry, VaultId};
+        let owner = DeviceKeys::generate(UserId::new("owner").unwrap()).unwrap();
+        let (log, first) = Log::create(VaultId::random().unwrap(), &owner).unwrap();
+        let pin = log.invite();
+        let record = |entry: &Entry| {
+            let bytes = entry.to_bytes();
+            let mut framed = u32::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+            framed.extend(bytes);
+            framed
+        };
+        let mut bytes = record(&first);
+        assert_eq!(verify_history(bytes.as_slice(), pin).unwrap().invite(), pin);
+        let mut wrong = pin;
+        wrong.head[0] ^= 1;
+        assert!(verify_history(bytes.as_slice(), wrong).is_err());
+        assert!(verify_history(&bytes[..bytes.len() - 1], pin).is_err());
+        bytes.push(0);
+        assert!(verify_history(bytes.as_slice(), pin).is_err());
+        assert!(verify_history(&u32::MAX.to_be_bytes()[..], pin).is_err());
+    }
 
     #[test]
     fn share_log_takes_no_inline_recording_or_file_argument() {

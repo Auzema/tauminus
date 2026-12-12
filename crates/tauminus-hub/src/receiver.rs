@@ -244,13 +244,23 @@ pub(super) fn insert_item(
     wire: &[u8],
 ) -> Result<(), Error> {
     tx.execute(
-        "INSERT INTO tauminus_hub.item_versions (vault, item_id, digest, envelope)
-                VALUES ($1,$2,$3,$4) ON CONFLICT (vault,digest) DO NOTHING",
+        "WITH accepted AS (
+             INSERT INTO tauminus_hub.item_versions (vault, item_id, digest, envelope)
+             VALUES ($1,$2,$3,$4) ON CONFLICT (vault,digest) DO NOTHING
+             RETURNING vault, item_id, digest
+         )
+         INSERT INTO tauminus_hub.share_events
+             (vault, ordinal, membership_sequence, actor_device, item_id, digest)
+         SELECT vault, (SELECT COALESCE(MAX(ordinal),0)+1
+                        FROM tauminus_hub.share_events WHERE vault=$1), $5, $6, item_id, digest
+         FROM accepted",
         &[
             &&item.header.vault.0[..],
             &&item.header.item[..],
             &&digest[..],
             &wire,
+            &i64::try_from(item.header.seq)?,
+            &&item.header.writer.0[..],
         ],
     )?;
     Ok(())
@@ -305,9 +315,8 @@ pub(super) fn audit_vault(
 ) -> Result<(), Error> {
     let mut db = database()?;
     let mut rows: Vec<AuditRow> = Vec::new();
-    let recording = filter == Some("recording-access");
     let log = current(&mut db, vault, None, |entries| {
-        if !recording {
+        if !matches!(filter, Some("recording-access" | "share")) {
             rows.extend(entries.iter().map(audit_row));
         }
     })?;
@@ -322,7 +331,27 @@ pub(super) fn audit_vault(
     if checkpoint(&tx.query_one(LOCK, &[&&vault.0[..]])?)? != log.invite() {
         return Err("membership changed before this audit could be released".into());
     }
-    if recording {
+    if filter == Some("share") {
+        let events = tx.query(
+            "SELECT ordinal, encode(actor_device,'hex'), encode(item_id,'hex'),
+                    encode(digest,'hex'), membership_sequence
+             FROM tauminus_hub.share_events
+             WHERE vault=$1 AND ordinal>$2 ORDER BY ordinal LIMIT 100",
+            &[&&vault.0[..], &after],
+        )?;
+        tx.commit()?;
+        for row in events {
+            writeln!(
+                out,
+                "{}\tshare\t{}\t{}\t{}\t{}",
+                row.try_get::<_, i64>(0)?,
+                row.try_get::<_, &str>(1)?,
+                row.try_get::<_, &str>(2)?,
+                row.try_get::<_, &str>(3)?,
+                row.try_get::<_, i64>(4)?
+            )?;
+        }
+    } else if filter == Some("recording-access") {
         let events = team_logs::audit::page(&mut tx, &log, Role::Admin, after, None)?;
         tx.commit()?;
         for e in events {

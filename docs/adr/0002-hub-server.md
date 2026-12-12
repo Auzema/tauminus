@@ -122,6 +122,20 @@ The member listener reuses the workspace's Hyper HTTP/1.1 and Tokio Rustls
 stack for mTLS, Reqwest for HTTPS introspection, and ring for certificate
 thumbprints. These dependencies are already pinned in the workspace lockfile.
 
+### Audit a shared version
+
+Run `tauminus-hub init-db` on upgrade before accepting new writes. A new
+item or credential version and its share event commit together. Retrying
+the same sealed version adds no event. Existing versions are not backfilled.
+
+The local operator can request a page for a current administrator with
+`tauminus-hub audit-vault VAULT_ID DEVICE_ID --event share`. Rows contain a
+vault-local ordinal, the word `share`, the signing device ID, the item ID,
+the version digest and the signed membership sequence, separated by tabs.
+Match the item ID and digest to the member receipt. Pass `--after ORDINAL`
+to continue after the last ordinal on a page of up to 100 events. The
+event contains no item content, account label or credential value.
+
 ### Share from an enrolled member device
 
 Run `tauminus-hub member --help` on the member's machine. This is a client
@@ -144,6 +158,11 @@ directory outside the repository and any synced folder.
 | `FIRST`, `SEQUENCE`, `HEAD` | Independently trusted invite's first hash, latest decimal sequence and latest hash. Hashes are hexadecimal. |
 
 Refresh the file and trusted checkpoint together when rights change.
+A local membership file can span multiple accepted uploads. The member
+verifies each length-prefixed entry in order, up to the exact trusted
+checkpoint. It rejects missing or extra entries and records over 4 MiB.
+The 4,096-entry and 64 MiB limits still apply to each operator upload.
+
 Review the selected content before sharing. Everyone with use rights in
 this vault can read the data, including literal text in commands and defaults.
 Do not put credentials in these fields. Use the separate attachment step.

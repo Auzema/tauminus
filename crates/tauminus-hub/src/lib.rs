@@ -52,8 +52,10 @@ TAUMINUS_HUB_PGPORT and TAUMINUS_HUB_PGPASSWORD are optional.
                                   for a current admin of that vault. The trusted
                                   local operator identifies the reader device.
                                   Membership rows match audit-membership. Use
-                                  --event recording-access [--after ORDINAL] for
-                                  a page of recording grant changes in this vault.";
+                                  --event recording-access or --event share with
+                                  optional --after ORDINAL for up to 100 events.
+                                  Share rows give ordinal, event, writer device,
+                                  item ID, version hash and membership sequence.";
 
 const EVENTS: [&str; 6] = [
     "create",
@@ -93,6 +95,23 @@ fn parse_hash(text: &str) -> Result<Hash, &'static str> {
     parse_hex(text).ok_or("expected a 64-digit hexadecimal hash")
 }
 
+fn read_entry(input: &mut impl io::Read, remaining: usize) -> Result<(Entry, usize), &'static str> {
+    let mut header = [0; 4];
+    input
+        .read_exact(&mut header)
+        .map_err(|_| "incomplete record length")?;
+    let len = u32::from_be_bytes(header) as usize;
+    if len == 0 || len > MAX_ENTRY || len > remaining {
+        return Err("membership log exceeds the record or size limit");
+    }
+    let mut bytes = vec![0; len];
+    input
+        .read_exact(&mut bytes)
+        .map_err(|_| "incomplete membership entry")?;
+    let entry = Entry::from_bytes(&bytes).map_err(|_| "invalid membership entry")?;
+    Ok((entry, len))
+}
+
 fn read_entries(mut input: impl BufRead) -> Result<Vec<Entry>, &'static str> {
     let mut entries = Vec::new();
     let mut total = 0;
@@ -101,19 +120,11 @@ fn read_entries(mut input: impl BufRead) -> Result<Vec<Entry>, &'static str> {
         .map_err(|_| "could not read membership log")?
         .is_empty()
     {
-        let mut header = [0; 4];
-        input
-            .read_exact(&mut header)
-            .map_err(|_| "incomplete record length")?;
-        let len = u32::from_be_bytes(header) as usize;
-        if len == 0 || len > MAX_ENTRY || len > MAX_TOTAL - total || entries.len() == MAX_ENTRIES {
+        if entries.len() == MAX_ENTRIES {
             return Err("membership log exceeds the record or size limit");
         }
-        let mut bytes = vec![0; len];
-        input
-            .read_exact(&mut bytes)
-            .map_err(|_| "incomplete membership entry")?;
-        entries.push(Entry::from_bytes(&bytes).map_err(|_| "invalid membership entry")?);
+        let (entry, len) = read_entry(&mut input, MAX_TOTAL - total)?;
+        entries.push(entry);
         total += len;
     }
     Ok(entries)
@@ -194,7 +205,9 @@ pub fn run_operator(
         let reader =
             DeviceId(parse_hex(device).ok_or("expected a 32-digit hexadecimal device ID")?);
         let (filter, after) = match rest {
-            [flag, event, page @ ..] if flag == "--event" && event == "recording-access" => {
+            [flag, event, page @ ..]
+                if flag == "--event" && matches!(event.as_str(), "recording-access" | "share") =>
+            {
                 let after = match page {
                     [] => 0,
                     [flag, value] if flag == "--after" => i64::try_from(value.parse::<u64>()?)?,
