@@ -165,6 +165,11 @@ export function detectIndent(text: string, language: LanguageId): Indent {
   return best ? { tabs: false, width: best[0] } : fallback(language);
 }
 
+/** An explicit width uses spaces. Detect from file restores the file's original indent. */
+export function effectiveIndent(detected: Indent, width: number | undefined): Indent {
+  return width === undefined ? detected : { tabs: false, width };
+}
+
 /** "Spaces: 2" or "Tabs", as the status bar shows it. */
 export function indentLabel(indent: Indent): string {
   return indent.tabs ? "Tabs" : `Spaces: ${indent.width}`;

@@ -52,7 +52,7 @@ import {
 } from "./editor-store.ts";
 import { PdfPreview } from "./PdfPreview.tsx";
 import { RangeControls } from "./RangeControls.tsx";
-import { indentLabel } from "./languages.ts";
+import { effectiveIndent, indentLabel } from "./languages.ts";
 import { savePill } from "./save-state.ts";
 import { binaryKind, isArchive, saveErrorCause } from "./file-kind.ts";
 import "./editor.css";
@@ -120,6 +120,7 @@ export function EditorPane({
         asking={snapshot.asking?.projectId === doc.projectId ? snapshot.asking : undefined}
         navigator={snapshot.navigators.get(doc.projectId)}
         wrap={snapshot.wrap}
+        indentWidth={snapshot.indentWidth}
         views={snapshot.views}
       />
     </div>
@@ -134,6 +135,7 @@ function DocumentView({
   asking,
   navigator,
   wrap,
+  indentWidth,
   views,
 }: {
   phoneFiles: boolean;
@@ -143,6 +145,7 @@ function DocumentView({
   asking: EditorSnapshot["asking"];
   navigator: Navigator | undefined;
   wrap: boolean;
+  indentWidth: number | undefined;
   views: EditorSnapshot["views"];
 }) {
   const body = useRef<HTMLDivElement>(null);
@@ -521,7 +524,7 @@ function DocumentView({
         <footer className="tm-editor-status" aria-label="Editor status">
           <span>{doc.language.label}</span>
           <span ref={caret} />
-          <span>{indentLabel(text.indent)}</span>
+          <span>{indentLabel(effectiveIndent(text.detectedIndent, indentWidth))}</span>
           {text.encoding !== undefined && (
             <span>{text.bom ? `${text.encoding} with BOM` : text.encoding}</span>
           )}

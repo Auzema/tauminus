@@ -108,6 +108,66 @@ for (const gesture of ["double-click", "Enter"]) {
   });
 }
 
+test("applies the editor indent setting to open and newly opened files", async ({ page }) => {
+  await page.addInitScript(
+    (seed: Seed) => {
+      window.tauminusSeed = seed;
+    },
+    {
+      groups: [],
+      hosts: [],
+      projects: [],
+      files: [
+        { project: "home", name: "open.txt", bytes: [...Buffer.from("\tx")] },
+        { project: "home", name: "next.txt", bytes: [...Buffer.from("\ty")] },
+      ],
+    },
+  );
+  await page.goto("/");
+  const preferences = settings(page);
+  const changeIndent = async (option: string) => {
+    await preferences.openFromAppMenu();
+    await preferences.group("Files & transfers");
+    await preferences.choose("Editor indent", option);
+    await page.keyboard.press("Escape");
+  };
+  await preferences.openFromAppMenu();
+  await preferences.group("Files & transfers");
+  await preferences.choose("Auto save", "Off");
+  await preferences.choose("Editor indent", "4 spaces");
+  await page.keyboard.press("Escape");
+  await row(page, "open.txt").click();
+  const source = text(page, "open.txt");
+  const doc = editor(page, "open.txt");
+  await source.press("ArrowRight");
+  await source.press("Tab");
+  await expect(source).toHaveJSProperty("textContent", "\t    x");
+  await expect(doc.getByText("Ln 1, Col 9")).toBeVisible();
+
+  await changeIndent("2 spaces");
+  await expect(source).toHaveCSS("tab-size", "2");
+  await expect(doc.getByText("Spaces: 2")).toBeVisible();
+  await expect(doc.getByText("Ln 1, Col 7")).toBeVisible();
+  await expect(doc.getByText("Unsaved", { exact: true })).toBeVisible();
+  await source.press("ControlOrMeta+z");
+  await expect(source).toHaveJSProperty("textContent", "\tx");
+  await source.press("Tab");
+  await expect(source).toHaveJSProperty("textContent", "\t  x");
+  await doc.getByRole("button", { name: /^Save/u }).click();
+
+  await row(page, "next.txt").click();
+  const next = text(page, "next.txt");
+  await expect(next).toHaveCSS("tab-size", "2");
+  await next.press("Tab");
+  await expect(next).toHaveJSProperty("textContent", "  \ty");
+
+  await changeIndent("Detect from file");
+  await expect(next).toHaveCSS("tab-size", "4");
+  await expect(editor(page, "next.txt").getByText("Tabs", { exact: true })).toBeVisible();
+  await next.press("Tab");
+  await expect(next).toHaveJSProperty("textContent", "  \t\ty");
+});
+
 test("keeps a double-clicked file after the user resolves unsaved edits", async ({ page }) => {
   await page.goto("/");
   await settings(page).openFromAppMenu();

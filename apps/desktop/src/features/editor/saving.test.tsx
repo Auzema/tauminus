@@ -306,7 +306,8 @@ it("Reload takes the file as one undoable change, and Compare shows both sides",
   f.store.open(f.request("src/app.ts"));
   await toEnd("src/app.ts");
   await userEvent.keyboard("// mine");
-  await f.files.write("p", "src/app.ts", `${SOURCE}// theirs`);
+  const theirs = `${SOURCE.replaceAll("  ", "\t")}// theirs`;
+  await f.files.write("p", "src/app.ts", theirs);
   await userEvent.keyboard(`{${mod()}>}s{/${mod()}}`);
   const editor = page.getByRole("region", { name: "Editor: src/app.ts" });
   const dialog = conflict("app.ts");
@@ -317,14 +318,16 @@ it("Reload takes the file as one undoable change, and Compare shows both sides",
   await expect
     .element(dialog.getByRole("button", { name: "Compare" }))
     .toHaveAttribute("aria-pressed", "true");
-  expect(await f.text("src/app.ts")).toBe(`${SOURCE}// theirs`);
+  expect(await f.text("src/app.ts")).toBe(theirs);
 
   await dialog.getByRole("button", { name: "Reload" }).click();
+  await expect.element(editor.getByText("Tabs", { exact: true })).toBeVisible();
   await expect.element(dialog).not.toBeInTheDocument();
   await expect.element(editor.getByRole("alert")).not.toBeInTheDocument();
   await expect.element(pill("Saved")).toBeVisible();
   const view = await toEnd("src/app.ts");
-  expect(view.state.doc.toString()).toBe(`${SOURCE}// theirs`);
+  expect(view.state.doc.toString()).toBe(theirs);
+  expect(view.state.tabSize).toBe(4);
   // Undo brings the edits back, as unsaved text over the reloaded file.
   await userEvent.keyboard(`{${mod()}>}z{/${mod()}}`);
   expect(view.state.doc.toString()).toBe(`${SOURCE}// mine`);
