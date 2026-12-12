@@ -409,7 +409,8 @@ export class TabController {
       const running =
         tab.host && tab.previewRule && this.#app.forwards?.isRunning(tab.host, tab.previewRule);
       this.#app.workspace.closeTab(tabId);
-      this.#app.toast(running ? "Preview closed. The tunnel is still running." : "Preview closed.");
+      // Describe the close itself. The user can stop the tunnel while the notice is visible.
+      this.#app.toast(running ? "Preview closed without stopping the tunnel." : "Preview closed.");
       this.#app.focusActivePane();
       return;
     }
@@ -447,7 +448,7 @@ export class TabController {
       }
       this.#app.workspace.closeTab(tabId);
     }
-    if (tunnels) this.#app.toast("Previews closed. A tunnel is still running.");
+    if (tunnels) this.#app.toast("Closing previews did not stop any tunnels.");
     const [first, ...rest] = asking;
     if (!first) {
       this.#app.focusActivePane();
