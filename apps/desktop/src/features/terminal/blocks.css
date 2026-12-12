@@ -23,7 +23,9 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 22px;
+  /* Leave the command room on its row, even when the folder spans the pane. */
+  max-width: clamp(4rem, 50%, 18rem);
+  max-height: 22px;
   padding: 0 2px 0 8px;
   border-radius: 6px;
   background: var(--tm-elev);
@@ -34,6 +36,30 @@
   margin-right: 4px;
   white-space: nowrap;
 }
+.tm-block-bar > .tm-block-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: baseline;
+  min-width: 0;
+  max-height: 100%;
+  overflow: hidden;
+  line-height: 1;
+}
+.tm-block-bar .tm-block-place,
+.tm-block-bar .tm-block-time {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tm-block-bar .tm-block-time {
+  grid-column: 2;
+}
+.tm-block-bar .tm-block-failed {
+  grid-column: 3;
+}
+.tm-block-bar .tm-block-head > span + span {
+  margin-left: 0.25em;
+}
 .tm-block-failed {
   color: var(--tm-red);
 }
@@ -41,8 +67,8 @@
   pointer-events: auto;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  flex: 0 0 22px;
+  height: 100%;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -56,6 +82,7 @@
 .tm-block-bar > button > svg {
   width: 13px;
   height: 13px;
+  max-height: 100%;
 }
 /* A block whose command scrolled above the view: its command line, kept at the top.
    Only the command takes the pointer; the wheel and a selection reach the terminal. */

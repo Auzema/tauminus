@@ -137,7 +137,7 @@ export function BlockLayer({
           role="toolbar"
           className="tm-block-bar"
           aria-label={label(block)}
-          style={{ top: top + block.firstRow * cell }}
+          style={{ top: top + block.firstRow * cell, height: cell }}
         >
           <Head block={block} />
           <button
@@ -247,8 +247,8 @@ function label(block: BlockView): string {
 function Head({ block }: { block: BlockView }) {
   return (
     <span className="tm-block-head">
-      {block.place}
-      {block.time && <span> ({block.time})</span>}
+      {block.place && <span className="tm-block-place">{block.place}</span>}
+      {block.time && <span className="tm-block-time"> ({block.time})</span>}
       {block.exit !== undefined && block.exit !== 0 && (
         <span className="tm-block-failed"> exit {block.exit}</span>
       )}

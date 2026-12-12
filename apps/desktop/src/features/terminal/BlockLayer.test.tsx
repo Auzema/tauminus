@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import type {
@@ -88,6 +89,87 @@ describe("a shell pane", () => {
 });
 
 describe("a command's block", () => {
+  const longFolder = "/srv/" + "a-project-with-a-long-directory-name/".repeat(8) + "work";
+  it.each([
+    { width: 240, length: "long" },
+    { width: 320, length: "long" },
+    { width: 704, length: "long" },
+    { width: 960, length: "long" },
+    { width: 320, length: "short" },
+    { width: 960, length: "short" },
+  ])(
+    "keeps a hovered command readable at $width px with a $length folder (#899)",
+    async ({ width, length }) => {
+      const folder = length === "long" ? longFolder : "/srv";
+      const { screen, controller, show, copied } = await pane();
+      const view = screen.getByTestId("terminal-host").element().parentElement!;
+      const grid = view.querySelector(".xterm-screen")!;
+      view.style.width = width + "px";
+      await document.fonts.ready;
+      await vi.waitFor(() =>
+        expect(Math.abs(width - grid.getBoundingClientRect().width)).toBeLessThan(40),
+      );
+
+      const promptText = width === 704 ? "QA_PS_PROFILE> " : "$ ";
+      const markedPrompt = prompt(folder).replace("$ ", promptText);
+      const command = width === 704 ? "Write-Output OUT_2989bf_powershell" : "echo report";
+      await show(
+        markedPrompt +
+          command +
+          "\r\n\u001b]133;C\u0007report\r\n\u001b]133;D;7\u0007" +
+          markedPrompt,
+      );
+      const cells = grid.getBoundingClientRect();
+      const cell = controller.cellSize();
+      grid.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: cells.left + 5,
+          clientY: cells.top + cell.height * 1.5,
+        }),
+      );
+      const bar = screen.getByRole("toolbar", {
+        name: "Command in " + folder + ", ran in",
+        exact: false,
+      });
+      await expect.element(bar).toBeVisible();
+      const bounds = bar.element().getBoundingClientRect();
+      expect(bounds.left).toBeGreaterThanOrEqual(
+        cells.left + (promptText + command).length * cell.width,
+      );
+      expect(bounds.right).toBeLessThanOrEqual(view.getBoundingClientRect().right);
+      expect(bounds.bottom).toBeLessThanOrEqual(cells.top + cell.height + 0.5);
+      for (const name of ["Copy command", "Copy output"]) {
+        const button = bar.getByRole("button", { name }).element();
+        const box = button.getBoundingClientRect();
+        expect(box.left).toBeGreaterThanOrEqual(bounds.left);
+        expect(box.right).toBeLessThanOrEqual(bounds.right);
+        expect(box.bottom).toBeLessThanOrEqual(bounds.bottom);
+        expect(
+          document
+            .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+            ?.closest("button"),
+        ).toBe(button);
+      }
+      const path = bar.getByText(folder, { exact: true }).element();
+      expect(path.scrollWidth > path.clientWidth).toBe(folder === longFolder);
+      const exit = bar.getByText("exit 7").element();
+      const status = exit.getBoundingClientRect();
+      const head = exit.parentElement!.getBoundingClientRect();
+      expect(status.left).toBeGreaterThanOrEqual(head.left);
+      expect(status.right).toBeLessThanOrEqual(head.right + 0.5);
+
+      const copyCommand = bar.getByRole("button", { name: "Copy command" });
+      await copyCommand.click();
+      copyCommand.element().focus();
+      await userEvent.keyboard("{Tab}");
+      await expect.element(bar.getByRole("button", { name: "Copy output" })).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => expect(copied).toEqual([command, "report"]));
+      expect(grid.getBoundingClientRect().toJSON()).toEqual(cells.toJSON());
+    },
+  );
+
   it.each([20, 40])(
     "keeps spaces in the header and copied block at %i columns (#885)",
     async (cols) => {
