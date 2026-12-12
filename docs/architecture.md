@@ -40,7 +40,7 @@ crates/
 apps/desktop/
   src-tauri/               Tauri shell: composition root, IPC commands, wire types
   src/
-    app/                   Workbench, Root, Frame, CommandPalette, theme and global styles
+    app/                   Workbench, Root, ResponsiveFrame, Palette, theme and global styles
     design/                shared controls, tokens, component styles and design rules tests
     features/              one folder per feature, listed in "The view side"
     ipc/                   the only code that imports @tauri-apps; bindings.ts is generated; fake-*.ts for tests
@@ -106,15 +106,16 @@ No tokio, no serde, no driver. Wire types live in the desktop shell, and
 `tauminus-app` uses `tauminus-domain`, `thiserror`, `tracing`, `zeroize`,
 `sha2` (a fingerprint another device cannot match with a different host,
 [ADR 0030](adr/0030-sync.md)) and `tokio` for channels, timers and task
-spawning. Use cases such as `SessionManager`, `LocalShells`, `SshSessions`,
+spawning. It also uses `base64`, `serde`, `serde_json` and `toml` to process host
+data, `sha1` for Git object ids and `url` to parse Git remote addresses.
+Use cases such as `SessionManager`, `LocalShells`, `SshSessions`,
 `HostBook` and the vault live here, with the ports adapters implement
 (`ports.rs`).
 
 ### Adapters
 
-An adapter depends on `tauminus-app` and `tauminus-domain`, plus only the
-crates in the next table. Edges as `cargo metadata` reports them for normal
-dependencies:
+The table lists the normal dependencies of each adapter on other workspace
+crates.
 
 | Adapter | Other `tauminus` crates it uses |
 |---|---|
@@ -158,12 +159,13 @@ modes are deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814)
   `edit_done` and `edits_status` commands and `src-tauri/src/edit.rs`. The
   workspace now edits files in CodeMirror 6. [ADR 0041](adr/0041-editor.md)
 
-Later milestones delete more, per the
-[deletion map](plan/epic.md#311-deletion-map).
+The [deletion map](plan/epic.md#311-deletion-map) also covers the old shell,
+dialog bridge and standalone dialogs. CI runs `ci/check_retired_test.py`
+and `ci/check_retired.py` to catch retired paths and identifiers.
 
 ### Rebuild dependency inventory
 
-The comparison starts at `0ac58f03`, the parent of the commit introducing the rebuild plan. The tables cover the packages still present from every new external name/version pair in the Cargo and pnpm locks, including replacements of an older version, build tools and target-specific packages. The Rust table also includes existing transitive crates taken as new direct dependencies. The JavaScript table includes the existing headless terminal parser used for recording playback. A source import scan of the desktop's TypeScript, JavaScript and CSS found uses for all 34 direct production dependencies. The old `cmdk` palette and the Inter font have left the manifest and lock. The cloud and secrets adapters dropped unused direct `tracing` declarations. The cloud adapter uses `serde` directly to deserialize GCE operation errors.
+The comparison starts at `0ac58f03`, the parent of the commit introducing the rebuild plan. The tables cover the packages still present from every new external name/version pair in the Cargo and pnpm locks, including replacements of an older version, build tools and target-specific packages. The Rust table also includes existing transitive crates taken as new direct dependencies. The JavaScript table includes the existing headless terminal parser used for recording playback. A source import scan of the desktop's TypeScript, JavaScript and CSS found uses for all 35 direct production dependencies, including `pdfjs-dist` for PDF preview. The old `cmdk` palette and the Inter font have left the manifest and lock. The cloud and secrets adapters dropped unused direct `tracing` declarations. The cloud adapter uses `serde` directly to deserialize GCE operation errors.
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
@@ -507,7 +509,7 @@ each area has a client interface with a real and a fake implementation
 
 Commands are Rust functions in `apps/desktop/src-tauri/src`, registered with
 `tauri-specta`. The command modules define their payloads and `src-tauri/src/ipc.rs`
-provides shared wire types. A test keeps the command names in these three files in sync.
+provides shared wire types.
 
 | File | Role |
 |---|---|
@@ -515,11 +517,12 @@ provides shared wire types. A test keeps the command names in these three files 
 | `src-tauri/capabilities/main.json` | the permissions the main window holds |
 | `src/ipc/bindings.ts` | generated TypeScript for every command and channel |
 
-After any change to a command, run `cargo xtask bindings` and commit
-`bindings.ts`. `cargo test -p tauminus-desktop` regenerates it, the test
-`command_lists_agree` fails when the three differ, and CI fails when the
-committed copy differs from the generated one. A new command touches all three
-files.
+After changing a command, run `cargo xtask bindings` and commit the regenerated
+`bindings.ts`. The desktop test `command_lists_agree` compares the commands
+exported by Specta with `command_names.rs` and checks that each main window
+permission names a registered command. Grant a command in `capabilities/main.json`
+only if the production webview needs it. CI checks the committed bindings
+against the regenerated file.
 
 Terminal output uses a `Channel<OutputChunk>` that delivers raw `ArrayBuffer`
 bytes ([ADR 0003](adr/0003-workspace-layout.md#typed-ipc-with-tauri-specta)).
@@ -937,42 +940,32 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
 
 ### Workspace
 
-The webview owns tabs and layout today. `Workspace` (`features/workspace/workspace.ts`)
+`HostTree` groups tabs by host and project in the sidebar. `HostLinkStatus`
+gives each connection state an accessible name. `TabStrip` displays the open
+tabs above the work area. `Workspace` (`features/workspace/workspace.ts`)
 holds the tabs and, per tab, an immutable split-pane tree (`layout.ts`) with
-these invariants: a split has at least two children; its sizes are positive
-and sum to 100; no split repeats its parent's direction (such children are
-flattened); ids are unique. A seeded property test applies 2000 random
-sequences of splits, closes and resizes and checks every invariant after each
-step. Spatial focus (`neighbor`) maps the tree to unit rectangles and picks
+unique ids. Every split has at least two children with positive sizes that
+sum to 100. A split in the same direction as its parent is flattened.
+A seeded property test applies 2000 random sequences of splits, closes and
+resizes and checks every invariant after each step. Spatial focus (`neighbor`) maps the tree to unit rectangles and picks
 the pane beyond the current edge with the smallest gap, then the largest
 overlap.
 
-Limits: 16 panes per tab (`MAX_PANES_PER_TAB`) and 64 panes in total
-(`MAX_PANES`), matching the backend's session limit. A pane whose shell exits
-with code 0 closes itself; any other exit stays open so its message can be
-read.
+The workspace allows 16 panes per tab (`MAX_PANES_PER_TAB`) and 64 panes
+in total (`MAX_PANES`), matching the backend's session limit. A pane closes
+when its shell exits with code 0. Any other exit leaves the message visible.
 
-The open tabs are kept in `state.db` by the Workspaces use case
-(`crates/tauminus-app/src/workspaces.rs`, [ADR 0042](adr/0042-device-state.md)):
-the view sends the whole workspace on each change and the backend writes it at
-most twice a second. A pane stores how it was launched: a saved host's id, a
-serial port, a local shell. It never stores an endpoint, a jump host or a proxy
-command, so a connection is always read from `hosts.json` when the tab opens; a
-connection typed in by hand comes back as an unavailable pane. The workspaces
-saved in webview storage before are imported once as named workspaces.
+The backend keeps tabs, pane trees and layout on this device in `state.db`
+([ADR 0042](adr/0042-device-state.md)). The Workspaces use case
+(`crates/tauminus-app/src/workspaces.rs`) batches changes to the open tabs
+at 500 ms intervals. A pane records how to reopen it. For a saved host it
+stores the host id and reads the connection details from `hosts.json` on
+restore. A connection entered by hand comes back as an unavailable pane.
 
-The rebuild changes the model, and none of it is in the code yet:
-
-- A tab belongs to one host and one project, and the sidebar shows the tree
-  Host, Project, Tab with an icon rail (M2, spec 7.4; `Sidebar.tsx` and
-  `TabBar.tsx` are replaced).
-- Workspaces, tabs, pane trees and the device layout move to `state.db`
-  ([ADR 0042](adr/0042-device-state.md), `#100` and `#106`). The split tree and
-  its tests stay.
-- A tab whose host or folder is gone stays in place with an error. It does not
-  open a local shell, which replaces the rule of ADR 0013.
-- Status dots by colour give way to marks with their own shape and name
-  (plan decision D29).
+`SavedWorkspaces` restores tabs at launch or holds them for **Restore session**
+when the user chooses to start with a new terminal. A missing host or folder
+leaves an error in the saved tab. Restoring a runtime session attaches by
+its saved key and never creates a replacement.
 
 App shortcuts avoid keys the shell needs, with one table per platform in
 [ADR 0040](adr/0040-shortcuts-leave-shell-keys.md): Ctrl+Shift on Linux and
@@ -1155,8 +1148,8 @@ workspace, stores and feature controllers together and owns the shared
 `WindowState`. React 19 views subscribe through `useSyncExternalStore`.
 Keyboard shortcuts and palette actions use the command registry in
 `app/commands.ts`, which checks availability before calling a handler.
-`Root.tsx` fills the header, sidebar, work area, Inspector and status bar in
-`Frame.tsx` and mounts feature dialogs when their controllers open them.
+`Root.tsx` mounts feature dialogs and supplies the content to `ResponsiveFrame`,
+which switches between the desktop `Frame` and `PhoneFrame`.
 The main window has no native title bar (`decorations: false`): the header
 holds the window buttons and is the drag region (`data-tauri-drag-region`;
 `capabilities/window.json` grants the drag and double-click maximise commands).
@@ -1174,8 +1167,10 @@ holds the window buttons and is the drag region (`data-tauri-drag-region`;
 | `hosts` | saved hosts sidebar, search, Add host, host and group editors, cloud and file import menus |
 | `ssh` | destination parsing, host key and secret prompts |
 | `keymap` | shortcut parsing, defaults per platform, user overrides |
-| `vault`, `history`, `recording`, `snippets`, `triggers`, `complete` | their dialogs and stores |
-| `files`, `forwards`, `sync`, `updates`, `serial` | SFTP view, forwards, sync, update banner, serial dialog |
+| `vault`, `history`, `recording`, `snippets` | Keys, history, session logs, playback and snippets |
+| `settings-dialog`, `sync`, `triggers`, `updates` | App and Host settings, sync, highlights, captures and updates |
+| `files`, `forwards`, `preview`, `serial` | File transfers, tunnels, web previews and the serial port dialog |
+| `start`, `mobile`, `complete` | Start screen, phone controls and command completion |
 
 `TerminalController` lives outside React and owns the `Terminal` and its
 session. `TerminalView` attaches it to a DOM node on mount and detaches it on
