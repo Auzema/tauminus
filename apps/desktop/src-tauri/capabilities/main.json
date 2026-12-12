@@ -175,7 +175,6 @@
     "allow-ssh-config-aliases",
     "allow-ssh-config-preview",
     "allow-hosts-import-ssh-config-chosen",
-    "allow-hosts-import-from",
     "allow-csv-preview",
     "allow-moba-preview",
     "allow-sessions-preview",
