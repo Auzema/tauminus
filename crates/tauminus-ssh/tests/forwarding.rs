@@ -191,7 +191,10 @@ async fn local_forward_reaches_a_scoped_ipv6_listener() {
             .await
             .unwrap(),
     );
-    let scan = tauminus_app::listeners::request(tauminus_domain::OsFamily::Posix);
+    let scan = tauminus_app::listeners::request(
+        &tauminus_domain::HostRef::Local,
+        tauminus_domain::OsFamily::Posix,
+    );
     let output = tokio::process::Command::new(&scan.argv[0])
         .args(&scan.argv[1..])
         .output()

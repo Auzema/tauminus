@@ -283,7 +283,7 @@ impl PreflightLease {
             if sink.is_none()
                 && stop.is_none()
                 && dispatch.is_none()
-                && request == crate::listeners::request(OsFamily::Windows)
+                && request == crate::listeners::request(host, OsFamily::Windows)
             {
                 return run_exec_command(
                     &self.channels,
