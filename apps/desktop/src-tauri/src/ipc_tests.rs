@@ -37,6 +37,11 @@ mod s3_sync;
 mod saved_host_status;
 #[cfg(target_os = "linux")]
 mod session_discovery;
+// The owned loopback sshd and key generator the M3/M4 transport tests use,
+// loaded once for every command test that needs a real server.
+#[cfg(target_os = "linux")]
+#[path = "../../../../crates/tauminus-ssh/tests/support/mod.rs"]
+mod sshd;
 mod status_subscriptions;
 mod task_worktrees;
 mod transfer_recovery;
@@ -1365,7 +1370,12 @@ fn chosen_ssh_alias_reaches_the_saved_book_without_the_vault_credentials() {
 
 #[cfg(unix)]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one hook through install, refused removals and a final removal"
+)]
 fn settings_removes_only_a_registered_hook_through_the_actual_local_adapter() {
+    use std::os::unix::fs::PermissionsExt as _;
     use tauminus_agents::config_entry::{Answer, Change, ConfigEntry, Consent};
     use tauminus_domain::{HostRef, agent_launch::AgentCli};
     let Some((app, dir)) = app_with_saved_credentials(
@@ -1415,7 +1425,6 @@ fn settings_removes_only_a_registered_hook_through_the_actual_local_adapter() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), ambiguous);
     assert_eq!(list().as_array().unwrap().len(), 1);
     std::fs::write(&file, format!("{original}later = user")).unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
     let held = file.with_extension("held");
     std::fs::rename(&file, &held).unwrap();
@@ -1550,7 +1559,6 @@ fn a_deleted_host_takes_its_guard_helper_noexec_mark_with_it() {
 
 #[test]
 fn fresh_shell_resolves_inherited_and_pinned_startup_against_the_selected_body() {
-    use std::io::Write as _;
     fn legacy(body: Option<&str>) -> Vec<u8> {
         let entries: Vec<_> = body
             .into_iter()
@@ -1567,6 +1575,7 @@ fn fresh_shell_resolves_inherited_and_pinned_startup_against_the_selected_body()
     let read = || call(&app, "host_startup", json!({"host":"remote"})).unwrap();
     #[cfg(unix)]
     let shell = |text: &str| {
+        use std::io::Write as _;
         use std::process::{Command, Stdio};
         let mut child = Command::new("/bin/sh")
             .stdin(Stdio::piped())
@@ -1926,6 +1935,18 @@ fn a_blocked_windows_path_scan_is_shared_and_leaves_the_validated_profile_usable
 
 #[cfg(windows)]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+)]
+#[expect(
+    clippy::print_stderr,
+    reason = "says which shell the Windows runner started, for a failure to read"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one project whose sibling shells are started and checked in turn"
+)]
 fn local_siblings_start_the_same_windows_shell_in_the_project_after_preflight() {
     use tauminus_app::ports::{FoundShell, ShellFinder};
     use tauminus_app::state::InventoryCacheRecord;
@@ -2299,6 +2320,14 @@ fn host_test_refuses_what_it_cannot_try_before_connecting_and_saves_nothing() {
 
 #[cfg(windows)]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+)]
+#[expect(
+    clippy::print_stderr,
+    reason = "says which shell the Windows runner started, for a failure to read"
+)]
 fn home_opens_its_saved_local_shell_when_the_host_file_is_unreadable() {
     use tauminus_app::state::{InventoryCacheRecord, StateStore};
 
@@ -2717,6 +2746,10 @@ fn project_refused_until_reviewed(b: &App<tauri::test::MockRuntime>, host: &str)
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "two synced devices followed through one review"
+)]
 fn a_startup_snippet_synced_from_another_device_waits_for_review() {
     const REJECTED: &str = "fixture-228-rejected-sync-passphrase";
     let canaries = SecretFlowCanaries(vec![
@@ -2922,12 +2955,16 @@ fn check_shared_identity_delivery(
     let canaries = device.state::<SecretFlowCanaries>();
     for name in objects {
         let bytes = folder.get(&name, MAX_OBJECT).unwrap();
-        assert!(!bytes.is_empty());
+        assert_ne!(bytes, Vec::<u8>::new());
         canaries.check(&name, &bytes);
     }
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "two synced devices followed through one review"
+)]
 fn a_shared_identity_syncs_and_its_change_waits_for_review() {
     const FIRST_PASSWORD: &str = "fixture-228-shared-login-initial";
     const NEXT_PASSWORD: &str = "fixture-228-shared-login-replacement";
@@ -3219,7 +3256,7 @@ fn shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review
         .unwrap();
     let answer = json!({"id": conflict["id"], "useRemote": true});
     let after = call(&b, "sync_resolve", answer.clone()).unwrap();
-    assert!(after["conflicts"].as_array().unwrap().is_empty());
+    assert_eq!(after["conflicts"].as_array().unwrap(), &Vec::<Value>::new());
     assert!(call(&b, "sync_resolve", answer).is_err());
     let list = call(&b, "settings_list", json!({})).unwrap();
     assert_eq!(
@@ -4789,7 +4826,10 @@ fn reviewed_commit_retry_pushes_one_tree_and_leaves_the_other_hunk_unstaged() {
         run_test_git(&root, &["show", ":both.txt"]),
         reviewed.as_bytes()
     );
-    assert!(run_test_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["diff", "--cached", "--name-only"]),
+        Vec::<u8>::new()
+    );
     assert_eq!(std::fs::read(file).unwrap(), work.as_bytes());
 }
 
@@ -5003,6 +5043,10 @@ fn commit_draft_names_added_deleted_and_renamed_files() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one repository followed through each refused staging change"
+)]
 fn git_commit_selection_refuses_external_staging_and_preserves_the_reviewed_tree() {
     let (app, scratch) = app("git-selected-tree");
     let root = scratch.0.join("repo");
@@ -5046,13 +5090,16 @@ fn git_commit_selection_refuses_external_staging_and_preserves_the_reviewed_tree
         assert!(
             err["message"].as_str().unwrap().contains("review again"),
             "{err}"
-        )
+        );
     };
     std::fs::write(root.join("a.txt"), "reviewed A\n").unwrap();
     std::fs::write(root.join("b.txt"), "external B\n").unwrap();
     let shown = show();
     let trees = select(&shown, &Value::Null).unwrap();
-    assert!(run_test_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["diff", "--cached", "--name-only"]),
+        Vec::<u8>::new()
+    );
     run_test_git(&root, &["add", "b.txt"]);
     stale(select(&shown, &trees).unwrap_err());
     assert_eq!(run_test_git(&root, &["show", ":b.txt"]), b"external B\n");
@@ -5073,7 +5120,10 @@ fn git_commit_selection_refuses_external_staging_and_preserves_the_reviewed_tree
     let trees = select(&shown, &Value::Null).unwrap();
     std::fs::write(root.join("a.txt"), "changed after review\n").unwrap();
     stale(select(&shown, &trees).unwrap_err());
-    assert!(run_test_git(&root, &["diff", "--cached", "--name-only"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["diff", "--cached", "--name-only"]),
+        Vec::<u8>::new()
+    );
     std::fs::write(root.join("a.txt"), "reviewed A\n").unwrap();
     assert_eq!(select(&shown, &trees).unwrap(), trees);
     run_test_git(&root, &["add", "b.txt"]);
@@ -5387,10 +5437,10 @@ fn git_test_project(app: &App<tauri::test::MockRuntime>, root: &std::path::Path)
 fn agent_upload_rejects_a_saved_windows_project_before_opening_the_picker() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
-    let picked = Arc::clone(&calls);
+    let opens = Arc::clone(&calls);
     let picker: crate::inspector::AgentUploadPicker<tauri::test::MockRuntime> =
         Box::new(move |_| {
-            picked.fetch_add(1, Ordering::SeqCst);
+            opens.fetch_add(1, Ordering::SeqCst);
             Ok(None)
         });
     let (app, _scratch) = app_with_builder(
@@ -5427,10 +5477,14 @@ fn agent_upload_rejects_a_saved_windows_project_before_opening_the_picker() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+)]
 fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
-    const PRIVATE_PARENT: &str = "private-picked-source-directory";
+    const PRIVATE_PARENT: &str = "private-opens-source-directory";
     const PAYLOAD: &str = "fixture-228-selected-file-contents";
     const MASTER: &str = "fixture-228-upload-master";
     const PASSWORD: &str = r"fixture-228\upload-password";
@@ -5439,12 +5493,12 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
         return;
     }
     let selected = Arc::new(std::sync::OnceLock::<std::path::PathBuf>::new());
-    let picked = Arc::new(AtomicUsize::new(0));
+    let opens = Arc::new(AtomicUsize::new(0));
     let picker: crate::inspector::AgentUploadPicker<tauri::test::MockRuntime> = {
         let selected = Arc::clone(&selected);
-        let picked = Arc::clone(&picked);
+        let opens = Arc::clone(&opens);
         Box::new(move |_| {
-            picked.fetch_add(1, Ordering::SeqCst);
+            opens.fetch_add(1, Ordering::SeqCst);
             Ok(Some(selected.get().unwrap().clone()))
         })
     };
@@ -5461,7 +5515,7 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
     let request = json!({ "projectId": project, "host": null });
     assert!(!request.to_string().contains(PRIVATE_PARENT));
     let reply = call(&app, "agent_upload_file", request.clone()).unwrap();
-    assert_eq!(picked.load(Ordering::SeqCst), 1);
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
     assert!(!reply.to_string().contains(PRIVATE_PARENT));
     let id = reply[0].as_u64().unwrap();
     let path = std::path::Path::new(reply[1].as_str().unwrap());
@@ -5492,7 +5546,7 @@ fn agent_upload_ipc_picks_natively_and_keeps_the_source_path_private() {
     std::fs::remove_dir(path.parent().unwrap()).unwrap();
     std::fs::remove_file(source).unwrap();
     let error = call(&app, "agent_upload_file", request).unwrap_err();
-    assert_eq!(picked.load(Ordering::SeqCst), 2);
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
     assert!(
         error["message"]
             .as_str()
@@ -6880,6 +6934,10 @@ fn keys_page_ipc_exposes_only_public_metadata() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one imported identity checked through every IPC command that shows it"
+)]
 fn imported_identity_exposes_only_public_metadata_over_ipc() {
     // A synthetic Ed25519 key encrypted with the fixture passphrase.
     const PRIVATE: &str = "-----BEGIN ENCRYPTED PRIVATE KEY-----
@@ -6989,7 +7047,7 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
     let config = dir.0.join("config");
     let vault_path = config.join("vault.json");
     let before_rotation = std::fs::read(&vault_path).unwrap();
-    assert!(!before_rotation.is_empty());
+    assert_ne!(before_rotation, Vec::<u8>::new());
     let canaries = app.state::<SecretFlowCanaries>();
     canaries.check(vault_path.display(), &before_rotation);
     rotate(MASTER).unwrap();
@@ -7021,8 +7079,8 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
         assert_eq!(row["name"], "repo");
         assert_eq!(row["path"].as_str(), Some(submitted_path.as_str()));
     }
-    assert!(!files[&config.join("vault.json")].is_empty());
-    assert!(!files[&config.join("history.db")].is_empty());
+    assert_ne!(files[&config.join("vault.json")], Vec::<u8>::new());
+    assert_ne!(files[&config.join("history.db")], Vec::<u8>::new());
     assert!(files[&config.join("state.db")].starts_with(b"SQLite format 3\0"));
     let contains =
         |bytes: &[u8], marker: &str| bytes.windows(marker.len()).any(|w| w == marker.as_bytes());

@@ -883,13 +883,9 @@ impl SshHosts {
             return Err("This computer is not a saved host".to_owned());
         };
         let connection = if live_only {
-            let admitted = *self.connections.gate(id).mode.borrow();
-            let key = self.logins.live_key(id).await?;
-            self.connections
-                .authorized_saved_target_by(&key, admitted)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "not connected".to_owned())?
-                .1
+            self.live_link(host)
+                .await
+                .map_err(LiveLinkMiss::into_reason)?
                 .connection
         } else {
             let login = self.logins.login(id).await?;
@@ -2515,9 +2511,9 @@ impl HostExec for SshHosts {
         Box::pin(async move {
             let (id, connection, binding) = if live_only {
                 let link = self
-                    .agent_link(host)
+                    .live_link(host)
                     .await
-                    .map_err(|err| ExecError::Unreachable(err.to_string()))?;
+                    .map_err(|miss| ExecError::Unreachable(miss.into_reason()))?;
                 let binding = link.binding();
                 (link.host, link.connection, binding)
             } else {
@@ -3616,7 +3612,7 @@ pub(crate) use herdr_cli::{
     herdr_attach_command, read_gate,
 };
 pub use tmux_scan::PlainStaging;
-pub(crate) use tmux_scan::{AgentLink, AgentMarks};
+pub(crate) use tmux_scan::{AgentLink, AgentMarks, LiveLinkMiss};
 pub(crate) use tmux_scan::{
     Attach, Guarded, attach_acknowledgement, attach_refusal, attach_start, check_create_request,
     client_tty_ok, verified_tmux_attach,

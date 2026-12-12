@@ -481,7 +481,7 @@ pub(super) fn transfer_local_file(
 }
 
 /// Native listings carry canonical Win32 paths. Convert only ordinary disk
-/// and UNC roots; every resulting component still goes through HostPath.
+/// and UNC roots; every resulting component still goes through `HostPath`.
 #[cfg(any(windows, test))]
 pub(crate) fn windows_transfer_root(path: &str) -> Result<HostPath, CommandError> {
     let Some(verbatim) = path.strip_prefix(r"\\?\") else {

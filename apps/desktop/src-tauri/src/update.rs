@@ -70,6 +70,10 @@ fn next_bundle_filename(version: &str) -> String {
     format!("staged-{safe_ver}-{}-{nonce}.bin", std::process::id())
 }
 
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "only the exact lowercase names this module writes are accepted"
+)]
 fn is_valid_bundle_filename(name: &str) -> bool {
     if name == STAGED_BUNDLE_FILE {
         return true;
@@ -173,7 +177,7 @@ pub(crate) enum ReadyUpdate {
     /// Verified bundle staged in the current session (Windows);
     /// `update.install(bytes)` runs on Restart now or on next start after Later.
     Staged {
-        update: Update,
+        update: Box<Update>,
         bytes: Vec<u8>,
         manifest: StagedManifest,
     },
@@ -521,7 +525,7 @@ pub(crate) fn verify_staged_bundle(
     Ok(())
 }
 
-/// Full SemVer 2.0.0 precedence comparison (matching `tauri-plugin-updater`),
+/// Full `SemVer` 2.0.0 precedence comparison (matching `tauri-plugin-updater`),
 /// including numeric prerelease identifiers such as `0.15.0-1` < `0.15.0-2`.
 /// Returns `Err` when either version string is malformed rather than silently
 /// treating invalid metadata as already installed.
@@ -609,6 +613,20 @@ where
         }
         PostponedOutcome::Rejected(reason)
     };
+    // Keeps the verified package for an explicit offline Restart or Later.
+    let keep_recovered = |manifest: StagedManifest, bytes: Vec<u8>, error: Option<String>| {
+        if let Some(store) = updates {
+            store
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .ready = Some(ReadyUpdate::Recovered {
+                manifest,
+                bytes,
+                error,
+            });
+        }
+    };
     let mut manifest = match read_staged_manifest(staging_dir) {
         Ok(Some(manifest)) => manifest,
         Ok(None) => return PostponedOutcome::None,
@@ -646,17 +664,7 @@ where
         // Keep the verified package recoverable for explicit offline Restart/Later,
         // without triggering an automatic launch.
         let version = manifest.version.clone();
-        if let Some(store) = updates {
-            store
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .ready = Some(ReadyUpdate::Recovered {
-                manifest,
-                bytes,
-                error: None,
-            });
-        }
+        keep_recovered(manifest, bytes, None);
         return PostponedOutcome::Recovered(version);
     }
     // Disarm automatic startup launch BEFORE invoking the installer so a
@@ -674,17 +682,7 @@ where
         );
         tracing::warn!(%reason, version = %manifest.version, "stopping postponed launch because disarm failed");
         let version = manifest.version.clone();
-        if let Some(store) = updates {
-            store
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .ready = Some(ReadyUpdate::Recovered {
-                manifest,
-                bytes,
-                error: Some(reason.clone()),
-            });
-        }
+        keep_recovered(manifest, bytes, Some(reason.clone()));
         return PostponedOutcome::LaunchFailed {
             version,
             error: reason,
@@ -699,17 +697,7 @@ where
         Err(reason) => {
             tracing::warn!(%reason, version = %manifest.version, "could not launch postponed update; keeping staged package for offline retry");
             let version = manifest.version.clone();
-            if let Some(store) = updates {
-                store
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .ready = Some(ReadyUpdate::Recovered {
-                    manifest,
-                    bytes,
-                    error: Some(reason.clone()),
-                });
-            }
+            keep_recovered(manifest, bytes, Some(reason.clone()));
             PostponedOutcome::LaunchFailed {
                 version,
                 error: reason,
@@ -771,6 +759,10 @@ fn launch_postponed_installer(manifest: &StagedManifest, bytes: &[u8]) -> Result
 }
 
 #[cfg(not(windows))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "shares the Windows signature, where launching the installer can fail"
+)]
 fn launch_postponed_installer(_manifest: &StagedManifest, _bytes: &[u8]) -> Result<(), String> {
     // macOS and Linux install directly to disk during `update_install` without
     // restarting, so postponed updates take effect automatically on next start.
@@ -869,6 +861,10 @@ pub(crate) fn recheck_staged_without_launching(
 /// error; completed rejections remain visible until the user retries.
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects the app handle and State by value into command handlers"
+)]
 pub(crate) fn update_version<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     updates: State<'_, Updates>,
@@ -1002,14 +998,14 @@ pub(crate) async fn install_with_options(
     };
     let version = update.version.clone();
     tracing::info!(version = %version, stage_until_restart, "downloading and preparing an update");
-    let (update, bytes) = match download_with_timeouts(update, on_progress, stall, watch).await {
-        Ok(result) => result,
-        Err((restore, err)) => {
+    let bytes = match download_with_timeouts(&update, on_progress, stall, watch).await {
+        Ok(bytes) => bytes,
+        Err(err) => {
             updates
                 .0
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .pending = Some(restore);
+                .pending = Some(update);
             return Err(err);
         }
     };
@@ -1038,7 +1034,7 @@ pub(crate) async fn install_with_options(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .ready = Some(ReadyUpdate::Staged {
-            update,
+            update: Box::new(update),
             bytes,
             manifest,
         });
@@ -1076,6 +1072,10 @@ pub(crate) async fn install_with_options(
 /// reopening offline still applies the verified update.
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
 pub(crate) fn update_postpone(updates: State<'_, Updates>) -> Result<(), CommandError> {
     postpone_ready(&updates)
 }
@@ -1139,7 +1139,7 @@ fn disarm_before_launch(
 
 fn retry_recovered_payload<F>(
     updates: &Updates,
-    staging_dir: Option<PathBuf>,
+    staging_dir: Option<&Path>,
     mut manifest: StagedManifest,
     bytes: Vec<u8>,
     pubkey_b64: &str,
@@ -1151,12 +1151,12 @@ where
     if let Err(reason) =
         verify_staged_bundle(&bytes, &manifest.signature, pubkey_b64, &manifest.version)
     {
-        if let Some(dir) = &staging_dir {
+        if let Some(dir) = staging_dir {
             clear_staged_files(dir);
         }
         return Err(CommandError::new(ErrorCode::ProtocolError, reason));
     }
-    if let Err(err) = disarm_before_launch(staging_dir.as_deref(), &mut manifest) {
+    if let Err(err) = disarm_before_launch(staging_dir, &mut manifest) {
         updates
             .0
             .lock()
@@ -1170,7 +1170,7 @@ where
     }
     match apply_fn(&manifest, &bytes) {
         Ok(()) => {
-            if let Some(dir) = &staging_dir {
+            if let Some(dir) = staging_dir {
                 clear_staged_files(dir);
             }
             Ok(())
@@ -1220,7 +1220,14 @@ where
             }
         }
     };
-    retry_recovered_payload(updates, staging_dir, manifest, bytes, pubkey_b64, apply_fn)
+    retry_recovered_payload(
+        updates,
+        staging_dir.as_deref(),
+        manifest,
+        bytes,
+        pubkey_b64,
+        apply_fn,
+    )
 }
 
 /// Restarts the app into the update prepared by [`update_install`] (or a
@@ -1325,7 +1332,7 @@ pub(crate) async fn update_restart<R: tauri::Runtime>(
             };
             retry_recovered_payload(
                 &updates,
-                staging_dir,
+                staging_dir.as_deref(),
                 manifest,
                 bytes,
                 &pubkey,
@@ -1337,65 +1344,55 @@ pub(crate) async fn update_restart<R: tauri::Runtime>(
 
 /// Downloads `update`, telling `progress` each whole percent; given up
 /// once no byte has come for `stall`, however long the whole takes.
-/// Always returns `update` on failure so the caller can preserve it for Retry.
+/// Borrows `update` so the caller keeps it for Retry when this fails.
 async fn download_with_timeouts(
-    update: Update,
+    update: &Update,
     progress: Channel<u8>,
     stall: Duration,
     watch: Duration,
-) -> Result<(Update, Vec<u8>), (Update, CommandError)> {
+) -> Result<Vec<u8>, CommandError> {
     let started = Instant::now();
     let elapsed = |at: Instant| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
     // Milliseconds after `started` that the last bytes came.
     let last = AtomicU64::new(0);
     let stall_ms = u64::try_from(stall.as_millis()).unwrap_or(u64::MAX);
 
-    let outcome = {
-        let mut got = 0u64;
-        let mut told = 0u8;
-        let download_fut = update.download(
-            |chunk, total| {
-                last.store(elapsed(started), Ordering::Relaxed);
-                got += chunk as u64;
-                if let Some(total) = total.filter(|t| *t > 0) {
-                    let percent = u8::try_from((got * 100 / total).min(100)).unwrap_or(100);
-                    if percent > told {
-                        told = percent;
-                        let _ = progress.send(percent);
-                    }
-                }
-            },
-            || {},
-        );
-        let watchdog = async {
-            loop {
-                tokio::time::sleep(watch).await;
-                let quiet = elapsed(started).saturating_sub(last.load(Ordering::Relaxed));
-                if quiet > stall_ms {
-                    return CommandError::new(
-                        ErrorCode::ConnectFailed,
-                        format!("the download stopped: no data for {} s", stall.as_secs()),
-                    );
+    let mut got = 0u64;
+    let mut told = 0u8;
+    let download_fut = update.download(
+        |chunk, total| {
+            last.store(elapsed(started), Ordering::Relaxed);
+            got += chunk as u64;
+            if let Some(total) = total.filter(|t| *t > 0) {
+                let percent = u8::try_from((got * 100 / total).min(100)).unwrap_or(100);
+                if percent > told {
+                    told = percent;
+                    let _ = progress.send(percent);
                 }
             }
-        };
-        tokio::select! {
-            res = download_fut => res.map_err(|e| failed(&e)),
-            err = watchdog => Err(err),
+        },
+        || {},
+    );
+    let watchdog = async {
+        loop {
+            tokio::time::sleep(watch).await;
+            let quiet = elapsed(started).saturating_sub(last.load(Ordering::Relaxed));
+            if quiet > stall_ms {
+                return CommandError::new(
+                    ErrorCode::ConnectFailed,
+                    format!("the download stopped: no data for {} s", stall.as_secs()),
+                );
+            }
         }
     };
-
-    match outcome {
-        Ok(bytes) => Ok((update, bytes)),
-        Err(err) => Err((update, err)),
+    tokio::select! {
+        res = download_fut => res.map_err(|e| failed(&e)),
+        err = watchdog => Err(err),
     }
 }
 
 #[cfg(all(test, debug_assertions))]
-async fn download(
-    update: Update,
-    progress: Channel<u8>,
-) -> Result<(Update, Vec<u8>), (Update, CommandError)> {
+async fn download(update: &Update, progress: Channel<u8>) -> Result<Vec<u8>, CommandError> {
     download_with_timeouts(update, progress, STALL, WATCH).await
 }
 

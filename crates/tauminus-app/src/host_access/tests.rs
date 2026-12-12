@@ -7555,8 +7555,10 @@ async fn extended_install_command_forwards_the_account_path_as_literal_data() {
 }
 
 /// Admits every agent, under a decision that never changes.
+#[cfg(unix)]
 struct AdmitAll(watch::Sender<u64>, Arc<Mutex<()>>);
 
+#[cfg(unix)]
 impl crate::ports::AgentAdmission for AdmitAll {
     fn admit<'a>(
         &'a self,

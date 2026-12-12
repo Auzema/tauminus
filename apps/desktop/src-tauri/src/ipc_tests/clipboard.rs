@@ -20,7 +20,7 @@ fn clipboard_canaries() -> SecretFlowCanaries {
 
 fn on_clipboard_display(test: &str, run: fn(&std::path::Path)) {
     crate::preview::on_private_display_checked(test, run, |out| {
-        clipboard_canaries().check_output(out)
+        clipboard_canaries().check_output(out);
     });
 }
 

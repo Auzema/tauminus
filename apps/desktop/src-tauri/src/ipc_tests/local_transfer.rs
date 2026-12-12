@@ -18,8 +18,7 @@ use super::status_subscriptions::app_with_events;
 use super::{SecretFlowCanaries, call, project_with_remote, save_password_identity};
 
 #[cfg(target_os = "linux")]
-#[path = "../../../../../crates/tauminus-ssh/tests/support/mod.rs"]
-mod sshd;
+use super::sshd;
 
 const MASTER: &str = "fixture-228-transfer-vault-master";
 const PASSWORD: &str = "fixture-228-transfer-identity-password";

@@ -3095,6 +3095,10 @@ async fn sftp_snapshot_metadata_tells_missing_from_present_without_following_lin
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one interrupted staged upload, then its finish on a new connection"
+)]
 async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is_interrupted() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tauminus_app::ports::{TransferProgress, Upload};
@@ -3208,7 +3212,7 @@ async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is
 
 #[tokio::test]
 async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_times() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
     let Some(sshd_bin) = sshd_binary() else {
         return;
     };
@@ -3244,7 +3248,6 @@ async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_t
         .await
         .unwrap();
     let sftp = connection.open_sftp().await.unwrap();
-    use std::os::unix::fs::MetadataExt as _;
     for (mode, landing) in [
         (0o555, &home),
         (0o755, &home),

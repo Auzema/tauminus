@@ -14,10 +14,11 @@ const ASIDE: &str = "/srv/report.tauminus-old-0000000000000001";
 
 fn remote(dir: &Path, original: &str, phase: &str) {
     let hex = |s: &str| {
-        s.as_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
+        s.as_bytes().iter().fold(String::new(), |mut text, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
     };
     fs::write(
         dir.join(REMOTE),

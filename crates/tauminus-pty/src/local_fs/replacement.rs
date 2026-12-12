@@ -753,7 +753,7 @@ mod tests {
     #[test]
     fn a_restarted_reader_finds_the_interrupted_original_without_touching_a_late_file() {
         let folder = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
+        let recovery = tempfile::tempdir().unwrap();
         let destination = folder.path().join("notes");
         let mut stage = stage_in(folder.path());
         fs::write(&destination, b"original").unwrap();
@@ -767,7 +767,7 @@ mod tests {
                 &destination,
                 approved,
                 &baseline,
-                Some(state.path()),
+                Some(recovery.path()),
                 || {
                     assert!(!destination.exists());
                     panic!("stop after capture");
@@ -775,7 +775,7 @@ mod tests {
             )
         }));
         assert!(result.is_err());
-        let journal = fs::read_dir(state.path())
+        let journal = fs::read_dir(recovery.path())
             .unwrap()
             .next()
             .unwrap()

@@ -17,12 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::status_subscriptions::{app_with_events, expect_delivery};
-use super::{SecretFlowCanaries, call};
+use super::{SecretFlowCanaries, call, sshd};
 use crate::settings::StateDb;
-
-// Use the same owned loopback sshd and key generator as the M3/M4 transport tests.
-#[path = "../../../../../crates/tauminus-ssh/tests/support/mod.rs"]
-mod sshd;
 
 const MASTER: &str = "fixture-228-discovery-master";
 const PHRASE: &str = r"fixture-228\discovery-key-passphrase";

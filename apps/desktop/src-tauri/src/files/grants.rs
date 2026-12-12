@@ -279,10 +279,12 @@ fn local_path(path: &str) -> Result<PathBuf, CommandError> {
     #[cfg(windows)]
     {
         let path = super::local::windows_transfer_root(path.to_str().ok_or_else(unavailable)?)?;
-        return Ok(PathBuf::from(path.as_str()));
+        Ok(PathBuf::from(path.as_str()))
     }
     #[cfg(not(windows))]
-    Ok(path.components().collect())
+    {
+        Ok(path.components().collect())
+    }
 }
 
 fn remote_path(path: &str) -> Result<&str, CommandError> {
@@ -1171,6 +1173,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn missing_first_reply_drops_the_picked_file_handle_while_the_window_is_idle() {
         let registry = TransferGrants {
             acknowledgement_timeout: std::time::Duration::from_millis(300),
@@ -1403,7 +1409,7 @@ mod tests {
             assert_eq!(denied["code"], "invalid_argument", "{command}: {denied}");
         }
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
-        assert!(files.transfers().is_empty());
+        assert_eq!(files.transfers(), Vec::<tauminus_app::TransferState>::new());
         let (source, _) = plan.source(&text(&first)).unwrap();
         assert_eq!(std::fs::read(&source).unwrap(), b"tea");
         assert!(plan.source(&text(&second)).is_err());

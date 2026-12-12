@@ -537,5 +537,5 @@ fn a_root_question_from_the_panes_own_agent_reaches_the_list() {
         &mut pane,
         b"\x1b]7501;app=other:state=blocked:msg=Q29udGludWU/\x07",
     );
-    assert!(other.is_empty());
+    assert_eq!(other, Vec::<PaneSignal>::new());
 }

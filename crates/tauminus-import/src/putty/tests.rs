@@ -134,7 +134,7 @@ fn local_session_remembers_only_whether_a_proxy_password_was_configured() {
             format!("HostName=db.example\nProxyMethod=6\nProxyHost=relay.example\n{setting}");
         let host = session_file("db", &text).unwrap();
         assert_eq!(host.proxy_password_omitted, expected);
-        assert!(host.identity_files.is_empty());
+        assert_eq!(host.identity_files, Vec::<PathBuf>::new());
         assert_eq!(host.proxy_jump.as_deref(), Some("relay.example"));
         assert!(!format!("{host:?}").contains(MARKER));
     }

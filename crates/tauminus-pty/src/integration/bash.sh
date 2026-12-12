@@ -81,19 +81,30 @@ if [[ $- == *i* && -z ${__tauminus_marks-} ]]; then
     # this shell again. Then it puts back the user's ERR trap. Bash gives PS1
     # the command's $? itself.
     __tauminus_prompt() {
-        local status=$__tauminus_status head='\[\e]133;A\a\]' rest
+        local status=$__tauminus_status head='\[\e]133;A\a\]' rest report
         if [[ -n $__tauminus_ran ]]; then
             printf '\e]133;D;%s\a' "$status"
             __tauminus_ran=
         fi
         __tauminus_folder
-        while [[ $PS1 == *"$head"* ]]; do
-            rest=${PS1#*"$head"}
-            # A report is percent-encoded, so its first BEL ends it.
-            if [[ $rest == '\[\e]7;'* ]]; then rest=${rest#*'\a\]'}; fi
+        # Each pass goes by what the cut took. nocasematch changes [[ ]] but
+        # not the cut, so a test with [[ ]] could match a mark the cut never
+        # takes off, and loop for ever.
+        while rest=${PS1#*"$head"}; [[ $rest != "$PS1" ]]; do
+            # A report is percent-encoded, so its first BEL ends it. A user's
+            # own, ended otherwise, has other text before that BEL and stays.
+            report=${rest%%'\a\]'*}
+            if [[ $rest == '\[\e]7;'* && $report != *'\['*'\['* ]]; then
+                rest=${rest#*'\a\]'}
+            fi
             PS1=${PS1%%"$head"*}$rest
         done
-        PS1=$head$__tauminus_here${PS1//"$__tauminus_end"/}$__tauminus_end
+        # Under nocasematch ${PS1//...} would also take text that is the
+        # end mark but for its case; the cut never does.
+        while rest=${PS1#*"$__tauminus_end"}; [[ $rest != "$PS1" ]]; do
+            PS1=${PS1%%"$__tauminus_end"*}$rest
+        done
+        PS1=$head$__tauminus_here$PS1$__tauminus_end
         export -n PS1
         if [[ -n ${__tauminus_err-} ]]; then
             eval "$__tauminus_err"

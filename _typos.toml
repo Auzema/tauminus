@@ -17,6 +17,8 @@ extend-ignore-re = [
     'effort\|\(e\(f\(fo\?\)\?\)\?\)\?…',
     # Filename suffix typed after the terminal has echoed its prefix.
     '"ine\.md "',
+    # A prefix of "effort" that an agent's footer draws as it types.
+    'e\(f\(fo\?\)\?\)\?',
     # Only the encoded payload of a test certificate or key.
     '-----BEGIN (?:CERTIFICATE|PRIVATE KEY)-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END (?:CERTIFICATE|PRIVATE KEY)-----',
 ]

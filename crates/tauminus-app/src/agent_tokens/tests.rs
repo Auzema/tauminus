@@ -1273,6 +1273,7 @@ async fn run_probe_with(
 
 /// Reviews a copy whose probe printed `probed`, confirms it, and returns
 /// what the review found and the question the native dialog asked.
+#[cfg(unix)]
 async fn confirmed_question(probed: ExecOutput) -> (OtherUsers, String) {
     let r = rig().await;
     *r.host.probe.lock().unwrap() = Some(probed);

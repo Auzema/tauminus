@@ -605,6 +605,10 @@ async fn renaming_the_selected_upload_file_stops_publication() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one interrupted upload, its cleanup and the receipt it leaves"
+)]
 async fn unavailable_upload_cleanup_retains_only_a_deletion_receipt() {
     let Some(setup) = setup_with("internal-sftp -P remove").await else {
         return;
@@ -1383,6 +1387,10 @@ async fn cancelling_a_partial_agent_upload_over_openssh_discards_only_its_file()
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one agent upload across a dropped and a new connection"
+)]
 async fn a_disconnected_agent_upload_needs_a_new_selection_on_the_new_connection() {
     use tauminus_app::project_files::contract::project_files_for_test;
     use tauminus_app::{FilesError, ProjectScope, TransferStatus};
@@ -1788,6 +1796,10 @@ async fn sftp_round_trip_reports_public_progress_across_reconnect() {
     eprintln!("{RECONNECT_RECEIPT}");
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one download through a dropped link, then its report on reconnect"
+)]
 async fn verify_report_reconnect(setup: Setup) {
     use tauminus_app::TransferStatus;
 

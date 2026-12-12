@@ -423,7 +423,7 @@ mod tests {
             let profiles = handle
                 .native_until(Instant::now() + LAUNCH_CHECK_BUDGET, Request::List)
                 .await;
-            assert_eq!(profiles, [native.clone()]);
+            assert_eq!(profiles, std::slice::from_ref(&native));
         }
         assert_eq!(finder.calls.load(Ordering::SeqCst), 2);
         drop(release);

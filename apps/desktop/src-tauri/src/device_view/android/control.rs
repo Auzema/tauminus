@@ -131,9 +131,9 @@ async fn verified_stream(ad: &Advertisement) -> Result<TcpStream, CommandError> 
         for _ in 0..4 {
             if owner(ad.pid, server, client).await {
                 if let auth::Mode::Open { birth } = ad.auth
-                    && !lifetime::read(ad.pid)
+                    && lifetime::read(ad.pid)
                         .await
-                        .is_some_and(|p| p.birth == birth)
+                        .is_none_or(|p| p.birth != birth)
                 {
                     return Err(missing());
                 }
@@ -153,13 +153,8 @@ async fn owner(pid: u32, server: SocketAddr, client: SocketAddr) -> bool {
         match a.ip() {
             IpAddr::V4(ip) => write!(s, "{:08X}", u32::from_ne_bytes(ip.octets())).unwrap(),
             IpAddr::V6(ip) => {
-                for word in ip.octets().chunks_exact(4) {
-                    write!(
-                        s,
-                        "{:08X}",
-                        u32::from_ne_bytes(word.try_into().expect("IPv6 word"))
-                    )
-                    .unwrap();
+                for word in ip.octets().as_chunks::<4>().0 {
+                    write!(s, "{:08X}", u32::from_ne_bytes(*word)).unwrap();
                 }
             }
         }

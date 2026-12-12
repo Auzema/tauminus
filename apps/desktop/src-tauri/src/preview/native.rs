@@ -306,7 +306,7 @@ fn serve(
         (_, "/design-test") => (
             "200 OK",
             page(
-                r##"<main style="position:absolute;inset:0;color:rgb(12,34,56)" onclick="void 'event-sample'">Visible content<span hidden>hidden-sample</span><!--comment-sample--><input value="field-sample"><section style="position:absolute;top:100px">
+                r#"<main style="position:absolute;inset:0;color:rgb(12,34,56)" onclick="void 'event-sample'">Visible content<span hidden>hidden-sample</span><!--comment-sample--><input value="field-sample"><section style="position:absolute;top:100px">
 <details><summary>Visible summary</summary>collapsed-text<span>collapsed-child</span><summary>extra-summary</summary></details>
 <details open><summary>Expanded</summary>visible-expanded-content</details>
 <div contenteditable="true" role="textbox"><span>editable-sample</span></div>
@@ -353,7 +353,7 @@ fetch('/report?who=design-ready',{method:'POST',body:'true'});
 </script></main>
 <dialog id="settings" aria-label="Settings" style="margin:0;left:470px;top:5px;padding:0;border:0">
 <iframe title="Settings form" style="width:120px;height:60px;border:0" src="/design-frame"></iframe>
-</dialog>"##,
+</dialog>"#,
             ),
         ),
         (_, "/probe") => ("200 OK", page(&format!("probe{}", probe_script(names)))),
@@ -1377,7 +1377,7 @@ fn design_pick_returns_only_visible_element_context_after_a_trusted_click() {
                     payload["html"].as_str().unwrap().contains(visible),
                     "{payload}"
                 );
-                assert!(!payload["styles"]["color"].as_str().unwrap().is_empty());
+                assert_ne!(payload["styles"]["color"].as_str().unwrap(), "");
             }
             for (x, y, reason) in [
                 (160.0, 66.0, "protected"),

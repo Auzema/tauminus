@@ -94,9 +94,13 @@ impl From<SecretRefsSpec> for SecretRefs {
     }
 }
 
-/// The locations returned by identities_list. Write requests keep their existing slot names.
+/// The locations returned by `identities_list`. Write requests keep their existing slot names.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the field names are the IPC wire names the webview reads"
+)]
 pub(crate) struct SecretRefsView {
     password_ref: Option<SecretRefSpec>,
     private_key_ref: Option<SecretRefSpec>,

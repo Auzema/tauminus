@@ -220,6 +220,7 @@ async fn a_malformed_entry_or_a_failed_write_is_reported() {
 #[cfg(unix)]
 #[test]
 fn a_host_without_python_neither_installs_a_hook_nor_needs_python_to_confirm_absence() {
+    use std::os::unix::fs::PermissionsExt as _;
     use std::process::Command;
     let scratch = std::env::temp_dir().join(format!(
         "tauminus-hook-no-python-{:032x}",
@@ -266,7 +267,6 @@ fn a_host_without_python_neither_installs_a_hook_nor_needs_python_to_confirm_abs
         b"#!/bin/sh\n[ \"$1\" != -P ] || exit 1\nexec /bin/ln \"$@\"\n",
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(bin.join("ln"), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         run(ADD),
@@ -355,6 +355,10 @@ with tempfile.TemporaryDirectory() as root:
 
 #[cfg(unix)]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one hook removal raced against a save, then retried"
+)]
 fn removal_preserves_a_concurrent_save_and_can_be_retried() {
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::Command;

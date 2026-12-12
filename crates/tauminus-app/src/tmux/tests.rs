@@ -9,15 +9,12 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tauminus_domain::{PANE_LAUNCH_FORMAT, PANE_TAG_FORMAT, SshTarget};
+use tauminus_domain::{PANE_LAUNCH_FORMAT, PANE_TAG_FORMAT};
 
 use super::*;
-use crate::fakes::{login, prompter};
-use crate::ports::{
-    BoxFuture, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection, SshConnector,
-    TunnelError,
-};
-use crate::{Connections, SessionConfig};
+use crate::SessionConfig;
+use crate::fakes::login;
+use crate::ports::BoxFuture;
 
 /// The window the host has `pane` in: a split window holds all its panes.
 fn window_of_pane(state: &State, pane: u32) -> String {
@@ -3272,11 +3269,15 @@ mod real {
     use tokio::process::{Child, Command};
 
     use super::*;
+    use crate::fakes::prompter;
     use crate::host_access::SshHosts;
     use crate::host_links::TmuxSessionIdentity;
-    use crate::ports::ControlChannel;
-    use crate::{AttachRequest, Attached, AttachedHow, LoginSource, SavedLiveKey};
-    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
+    use crate::ports::{
+        ControlChannel, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection,
+        SshConnector, TunnelError,
+    };
+    use crate::{AttachRequest, Attached, AttachedHow, Connections, LoginSource, SavedLiveKey};
+    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey, SshTarget};
 
     struct Local {
         tmp: std::path::PathBuf,

@@ -56,7 +56,7 @@ pub(super) fn config(
         .join(location)
         .join(&m.instance_id)
         .join(&m.client_token);
-    let alias = format!("{}.{}.{}.tauminus", &m.instance_id, location, account);
+    let alias = format!("{}.{}.{}.tauminus", m.instance_id, location, account);
     let path = pinned_config(&identity, &alias, &address, key, None)?;
     Ok(CloudMachineSshView {
         address,

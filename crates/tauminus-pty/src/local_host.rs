@@ -1882,10 +1882,11 @@ fn private_dir(tag: &str) -> PathBuf {
             .finish();
         let dir = std::env::temp_dir().join(format!("tauminus-{tag}-{salt:016x}"));
         // `create` fails when the name exists, even as a link: nothing planted is reused.
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        builder.mode(0o700);
-        if builder.create(&dir).is_ok() {
+        let created = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir(&dir);
+        if created.is_ok() {
             return dir;
         }
     }
@@ -6087,7 +6088,7 @@ exec git "$@"
             config: PathPin::FileSnapshot {
                 path: config_path.into(),
                 id: baseline.id,
-                sha256: tauminus_app::ports::sha256_hex(&baseline.bytes),
+                sha256: sha256_hex(&baseline.bytes),
             },
             worktree_config: PathPin::Absent {
                 path: git_dir.join("config.worktree").to_str().unwrap().into(),

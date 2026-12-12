@@ -520,6 +520,21 @@ fn pipe(
     Ok((parent, child))
 }
 
+/// A pipe when the parent uses the stream, otherwise no parent end and the null device for
+/// the child.
+fn optional_pipe(
+    wanted: bool,
+    parent_reads: bool,
+    security: &SecurityAttributes,
+) -> io::Result<(Option<OwnedHandle>, OwnedHandle)> {
+    if wanted {
+        let (parent, child) = pipe(parent_reads, security)?;
+        Ok((Some(parent), child))
+    } else {
+        Ok((None, null_device(!parent_reads, security)?))
+    }
+}
+
 fn null_device(read: bool, security: &SecurityAttributes) -> io::Result<OwnedHandle> {
     let name = [u16::from(b'N'), u16::from(b'U'), u16::from(b'L'), 0];
     let access = if read { 0x8000_0000 } else { 0x4000_0000 };
@@ -651,11 +666,11 @@ fn launch(
     directory: Option<(&str, DirIdentity)>,
     permit: Option<&tauminus_app::agents::OrchestrationPermit>,
 ) -> Result<Spawned, LaunchError> {
+    // Serialize the brief period during which this adapter owns inheritable handles.
+    static INHERITANCE: Mutex<()> = Mutex::new(());
     let cwd = directory
         .map(|(path, identity)| setup_directory(Path::new(path), identity))
         .transpose()?;
-    // Serialize the brief period during which this adapter owns inheritable handles.
-    static INHERITANCE: Mutex<()> = Mutex::new(());
     let (env, path) = environment(request)?;
     let program = executable(program, path.as_deref())?;
     let mut line = command_line(&request.argv)?;
@@ -669,18 +684,8 @@ fn launch(
         inherit: 1,
     };
     let (stdout, child_stdout) = pipe(true, &security)?;
-    let (stdin, child_stdin) = if request.stdin.is_some() {
-        let (parent, child) = pipe(false, &security)?;
-        (Some(parent), child)
-    } else {
-        (None, null_device(true, &security)?)
-    };
-    let (stderr, child_stderr) = if request.max_stderr > 0 {
-        let (parent, child) = pipe(true, &security)?;
-        (Some(parent), child)
-    } else {
-        (None, null_device(false, &security)?)
-    };
+    let (stdin, child_stdin) = optional_pipe(request.stdin.is_some(), false, &security)?;
+    let (stderr, child_stderr) = optional_pipe(request.max_stderr > 0, true, &security)?;
     let handles = [
         child_stdin.as_raw_handle(),
         child_stdout.as_raw_handle(),

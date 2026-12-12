@@ -332,6 +332,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
 mod tests {
     use super::*;
     use tauminus_domain::agent_launch::AgentCli;
+    #[cfg(unix)]
     use tauminus_domain::agent_status::Source;
 
     /// Exercise the foreground IPC command with an inert helper. Its stdout

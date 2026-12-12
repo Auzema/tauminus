@@ -221,16 +221,22 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     // credentials, flock and umask through safe wrappers. rustix provides
     // Linux pidfds and socket messages with owned descriptors. serde and
     // serde_json: the journal and the Codex app-server messages. sha2: the
-    // run ticket digest.
+    // run ticket digest. On Windows only: windows-sys for the job object,
+    // the socket folder's ACL and the pinned Codex image, uds_windows for the
+    // AF_UNIX socket supervised Codex talks over, and getrandom for that
+    // socket's unguessable name.
     (
         "tauminus-guard",
         &[
+            "getrandom",
             "nix",
             "rustix",
             "serde",
             "serde_json",
             "sha2",
             "tauminus-domain",
+            "uds_windows",
+            "windows-sys",
         ],
     ),
 ];

@@ -161,7 +161,7 @@ fn saved_screens_match_the_expected_rule_and_activity() {
     }
 }
 
-/// Claude Code 2.1.345 on Windows ConPTY (#838). The 64-column capture
+/// Claude Code 2.1.345 on Windows `ConPTY` (#838). The 64-column capture
 /// wraps the question. At 20 columns the question scrolls away, the choices
 /// and footer wrap, and Down moves the selection without answering.
 /// Only the workspace paths and hyperlink ids were anonymized.
@@ -227,7 +227,7 @@ fn a_linked_worktree_reports_permission_at_both_repository_notice_sizes() {
     }
 }
 
-/// Continuous Windows ConPTY recordings with the repository untrusted.
+/// Continuous Windows `ConPTY` recordings with the repository untrusted.
 /// At both sizes the user moves Down, Up, then confirms No.
 #[test]
 fn declining_repository_permissions_returns_the_running_agent_to_idle() {

@@ -40,7 +40,7 @@ fn bookmarks_read_with_their_folders_jump_hosts_and_keys() {
     assert!(!web.key_omitted);
 
     assert_eq!(hosts[1].problem.as_deref(), Some("a RDP session, not SSH"));
-    assert!(hosts[1].hostname.is_empty());
+    assert_eq!(hosts[1].hostname, "");
     assert!(hosts[1].user.is_none());
 
     let db = &hosts[2];

@@ -715,6 +715,12 @@ mod tests {
 
     #[test]
     fn reads_at_most_one_extra_byte_at_the_raw_boundary_and_propagates_errors() {
+        struct Fail;
+        impl Read for Fail {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
         let mut sample = Cursor::new(b"sample");
         assert!(
             read_body(
@@ -734,12 +740,6 @@ mod tests {
             )
             .is_err()
         );
-        struct Fail;
-        impl Read for Fail {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-        }
         assert_eq!(
             read_body(
                 &request("inspector_write", "application/octet-stream"),

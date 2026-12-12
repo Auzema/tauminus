@@ -188,6 +188,10 @@ fn invalid(message: impl Into<String>) -> CommandError {
 /// the vault open (`vault_locked` otherwise).
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects services separately from the wire fields"
+)]
 pub(crate) async fn recording_start(
     recordings: State<'_, Arc<Recordings>>,
     agents: State<'_, crate::agents::AgentsState>,

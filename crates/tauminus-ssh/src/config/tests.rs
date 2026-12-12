@@ -707,11 +707,15 @@ fn a_match_block_setting_forwarding_is_reported_not_guessed() {
 
 #[cfg(windows)]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+)]
 fn windows_probe_fixture() {
     let Some(dir) = std::env::var_os("TAUMINUS_TEST_SSH_G_TREE") else {
         return;
     };
-    let dir = std::path::PathBuf::from(dir);
+    let dir = PathBuf::from(dir);
     if std::env::var_os("TAUMINUS_TEST_SSH_G_DESCENDANT").is_some() {
         std::fs::write(dir.join("running"), b"yes").unwrap();
         std::thread::sleep(Duration::from_secs(2));

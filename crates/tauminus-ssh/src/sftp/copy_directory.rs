@@ -14,7 +14,9 @@ const HELPER: &str = include_str!("copy_directory.py");
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn staging_reports_exhausted_storage_separately_from_a_denied_create() {
-    let fixture = r#"import errno, os, sys, tempfile
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let fixture = r"import errno, os, sys, tempfile
 from unittest.mock import patch
 helper = sys.stdin.read()
 with tempfile.TemporaryDirectory() as target:
@@ -23,9 +25,7 @@ with tempfile.TemporaryDirectory() as target:
     for code in (errno.ENOSPC, errno.EDQUOT, errno.EACCES):
         with patch('ctypes.CDLL'), patch('os.mkdir', side_effect=OSError(code, os.strerror(code))):
             exec(helper, {})
-"#;
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
+";
     let mut python = Command::new("python3")
         .args(["-c", fixture])
         .stdin(Stdio::piped())
@@ -50,6 +50,8 @@ with tempfile.TemporaryDirectory() as target:
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn native_file_moves_capture_publish_and_restore_without_replacing_a_name() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
     let fixture = r#"import os, pathlib, subprocess, sys, tempfile
 helper = sys.stdin.read()
 with tempfile.TemporaryDirectory() as folder:
@@ -76,8 +78,6 @@ with tempfile.TemporaryDirectory() as folder:
     assert (root / "target").read_bytes() == b"incoming"
     assert (root / "aside").read_bytes() == b"original"
 "#;
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
     let mut python = Command::new("python3")
         .args(["-c", fixture])
         .stdin(Stdio::piped())

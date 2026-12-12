@@ -496,6 +496,10 @@ impl From<Report> for ReportView {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each independent sync preference"
+)]
 pub(crate) struct SyncPreferencesView {
     hosts: bool,
     snippets: bool,
