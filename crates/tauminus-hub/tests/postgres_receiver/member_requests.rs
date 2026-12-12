@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-fn client(dir: &Path, mode: &str) -> Command {
+pub(super) fn client(dir: &Path, mode: &str) -> Command {
     let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
     command
         .arg(concat!(
@@ -28,6 +28,31 @@ fn proof(dir: &Path, name: &str, vault: VaultId, device: &DeviceKeys) -> Value {
     let signature =
         device.bind_hub_certificate("tauminus-test", vault, hash.as_ref().try_into().unwrap());
     json!({"vault":hex(&vault.0),"device":hex(&device.id().0),"binding":hex(&signature)})
+}
+
+fn item_fixtures(log: &Log, owner: &DeviceKeys) -> Value {
+    let keys = Keyring::open(log, owner).unwrap();
+    let seal = |kind, id: u8, plain: &[u8]| {
+        let item = seal_item(log, &keys, owner, [id; 16], kind, u64::from(id), plain).unwrap();
+        json!({"envelope": STANDARD.encode(item.to_bytes()), "version": hex(&item.digest())})
+    };
+    let (other, _) = Log::create(VaultId::random().unwrap(), owner).unwrap();
+    let other_keys = Keyring::open(&other, owner).unwrap();
+    let foreign = seal_item(
+        &other,
+        &other_keys,
+        owner,
+        [1; 16],
+        KeyKind::Data,
+        1,
+        b"other",
+    )
+    .unwrap();
+    json!({
+        "data": seal(KeyKind::Data, 2, &[b'x'; 8192]),
+        "secret": seal(KeyKind::Secrets, 3, b"synthetic credential"),
+        "foreign": STANDARD.encode(foreign.to_bytes()),
+    })
 }
 
 fn queue_export_behind_downgrade(
@@ -78,6 +103,41 @@ fn exercise_admin_demotion(
     log.extend([&demote]).unwrap();
 }
 
+fn exercise_item_grants(
+    db: &mut Client,
+    log: &mut Log,
+    owner: &DeviceKeys,
+    reader: &DeviceKeys,
+    input: &mut std::process::ChildStdin,
+    output: &mut impl BufRead,
+) {
+    let keys = Keyring::open(log, owner).unwrap();
+    let subject = &reader.card().user;
+    for (step, credentials) in [("grant use", false), ("grant credentials", true)] {
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line.trim_end(), step);
+        let grant = log
+            .set_access(owner, &keys, subject, (Role::Use, credentials), &[])
+            .unwrap();
+        ok(&submit(log.invite(), std::slice::from_ref(&grant)));
+        log.extend([&grant]).unwrap();
+        writeln!(input, "{step}").unwrap();
+    }
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), "remove member");
+    let removal = log.remove_member(owner, &keys, subject, &[]).unwrap();
+    let mut observer = database_config().connect(NoTls).unwrap();
+    let (gate, pid) = gate_vault(db, log.vault());
+    let writer = membership(log.invite(), &[removal]);
+    let removal_pid = blocked_receiver(&mut observer, pid);
+    writeln!(input, "remove member").unwrap();
+    blocked_receiver(&mut observer, removal_pid);
+    gate.commit().unwrap();
+    ok(&writer.wait_with_output().unwrap());
+}
+
 #[test]
 #[ignore = "requires isolated PostgreSQL, Python 3, and OpenSSL (ci/hub-postgres.sh)"]
 fn signed_in_members_use_enrolled_devices_for_each_log_request() {
@@ -121,8 +181,14 @@ fn signed_in_members_use_enrolled_devices_for_each_log_request() {
         tauminus_team::seal_team_log(&log, &keys, &owner, [7; 16], 1, b"private team recording")
             .unwrap();
     ok(&invoke(&["put-team-log"], &sealed.to_bytes()));
-    let inputs = json!({"owner":proof(dir.path(),"owner",vault,&owner),"reader":proof(dir.path(),"reader",vault,&reader),
-        "membership_sequence":log.head().0,"version":hex(&sealed.digest()),"envelope":STANDARD.encode(sealed.to_bytes())});
+    let inputs = json!({
+        "owner": proof(dir.path(), "owner", vault, &owner),
+        "reader": proof(dir.path(), "reader", vault, &reader),
+        "membership_sequence": log.head().0,
+        "version": hex(&sealed.digest()),
+        "envelope": STANDARD.encode(sealed.to_bytes()),
+        "items": item_fixtures(&log, &owner),
+    });
     let mut child = client(dir.path(), "exercise")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -147,15 +213,8 @@ fn signed_in_members_use_enrolled_devices_for_each_log_request() {
     output.read_line(&mut line).unwrap();
     assert_eq!(line.trim_end(), "promote");
     exercise_admin_demotion(&mut db, &mut log, &owner, &reader, &mut input, &mut output);
-    line.clear();
-    output.read_line(&mut line).unwrap();
-    assert_eq!(line.trim_end(), "remove member");
-    let keys = Keyring::open(&log, &owner).unwrap();
-    let removal = log
-        .remove_member(&owner, &keys, &reader.card().user, &[])
-        .unwrap();
-    ok(&submit(log.invite(), &[removal]));
-    writeln!(input, "remove member").unwrap();
+    exercise_item_grants(&mut db, &mut log, &owner, &reader, &mut input, &mut output);
     drop(input);
     assert!(child.wait().unwrap().success());
+    assert_eq!(stored(&mut db, vault).len(), 2);
 }

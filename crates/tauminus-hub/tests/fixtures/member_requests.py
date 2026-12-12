@@ -106,8 +106,57 @@ def check_recording_audit(data, env, access, request):
     print("The admin found both grant and revoke after revocation; audit row shapes and identifiers matched.", file=sys.stderr)
 
 
+def check_item_uploads(data, request):
+    def put(status, who="owner", **fields):
+        request("put", status, who=who, **fields)
+
+    items = data["items"]
+    put(401, token="owner-use")
+    put(403, who="reader")
+    put(403, leaf="other")
+    put(403, envelope=items["foreign"])
+    put(400, subject="owner")
+    put(400, envelope="invalid base64!")
+    put(400, envelope=items["data"]["envelope"].rstrip("="))
+    put(400, envelope=data["envelope"])  # A signed recording is not a vault item.
+    wire = bytearray(base64.b64decode(items["data"]["envelope"]))
+    wire[-1] ^= 1
+    put(403, envelope=base64.b64encode(wire).decode())
+    put(400, envelope=base64.b64encode(bytes(4 * 1024 * 1024 + 1)).decode())
+    request("use", 403, who="owner")
+    put(204)
+    put(204)
+    put(204, item="secret")
+    request("use", 200, who="owner")
+    request("use", 401, who="owner", token="owner-put")
+    request("use", 400, who="owner", padding=8192)
+    request("use", 400, version="not a digest")
+    request("use", 400, subject="owner")
+    request("use", 403, who="owner", version=data["version"])
+    request("use", 403)  # The reader starts with view only.
+
+
+def check_item_grants(request):
+    print("grant use", flush=True)
+    assert input() == "grant use"
+    request("put", 403, who="owner")  # Even the original writer needs a fresh checkpoint.
+    request("use", 200)
+    request("use", 403, leaf="other")
+    request("use", 403, item="secret")
+    print("grant credentials", flush=True)
+    assert input() == "grant credentials"
+    request("use", 200, item="secret")
+    print("remove member", flush=True)
+    assert input() == "remove member"
+    request("use", 403)  # Queued behind the signed removal.
+    request("use", 403)
+    request("use", 403, item="secret")
+    request("use", 200, who="owner")
+    print("Item upload, use, separate credential grant and queued removal passed.", file=sys.stderr)
+
+
 def exercise():
-    data = json.loads(input())
+    data = json.loads(input()) if mode == "exercise" else None
     provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Authority)
     read = "tauminus.logs.view"
     both = read + " tauminus.logs.export"
@@ -116,6 +165,12 @@ def exercise():
                        "owner-admin": ("owner", manage), "reader-admin": ("reader", manage),
                        "owner-read": ("owner", read), "bound": ("reader", read),
                        "other-leaf": ("reader", read), "short": ("reader", read)}
+    for name in ("owner", "reader"):
+        provider.tokens[name + "-put"] = (name, "tauminus.items.write")
+        provider.tokens[name + "-use"] = (name, "tauminus.items.use")
+    if mode == "saved":
+        for member in ("owner", "reader"):
+            provider.tokens[member] = (member, "tauminus.items.write tauminus.items.use")
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(profile / "server.pem", profile / "server.key")
     provider.socket = tls.wrap_socket(provider.socket, server_side=True)
@@ -135,20 +190,34 @@ def exercise():
         address = ready.get(timeout=12).strip()
         assert address.startswith("127.0.0.1:")
         port = int(address.split(":")[1])
+        if mode == "saved":
+            print("https://" + address, flush=True)
+            sys.stdin.read()
+            return
         envelope = base64.b64decode(data["envelope"])
 
-        def request(action, expected, who="reader", token=None, leaf=None, scheme="Bearer", **overrides):
+        def request(action, expected, who="reader", token=None, leaf=None, scheme="Bearer",
+                    item="data", padding=0, **overrides):
             leaf = leaf or who
             ctx = ssl.create_default_context(cafile=str(profile/"ca.pem"))
             ctx.minimum_version = ssl.TLSVersion.TLSv1_3
             ctx.load_cert_chain(profile/(leaf + ".pem"), profile/(leaf + ".key"))
             body = dict(data[who])
-            if action in ("view", "export"):
+            resource = "team-logs"
+            expected_bytes = envelope
+            if action in ("put", "use"):
+                resource = "items"
+                token = token or who + "-" + action
+                record = data["items"][item]
+                field = "envelope" if action == "put" else "version"
+                body[field] = record[field]
+                expected_bytes = base64.b64decode(record["envelope"])
+            elif action in ("view", "export"):
                 body["version"] = data["version"]
             body.update(overrides)
             conn = http.client.HTTPSConnection("localhost", port, context=ctx, timeout=12)
             try:
-                conn.request("POST", "/v1/team-logs/" + action, json.dumps(body),
+                conn.request("POST", f"/v1/{resource}/{action}", json.dumps(body) + " " * padding,
                              {"Authorization": scheme + " " + (token or who), "Content-Type":"application/json"})
                 reply = conn.getresponse()
                 assert reply.status == expected, (action, reply.status, expected)
@@ -158,7 +227,7 @@ def exercise():
                     return json.loads(reply.read())
                 if expected == 200:
                     assert reply.getheader("Content-Type") == "application/octet-stream"
-                    assert reply.read() == envelope
+                    assert reply.read() == expected_bytes
                 else:
                     assert reply.read() == b""
             finally:
@@ -169,6 +238,7 @@ def exercise():
             request("access", expected, who=who, token=token, grant=grant,
                     target_device=data[target]["device"], **kwargs)
 
+        check_item_uploads(data, request)
         request("view", 403)
         request("export", 403)
         request("export", 403, who="owner")
@@ -182,6 +252,7 @@ def exercise():
         access("view_and_export", target="owner")
         request("view", 200)
         request("view", 200, scheme="bearer")
+        request("view", 400, padding=8192)
         request("export", 403)
         request("export", 200, who="owner")
         request("export", 401, who="owner", token="owner-read")
@@ -229,8 +300,7 @@ def exercise():
         request("view", 200)
         request("export", 200)
         print("Admin HTTPS grants, queued downgrade and explicit revocation passed from zero grants.", file=sys.stderr)
-        print("remove member", flush=True)
-        assert input() == "remove member"
+        check_item_grants(request)
         request("view", 403)
         request("export", 403)
         access("view", expected=403)
@@ -246,7 +316,7 @@ def exercise():
 
 if mode == "prepare":
     prepare()
-elif mode == "exercise":
+elif mode in ("exercise", "saved"):
     exercise()
 else:
     raise ValueError("unexpected fixture mode")

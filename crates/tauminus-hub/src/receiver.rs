@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use postgres::fallible_iterator::FallibleIterator as _;
 use postgres::types::ToSql;
-use postgres::{Client, NoTls};
+use postgres::{Client, NoTls, Transaction};
 use tauminus_team::{DeviceId, Entry, Hash, Invite, KeyKind, Log, Role, SealedItem, VaultId};
 
 use super::{AuditRow, MAX_ENTRY, audit_row, read_entries};
@@ -231,6 +231,18 @@ pub(super) fn put() -> Result<(), Error> {
     if checkpoint(&locked)? != log.invite() {
         return Err("membership changed before this write could commit".into());
     }
+    insert_item(&mut tx, &item, digest, &wire)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Insert a verified write while holding the vault lock at its signed checkpoint.
+pub(super) fn insert_item(
+    tx: &mut Transaction<'_>,
+    item: &SealedItem,
+    digest: Hash,
+    wire: &[u8],
+) -> Result<(), Error> {
     tx.execute(
         "INSERT INTO tauminus_hub.item_versions (vault, item_id, digest, envelope)
                 VALUES ($1,$2,$3,$4) ON CONFLICT (vault,digest) DO NOTHING",
@@ -241,7 +253,6 @@ pub(super) fn put() -> Result<(), Error> {
             &wire,
         ],
     )?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -255,6 +266,18 @@ pub(super) fn use_item(vault: VaultId, member: DeviceId, digest: Hash) -> Result
     if checkpoint(&tx.query_one(LOCK, &[&&vault.0[..]])?)? != log.invite() {
         return Err("membership changed before this item could be released".into());
     }
+    let envelope = release_item(&mut tx, &log, member, digest)?;
+    tx.commit()?;
+    Ok(envelope)
+}
+
+pub(super) fn release_item(
+    tx: &mut Transaction<'_>,
+    log: &Log,
+    member: DeviceId,
+    digest: Hash,
+) -> Result<Vec<u8>, Error> {
+    let vault = log.vault();
     let row = tx
         .query_opt(
             "SELECT envelope FROM tauminus_hub.item_versions WHERE vault=$1 AND digest=$2",
@@ -267,8 +290,7 @@ pub(super) fn use_item(vault: VaultId, member: DeviceId, digest: Hash) -> Result
         return Err("inconsistent item version in the Hub database".into());
     }
     log.check_use(member, item.header.kind == KeyKind::Secrets)?;
-    item.verify_stored_version(&log)?;
-    tx.commit()?;
+    item.verify_stored_version(log)?;
     Ok(envelope)
 }
 

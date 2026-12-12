@@ -5,8 +5,9 @@
 
 use crate::{
     member_auth::{self, DeviceProof, Error},
-    team_logs,
+    receiver, team_logs,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::{
     Method, Request, Response, StatusCode,
@@ -19,13 +20,15 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
-use tauminus_team::{DeviceId, VaultId};
+use tauminus_team::{DeviceId, Hash, SealedItem, VaultId};
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
 
 mod identity;
 const LIMIT: Duration = Duration::from_secs(8);
 const CONNECTION_LIMIT: Duration = Duration::from_secs(45);
+const REQUEST_LIMIT: usize = 8192;
+const PUT_LIMIT: usize = REQUEST_LIMIT + crate::MAX_ENTRY.div_ceil(3) * 4;
 // A disconnected caller cannot orphan unbounded blocking database reads.
 static WORK: Semaphore = Semaphore::const_new(4);
 type Reply = Response<Full<Bytes>>;
@@ -33,11 +36,20 @@ type Transfer = std::sync::OnceLock<Arc<tokio::sync::SemaphorePermit<'static>>>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LogRequest {
+struct VersionRequest {
     vault: String,
     device: String,
     binding: String,
     version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutRequest {
+    vault: String,
+    device: String,
+    binding: String,
+    envelope: String,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +75,8 @@ struct AuditRequest {
 
 #[derive(Clone, Copy)]
 enum Route {
+    PutItem,
+    UseItem,
     Release(team_logs::Action),
     SetAccess,
     AuditAccess,
@@ -76,12 +90,54 @@ fn device_proof(vault: &str, device: &str, binding: &str) -> Result<DeviceProof,
     })
 }
 
+fn version_request(bytes: &[u8]) -> Result<(DeviceProof, Hash), Error> {
+    let request: VersionRequest = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    let proof = device_proof(&request.vault, &request.device, &request.binding)?;
+    let version = crate::parse_hash(&request.version).map_err(|_| Error::Invalid)?;
+    Ok((proof, version))
+}
+
+fn put_item(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
+    let request: PutRequest = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    let proof = device_proof(&request.vault, &request.device, &request.binding)?;
+    let wire = STANDARD
+        .decode(request.envelope)
+        .map_err(|_| Error::Invalid)?;
+    if wire.len() > crate::MAX_ENTRY {
+        return Err(Error::Invalid);
+    }
+    let item = SealedItem::from_bytes(&wire).map_err(|_| Error::Invalid)?;
+    let digest = item.digest();
+    member_auth::with_verified_member(
+        caller,
+        &proof,
+        |_, _, _| Ok(()),
+        |tx, log, member| {
+            if item.header.writer != member.device() || item.header.vault != member.vault() {
+                return Err("item does not match the enrolled writer and vault".into());
+            }
+            item.verify_new_write(log)?;
+            receiver::insert_item(tx, &item, digest, &wire)
+        },
+    )?;
+    Ok(reply(StatusCode::NO_CONTENT, Vec::new()))
+}
+
 fn execute(route: Route, caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
     match route {
+        Route::PutItem => put_item(caller, bytes),
+        Route::UseItem => {
+            let (proof, version) = version_request(bytes)?;
+            let sealed = member_auth::with_verified_member(
+                caller,
+                &proof,
+                |_, _, _| Ok(()),
+                |tx, log, member| receiver::release_item(tx, log, member.device(), version),
+            )?;
+            Ok(reply(StatusCode::OK, sealed))
+        }
         Route::Release(action) => {
-            let request: LogRequest = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
-            let proof = device_proof(&request.vault, &request.device, &request.binding)?;
-            let version = crate::parse_hash(&request.version).map_err(|_| Error::Invalid)?;
+            let (proof, version) = version_request(bytes)?;
             let sealed = member_auth::with_verified_member(
                 caller,
                 &proof,
@@ -162,6 +218,8 @@ async fn receive(
         req.method(),
         req.uri().path_and_query().map(PathAndQuery::as_str),
     ) {
+        (&Method::POST, Some("/v1/items/put")) => ("tauminus.items.write", Route::PutItem),
+        (&Method::POST, Some("/v1/items/use")) => ("tauminus.items.use", Route::UseItem),
         (&Method::POST, Some("/v1/team-logs/view")) => (
             "tauminus.logs.view",
             Route::Release(team_logs::Action::View),
@@ -196,7 +254,11 @@ async fn receive(
         .set(Arc::clone(&permit))
         .map_err(|_| Error::Unavailable)?;
     let caller = auth.resolve(token, leaf, scope).await?;
-    let bytes = timeout(LIMIT, Limited::new(req.into_body(), 8192).collect())
+    let limit = match route {
+        Route::PutItem => PUT_LIMIT,
+        _ => REQUEST_LIMIT,
+    };
+    let bytes = timeout(LIMIT, Limited::new(req.into_body(), limit).collect())
         .await
         .map_err(|_| Error::Invalid)?
         .map_err(|_| Error::Invalid)?
