@@ -493,7 +493,9 @@ function DocumentView({
       {doc.body.kind === "pdf" && (
         <PdfPreview key={doc.generation} bytes={doc.body.bytes} name={name} />
       )}
-      {doc.body.kind === "image" && <ImagePreview blob={doc.body.blob} name={name} />}
+      {doc.body.kind === "image" && (
+        <ImagePreview key={doc.generation} blob={doc.body.blob} name={name} />
+      )}
       {text?.rangeSize && (
         <RangeControls
           offset={text.rangeOffset ?? 0}
@@ -653,14 +655,21 @@ function ViewSwitch({ view, change }: { view: ViewMode; change: (view: ViewMode)
 
 function ImagePreview({ blob, name }: { blob: Blob; name: string }) {
   const image = useRef<HTMLImageElement>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const url = URL.createObjectURL(blob);
     if (image.current) image.current.src = url;
     return () => URL.revokeObjectURL(url);
   }, [blob]);
+  if (failed)
+    return (
+      <p role="alert" className="tm-editor-empty">
+        This image could not be opened.
+      </p>
+    );
   return (
     <div className="tm-editor-image">
-      <img ref={image} alt={name} />
+      <img ref={image} alt={name} onError={() => setFailed(true)} />
     </div>
   );
 }
