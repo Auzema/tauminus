@@ -61,8 +61,6 @@ interface PaneTreeProps {
   onSpace?: ((space: { width: number; height: number }) => void) | undefined;
   /** The folder of a pane's own project, which the paste question names. */
   projectOf?: ((paneId: PaneId) => string | undefined) | undefined;
-  /** The Git branch of a pane's project, for its command input. */
-  branchOf?: ((paneId: PaneId) => string | undefined) | undefined;
 }
 
 /** What a separator says it moves, by the direction of its split. */
@@ -92,7 +90,6 @@ export function PaneTree({
   shell,
   onSpace,
   projectOf,
-  branchOf,
 }: PaneTreeProps) {
   const split = tab.root.kind === "split";
   const filling = maximized && split ? tab.focused : undefined;
@@ -126,7 +123,6 @@ export function PaneTree({
         onReview={onReview}
         onFixRuntime={onFixRuntime}
         projectOf={projectOf}
-        branchOf={branchOf}
       />
       {filling !== undefined && (
         <HiddenMark
@@ -237,7 +233,6 @@ function Node({
   onReview,
   onFixRuntime,
   projectOf,
-  branchOf,
 }: NodeProps) {
   if (node.kind === "pane") {
     return (
@@ -257,7 +252,6 @@ function Node({
         onReview={onReview}
         onFixRuntime={onFixRuntime}
         projectOf={projectOf}
-        branchOf={branchOf}
       />
     );
   }
@@ -285,7 +279,6 @@ function Node({
       onReview={onReview}
       onFixRuntime={onFixRuntime}
       projectOf={projectOf}
-      branchOf={branchOf}
       hidden={hidden}
       onLayoutChanged={onLayoutChanged}
     />
@@ -313,7 +306,6 @@ function SplitGroup({
   onReview,
   onFixRuntime,
   projectOf,
-  branchOf,
   hidden,
   onLayoutChanged,
 }: NodeProps & {
@@ -368,7 +360,6 @@ function SplitGroup({
               onReview={onReview}
               onFixRuntime={onFixRuntime}
               projectOf={projectOf}
-              branchOf={branchOf}
             />
           </Panel>
         </ChildPanel>
@@ -463,7 +454,6 @@ function TerminalPane({
   onReview,
   onFixRuntime,
   projectOf,
-  branchOf,
 }: {
   workspace: Workspace<TerminalController, SessionSpec>;
   paneId: PaneId;
@@ -481,7 +471,6 @@ function TerminalPane({
   onReview: ((retry: () => void, host: string | undefined) => void) | undefined;
   onFixRuntime: ((host: string | undefined) => void) | undefined;
   projectOf: ((paneId: PaneId) => string | undefined) | undefined;
-  branchOf?: ((paneId: PaneId) => string | undefined) | undefined;
 }) {
   const controller = workspace.terminal(paneId);
   const paneName = useSyncExternalStore(workspace.subscribe, () => workspace.paneName(paneId));
@@ -559,7 +548,6 @@ function TerminalPane({
         {...(onReview ? { onReview } : {})}
         {...(onFixRuntime ? { onFixRuntime } : {})}
         project={projectOf?.(paneId)}
-        branch={branchOf?.(paneId)}
         tab={tabName ?? (title || controller.defaultTitle || "Terminal")}
         onZoom={
           shell

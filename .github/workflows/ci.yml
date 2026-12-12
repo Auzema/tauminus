@@ -45,18 +45,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
             libayatana-appindicator3-dev librsvg2-dev openssh-server busybox-static socat tmux mosh \
-            zlib1g-dev xvfb xauth
+            zlib1g-dev xvfb xauth zsh fish
           # The Telnet tests run BusyBox's telnetd, which the static build has;
           # the serial tests join two pseudo-terminals with socat; the
           # reconnect test joins a tmux session again; the Mosh test runs
           # mosh-server and mosh-client; zlib is for building OpenSSH's test
-          # security key (ci/sk-agent.sh).
+          # security key (ci/sk-agent.sh); zsh and fish 3 run the shell
+          # integration tests.
           echo "TAUMINUS_BUSYBOX=/bin/busybox" >> "$GITHUB_ENV"
+          echo "TAUMINUS_REQUIRE_SHELLS=1" >> "$GITHUB_ENV"
 
-      # Mosh is for macOS and Linux; the macOS job runs its test too.
-      - name: Install Mosh on macOS
+      # Mosh is for macOS and Linux; the macOS job runs its test too. A bash
+      # of 4.4 or later runs the tests of command marks, which macOS's own
+      # bash 3.2 cannot send.
+      - name: Install Mosh and bash on macOS
         if: runner.os == 'macOS'
-        run: brew install mosh
+        run: brew install mosh bash
 
       # The password and keyboard-interactive tests need an sshd that checks
       # passwords, which only root can run. The runner is thrown away after.

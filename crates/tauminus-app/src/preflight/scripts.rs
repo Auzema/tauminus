@@ -168,10 +168,6 @@ pub(super) const POSIX_SHELLS: [&str; 22] = [
 /// command, sh may be dash, csh may be BSD csh), so its status is judged afterwards.
 pub(super) const HARD_VERSION_SHELLS: [&str; 4] = ["bash", "zsh", "fish", "pwsh"];
 
-/// Shells that take no `-l` login flag as a terminal argument: elvish has no such option
-/// and in scsh `-l` loads a file.
-pub(super) const NO_LOGIN_FLAG: [&str; 2] = ["elvish", "scsh"];
-
 fn shells_body() -> Cow<'static, str> {
     let soft: Vec<_> = POSIX_SHELLS
         .iter()

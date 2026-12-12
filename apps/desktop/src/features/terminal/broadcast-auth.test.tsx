@@ -301,7 +301,7 @@ describe("broadcast at authentication prompts", () => {
     const [left, right] = paneIds(app.workspace.activeTab!.root);
     app.workspace.focusPane(left!);
     await write(one, "\r\n\x1b]133;A\x07$ \x1b]133;B\x07git sta");
-    // The first marked prompt gives the command input its strip once.
+    // The new panes still fit their grids; a resize would drop the request.
     await settled(one);
     expect(await one.complete()).toBe(true);
     const entry = one.getCompletion()!.items.findIndex((item) => item.name === "status");

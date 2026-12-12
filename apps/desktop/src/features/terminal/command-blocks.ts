@@ -18,7 +18,7 @@ export interface LineMarker {
   dispose(): void;
 }
 
-interface CommandBlock {
+export interface CommandBlock {
   readonly id: number;
   /** Where the typed command starts: its line and column. */
   readonly command: LineMarker;
@@ -34,8 +34,6 @@ interface CommandBlock {
   readonly ms: number | undefined;
   /** The exit status D carried; `undefined` when it carried none. */
   readonly exit: number | undefined;
-  /** The command as the input sent it; otherwise read from the screen. */
-  readonly sent: string | undefined;
 }
 
 interface Open {
@@ -44,7 +42,6 @@ interface Open {
   folder: string | undefined;
   output?: LineMarker | undefined;
   startedAt?: number | undefined;
-  sent?: string | undefined;
 }
 
 interface BlockDeps {
@@ -118,11 +115,6 @@ export class BlockTracker {
     }
   }
 
-  /** The input sent `text` as the command of the prompt waiting now. */
-  submitted(text: string): void {
-    if (this.#open && !this.#open.output) this.#open.sent = text;
-  }
-
   /** The block holding buffer line `line`, newest first. O(b). */
   at(line: number): CommandBlock | undefined {
     for (let i = this.blocks.length - 1; i >= 0; i -= 1) {
@@ -130,6 +122,32 @@ export class BlockTracker {
       if (block && block.command.line <= line && line <= lastLine(block)) return block;
     }
     return undefined;
+  }
+
+  /**
+   * The terminal blanked lines in place: a blanked line keeps its markers,
+   * and a block there would frame what replaced it. `gone(first, last)`
+   * says, from a block's first and last lines, whether it went; a command
+   * still running ends, so far, at `openEnd`, the cursor's line. Says
+   * whether blocks went. O(b).
+   */
+  erased(gone: (first: number, last: number) => boolean, openEnd: number): boolean {
+    let changed = false;
+    const open = this.#open;
+    if (open && gone(open.command.line, Math.max(open.command.line, openEnd))) {
+      this.#drop(open);
+      this.#open = undefined;
+      changed = true;
+    }
+    this.#blocks = this.#blocks.filter((block) => {
+      const went = gone(block.command.line, lastLine(block));
+      if (went) {
+        dispose(block);
+        changed = true;
+      }
+      return !went;
+    });
+    return changed;
   }
 
   dispose(): void {
@@ -144,7 +162,7 @@ export class BlockTracker {
     this.#open = undefined;
     if (!open) return false;
     const end = this.#deps.mark();
-    const typed = open.sent ?? this.#deps.commandText(open.command, open.commandX, open.output);
+    const typed = this.#deps.commandText(open.command, open.commandX, open.output);
     if (!end || !typed.trim()) {
       this.#drop(open);
       end?.dispose();
@@ -160,7 +178,6 @@ export class BlockTracker {
       folder: open.folder,
       ms: open.startedAt === undefined ? undefined : Math.max(0, this.#deps.now() - open.startedAt),
       exit: code === undefined ? undefined : Number(code),
-      sent: open.sent,
     });
     this.#next += 1;
     while (this.#blocks.length > this.#max) {
@@ -194,4 +211,23 @@ function dispose(block: CommandBlock): void {
   block.command.dispose();
   block.output?.dispose();
   block.end.dispose();
+}
+
+/** Run time as a block's header shows it: `0.07s`, `1.4s`, `2m 05s`. */
+export function runTime(ms: number): string {
+  if (ms < 1000) return `${(ms / 1000).toFixed(2)}s`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1000);
+  return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+}
+
+/** The folder a block names: the last part of a long path keeps its `~` or drive. */
+export function placeOf(folder: string | undefined, home?: string): string {
+  if (!folder) return "";
+  // OSC 7 writes a Windows folder as a URL path: `/C:/work`.
+  if (/^\/[A-Za-z]:\//u.test(folder)) return folder.slice(1).replaceAll("/", "\\");
+  if (home && (folder === home || folder.startsWith(`${home}/`) || folder.startsWith(`${home}\\`)))
+    return `~${folder.slice(home.length)}`;
+  return folder;
 }

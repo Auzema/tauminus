@@ -413,9 +413,6 @@ export function Root({
   // hold panes of other projects. O(P) per pane that renders.
   const projectOf = (pane: PaneId) =>
     active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
-  // The focused pane's project branch, for every pane in that project.
-  const branchOf = (pane: PaneId) =>
-    statusProject && projectOf(pane) === statusProject.path ? statusBranch : undefined;
   const retained = useSyncExternalStore(workspace.subscribe, workspace.getRetainedTerminals);
   const shutdownImpact = computeQuitImpact({
     tabs,
@@ -623,8 +620,13 @@ export function Root({
           <FirstLaunchHint shell={shell} />
           <AutoInputReport store={shell.terminalInput.automaticInput} />
           {project && <MissingSpaceBanner shell={shell} project={project} />}
-          {/* One 8 px gutter with the tab strip: the first tab starts where the pane card does. */}
-          <div data-work-area className="relative min-h-0 min-w-0 flex-1 overflow-hidden px-2 pb-2">
+          {/* One 8 px gutter with the tab strip: the first tab starts where the pane card does.
+              The card reaches the status bar, as the Inspector's tree does; on a phone it
+              keeps the gutter above the input row. */}
+          <div
+            data-work-area
+            className={`relative min-h-0 min-w-0 flex-1 overflow-hidden px-2${phone ? " pb-2" : ""}`}
+          >
             {/* Under an open file the sessions keep running, out of reach of focus. */}
             <div className="contents" inert={editing && !suspended}>
               {tabs
@@ -746,7 +748,6 @@ export function Root({
                           })}
                       onSpace={shell.tabs.setWorkArea}
                       projectOf={projectOf}
-                      branchOf={branchOf}
                       onUnlockVault={(retry) => shell.hostActions.unlockVaultThen(retry)}
                       onFixRuntime={(host) => shell.hostActions.openHostSettings(host ?? null)}
                       {...(shell.sync

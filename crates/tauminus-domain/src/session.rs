@@ -121,6 +121,11 @@ pub struct LocalShell {
     /// Set on top of what the app inherited, as `mosh-client` needs its
     /// session key in `MOSH_KEY`.
     pub env: Vec<(String, String)>,
+    /// Sets the shell up to mark its prompts and commands (OSC 133) and
+    /// report its folder (OSC 7), where the launcher knows how. Only a
+    /// terminal the user types in asks for it: an agent or a transport
+    /// client never does.
+    pub integration: bool,
 }
 
 impl fmt::Debug for LocalShell {
@@ -132,6 +137,7 @@ impl fmt::Debug for LocalShell {
             .field("args", &self.args)
             .field("cwd", &self.cwd)
             .field("env", &names)
+            .field("integration", &self.integration)
             .finish()
     }
 }
@@ -156,5 +162,6 @@ mod tests {
         assert_eq!(shell.program, None);
         assert_eq!(shell.args, Vec::<String>::new());
         assert_eq!(shell.cwd, None);
+        assert!(!shell.integration);
     }
 }

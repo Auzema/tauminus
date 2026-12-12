@@ -276,6 +276,22 @@ async fn system_default_clears_only_the_local_preference() {
 }
 
 #[tokio::test]
+async fn a_windows_port_of_a_posix_shell_starts_as_a_login_shell() {
+    let (preflight, _) = setup(round(concat!(
+        "found\tbash.exe\tC:\\Program Files\\Git\\bin\\bash.exe\tGNU bash, version 5.2.37(1)-release (x86_64-pc-msys)\tunknown\tno\n",
+        "found\tpowershell.exe\tC:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\t5.1\tunknown\tno\n",
+    )));
+    let result = preflight
+        .preflight_run(&HostRef::Local, OsFamily::Windows, 1)
+        .await
+        .unwrap();
+    let shells = &result.probe("shells").unwrap().data;
+    let args = |name: &str| &shells.iter().find(|s| s.name == name).unwrap().args;
+    assert_eq!(args("bash.exe"), &["-l"]);
+    assert_eq!(args("powershell.exe"), &Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn a_rescan_keeps_the_observed_spelling_of_the_chosen_windows_shell() {
     let back = r"D:\Git\bin\bash.exe";
     let mixed = r"D:/Git/bin\bash.exe";

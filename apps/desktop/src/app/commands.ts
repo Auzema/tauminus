@@ -27,6 +27,13 @@ export interface Command {
   group: CommandGroup;
   /** `undefined` when the command can run, else why it cannot. Read again on every run. */
   available?: () => string | undefined;
+  /**
+   * A key bound to it goes on to the terminal while it cannot run, as a
+   * full-screen program or the shell may use the key.
+   */
+  keyPassesWhenUnavailable?: boolean;
+  /** A key bound to it is left to a text field outside the terminal, which moves its caret with it. */
+  keyLeftToFields?: boolean;
   run: () => void | Promise<void>;
 }
 
@@ -66,6 +73,16 @@ export class CommandRegistry {
   /** The reason `id` cannot run now, `undefined` when it can or is unknown. */
   unavailableReason(id: string): string | undefined {
     return this.#commands.get(id)?.available?.();
+  }
+
+  /**
+   * Whether a key bound to `id` should go on now: to the terminal while the
+   * command cannot run, or to the text field outside a terminal it came from.
+   */
+  passesKey(id: string, target?: EventTarget | null): boolean {
+    const command = this.#commands.get(id);
+    if (command?.keyLeftToFields && isTextField(target)) return true;
+    return Boolean(command?.keyPassesWhenUnavailable && command.available?.() !== undefined);
   }
 
   /**
@@ -429,6 +446,51 @@ export function registerCommands(shell: Workbench): void {
     () => shell.activeController()?.terminal.clear(),
     needTerminal,
   );
+  const NO_COMMANDS = "This pane has no finished command to move to";
+  const COPY_SAID: Partial<Record<"copied" | "blank" | "failed", string>> = {
+    blank: "Nothing to copy: it is blank",
+    failed: "Could not copy to the clipboard",
+  };
+  for (const [id, label, step] of [
+    ["terminal.previousCommand", "Go to previous command", -1],
+    ["terminal.nextCommand", "Go to next command", 1],
+  ] as const) {
+    registry.register({
+      id,
+      label,
+      group: "Terminal & agents",
+      keywords: ["jump", "scroll", "block", "mark"],
+      keyPassesWhenUnavailable: true,
+      keyLeftToFields: true,
+      available: () => (shell.activeController()?.canJump ? undefined : NO_COMMANDS),
+      run: () => {
+        shell.activeController()?.jumpToCommand(step);
+      },
+    });
+  }
+  for (const [id, label, part, done] of [
+    ["terminal.copyCommand", "Copy command", "command", "Copied command"],
+    ["terminal.copyOutput", "Copy command output", "output", "Copied output"],
+  ] as const) {
+    registry.register({
+      id,
+      label,
+      group: "Terminal & agents",
+      keywords: ["block", "clipboard", "last", "result"],
+      available: () => {
+        const block = shell.activeController()?.copyTarget;
+        if (!block) return "This pane has no finished command";
+        return part === "output" && !block.hasOutput ? "That command printed nothing" : undefined;
+      },
+      run: async () => {
+        const controller = shell.activeController();
+        const block = controller?.copyTarget;
+        if (!controller || !block) return;
+        const result = await controller.copyBlock(block.id, part);
+        shell.hosts.notify(COPY_SAID[result] ?? done);
+      },
+    });
+  }
   for (const [id, label, step] of [
     ["terminal.zoomIn", "Increase terminal font size", 1],
     ["terminal.zoomOut", "Decrease terminal font size", -1],
@@ -720,5 +782,16 @@ export function registerCommands(shell: Workbench): void {
       );
     },
     () => missing(shell.updates, "Updates"),
+  );
+}
+
+/** A field that edits text, other than the terminal's own input. */
+function isTextField(target: EventTarget | null | undefined): boolean {
+  if (!(target instanceof HTMLElement) || target.closest(".xterm")) return false;
+  return (
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLInputElement &&
+      !["button", "checkbox", "radio"].includes(target.type)) ||
+    target.isContentEditable
   );
 }

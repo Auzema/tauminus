@@ -275,11 +275,14 @@
 .inspector-search input::placeholder {
   color: var(--tm-dim);
 }
+/* It scrolls down to the status bar; its last row ends 12px above it, as the
+   reference's tree does. */
 .inspector-tree {
   position: relative;
   overflow: auto;
   min-height: 0;
   flex: 1;
+  padding-bottom: 12px;
 }
 /* The virtualizer supplies the row height for the current frame. */
 .inspector-row {
@@ -836,6 +839,8 @@ output.inspector-note {
   overflow: auto;
   min-width: 0;
   user-select: text;
+  /* It scrolls down to the status bar, as the tree does: its end keeps 12px clear. */
+  padding-bottom: 12px;
 }
 .git-diff-head {
   display: flex;

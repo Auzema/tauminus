@@ -440,7 +440,7 @@ export class Workbench {
   /** Runs the action bound to a key event. Returns true when it handled the key. */
   handleKey(event: KeyboardEvent): boolean {
     const action = this.keymap.match(event);
-    if (!action) {
+    if (!action || this.commands.passesKey(action, event.target)) {
       return false;
     }
     event.preventDefault();

@@ -113,6 +113,7 @@ fn start_of(
             args: argv.collect(),
             cwd: folder.map(Into::into),
             env,
+            integration: false,
         },
         stop,
     ))
