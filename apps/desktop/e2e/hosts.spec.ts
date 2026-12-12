@@ -77,6 +77,15 @@ test.describe("saved hosts", () => {
     await expect(focusedScreen(page)).toContainText("$");
   });
 
+  test("the Hosts header tooltip leaves the first host's menu clickable", async ({ page }) => {
+    const header = sidebar(page).getByRole("button", { name: "More host actions" });
+    const local = sidebar(page).getByRole("button", { name: "More actions for This computer" });
+    await header.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("More host actions");
+    await local.click({ timeout: 3000 });
+    await expect(page.getByRole("menuitem", { name: "New terminal" })).toBeVisible();
+  });
+
   test("the first-launch hint imports ~/.ssh/config", async ({ page }) => {
     const hint = page.getByRole("region", { name: "Getting started" });
     await hint.getByRole("button", { name: "Import from ~/.ssh/config" }).click();

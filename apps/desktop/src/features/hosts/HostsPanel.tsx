@@ -819,12 +819,14 @@ export function HostsPanel({
             <IconButton
               size="sm"
               label="Collapse all hosts and projects"
+              data-tip-side="top"
               icon={<CollapseAll />}
               onClick={() => shell.tree.collapseAll()}
             />
             <IconButton
               size="sm"
               label="More host actions"
+              data-tip-side="top"
               icon={<More />}
               {...headerMenu.buttonProps}
             />
