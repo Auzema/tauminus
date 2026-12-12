@@ -40,5 +40,6 @@ the patched native adapters with the application's locked dependencies. A
 desktop dev-dependency enables the test helpers. The CI matrix checks the
 individual receipt, method and URI results, including Windows URL remapping.
 The manifests register Wry’s existing optional WebKitGTK 2.42 check with
-rustc. GTK keeps its pre-2.40 JavaScript API at the call sites that
+rustc, and the `macos_12_unavailable` cfg its build script sets for debug
+builds on macOS before 12. GTK keeps its pre-2.40 JavaScript API at the call sites that
 support older installations when CI treats warnings as errors.

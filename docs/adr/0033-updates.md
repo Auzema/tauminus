@@ -1,6 +1,7 @@
 # ADR 0033: Updates from the project's releases
 
-- Status: accepted, amended 2026-11-30 (restart flow from the functional spec, 22.3)
+- Status: accepted, amended 2026-11-30 (restart flow from the functional spec, 22.3),
+  amended 2026-12-13 (bundles served from the download host)
 - Date: 2026-10-26
 
 ## Context
@@ -51,7 +52,8 @@ runs in that job.
   characters, and are shown as text.
 - A check gives up after 30 s. A download reports each whole percent
   and is given up after 60 s without a byte, however long it takes in
-  all. Release builds take a bundle only from `https://github.com`.
+  all. Release builds take a bundle only from `https://github.com` or
+  from `https://download.kkloudtarus.net/tauminus/` (see the amendment).
   Installing runs off the async workers, as a `.deb` or `.rpm` waits on
   a password dialog.
 - The app looks when it starts, at most once a day, and the user can
@@ -105,3 +107,27 @@ and checking above are unchanged.
 - The app update is separate from host dependencies (tmux, Herdr Core), which
   are checked and updated per host from Settings, only on request, through the
   host's own install source.
+
+## Amendment 2026-12-13: bundles on the download host
+
+GitHub's release downloads are slow and uneven for many users in Asia.
+The `sign` job now uploads the bundles, their signatures, `latest.json`
+and the macOS `.dmg` to a Cloudflare R2 bucket, `tauminus-releases`,
+under `tauminus/<tag>/`, served at `https://download.kkloudtarus.net`,
+and `latest.json` names the bundles there.
+
+- `latest.json` is still read from the latest GitHub release, so the
+  draft the maintainer publishes stays the last review: until then no
+  copy of the app is pointed at the new bundles.
+- Signatures are unchanged: a bundle installs only when it checks
+  against the public key, wherever it was downloaded from. The host
+  check is a second fence: `https`, that host on its default port, and
+  only the `/tauminus/` folder.
+- The bucket's S3 keys (`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+  `R2_ENDPOINT`) live in the `release` environment beside the signing
+  key, scoped to that one bucket. A tag's folder is never overwritten;
+  the job fails if it holds files, and checks each file is served
+  before it attaches `latest.json` to the release.
+- Whoever controls the Cloudflare account can replace a bundle, but not
+  make the app install it; the worst they can do is make an update
+  fail its signature check.

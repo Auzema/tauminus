@@ -259,7 +259,16 @@ fi"#;
 /// text is parsed.
 pub(super) const OVER_CAP: &str = "over-cap";
 
+// Module autoloading is off and only PowerShell's own modules are loaded. A command
+// PowerShell has not loaded (a utility cmdlet on first use, or a tool name with an extension
+// that is not installed) is otherwise looked up in every module on `PSModulePath`, and the
+// module that answers is imported. Windows PowerShell imports a module such as
+// `AWSPowerShell` just to list its commands, about ten seconds on every run, and a host
+// module that exports one of these names would run inside the probe. The explanation stays
+// out of the script, which travels on a command line.
 const WINDOWS: &str = r#"$ErrorActionPreference = 'Stop'
+$PSModuleAutoLoadingPreference = 'None'
+Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility')), ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Management'))
 $deadline = [DateTime]::UtcNow.AddSeconds(10)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 function Clean($value) { ("$value" -replace '[\t\r]', ' ') -replace '\n', [string][char]30 }

@@ -31,7 +31,12 @@ const MAX_SESSIONS: usize = 20_000;
 const IDENTITY_FORMAT: &str = "#{pid} #{start_time} #{session_id} #{session_created}";
 /// A probe reads a handful of lines: 1 000 windows at 32 bytes is the bound.
 const PROBE_OUTPUT: usize = 64 * 1024;
-const FORMAT_PROBE_SERVER: &str = "P #{pid} #{start_time} #{session_id} #{session_created}";
+/// The creation second only where a session was found: tmux 3.2 crashes its
+/// server expanding a time (`session_created`) with no session to read it
+/// from, and `#{?...}` is the one operator that skips the branch it does not
+/// take (`#{&&:...}` expands both sides). Elsewhere tmux prints it empty.
+const FORMAT_PROBE_SERVER: &str =
+    "P #{pid} #{start_time} #{session_id} #{?session_id,#{session_created},}";
 const FORMAT_PROBE_VERSION: &str = "V #{version}";
 const FORMAT_PROBE_WINDOWS: &str = "W #{window_id} #{window_panes}";
 const FORMAT_CREATED: &str = "P #{pid} #{start_time} #{session_id} #{session_created}";
@@ -3088,7 +3093,10 @@ fn created_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<S
 
 /// The session id and the format that is true only on the server and session
 /// the identity names: pid and start time of the server, id and creation
-/// second of the session. `None` when the identity is not a tmux one.
+/// second of the session. `None` when the identity is not a tmux one. The
+/// session's facts are read only where the target found a session, as in
+/// [`FORMAT_PROBE_SERVER`]: a session that ended or a pane that is gone must
+/// answer `MISMATCH` and not end the user's server.
 fn identity_guard(identity: &TmuxSessionIdentity) -> Option<(String, String)> {
     let (pid, start) = identity
         .key
@@ -3102,8 +3110,9 @@ fn identity_guard(identity: &TmuxSessionIdentity) -> Option<(String, String)> {
     }
     let created = identity.created_seconds;
     let server = format!("#{{&&:#{{==:#{{pid}},{pid}}},#{{==:#{{start_time}},{start}}}}}");
-    let session =
-        format!("#{{&&:#{{==:#{{session_id}},{id}}},#{{==:#{{session_created}},{created}}}}}");
+    let session = format!(
+        "#{{?session_id,#{{&&:#{{==:#{{session_id}},{id}}},#{{==:#{{session_created}},{created}}}}},0}}"
+    );
     Some((id.to_owned(), format!("#{{&&:{server},{session}}}")))
 }
 
@@ -4638,6 +4647,85 @@ mod tests {
         .expect("tmux did not report the failed program's session gone within five seconds");
     }
 
+    /// A session that ended while the server runs on, for the user's other
+    /// sessions: the probe finds it gone, an action bound to it or to its pane
+    /// answers `MISMATCH`, and the server still runs. tmux 3.2 ends its server
+    /// when a format reads the time of a session that is not there.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_real_tmux_session_that_ended_is_gone_and_its_server_runs_on() {
+        let Some(real) = RealTmux::new("ended").await else {
+            return;
+        };
+        let create = |name: &str| {
+            created_tmux_command([
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                FORMAT_CREATED,
+                "-s",
+                name,
+                "--",
+                "/bin/sleep",
+                "30",
+            ])
+            .unwrap()
+        };
+        let keep = SessionName::parse("keep").unwrap();
+        let kept = real.identity(&keep, real.sh(&create("keep"), &[]).await);
+        let ended = SessionName::parse("ended").unwrap();
+        let identity = real.identity(&ended, real.sh(&create("ended"), &[]).await);
+        let pane = real
+            .tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                "ended:",
+                "#{pane_id} #{pane_pid}",
+            ])
+            .1;
+        let (id, pid) = pane.trim().split_once(' ').unwrap();
+        let pane = LaunchPane {
+            id: PaneId(id.trim_start_matches('%').parse().unwrap()),
+            pid: pid.parse().unwrap(),
+        };
+        real.tmux(&["kill-session", "-t", identity.key.runtime_id.as_str()]);
+
+        let id = &identity.key.runtime_id;
+        let reply = real.sh(&probe_command(id.as_str()).unwrap(), &[]).await;
+        assert_eq!(
+            read_probe(id, reply.0, &reply.1),
+            Err(ProbeError::Gone(Some(kept.key.instance.clone()))),
+            "{reply:?}"
+        );
+        for action in [
+            Guarded::End,
+            Guarded::SendKey {
+                key: CancelKey::Escape,
+                pane,
+                launch: "fedcba9876543210fedcba9876543210".to_owned(),
+            },
+        ] {
+            let reply = real
+                .sh(&guarded_command(&identity, &action).unwrap(), &[])
+                .await;
+            assert_eq!(read_action(reply.0, &reply.1), Acted::Mismatch, "{reply:?}");
+        }
+        let reply = real
+            .sh(
+                &agent_pane_command(&identity, "fedcba9876543210fedcba9876543210").unwrap(),
+                &[],
+            )
+            .await;
+        assert_eq!(reply, (Some(0), "MISMATCH\n".to_owned()));
+        assert_eq!(
+            real.tmux(&["list-sessions", "-F", "#{session_name}"]),
+            (Some(0), "keep\n".to_owned()),
+            "the server and the other session are still there"
+        );
+    }
+
     /// A folder that does not exist does not stop tmux: it starts the session
     /// in the home folder, which is why the host is asked first.
     #[tokio::test]
@@ -5342,7 +5430,24 @@ mod tests {
         let (identity, named) = real
             .launch_unread(&second, &launch, "11111111111111111111111111111111")
             .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let pane = named.id.to_string();
+        let mut dead = String::new();
+        for _ in 0..200 {
+            dead = real
+                .tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"])
+                .1;
+            if dead == "1\n" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(dead, "1\n", "the pane ended and was kept");
+        // A tmux built with libutempter removes the pane's login record through
+        // a helper it runs with SIGCHLD at its default, so the signal of a pane
+        // that ends meanwhile is lost: the pane stays dead with no status until
+        // another child of the server ends and the server reaps them all. A
+        // job's end is one.
+        real.tmux(&["run-shell", "true"]);
         let targets = [ProcessTarget {
             key: identity.key,
             pane: named,

@@ -14,6 +14,10 @@
 //! The entry is one line of a line-based config file. The host runs a fixed
 //! POSIX `sh` script; the path and the line reach it as arguments, never as
 //! script text.
+//!
+//! Each write holds an exclusive kernel write lease, which only Linux grants
+//! to an unprivileged process. A macOS host, whose kernel keeps leases for
+//! Apple-entitled callers, refuses with [`EntryError::LeaseUnavailable`].
 
 use std::sync::Arc;
 pub mod registry;

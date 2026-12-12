@@ -21,7 +21,29 @@ fn a_download_comes_from_the_project_s_releases() {
         ))
         .is_ok()
     );
+    assert!(
+        super::check_release_source(&url(
+            "https://download.kkloudtarus.net/tauminus/v1/x.AppImage"
+        ))
+        .is_ok()
+    );
     assert!(super::check_release_source(&url("http://127.0.0.1:8099/x")).is_err());
+    // The download host only over HTTPS, on its default port, in the project's folder.
+    for refused in [
+        "http://download.kkloudtarus.net/tauminus/v1/x.AppImage",
+        "https://download.kkloudtarus.net:8443/tauminus/v1/x.AppImage",
+        "https://download.kkloudtarus.net/other/v1/x.AppImage",
+        "https://download.kkloudtarus.net/tauminusx/v1/x.AppImage",
+        "https://download.kkloudtarus.net/tauminus/../other/x.AppImage",
+        "https://download.kkloudtarus.net/tauminus/%2e%2e/other/x.AppImage",
+        "https://kkloudtarus.net/tauminus/v1/x.AppImage",
+        "https://download.kkloudtarus.net.example.com/tauminus/v1/x.AppImage",
+    ] {
+        assert!(
+            super::check_release_source(&url(refused)).is_err(),
+            "{refused}"
+        );
+    }
 }
 
 #[test]

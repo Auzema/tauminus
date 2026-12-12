@@ -673,8 +673,8 @@ points, and this text wins where they disagree.
   whose setting was `off`, and a bare `tmuxTabs`, leave a row and no words.
 - **One probe, one invocation.** Verify is a single tmux invocation joined by
   `;`: `display-message -p -t '$N' 'P #{pid} #{start_time} #{session_id}
-  #{session_created}'`, `display-message -p 'V #{version}'` and `list-windows
-  -t '$N' -F 'W #{window_id} #{window_panes}'`. It runs on the lease that
+  #{?session_id,#{session_created},}'`, `display-message -p 'V #{version}'` and
+  `list-windows -t '$N' -F 'W #{window_id} #{window_panes}'`. It runs on the lease that
   attaches. The reply is read in one exact shape (every line ends with a line
   feed, ids and numbers have no sign or leading zero, at most 1 000 windows).
   Any other shape is a failed check, never "gone". "Gone" is the one documented
@@ -685,6 +685,11 @@ points, and this text wins where they disagree.
   step 3 is replaced. Both paths run `if-shell -F -t '$N:' GUARD
   "attach-session -t '$N'" "display-message -p MISMATCH"`, where the guard
   holds the server pid and start time and the session id and creation second.
+  The session's creation second is read only inside `#{?session_id,...}`, in
+  the guard and in the probe: tmux 3.2 ends its server when a format reads a
+  session's time and the target found no session (a session that ended, a pane
+  that is gone), and `#{&&:...}` expands both of its sides. tmux 3.3 and later
+  print it empty.
   On a PTY a failed guard prints `MISMATCH` and exits 0, and a client that
   attached starts with an escape sequence, so the first eight bytes tell the two
   apart. A server that restarted between the probe and the attach attaches

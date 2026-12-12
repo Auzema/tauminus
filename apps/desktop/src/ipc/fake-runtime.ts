@@ -124,6 +124,11 @@ function fail(code: CommandError["code"], message: string): SessionCommandError 
   return new SessionCommandError({ code, message });
 }
 
+/** The error the real client throws for an open its pane cancelled. */
+function openCancelled(): SessionCommandError {
+  return fail("cancelled", "Connection cancelled");
+}
+
 function seeded(): FakeSession[] {
   return FAKE_SESSIONS.map((s) => ({
     id: s.id,
@@ -782,11 +787,15 @@ export const fakeRuntime = {
         return await showWindow(spec.hostId, control, window, paneOf(found), newShell, events);
       }
     }
-    // The backend answers after a round trip.
+    // The backend answers after a round trip. A pane that gave up on its open
+    // (closed, or its window disposed) has cancelled it, as the real client
+    // does: nothing attaches, and the session stays free for the next one.
     await new Promise((resolve) => setTimeout(resolve, 5));
+    if (events.signal?.aborted) throw openCancelled();
     const address = fakeHostAddress(spec.hostId);
     if (address !== undefined) {
       await fakeHostAuth({ user: "me", host: address, port: 22 }, events.onPrompt, true);
+      if (events.signal?.aborted) throw openCancelled();
     }
     if (spec.kind === "runtime" && spec.key.instance.startsWith("herdr:")) {
       return herdrAttach(spec, events, newShell);

@@ -1123,6 +1123,69 @@ fn windows_scripts_bound_native_bytes_before_any_line_parsing() {
 }
 
 #[test]
+fn windows_scripts_load_only_powershells_own_modules_before_any_command_lookup() {
+    for group in scripts::GROUPS {
+        let script = scripts::windows(group);
+        let off = script
+            .find("$PSModuleAutoLoadingPreference = 'None'")
+            .expect("module autoloading is turned off");
+        let import = script
+            .find("Import-Module")
+            .expect("the modules are imported");
+        assert!(off < import, "{group}");
+        // With autoloading off, a cmdlet outside these three modules is not found: the
+        // group would exit with an error. Core, then Utility, then Management.
+        let allowed = [
+            "Import-Module",
+            "Get-Command",
+            "ForEach-Object",
+            "Where-Object",
+            "New-Object",
+            "Select-Object",
+            "Get-Item",
+            "Test-Path",
+        ];
+        for word in script.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+            let Some((verb, noun)) = word.split_once('-') else {
+                continue;
+            };
+            // A cmdlet name: an approved verb (three letters at least) and one noun.
+            let capitalized = |part: &str| {
+                part.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && part.chars().all(|c| c.is_ascii_alphabetic())
+            };
+            if verb.len() >= 3 && capitalized(verb) && capitalized(noun) {
+                assert!(allowed.contains(&word), "{group}: {word} is not loaded");
+            }
+        }
+        let first = allowed[1..]
+            .iter()
+            .filter_map(|lookup| script.find(lookup))
+            .min()
+            .expect("a command lookup");
+        assert!(import < first, "{group}: a command runs before the import");
+        // The two modules the script uses come from PowerShell's own directory, never by
+        // name from PSModulePath, where a host module of the same name could answer.
+        let imports: Vec<_> = script
+            .lines()
+            .filter(|line| line.contains("Import-Module"))
+            .collect();
+        assert_eq!(imports.len(), 1, "{group}");
+        for module in [
+            "Microsoft.PowerShell.Utility",
+            "Microsoft.PowerShell.Management",
+        ] {
+            assert!(
+                imports[0].contains(&format!(
+                    "[IO.Path]::Combine($PSHOME, 'Modules', '{module}')"
+                )),
+                "{group}: {module}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_tool_over_the_capture_limit_fails_the_group_instead_of_reporting_a_version() {
     let over = scripts::OVER_CAP;
     let version = format!(
@@ -2172,19 +2235,72 @@ fn a_policy_that_refuses_scripts_fails_the_group_with_a_fixed_reason() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_windows_install_with_ps1_and_cmd_shims_reports_the_cmd_version() {
-    let dir = std::env::temp_dir().join(format!("tauminus-shims-{}", std::process::id()));
+    let dir = shim_fixture("shims");
+    let output = windows_gemini_probe(&dir, None).await;
+    assert_found_cmd_shim(&output);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Windows only: Windows PowerShell resolves a command it has not loaded by searching every
+/// module on `PSModulePath` and importing the one that exports it. The probe's own cmdlets
+/// (New-Object) and the extensions it looks for and does not find (gemini.exe) must never
+/// reach a host module: importing one ran its code inside the probe, and importing a large
+/// one (`AWSPowerShell` on CI runners) took the whole 10 s deadline.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_windows_probe_never_loads_a_module_from_the_host_module_path() {
+    let dir = shim_fixture("modules");
+    let modules = dir.join("modules");
+    for (module, function) in [("ShadowNew", "New-Object"), ("ShadowGemini", "gemini.exe")] {
+        let home = modules.join(module);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join(format!("{module}.psd1")),
+            format!("@{{ RootModule = '{module}.psm1'; ModuleVersion = '1.0'; FunctionsToExport = @('{function}') }}\r\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(format!("{module}.psm1")),
+            format!("[IO.File]::WriteAllText(\"$PSScriptRoot\\loaded\", 'x')\r\nfunction {function} {{ }}\r\n"),
+        )
+        .unwrap();
+    }
+    let output = windows_gemini_probe(&dir, Some(&modules)).await;
+    for module in ["ShadowNew", "ShadowGemini"] {
+        assert!(
+            !modules.join(module).join("loaded").exists(),
+            "{module} was loaded"
+        );
+    }
+    assert_found_cmd_shim(&output);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(windows)]
+fn shim_fixture(kind: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("tauminus-{kind}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("gemini.cmd"), "@echo off\r\necho gemini 9.9\r\n").unwrap();
     std::fs::write(dir.join("gemini.ps1"), "Write-Output 'ps1 shim ran'\r\n").unwrap();
-    // A controlled environment: only the fixture directory and the system directories,
-    // built from SystemRoot. A native gemini.exe on the machine's own PATH would be
-    // preferred over the fixture's gemini.cmd, so the inherited PATH is never used.
+    dir
+}
+
+/// Runs the exact gemini probe in a controlled environment: only the fixture directory and
+/// the system directories, built from `SystemRoot`. A native gemini.exe on the machine's own
+/// PATH would be preferred over the fixture's gemini.cmd, so the inherited PATH is never
+/// used. Without `modules`, PowerShell builds `PSModulePath` from the machine's own settings.
+#[cfg(windows)]
+async fn windows_gemini_probe(
+    dir: &std::path::Path,
+    modules: Option<&std::path::Path>,
+) -> std::process::Output {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let system32 = format!("{root}\\System32");
     let powershell = format!("{system32}\\WindowsPowerShell\\v1.0");
     let argv = scripts::argv(OsFamily::Windows, "gemini");
-    let output = tokio::process::Command::new(format!("{powershell}\\powershell.exe"))
+    let mut command = tokio::process::Command::new(format!("{powershell}\\powershell.exe"));
+    command
         .args(&argv[1..])
         .env_clear()
         .env("SystemRoot", &root)
@@ -2192,10 +2308,18 @@ async fn a_windows_install_with_ps1_and_cmd_shims_reports_the_cmd_version() {
         .env(
             "PATH",
             format!("{};{system32};{root};{powershell}", dir.display()),
-        )
-        .output()
-        .await
-        .unwrap();
+        );
+    if let Some(modules) = modules {
+        command.env(
+            "PSModulePath",
+            format!("{};{powershell}\\Modules", modules.display()),
+        );
+    }
+    command.output().await.unwrap()
+}
+
+#[cfg(windows)]
+fn assert_found_cmd_shim(output: &std::process::Output) {
     assert!(
         output.status.success(),
         "{}",
@@ -2210,7 +2334,6 @@ async fn a_windows_install_with_ps1_and_cmd_shims_reports_the_cmd_version() {
         String::from_utf8_lossy(&output.stdout)
     );
     assert!(found[0].path.to_ascii_lowercase().ends_with("gemini.cmd"));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn fact(

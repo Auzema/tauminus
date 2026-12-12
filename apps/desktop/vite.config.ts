@@ -75,5 +75,23 @@ export default defineConfig({
     // A size budget rather than a silenced warning: the app loads from disk,
     // so the cost is parse time, and growth past 800 kB should be noticed.
     chunkSizeWarningLimit: 800,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // The editor, Compare and the inspector's diff each load the editor
+          // theme and what it imports: CodeMirror's view, state and language
+          // with their Lezer support. Left to itself, the bundler splits that
+          // core by which lazy chunks reach each module (search needs no
+          // language, a language needs no theme), so every first open fetched
+          // three files that compress worse apart and import from each other.
+          // One chunk; search and the languages load after it anyway. The
+          // group follows the theme's imports, so the theme imports nothing
+          // the app loads at start (bundle.test.ts checks both).
+          groups: [
+            { name: "codemirror-core", test: /[\\/]src[\\/]features[\\/]editor[\\/]theme\.ts$/u },
+          ],
+        },
+      },
+    },
   },
 });

@@ -87,8 +87,7 @@ pub(super) async fn read(pid: u32) -> Option<Process> {
     use std::mem::{MaybeUninit, size_of};
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let len = size_of::<libc::proc_bsdinfo>().try_into().ok()?;
-    // SAFETY: the buffer has the advertised size and alignment. Read it only
-    // after libproc confirms it initialized the entire structure.
+    // SAFETY: the buffer has the advertised size and alignment.
     if unsafe {
         libc::proc_pidinfo(
             pid.try_into().ok()?,
@@ -101,6 +100,8 @@ pub(super) async fn read(pid: u32) -> Option<Process> {
     {
         return None;
     }
+    // SAFETY: libproc returned the full length, so it initialized the
+    // entire structure.
     let info = unsafe { info.assume_init() };
     if info.pbi_pid != pid || info.pbi_start_tvusec >= 1_000_000 {
         return None;

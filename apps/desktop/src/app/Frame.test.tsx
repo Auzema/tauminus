@@ -202,12 +202,14 @@ describe("Frame", () => {
     ]);
     const lights = [...header.querySelectorAll<HTMLElement>(".tm-tl")];
     expect(lights.map((l) => Math.round(l.getBoundingClientRect().width))).toEqual([12, 12, 12]);
-    expect(getComputedStyle(lights[0]).backgroundColor).toBe("rgb(255, 95, 87)");
+    const [firstLight, , lastLight] = lights;
+    if (!firstLight || !lastLight) throw new Error("the title bar has no lights");
+    expect(getComputedStyle(firstLight).backgroundColor).toBe("rgb(255, 95, 87)");
     // The toggle's glyph sits 14 px from the last light and from the logo.
     const glyph = header.querySelector("button[aria-label='Collapse sidebar'] svg")!;
     const logo = header.querySelector("img")!;
     const g = glyph.getBoundingClientRect();
-    expect(Math.round(g.left - lights[2].getBoundingClientRect().right)).toBe(14);
+    expect(Math.round(g.left - lastLight.getBoundingClientRect().right)).toBe(14);
     expect(Math.round(logo.getBoundingClientRect().left - g.right)).toBe(14);
     await view.unmount();
 
@@ -322,6 +324,7 @@ describe("Frame", () => {
       const search = view.getByRole("button", { name: "Search commands" }).element();
       const menu = view.getByRole("button", { name: "tauminus" }).element();
       const inspector = buttons[3];
+      if (!inspector) throw new Error("the title bar has no Inspector button");
       const s = search.getBoundingClientRect();
       const middle = s.top + s.height / 2;
       const leftGap = (menu.getBoundingClientRect().right + s.left) / 2;

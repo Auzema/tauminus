@@ -1401,8 +1401,19 @@ fn settings_removes_only_a_registered_hook_through_the_actual_local_adapter() {
         change: Change::Add,
         at_ms: 1234,
     };
-    tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))).unwrap();
     let list = || call(&app, "agent_hook_entries", json!({"hostId":null})).unwrap();
+    if !cfg!(target_os = "linux") {
+        // macOS keeps file leases for Apple-entitled callers, so every write
+        // refuses before touching the file and records nothing.
+        assert_eq!(
+            tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))),
+            Err(tauminus_agents::config_entry::EntryError::LeaseUnavailable)
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), user);
+        assert_eq!(list(), json!([]));
+        return;
+    }
+    tauri::async_runtime::block_on(service.add(&HostRef::Local, &entry, Some(&consent))).unwrap();
     let id = list()[0]["id"].clone();
     assert_eq!(list()[0]["line"], entry.line);
     assert_eq!(

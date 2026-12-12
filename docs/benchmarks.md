@@ -575,6 +575,17 @@ to 109,673 B. That build measured 12,495 B for the automatic preview and
 962,826 B for startup, editor and Markdown combined, counting each file
 once. [Production build and Chromium search tests](https://github.com/hofang42/tauminus/actions/runs/48041503447)
 
+At `538d9aa3` the cold editor measured 110,001 B on Linux, in the Ubuntu
+Frontend job and in a `node:24-bookworm` container, and 109,998 B on Windows.
+The CodeMirror core arrived as three files: view and state, language with its
+Lezer support, and the editor theme. The bundler split them by which lazy
+chunks reach each module, although the editor, Compare and the inspector diff
+each load all three. `vite.config.ts` now groups them into one chunk, and the
+same measurement gives 109,126 B on Linux and 109,125 B on Windows. Each
+language download changed by 30 B or less. The editor chunk names the
+language files it imports, and the hashes in those names differ between
+machines, so the editor total varies by a few bytes across platforms.
+
 Before #573, a Windows production build based on `7d7bbf30` delayed loading
 JavaScript until the HTML parser encountered a script or event handler. The
 table below shows how that changed the cold Markdown costs. Each row includes

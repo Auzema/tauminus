@@ -1944,13 +1944,12 @@ pub(super) mod runtime {
     /// from a path that was not verified, and the row says why.
     #[test]
     fn a_host_with_no_usable_helper_has_no_hook_no_journal_and_says_why() {
+        // This build's own version, with a protocol it does not speak.
+        let other_protocol = format!("tauminus-guard {} protocol 7\n", env!("CARGO_PKG_VERSION"));
         for (name, say) in [
             ("absent", None),
             ("another version", Some("tauminus-guard 9.9.9 protocol 2\n")),
-            (
-                "another protocol",
-                Some("tauminus-guard 0.0.0 protocol 7\n"),
-            ),
+            ("another protocol", Some(other_protocol.as_str())),
         ] {
             let hosts =
                 tauri::async_runtime::block_on(tauminus_app::helper_host::helper_hosts("web"));

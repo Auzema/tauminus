@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The editor's look, from the app's tokens only: light and dark follow the
-// app theme with no second palette (ADR 0041). Part of the editor chunk.
+// app theme with no second palette (ADR 0041). With everything it imports it
+// makes the codemirror-core chunk (vite.config.ts), so it imports nothing the
+// app loads at start: that would put CodeMirror in the startup download.
 
 import { HighlightStyle } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";

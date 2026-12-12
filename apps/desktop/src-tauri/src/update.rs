@@ -308,9 +308,21 @@ fn shown(text: &str, max: usize) -> String {
     out
 }
 
-/// Release builds accept bundles from the project's release host. The refusal is public IPC data.
+/// Where release builds take a bundle from: the project's download host,
+/// under the folder the release workflow uploads to (ADR 0033).
+const DOWNLOAD_HOST: &str = "download.kkloudtarus.net";
+const DOWNLOAD_FOLDER: &str = "/tauminus/";
+
+/// Release builds accept bundles from the project's release hosts: GitHub,
+/// or the download host's folder for the project. The refusal is public IPC
+/// data.
 fn check_release_source(url: &tauri::Url) -> Result<(), CommandError> {
-    if url.scheme() == "https" && url.host_str() == Some("github.com") {
+    let host = url.host_str();
+    let ours = host == Some("github.com")
+        || (host == Some(DOWNLOAD_HOST)
+            && url.port().is_none()
+            && url.path().starts_with(DOWNLOAD_FOLDER));
+    if url.scheme() == "https" && ours {
         Ok(())
     } else {
         Err(CommandError::new(

@@ -5004,13 +5004,21 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
         let at = window as usize - 1;
         let host = host_pane_of(world, window);
         let label = format!("{moves:?}: window {window}");
+        // A session on a pane the host moved is ended by the step that moved
+        // the map, or by tmux's refusal of its capture; the end reaches the
+        // view through the session's pump, a moment later.
+        if let Some((_, sink, pane)) = sessions[at].as_ref()
+            && *pane != host
+        {
+            until(
+                &format!("{label}: the session on a pane the host moved ends"),
+                || !lock(&sink.exits).is_empty(),
+            )
+            .await;
+        }
         let live = sessions[at]
             .as_ref()
             .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane == host);
-        let stale_live = sessions[at]
-            .as_ref()
-            .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane != host);
-        assert!(!stale_live, "{label}: still live on a pane the host moved");
         if !live {
             if let Some((old, _, _)) = sessions[at].take() {
                 let _ = world.sessions.close(old);
