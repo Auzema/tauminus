@@ -325,7 +325,7 @@ mod tests {
         // SAFETY: deletes this test's own key tree.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, parent.as_ptr()) };
         assert_eq!(hosts.len(), 5, "{hosts:?}");
-        assert!(limited.0.is_empty());
+        assert_eq!(limited.0, Vec::<ConfigHost>::new());
         assert_eq!(limited.1, 1, "at least one source entry was left unread");
         let row = |alias: &str| hosts.iter().find(|host| host.alias == alias).unwrap();
         let prod = row("prod db");
