@@ -51,7 +51,7 @@ test("previews a project service, reuses the tab and leaves its tunnel running",
   await expect(address).toHaveValue(url);
 
   await page.getByRole("button", { name: "Close Web preview", exact: true }).click();
-  await expect(page.getByText("Preview closed. The tunnel is still running.")).toBeVisible();
+  await expect(page.getByText("Preview closed without stopping the tunnel.")).toBeVisible();
   await palette(page).run("Port forwarding");
   await expect(card.getByText("Running", { exact: true })).toBeVisible();
   await expect(card.getByText("0 tabs", { exact: true })).toBeVisible();

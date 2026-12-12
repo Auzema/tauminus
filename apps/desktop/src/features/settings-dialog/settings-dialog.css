@@ -561,6 +561,11 @@ fieldset.tm-set-confirm {
     flex-direction: column;
   }
 
+  .tm-set-text > .tm-set-desc {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .tm-set-ctl {
     align-items: stretch;
     width: 100%;
@@ -1091,10 +1096,16 @@ fieldset.tm-set-confirm {
 
 .tm-set-card-title {
   display: inline-flex;
-  flex: 1;
+  /* Reserve space for the title, help and status before wrapping actions. */
+  flex: auto;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.tm-set-card-title .tm-set-info {
+  align-items: center;
+  justify-content: center;
 }
 
 .tm-set-card-h {

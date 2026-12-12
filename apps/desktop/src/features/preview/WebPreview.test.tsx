@@ -212,9 +212,7 @@ it("starts only on request, loads the checked view, navigates, copies and opens 
   await expect.poll(() => view.bounds.width).toBeGreaterThan(0);
   expect(f.preview.views()).toHaveLength(1);
   await button("Close Web preview").click();
-  await expect
-    .element(page.getByText("Preview closed. The tunnel is still running."))
-    .toBeVisible();
+  await expect.element(page.getByText("Preview closed without stopping the tunnel.")).toBeVisible();
   await expect.poll(() => f.preview.views()).toHaveLength(0);
   expect((await f.forwards.status())[0]?.phase).toBe("active");
   expect(stop).not.toHaveBeenCalled();

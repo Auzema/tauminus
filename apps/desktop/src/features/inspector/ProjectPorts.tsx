@@ -225,8 +225,10 @@ export function ProjectPorts({
               );
               return (
                 <li key={endpoint(item.address, item.port)}>
-                  {item.process && <strong>{visibleText(item.process)} </strong>}
-                  {visibleText(endpoint(item.address, item.port))}
+                  <span>
+                    {item.process && <strong>{visibleText(item.process)} </strong>}
+                    {visibleText(endpoint(item.address, item.port))}
+                  </span>
                   {needsScope && (
                     <small>The remote interface for this link-local address is unknown.</small>
                   )}
