@@ -175,7 +175,10 @@ export function Rail({ shell }: RailProps) {
 
   const settingsReason = shell.commands.unavailableReason("app.settings");
   const settingsChord = keymap.chords("app.settings")[0];
-  const showLabels = shell.settings.railLabels;
+  const showLabels = useSyncExternalStore(
+    shell.settings.subscribeApp,
+    () => shell.settings.railLabels,
+  );
 
   const pickProject = (project: ProjectView) => {
     const was = opener.current;

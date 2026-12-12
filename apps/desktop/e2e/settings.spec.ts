@@ -71,6 +71,45 @@ test("the sidebar footer opens Settings", async ({ page }) => {
   await expect(settings(page).search).toBeFocused();
 });
 
+test("host labels update on the collapsed rail and keep their setting after reload (#863)", async ({
+  page,
+}) => {
+  const ui = frame(page);
+  const prefs = settings(page);
+  const host = ui.railHost("This computer");
+  const label = host.getByText("This computer", { exact: true });
+  const toggle = prefs.dialog.getByRole("switch", { name: "Host names under rail icons" });
+  const changeLabels = async (enabled: boolean) => {
+    await prefs.openWithShortcut();
+    await prefs.group("Workspace & navigation");
+    await expect(toggle).toBeChecked({ checked: !enabled });
+    await toggle.press("Space");
+    await expect(toggle).toBeChecked({ checked: enabled });
+    await page.keyboard.press("Escape");
+    await expect(prefs.dialog).toBeHidden();
+  };
+
+  await page.goto("/");
+  await expect(ui.hostTree).toBeVisible();
+  await ui.sidebarToggle.click();
+  await expect(label).toBeVisible();
+  await changeLabels(false);
+  await expect(label).toBeHidden();
+  await expect(host).toHaveAccessibleName(/^This computer, .+/u);
+  await host.press("Enter");
+  await expect(ui.flyout("This computer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(host).toBeFocused();
+
+  await page.reload();
+  await expect(host).toBeVisible();
+  await expect(label).toBeHidden();
+  await changeLabels(true);
+  await expect(label).toBeVisible();
+  await page.reload();
+  await expect(label).toBeVisible();
+});
+
 test("the Agents sidebar region follows its setting in both directions after reload (#853)", async ({
   page,
 }) => {
