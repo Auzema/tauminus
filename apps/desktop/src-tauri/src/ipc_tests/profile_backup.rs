@@ -4,25 +4,218 @@
 use super::{SecretFlowCanaries, app_with_builder, call, save_password_identity, setting};
 use crate::profile_backup::{BackupPicker, complete};
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
-use tauri::{AppHandle, Manager as _};
+use tauri::{App, Manager as _};
 
 struct Selection(Mutex<Option<PathBuf>>);
-fn pick(
-    app: &AppHandle<MockRuntime>,
-    _save: bool,
-) -> Result<Option<PathBuf>, crate::ipc::CommandError> {
-    Ok(app.state::<Selection>().0.lock().unwrap().take())
+
+fn backup_picker() -> BackupPicker<MockRuntime> {
+    BackupPicker(|app, _| Ok(app.state::<Selection>().0.lock().unwrap().take()))
+}
+
+const ARCHIVE_PASS: &str = "synthetic archive passphrase";
+const VAULT_MASTER: &str = "synthetic vault master phrase";
+const LOGIN_SECRET: &str = "synthetic private login value";
+
+fn check_canceled_backup(app: &App<MockRuntime>) {
+    assert!(
+        call(
+            app,
+            "profile_backup_save",
+            json!({"passphrase":ARCHIVE_PASS})
+        )
+        .unwrap()
+        .is_null()
+    );
+    assert!(
+        call(
+            app,
+            "profile_backup_restore",
+            json!({"passphrase":ARCHIVE_PASS,"masterPassword":VAULT_MASTER})
+        )
+        .unwrap()
+        .is_null()
+    );
+}
+
+fn seed_source(app: &App<MockRuntime>) -> serde_json::Value {
+    let identity = save_password_identity(app, VAULT_MASTER, LOGIN_SECRET);
+    call(
+        app,
+        "settings_set",
+        json!({"id":"appearance.theme","value":{"text":"dark"}}),
+    )
+    .unwrap();
+    call(
+        app,
+        "settings_set",
+        json!({"id":"appearance.uiFont","value":{"text":"system-ui"}}),
+    )
+    .unwrap();
+    call(
+        app,
+        "host_save",
+        json!({"host":{"id":"database","label":"Database","address":"database.test","settings":{"user":"ops"}}}),
+    )
+    .unwrap();
+    call(
+        app,
+        "settings_override",
+        json!({"host":"database","id":"connections.identity","value":{"text":identity}}),
+    )
+    .unwrap();
+    let original = app.state::<crate::settings::StateDb>();
+    let db = original.store.as_ref().unwrap();
+    tauri::async_runtime::block_on(
+        db.put_setting("_fixture.unrelated".into(), "never exported".into()),
+    )
+    .unwrap();
+    call(app, "vault_lock", json!({})).unwrap();
+    identity
+}
+
+fn exercise_archive(app: &App<MockRuntime>, root: &Path) -> (String, PathBuf) {
+    let file = root.join("fixture.taubackup");
+    let select = || *app.state::<Selection>().0.lock().unwrap() = Some(file.clone());
+    let save = || {
+        call(
+            app,
+            "profile_backup_save",
+            json!({"passphrase":ARCHIVE_PASS}),
+        )
+    };
+    let restore = |pass: &str, master: &str| {
+        call(
+            app,
+            "profile_backup_restore",
+            json!({"passphrase":pass,"masterPassword":master}),
+        )
+    };
+    select();
+    assert_eq!(save().unwrap()["flushConfirmed"], cfg!(unix));
+    let bytes = std::fs::read(&file).unwrap();
+    for secret in [
+        ARCHIVE_PASS,
+        VAULT_MASTER,
+        LOGIN_SECRET,
+        "never exported",
+        "appearance.theme",
+        "database.test",
+    ] {
+        assert!(
+            !bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes())
+        );
+    }
+    select();
+    assert!(save().is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    select();
+    assert!(restore("wrong archive passphrase", VAULT_MASTER).is_err());
+    select();
+    assert!(restore(ARCHIVE_PASS, "wrong master password").is_err());
+    let mut damaged = bytes.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(&file, &damaged).unwrap();
+    select();
+    assert!(restore(ARCHIVE_PASS, VAULT_MASTER).is_err());
+    std::fs::write(&file, bytes).unwrap();
+    let roots = || {
+        std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|e| complete(&e.path()))
+            .count()
+    };
+    assert_eq!(roots(), 0);
+    select();
+    let id = restore(ARCHIVE_PASS, VAULT_MASTER).unwrap();
+    assert_eq!(id["unmatchedHostCount"], 0);
+    assert_eq!(id["flushConfirmed"], cfg!(unix));
+    let id = id["id"].as_str().unwrap();
+    assert_eq!(roots(), 1);
+    assert_eq!(
+        call(app, "profile_backup_recent", json!({})).unwrap()["id"],
+        id
+    );
+    assert!(restore(ARCHIVE_PASS, VAULT_MASTER).unwrap().is_null());
+    assert_eq!(
+        call(app, "profile_backup_recent", json!({})).unwrap()["id"],
+        id
+    );
+    let dir = root.join(format!("io.github.kkloudtarus.tauminus.recovery-{id}"));
+    assert!(complete(&dir));
+    (id.to_owned(), dir)
+}
+
+fn check_recovered_settings(recovered: &App<MockRuntime>, identity: &serde_json::Value) {
+    let settings = call(recovered, "settings_list", json!({})).unwrap();
+    assert_eq!(
+        setting(&settings, "appearance.theme")["value"],
+        json!({"text":"dark"})
+    );
+    assert_eq!(
+        setting(&settings, "appearance.uiFont")["value"],
+        json!({"text":"system-ui"})
+    );
+    let inventory = call(recovered, "hosts_list", json!({})).unwrap();
+    let host = &inventory["hosts"][0];
+    assert_eq!(host["id"], "database");
+    assert_eq!(host["label"], "Database");
+    assert_eq!(host["address"], "database.test");
+    let view = call(recovered, "settings_list", json!({"host":host["id"]})).unwrap();
+    assert_eq!(setting(&view, "connections.identity")["source"], "host");
+    assert_eq!(
+        setting(&view, "connections.identity")["value"],
+        json!({"text":identity})
+    );
+    let restored = recovered.state::<crate::settings::StateDb>();
+    assert!(
+        tauri::async_runtime::block_on(
+            restored
+                .store
+                .as_ref()
+                .unwrap()
+                .setting("_fixture.unrelated".into())
+        )
+        .unwrap()
+        .is_none()
+    );
+    call(recovered, "vault_unlock", json!({"password":VAULT_MASTER})).unwrap();
+    let identities = call(recovered, "identities_list", json!({})).unwrap();
+    assert_eq!(&identities[0]["id"], identity);
+    assert_eq!(identities[0]["hasPassword"], true);
+    let login = || call(recovered, "host_login", json!({"host":host})).unwrap();
+    assert_eq!(&login()["identity"]["id"], identity);
+    let apply = |value: &str| {
+        call(
+            recovered,
+            "settings_override",
+            json!({
+                "host":host["id"],"id":"connections.identity","value":{"text":value}
+            }),
+        )
+        .unwrap()
+    };
+    apply("");
+    assert!(login()["identity"].is_null());
+    apply(identity.as_str().unwrap());
+    assert_eq!(&login()["identity"]["id"], identity);
+    assert_eq!(
+        setting(
+            &call(recovered, "settings_list", json!({})).unwrap(),
+            "connections.identity"
+        )["value"],
+        json!({"text":""})
+    );
 }
 
 #[test]
 fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
-    const PASS: &str = "synthetic archive passphrase";
-    const MASTER: &str = "synthetic vault master phrase";
-    const SECRET: &str = "synthetic private login value";
-    let canaries = SecretFlowCanaries(vec![PASS, MASTER, SECRET]);
+    let canaries = SecretFlowCanaries(vec![ARCHIVE_PASS, VAULT_MASTER, LOGIN_SECRET]);
     if canaries.checked_child(restores_settings_and_protected_personal_vault_through_desktop_ipc) {
         return;
     }
@@ -41,131 +234,39 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
     let (app, source_dir) = app_with_builder(
         "profile-backup",
         |_| {},
-        mock_builder().manage(BackupPicker(pick)),
+        mock_builder().manage(backup_picker()),
     );
     scratch = source_dir;
     app.manage(canaries);
     app.manage(Selection(Mutex::default()));
-    let file = scratch.0.join("fixture.taubackup");
-    let select = || *app.state::<Selection>().0.lock().unwrap() = Some(file.clone());
-    let save = || call(&app, "profile_backup_save", json!({"passphrase":PASS}));
-    let restore = |pass: &str, master: &str| {
-        call(
-            &app,
-            "profile_backup_restore",
-            json!({"passphrase":pass,"masterPassword":master}),
-        )
-    };
-    assert!(save().unwrap().is_null());
-    assert_eq!(restore(PASS, MASTER).unwrap(), json!(null));
-    let identity = save_password_identity(&app, MASTER, SECRET);
-    call(
-        &app,
-        "settings_set",
-        json!({"id":"appearance.theme","value":{"text":"dark"}}),
-    )
-    .unwrap();
-    call(
-        &app,
-        "settings_set",
-        json!({"id":"appearance.uiFont","value":{"text":"system-ui"}}),
-    )
-    .unwrap();
-    call(
-        &app,
-        "host_save",
-        json!({"host":{"id":"database","label":"Database","address":"database.test"}}),
-    )
-    .unwrap();
-    call(
-        &app,
-        "settings_override",
-        json!({"host":"database","id":"connections.identity","value":{"text":identity}}),
-    )
-    .unwrap();
-    let original = app.state::<crate::settings::StateDb>();
-    let db = original.store.as_ref().unwrap();
-    tauri::async_runtime::block_on(
-        db.put_setting("_fixture.unrelated".into(), "never exported".into()),
-    )
-    .unwrap();
-    call(&app, "vault_lock", json!({})).unwrap();
-    select();
-    assert_eq!(save().unwrap()["flushConfirmed"], cfg!(unix));
-    let bytes = std::fs::read(&file).unwrap();
-    for secret in [
-        PASS,
-        MASTER,
-        SECRET,
-        "never exported",
-        "appearance.theme",
-        "database.test",
-    ] {
-        assert!(
-            !bytes
-                .windows(secret.len())
-                .any(|window| window == secret.as_bytes())
-        );
-    }
-    select();
-    assert!(save().is_err());
-    assert_eq!(std::fs::read(&file).unwrap(), bytes);
-    select();
-    assert!(restore("wrong archive passphrase", MASTER).is_err());
-    select();
-    assert!(restore(PASS, "wrong master password").is_err());
-    let mut damaged = bytes.clone();
-    *damaged.last_mut().unwrap() ^= 1;
-    std::fs::write(&file, &damaged).unwrap();
-    select();
-    assert!(restore(PASS, MASTER).is_err());
-    std::fs::write(&file, bytes).unwrap();
-    let roots = || {
-        std::fs::read_dir(&scratch.0)
-            .unwrap()
-            .flatten()
-            .filter(|e| complete(&e.path()))
-            .count()
-    };
-    assert_eq!(roots(), 0);
-    select();
-    let id = restore(PASS, MASTER).unwrap();
-    assert_eq!(id["unmatchedHostCount"], 0);
-    assert_eq!(id["flushConfirmed"], cfg!(unix));
-    let id = id["id"].as_str().unwrap();
-    assert_eq!(roots(), 1);
-    assert_eq!(
-        call(&app, "profile_backup_recent", json!({})).unwrap()["id"],
-        id
-    );
-    assert!(restore(PASS, MASTER).unwrap().is_null());
-    assert_eq!(
-        call(&app, "profile_backup_recent", json!({})).unwrap()["id"],
-        id
-    );
-    let dir = scratch
-        .0
-        .join(format!("io.github.kkloudtarus.tauminus.recovery-{id}"));
-    assert!(complete(&dir));
+    check_canceled_backup(&app);
+    let identity = seed_source(&app);
+    let (id, dir) = exercise_archive(&app, &scratch.0);
     let original_settings = call(&app, "settings_list", json!({})).unwrap();
     assert_eq!(
         setting(&original_settings, "appearance.theme")["value"],
         json!({"text":"dark"})
     );
-    call(&app, "vault_unlock", json!({"password":MASTER})).unwrap();
+    call(&app, "vault_unlock", json!({"password":VAULT_MASTER})).unwrap();
     assert_eq!(
         call(&app, "identities_list", json!({})).unwrap()[0]["id"],
         identity
     );
     assert_eq!(
-        tauri::async_runtime::block_on(db.setting("_fixture.unrelated".into()))
-            .unwrap()
-            .as_deref(),
+        tauri::async_runtime::block_on(
+            app.state::<crate::settings::StateDb>()
+                .store
+                .as_ref()
+                .unwrap()
+                .setting("_fixture.unrelated".into())
+        )
+        .unwrap()
+        .as_deref(),
         Some("never exported")
     );
 
     let mut context = mock_context(noop_assets());
-    crate::profile_backup::configure_recovery(&mut context, id).unwrap();
+    crate::profile_backup::configure_recovery(&mut context, &id).unwrap();
     let resolved = scratch.0.join(&context.config().identifier);
     assert_eq!(resolved, dir);
     assert!(complete(&resolved));
@@ -178,66 +279,12 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
     paths.cache_dir = scratch.0.join("recovery-cache");
     paths.local_data_dir = scratch.0.join("recovery-local");
     crate::install(&recovered, paths);
-    recovered.manage(SecretFlowCanaries(vec![PASS, MASTER, SECRET]));
-    let settings = call(&recovered, "settings_list", json!({})).unwrap();
-    assert_eq!(
-        setting(&settings, "appearance.theme")["value"],
-        json!({"text":"dark"})
-    );
-    assert_eq!(
-        setting(&settings, "appearance.uiFont")["value"],
-        json!({"text":"system-ui"})
-    );
-    let inventory = call(&recovered, "hosts_list", json!({})).unwrap();
-    let host = &inventory["hosts"][0];
-    assert_eq!(host["id"], "database");
-    assert_eq!(host["label"], "Database");
-    assert_eq!(host["address"], "database.test");
-    let view = call(&recovered, "settings_list", json!({"host":host["id"]})).unwrap();
-    assert_eq!(setting(&view, "connections.identity")["source"], "host");
-    assert_eq!(
-        setting(&view, "connections.identity")["value"],
-        json!({"text":identity})
-    );
-    let restored = recovered.state::<crate::settings::StateDb>();
-    assert!(
-        tauri::async_runtime::block_on(
-            restored
-                .store
-                .as_ref()
-                .unwrap()
-                .setting("_fixture.unrelated".into())
-        )
-        .unwrap()
-        .is_none()
-    );
-    call(&recovered, "vault_unlock", json!({"password":MASTER})).unwrap();
-    let identities = call(&recovered, "identities_list", json!({})).unwrap();
-    assert_eq!(identities[0]["id"], identity);
-    assert_eq!(identities[0]["hasPassword"], true);
-    let login = || call(&recovered, "host_login", json!({"host":host})).unwrap();
-    assert_eq!(login()["identity"]["id"], identity);
-    let apply = |value: &str| {
-        call(
-            &recovered,
-            "settings_override",
-            json!({
-                "host":host["id"],"id":"connections.identity","value":{"text":value}
-            }),
-        )
-        .unwrap()
-    };
-    apply("");
-    assert!(login()["identity"].is_null());
-    apply(identity.as_str().unwrap());
-    assert_eq!(login()["identity"]["id"], identity);
-    assert_eq!(
-        setting(
-            &call(&recovered, "settings_list", json!({})).unwrap(),
-            "connections.identity"
-        )["value"],
-        json!({"text":""})
-    );
+    recovered.manage(SecretFlowCanaries(vec![
+        ARCHIVE_PASS,
+        VAULT_MASTER,
+        LOGIN_SECRET,
+    ]));
+    check_recovered_settings(&recovered, &identity);
     for profile in [&app, &recovered] {
         let vault = profile.state::<std::sync::Arc<tauminus_app::vault::Vault>>();
         let credentials =
@@ -247,7 +294,7 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
             credentials
                 .password
                 .as_ref()
-                .is_some_and(|value| value.as_str() == SECRET),
+                .is_some_and(|value| value.as_str() == LOGIN_SECRET),
             "the receiver must return the original fixture credential"
         );
         call(profile, "vault_lock", json!({})).unwrap();
@@ -259,16 +306,8 @@ fn restores_settings_and_protected_personal_vault_through_desktop_ipc() {
     }
 }
 
-#[test]
-fn a_legacy_host_override_stays_unassigned_across_restore_and_resave() {
+fn write_legacy_archive(file: &Path) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    const PASS: &str = "synthetic legacy archive passphrase";
-    let (source, scratch) = app_with_builder(
-        "backup-v1-host-scope",
-        |_| {},
-        mock_builder().manage(BackupPicker(pick)),
-    );
-    let file = scratch.0.join("legacy.taubackup");
     // Written and reopened with the V1 writer at c82f30a5. Its settings
     // refer to archived-db; the V1 format has no field for its inventory.
     let bytes = STANDARD
@@ -280,7 +319,10 @@ fn a_legacy_host_override_stays_unassigned_across_restore_and_resave() {
             "us9EAZ6VBOzZ2OrrfkdU3ycrEJ7f1N1UkcJwo0BWZWDVtqB5IGFDQ5an5m0b",
         ))
         .unwrap();
-    std::fs::write(&file, bytes).unwrap();
+    std::fs::write(file, bytes).unwrap();
+}
+
+fn legacy_inventory() -> serde_json::Value {
     let (old_profile, _old_dir) = super::app("legacy-archive-source");
     let old_inventory = call(&old_profile, "host_save", json!({"host":{"id":"archived-db","label":"Database","address":"original.invalid","settings":{"user":"fixture"}}})).unwrap();
     call(
@@ -289,15 +331,29 @@ fn a_legacy_host_override_stays_unassigned_across_restore_and_resave() {
         json!({"host":"archived-db","id":"connections.identity","value":{"text":"legacy-login"}}),
     )
     .unwrap();
+    old_inventory
+}
+
+#[test]
+fn a_legacy_host_override_stays_unassigned_across_restore_and_resave() {
+    const PASS: &str = "synthetic legacy archive passphrase";
+    let (source, scratch) = app_with_builder(
+        "backup-v1-host-scope",
+        |_| {},
+        mock_builder().manage(backup_picker()),
+    );
+    let file = scratch.0.join("legacy.taubackup");
+    write_legacy_archive(&file);
+    let old_inventory = legacy_inventory();
     source.manage(Selection(Mutex::new(Some(file))));
-    let add_database = |app: &tauri::App<MockRuntime>| {
+    let add_database = |app: &App<MockRuntime>| {
         call(app, "host_save", json!({"host":{"label":"Database","address":"different.invalid","settings":{"user":"fixture"}}})).unwrap()["hosts"][0].clone()
     };
     let existing = add_database(&source);
     assert_eq!(existing["label"], old_inventory["hosts"][0]["label"]);
     assert_ne!(existing["id"], old_inventory["hosts"][0]["id"]);
     assert_ne!(existing["address"], old_inventory["hosts"][0]["address"]);
-    let restore = |app: &tauri::App<MockRuntime>| {
+    let restore = |app: &App<MockRuntime>| {
         call(
             app,
             "profile_backup_restore",
@@ -322,7 +378,7 @@ fn a_legacy_host_override_stays_unassigned_across_restore_and_resave() {
         paths.cache_dir = scratch.0.join(format!("legacy-cache-{id}"));
         paths.local_data_dir = scratch.0.join(format!("legacy-local-{id}"));
         let profile = mock_builder()
-            .manage(BackupPicker(pick))
+            .manage(backup_picker())
             .invoke_handler(crate::bounded_invoke_handler(crate::invoke_handler()))
             .build(context)
             .unwrap();
@@ -382,7 +438,7 @@ fn a_published_profile_remains_openable_when_the_source_cannot_persist_its_recei
     let (source, source_dir) = app_with_builder(
         "receipt-source",
         |_| {},
-        mock_builder().manage(BackupPicker(pick)),
+        mock_builder().manage(backup_picker()),
     );
     let archive = source_dir.0.join("settings.taubackup");
     source.manage(Selection(Mutex::new(Some(archive.clone()))));
@@ -395,7 +451,7 @@ fn a_published_profile_remains_openable_when_the_source_cannot_persist_its_recei
         "receipt-readonly",
         |_| {},
         mock_builder()
-            .manage(BackupPicker(pick))
+            .manage(backup_picker())
             .manage(crate::settings::StateDb {
                 store: Err("fixture unavailable".into()),
                 notice: None,
@@ -429,7 +485,7 @@ fn first_recovered_unlock_waits_for_explicit_sync_before_contacting_the_saved_ta
     let (app, scratch) = app_with_builder(
         "backup-first-unlock",
         |_| {},
-        mock_builder().manage(BackupPicker(pick)),
+        mock_builder().manage(backup_picker()),
     );
     app.manage(Selection(Mutex::default()));
     let choose =
@@ -522,7 +578,4 @@ fn first_recovered_unlock_waits_for_explicit_sync_before_contacting_the_saved_ta
         && path.contains("/devices/")
         && path != source_device));
     assert!(reactivated.iter().all(|(_, _, signed)| *signed));
-    eprintln!(
-        "loopback S3: source={source:?}, restore and first unlock added zero requests, re-enabled={reactivated:?}"
-    );
 }

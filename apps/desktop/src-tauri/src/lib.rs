@@ -1514,6 +1514,43 @@ fn init_logging() {
         .init();
 }
 
+fn attach_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(window) = app.get_webview_window("main") {
+        #[cfg(target_os = "linux")]
+        lifecycle::install_resize_border(&window)?;
+        let focused = window.is_focused().unwrap_or(true);
+        app.state::<notices::Notices>().set_focused(focused);
+        app.state::<notices::agents::AgentNotices>().focus(focused);
+        let handle = app.handle().clone();
+        let this = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Close hides to the tray by default, minimizes on Linux
+                // without a tray, or asks Quit when configured (spec 10-R11).
+                api.prevent_close();
+                lifecycle::handle_close_request(&handle, &this);
+            }
+            if let tauri::WindowEvent::Resized(_) = event
+                && let Ok(maximized) = this.is_maximized()
+            {
+                handle
+                    .state::<lifecycle::LifecycleState>()
+                    .send(lifecycle::LifecycleEvent::MaximizedChanged { maximized });
+            }
+            if let tauri::WindowEvent::Focused(focused) = event {
+                handle.state::<notices::Notices>().set_focused(*focused);
+                handle
+                    .state::<notices::agents::AgentNotices>()
+                    .focus(*focused);
+                handle
+                    .state::<Arc<host_links::SavedLinks>>()
+                    .focus(*focused);
+            }
+        });
+    }
+    Ok(())
+}
+
 pub fn run() -> anyhow::Result<()> {
     init_logging();
 
@@ -1576,39 +1613,7 @@ pub fn run() -> anyhow::Result<()> {
                         .map(|_| ())
                         .map_err(|e| e.to_string())
                 }));
-            if let Some(window) = app.get_webview_window("main") {
-                #[cfg(target_os = "linux")]
-                lifecycle::install_resize_border(&window)?;
-                let focused = window.is_focused().unwrap_or(true);
-                app.state::<notices::Notices>().set_focused(focused);
-                app.state::<notices::agents::AgentNotices>().focus(focused);
-                let handle = app.handle().clone();
-                let this = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        // Close hides to the tray by default, minimizes on Linux
-                        // without a tray, or asks Quit when configured (spec 10-R11).
-                        api.prevent_close();
-                        lifecycle::handle_close_request(&handle, &this);
-                    }
-                    if let tauri::WindowEvent::Resized(_) = event
-                        && let Ok(maximized) = this.is_maximized()
-                    {
-                        handle
-                            .state::<lifecycle::LifecycleState>()
-                            .send(lifecycle::LifecycleEvent::MaximizedChanged { maximized });
-                    }
-                    if let tauri::WindowEvent::Focused(focused) = event {
-                        handle.state::<notices::Notices>().set_focused(*focused);
-                        handle
-                            .state::<notices::agents::AgentNotices>()
-                            .focus(*focused);
-                        handle
-                            .state::<Arc<host_links::SavedLinks>>()
-                            .focus(*focused);
-                    }
-                });
-            }
+            attach_main_window(app)?;
             Ok(())
         })
         // A reload or navigation destroys every view, and nothing can attach

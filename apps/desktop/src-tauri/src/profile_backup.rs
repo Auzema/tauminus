@@ -732,7 +732,7 @@ impl RecoveryWindow {
         Ok(Self {
             _owner: owner,
             request,
-            ready: Default::default(),
+            ready: std::sync::Mutex::default(),
         })
     }
 
