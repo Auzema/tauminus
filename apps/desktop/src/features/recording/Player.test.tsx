@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { fakeRecordings } from "@/ipc/fake-recordings.ts";
 import { Player } from "./Player.tsx";
+import { PlayerController } from "./player-controller.ts";
+import { PlayerEngine } from "./engine.ts";
 
 it("keeps failed note drafts and edits made during a successful retry", async () => {
   const client = fakeRecordings(() => false);
@@ -79,4 +81,35 @@ it("seeks from recorded tool decisions without writing their labels to the termi
   expect(rows()).toContain("before");
   expect(rows()).not.toContain("later");
   expect(rows()).not.toContain("Guard denied");
+});
+it("closes a pending read without posting to its worker and loads a reopened recording", async () => {
+  const client = fakeRecordings(() => false);
+  const content = '{"version":2,"width":80,"height":24}\n[0,"o","reopened"]\n';
+  client.seed("session", content);
+  const [recording] = await client.list();
+  let deliver!: () => void;
+  vi.spyOn(client, "read").mockImplementationOnce(
+    (_id, receive) =>
+      new Promise((resolve) => {
+        deliver = () => {
+          receive(new TextEncoder().encode(content));
+          resolve(true);
+        };
+      }),
+  );
+  const load = vi.spyOn(PlayerEngine.prototype, "load");
+  const closed = new PlayerController(client, recording!);
+  const reopened = new PlayerController(client, recording!);
+  try {
+    const pending = closed.load();
+    closed.dispose();
+    deliver();
+    await reopened.load();
+    expect(reopened.getState().status.kind).toBe("ready");
+    expect(load).toHaveBeenCalledTimes(1);
+    await pending;
+  } finally {
+    reopened.dispose();
+    load.mockRestore();
+  }
 });
