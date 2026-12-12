@@ -2084,7 +2084,15 @@ impl BoundHostExec for PausedCheckout {
             {
                 self.gate.pause(PauseAt::ComparisonRead).await;
             }
-            self.gate.pause(PauseAt::GitDispatch).await;
+            // A task checkout's registration. Creation asks Git about the branch
+            // first, and a gate is released only once.
+            if request
+                .argv
+                .windows(2)
+                .any(|pair| pair == ["worktree", "add"])
+            {
+                self.gate.pause(PauseAt::GitDispatch).await;
+            }
             self.inner.run_cancellable(request, cancel).await
         })
     }
@@ -2205,6 +2213,14 @@ fn new_local_terminal_starts_in_the_committed_folder_or_home_after_removal() {
                 "project": project, "size": {"cols": 80, "rows": 24},
                 "onOutput": "__CHANNEL__:1", "onExit": "__CHANNEL__:2"
             }),
+        )
+        .unwrap();
+        // ConPTY waits for the cursor report that xterm.js sends on startup.
+        #[cfg(windows)]
+        call(
+            &app,
+            "session_write",
+            json!({"id": handle, "data": "\u{1b}[1;1R"}),
         )
         .unwrap();
         let write = call(

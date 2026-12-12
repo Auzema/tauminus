@@ -3,7 +3,7 @@
 
 use super::{
     OrchestratedTaskWorktree, OriginalCheckout, Projects, TaskWorktree, TaskWorktreeError,
-    task_name, worktree_repository,
+    free_destination, task_name, worktree_repository,
 };
 use crate::agents::OrchestrationPermit;
 use crate::ports::{BoundHostExec, ExecRequest, PathPin};
@@ -50,10 +50,11 @@ impl Projects {
             .map_err(TaskWorktreeError::Execution)?;
         let root = &checkout.path;
         let repo = worktree_repository(bound.as_ref(), root, &checked.pins, None).await?;
+        let tree = free_destination(root, name, bound.as_ref()).await?;
         let tree = self
             .create_in_checkout(
                 root,
-                name,
+                tree,
                 bound.as_ref(),
                 Some((&repo, &mut checked.pins)),
                 None,

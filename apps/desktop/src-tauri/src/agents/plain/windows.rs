@@ -1642,8 +1642,10 @@ mod tests {
 
     /// Where the script maps a letter of its own.
     const MAPPED: &str = "} else {\n                try { Add-Type";
-    /// Where the script removes the letter it mapped.
-    const CLEANUP: &str = "} finally {\n        if ($letter) {";
+    /// Where the script removes the letter it mapped, after it closes the
+    /// batch file it kept open for cmd.exe.
+    const CLEANUP: &str =
+        "} finally {\n        if ($scriptRead) { $scriptRead.Dispose() }\n        if ($letter) {";
 
     #[test]
     fn a_letter_that_maps_the_share_already_is_used_and_never_removed() {
@@ -1703,7 +1705,9 @@ mod tests {
         // The removal runs once cmd.exe has exited, and also when it could
         // not start, with the script's own folder off the share.
         let wait = script
-            .find("$process.WaitForExit()\n        $code = $process.ExitCode\n    } finally {\n        if ($letter) {")
+            .find(&format!(
+                "$process.WaitForExit()\n        $code = $process.ExitCode\n    {CLEANUP}"
+            ))
             .unwrap();
         let cleanup = block(&script, CLEANUP);
         assert!(wait < script.find(cleanup).unwrap());
@@ -1774,7 +1778,7 @@ mod tests {
         // Before the close, the letter is read to count opens and pin its name.
         let before = &cleanup[..closed];
         assert_eq!(before.matches("$letter").count(), 3);
-        assert!(before.starts_with("} finally {\n        if ($letter) {"));
+        assert!(before.starts_with(CLEANUP));
         assert!(before.contains("[Tauminus.Drive]::Opens($letter)"));
     }
 

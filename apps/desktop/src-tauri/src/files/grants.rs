@@ -548,6 +548,27 @@ impl TransferGrants {
         .unwrap()
     }
 
+    /// A plan that may read `source`, picked natively, and write into the
+    /// remote folder `into` of SFTP session `session`, as approved there.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn upload_plan(&self, source: &Path, session: u32, into: &Path) -> u32 {
+        let source = source.to_str().unwrap();
+        self.picked(source).unwrap();
+        let selected = self.picked_source(&local_path(source).unwrap()).unwrap();
+        self.retain_selection(
+            self.generation(),
+            None,
+            vec![selected],
+            vec![Selection::Remote {
+                session,
+                name: into.to_str().unwrap().to_owned(),
+                access: TransferAccess::Write,
+                directory: true,
+            }],
+        )
+        .unwrap()
+    }
+
     pub(crate) fn picker_generation(&self) -> u64 {
         self.generation()
     }

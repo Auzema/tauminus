@@ -7065,7 +7065,16 @@ JBsteC4ctdUiiHHujHHraMdiSrWNKA==
             if kind.is_dir() {
                 directories.push(entry.path());
             } else if kind.is_file() {
-                files.insert(entry.path(), std::fs::read(entry.path()).unwrap());
+                let path = entry.path();
+                // Windows refuses to read a file another handle has locked, and
+                // the app locks state.db.lock while it runs. Lock files hold no bytes.
+                let bytes = if path.extension().is_some_and(|ext| ext == "lock") {
+                    assert_eq!(entry.metadata().unwrap().len(), 0, "{}", path.display());
+                    Vec::new()
+                } else {
+                    std::fs::read(&path).unwrap()
+                };
+                files.insert(path, bytes);
             }
         }
     }

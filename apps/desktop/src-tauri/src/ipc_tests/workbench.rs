@@ -344,7 +344,7 @@ fn import_split(app: &App<MockRuntime>) -> (String, Value) {
     assert_eq!(
         tab["tree"],
         json!({
-            "kind": "split", "direction": "row", "sizes": [40.0, 60.0], "children": [
+            "kind": "split", "direction": "row", "focusedChild": 0, "sizes": [40.0, 60.0], "children": [
                 {"kind": "pane", "launch": {"kind": "local", "folder": null}},
                 {"kind": "pane", "launch": {"kind": "unavailable", "reason": "connectionNotSaved",
                     "label": CONNECTION_NOT_SAVED, "conversation": null}}
