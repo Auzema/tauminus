@@ -786,11 +786,12 @@ failure row above applies. Each is listed with how Tauminus detects it.
   helper 0.0.1 introduced protocol 2 and 0.0.2 added supervised Codex.
   Helper 0.0.3 keeps protocol 2 and adds a separate installation for guarded
   Codex 0.174.0 alongside the existing 0.172.0 support.
+  Helper 0.0.6 keeps protocol 2 and supports supervised Codex 0.175.0.
+  Host tools offers the update to installations of 0.0.5 and earlier.
   Each uses its own versioned directory on
   the host, so installing the update preserves the executable of older hooks.
-- No Windows helper exists. A guarded Windows host gets no broker, and the
-  launcher shows agents as unavailable there with the reason (H6). FreeBSD
-  and any other architecture are treated the same way.
+- The Windows x64 desktop bundles a helper for local supervised Codex. Remote
+  installation supports the Linux and macOS targets listed above.
 - The desktop picks the target from `uname -s` and `uname -m`, read through
   `HostExec`.
 
@@ -1032,27 +1033,38 @@ Where the plan or the spec and an ADR disagree, the ADR records the decision.
   limit returns a history error. Releases that return all turns inline
   must fit their initial admission response within the frame limit.
 
-  The planner and helper admit the 44 stable releases in
-  `SUPERVISED_CODEX_VERSIONS`, from 0.149.0 through 0.174.0. Each
+  The planner and helper admit the 45 stable releases in
+  `SUPERVISED_CODEX_VERSIONS`, from 0.149.0 through 0.175.0. Each
   official Linux x86-64 musl release passed the ordinary control, fresh
   launch and saved-thread resume checks. A missing verified helper, an unsupported
   platform or an unverified release makes supervised startup unavailable.
-  The Windows foreground launcher has no POSIX helper transport. The
-  guarded route above checks its own release list and requires broker approval.
+  On This computer, the Windows x64 foreground launcher admits only the verified
+  0.175.0 Windows executable for this route. It pins the bundled helper hash
+  and retains read handles on the image and its directory chain. The helper
+  resolves the official npm shim to the pinned vendor image, verifies its raw
+  bytes, and runs the private stdio server and TUI under a kill-on-close job.
+  The private Windows AF_UNIX directory has an owner-only ACL. The helper
+  admits the TUI only when the kernel reports the exact spawned child's PID.
+  The same proxy checks server configuration, live thread identity, reviewer
+  and sandbox for fresh sessions and resumes, and forwards the user's decisions.
+  The guarded-host route described above is deferred to #814.
 
   Qualify each candidate with its official executable, Python 3.11+,
   tmux and the helper built from the same tree. The test compares the
   ordinary TUI with the launch plan and resumes a real saved thread after
   editing the user file. Its provider points to loopback. The fixture
   adds one inert note to the saved thread on older releases. On 0.174.0
-  it resumes five local, text-only turns whose combined history exceeds
-  4 MiB and checks the final saved passage in the TUI. A separate local
-  response requests permission for the harmless command `true`. The TUI
-  waits for a decision, and Escape returns `rejected by user` to the fixture.
+  and 0.175.0 it resumes five local, text-only turns whose combined history
+  exceeds 4 MiB and checks the final saved passage in the TUI. An ordinary
+  shell command prints a marker inside the read-only sandbox. A second
+  command requests approval to create a file. Escape returns
+  `rejected by user` to the fixture and the project contains no such file.
+  [Codex 0.175.0 thread response](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server-protocol/schema/typescript/v2/ThreadStartResponse.ts) ·
+  [Command approval response](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/app-server-protocol/schema/typescript/v2/CommandExecutionRequestApprovalResponse.ts)
 
   ```sh
   cargo build --locked -p tauminus-guard
-  TAUMINUS_CODEX_VERSION=0.174.0 TAUMINUS_CODEX_CLI=/path/to/codex \
+  TAUMINUS_CODEX_VERSION=0.175.0 TAUMINUS_CODEX_CLI=/path/to/codex \
     cargo test --locked -p tauminus-agents --test supervised_codex_cli \
       -- --ignored --nocapture
   ```

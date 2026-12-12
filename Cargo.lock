@@ -5718,6 +5718,7 @@ dependencies = [
  "tauminus-domain",
  "tauminus-fido",
  "tauminus-forge",
+ "tauminus-guard",
  "tauminus-import",
  "tauminus-managed",
  "tauminus-mosh",
@@ -5793,8 +5794,9 @@ dependencies = [
 
 [[package]]
 name = "tauminus-guard"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
+ "getrandom 0.4.3",
  "nix 0.31.3",
  "rustix",
  "serde",
@@ -5805,7 +5807,10 @@ dependencies = [
  "tauminus-domain",
  "tauminus-ssh",
  "tauminus-store",
+ "tempfile",
  "tokio",
+ "uds_windows",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

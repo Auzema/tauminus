@@ -30,7 +30,7 @@ async fn fresh_and_refreshed_inventory_require_the_same_verified_supervised_poli
         Some("0.172.0"),
         Some("0.174.0"),
         Some("0.174.1"),
-        Some("0.175.0"),
+        Some("0.175.1"),
         Some("1.0.0"),
         Some("0.174.0-alpha.1"),
         Some("0.174.0+custom"),
@@ -120,6 +120,54 @@ impl HelperLocator for Helpers {
     fn forget(&self, _: &HostRef) {
         *self.cached.lock().unwrap() = None;
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn local_windows_0175_fresh_and_resume_require_the_verified_helper() {
+    let inventory = Arc::new(Inventory::default());
+    let helper = r"D:\Program Files\Tauminus\guard-helper\tauminus-guard-x86_64-pc-windows.exe";
+    let vendor = r"C:\Users\QA User\AppData\Roaming\npm\codex.cmd";
+    inventory.found.lock().unwrap().insert(
+        AgentCli::Codex,
+        Some(FoundAgent {
+            executable: vendor.into(),
+            version: Some("0.175.0".into()),
+        }),
+    );
+    let launcher = Launcher::new(inventory.clone()).with_helper(Arc::new(Helpers::at(helper)));
+    for args in [&[][..], &["resume", "--last"][..]] {
+        let mut req = request(AgentCli::Codex, args);
+        req.family = OsFamily::Windows;
+        let plan = launcher
+            .plan(&HostRef::Local, "This computer", &req)
+            .await
+            .unwrap();
+        let mut expected = vec![helper, "codex-supervised", "--codex", vendor, "--"];
+        expected.extend_from_slice(args);
+        assert_eq!(plan.argv, expected);
+        assert!(matches!(
+            launcher.plan(&host(), "web-1", &req).await,
+            Err(LaunchError::NotPosixSupervisedCodex)
+        ));
+        assert!(
+            Launcher::new(inventory.clone())
+                .plan(&HostRef::Local, "This computer", &req)
+                .await
+                .is_err()
+        );
+    }
+
+    let mut req = request(AgentCli::Codex, &[]);
+    req.family = OsFamily::Windows;
+    let network_helper = Launcher::new(inventory)
+        .with_helper(Arc::new(Helpers::at(r"\\files\share\tauminus-guard.exe")));
+    assert_eq!(
+        network_helper
+            .plan(&HostRef::Local, "This computer", &req)
+            .await,
+        Err(LaunchError::SupervisedCodexHelper)
+    );
 }
 
 #[test]

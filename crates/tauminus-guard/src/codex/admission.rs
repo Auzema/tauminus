@@ -189,7 +189,7 @@ mod tests {
         json!({"result":{
             "approvalPolicy":"on-request", "approvalsReviewer":"user",
             "sandbox":{"type":"readOnly","networkAccess":false},
-            "thread":{"id":"fixture"}, "cwd":"/work"
+            "thread":{"id":"fixture"}, "cwd":std::env::temp_dir().join("work")
         }})
     }
 

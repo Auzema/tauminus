@@ -39,7 +39,7 @@ it("offers the install of a host with no helper, with the reason and the action"
 });
 
 it("offers an update when an older helper is there, and keeps the older one", async () => {
-  guard.setHost("web", { older: "0.0.2" });
+  guard.setHost("web", { older: "0.0.5" });
   const status = await guard.helperStatus("web");
   expect(status.helper).toMatchObject({ code: "too-old", action: "update" });
   expect((await offer()).update).toBe(true);
@@ -124,7 +124,7 @@ it("reports a server without hardlink@openssh.com as unsupported with no install
   });
 });
 
-it("says on a Windows host that the helper has no build for it", async () => {
+it("explains the local Windows helper and refuses installation on a saved host", async () => {
   guard.setHost("pc", { windows: true });
   const status = await guard.helperStatus("pc");
   expect(status.helper).toMatchObject({
@@ -135,7 +135,7 @@ it("says on a Windows host that the helper has no build for it", async () => {
     offer: null,
     remove: null,
   });
-  expect(WINDOWS_REASON).toContain("no Windows build");
+  expect(WINDOWS_REASON).toContain("on this computer only");
   const result = await guard.installHelper({
     hostId: "pc",
     digest: "0".repeat(64),
