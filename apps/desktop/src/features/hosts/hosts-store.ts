@@ -83,7 +83,7 @@ export function puttyScanLimit(count: number): string {
 }
 
 /** What an import did, in a sentence: what it added, and each skip and why. */
-export function importNotice(result: ImportResult, from: string): string {
+function importNotice(result: ImportResult, from: string): string {
   const skipped = result.skippedCount;
   const unlisted = skipped - result.skipped.length;
   const listed = result.skipped.map((s) => `${s.alias} (${s.reason})`).join(", ");
