@@ -288,7 +288,7 @@ test("opens the launcher under New tab and starts the shell picked there", async
   await expect(
     agents.getByRole("menuitem", { name: "Create task worktree…", exact: true, disabled: true }),
   ).toHaveAccessibleDescription(
-    "Select a saved local project other than Home to create a task worktree.",
+    "Select a saved project other than Home to create a task worktree.",
   );
   await page.keyboard.press("Escape");
   await expect(launcher).toBeHidden();
