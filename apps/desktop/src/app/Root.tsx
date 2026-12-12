@@ -956,6 +956,10 @@ function HostSidebar({
 }) {
   const { dismiss, phone } = useFrame();
   const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
+  const showAgentsRegion = useSyncExternalStore(
+    shell.settings.subscribeApp,
+    () => shell.settings.agentsRegion,
+  );
   const reason = shell.commands.unavailableReason("app.settings");
   const keymap = useKeymap(shell);
   const settingsChord = keymap.chords("app.settings")[0];
@@ -1070,7 +1074,7 @@ function HostSidebar({
         </>
       }
       onRegionOpenChange={setHostsOpen}
-      {...(agents && !phone
+      {...(agents && !phone && showAgentsRegion
         ? {
             below,
             hostsFlex: collapsed ? "1 1 0%" : `${100 - share} 1 0%`,
