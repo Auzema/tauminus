@@ -568,11 +568,8 @@ describe("keyboard and screen reader", () => {
   });
 });
 
-it("shows the recorded local launch default and confirms a return to Supervised", async () => {
-  const agents = new FakeAgents();
-  await agents.setHostMode(null, "fullAccess");
-  const change = vi.spyOn(agents, "setHostMode");
-  const screen = await render(
+function openAgentSettings(agents: FakeAgents) {
+  return render(
     <SettingsDialog
       client={fakeSettings()}
       hosts={HOSTS}
@@ -581,6 +578,24 @@ it("shows the recorded local launch default and confirms a return to Supervised"
       onClose={() => {}}
     />,
   );
+}
+
+it("records Full access after consent for This computer and can return to Supervised", async () => {
+  const agents = new FakeAgents();
+  const confirm = vi.fn<NonNullable<FakeAgents["confirmFullAccess"]>>(() => true);
+  agents.confirmFullAccess = confirm;
+  const first = await openAgentSettings(agents);
+  const local = first.getByRole("region", { name: "Local agent launch default" });
+  await local.getByRole("button", { name: "Request Full access…" }).click();
+  await expect.element(local.getByText("Full access", { exact: true })).toBeVisible();
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(null);
+  expect(await agents.hostMode("h1")).toBe("supervised");
+  await first.getByRole("button", { name: "Settings scope" }).click();
+  await first.getByRole("option", { name: "Host: dev-box" }).click();
+  await expect.element(local).not.toBeInTheDocument();
+  await first.unmount();
+
+  const screen = await openAgentSettings(agents);
   const region = screen.getByRole("region", { name: "Local agent launch default" });
   await expect.element(region.getByText("Full access", { exact: true })).toBeVisible();
   // In App scope, beside the local setting: how long a local agent lives.
@@ -589,52 +604,113 @@ it("shows the recorded local launch default and confirms a return to Supervised"
     .toBeVisible();
   await region.getByRole("button", { name: "Use Supervised by default" }).click();
   await expect.element(region.getByText("Supervised", { exact: true })).toBeVisible();
-  expect(change.mock.calls).toEqual([[null, "supervised"]]);
+  expect(await agents.hostMode(null)).toBe("supervised");
+  expect(confirm).toHaveBeenCalledTimes(1);
+});
+
+it("keeps Supervised while local consent is pending and after cancellation", async () => {
+  const agents = new FakeAgents();
+  let answer!: (allowed: boolean) => void;
+  agents.confirmFullAccess = () =>
+    new Promise<boolean>((resolve) => {
+      answer = resolve;
+    });
+  const screen = await openAgentSettings(agents);
+  const region = screen.getByRole("region", { name: "Local agent launch default" });
+  const request = region.getByRole("button", { name: "Request Full access…" });
+  await request.click();
+  await expect.element(request).toHaveAttribute("aria-disabled", "true");
+  await expect.element(region.getByText("Supervised", { exact: true })).toBeVisible();
+  answer(false);
+  await expect.element(request).not.toHaveAttribute("aria-disabled");
+  await expect.element(region.getByText("Supervised", { exact: true })).toBeVisible();
+  await expect.element(region.getByRole("alert")).not.toBeInTheDocument();
   expect(await agents.hostMode(null)).toBe("supervised");
 });
 
-it("reads back the local default after the setting is saved but its reply is lost", async () => {
+it("shows the returned default when a request leaves the saved mode Supervised", async () => {
   const agents = new FakeAgents();
-  await agents.setHostMode(null, "fullAccess");
-  const save = agents.setHostMode.bind(agents);
-  const change = vi.spyOn(agents, "setHostMode").mockImplementationOnce(async (host, mode) => {
-    await save(host, mode);
-    throw new Error("reply lost");
-  });
-  const screen = await render(
-    <SettingsDialog
-      client={fakeSettings()}
-      hosts={HOSTS}
-      group="agents"
-      agents={async () => agents}
-      onClose={() => {}}
-    />,
-  );
+  vi.spyOn(agents, "setHostMode").mockResolvedValueOnce("supervised");
+  const screen = await openAgentSettings(agents);
   const region = screen.getByRole("region", { name: "Local agent launch default" });
-  await region.getByRole("button", { name: "Use Supervised by default" }).click();
+  await region.getByRole("button", { name: "Request Full access…" }).click();
   await expect
     .element(region.getByRole("alert"))
-    .toHaveTextContent("Could not confirm the saved launch default.");
-  await expect.element(region.getByText("Full access", { exact: true })).not.toBeInTheDocument();
-  await region.getByRole("button", { name: "Retry" }).click();
+    .toHaveTextContent("The launch default is still Supervised.");
   await expect.element(region.getByText("Supervised", { exact: true })).toBeVisible();
-  expect(change).toHaveBeenCalledTimes(1);
 });
+
+it("waits for outstanding local consent when Settings reopens", async () => {
+  const agents = new FakeAgents();
+  let answer!: (allowed: boolean) => void;
+  agents.confirmFullAccess = () =>
+    new Promise<boolean>((resolve) => {
+      answer = resolve;
+    });
+  const first = await openAgentSettings(agents);
+  await first.getByRole("button", { name: "Request Full access…" }).click();
+  await first.unmount();
+  const reopened = await openAgentSettings(agents);
+  const local = reopened.getByRole("region", { name: "Local agent launch default" });
+  await expect.element(local.getByText("Reading the launch default…")).toBeVisible();
+  await expect.element(local.getByRole("button")).not.toBeInTheDocument();
+  answer(true);
+  await expect.element(local.getByText("Full access", { exact: true })).toBeVisible();
+  await expect
+    .element(local.getByRole("button", { name: "Use Supervised by default" }))
+    .toBeEnabled();
+});
+
+it("shows the complete local launch description next to the consent action", async () => {
+  try {
+    await page.viewport(1200, 820);
+    const screen = await openAgentSettings(new FakeAgents());
+    const local = screen.getByRole("region", { name: "Local agent launch default" });
+    await expect.element(local.getByRole("button", { name: "Request Full access…" })).toBeVisible();
+    const description = local
+      .getByText(/Closing an agent's terminal ends its process\.$/u)
+      .element();
+    expect(description.scrollWidth).toBeLessThanOrEqual(description.clientWidth);
+  } finally {
+    await page.viewport(1280, 900);
+  }
+});
+
+it.each([
+  ["supervised", "Request Full access…", "Full access"],
+  ["fullAccess", "Use Supervised by default", "Supervised"],
+] as const)(
+  "reads back the local default after changing %s when the save reply is lost",
+  async (initial, action, saved) => {
+    const agents = new FakeAgents();
+    await agents.setHostMode(null, initial);
+    const save = agents.setHostMode.bind(agents);
+    const change = vi.spyOn(agents, "setHostMode").mockImplementationOnce(async (host, mode) => {
+      await save(host, mode);
+      throw new Error("reply lost");
+    });
+    const screen = await openAgentSettings(agents);
+    const region = screen.getByRole("region", { name: "Local agent launch default" });
+    await region.getByRole("button", { name: action }).click();
+    await expect
+      .element(region.getByRole("alert"))
+      .toHaveTextContent("Could not confirm the saved launch default.");
+    await expect.element(region.getByText(/^(Supervised|Full access)$/u)).not.toBeInTheDocument();
+    const retry = region.getByRole("button", { name: "Retry" });
+    await expect.element(retry).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(region.getByText(saved, { exact: true })).toBeVisible();
+    await expect.element(region.getByRole("button")).toHaveFocus();
+    expect(change).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("keeps the local default unknown until a failed read is retried", async () => {
   const agents = new FakeAgents();
   await agents.setHostMode(null, "fullAccess");
   vi.spyOn(agents, "hostMode").mockRejectedValueOnce(new Error("store unavailable"));
   const change = vi.spyOn(agents, "setHostMode");
-  const screen = await render(
-    <SettingsDialog
-      client={fakeSettings()}
-      hosts={HOSTS}
-      group="agents"
-      agents={async () => agents}
-      onClose={() => {}}
-    />,
-  );
+  const screen = await openAgentSettings(agents);
   const region = screen.getByRole("region", { name: "Local agent launch default" });
   await expect.element(region.getByRole("alert")).toBeVisible();
   await expect.element(region.getByText("Supervised", { exact: true })).not.toBeInTheDocument();

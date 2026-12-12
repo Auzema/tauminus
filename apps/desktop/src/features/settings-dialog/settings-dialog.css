@@ -294,6 +294,10 @@ fieldset.tm-set-confirm {
   white-space: nowrap;
 }
 
+.tm-set-text > .tm-set-agent-mode-desc {
+  white-space: normal;
+}
+
 .tm-set-over {
   color: var(--tm-accent);
 }
