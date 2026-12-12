@@ -98,7 +98,7 @@ impl WindowsShells {
                         s.updated = Instant::now();
                     }
                     s.profiles.push(shell);
-                })
+                });
             });
             sender.send_modify(|s| {
                 s.complete = true;
@@ -529,7 +529,7 @@ mod tests {
                 shells
                     .native_until(start + LAUNCH_CHECK_BUDGET, Request::Launch(requested))
                     .await,
-                [default.clone()]
+                std::slice::from_ref(&default)
             );
             assert_eq!(
                 start.elapsed(),
@@ -542,7 +542,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn callers_leave_the_shared_scan_at_their_deadline() {
-        struct Blocked(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+        struct Blocked(Mutex<std::sync::mpsc::Receiver<()>>);
         impl ShellFinder for Blocked {
             fn shells(&self) -> Vec<FoundShell> {
                 let _ = self.0.lock().unwrap().recv();
@@ -559,10 +559,15 @@ mod tests {
                 .await
         });
         tokio::task::yield_now().await;
-        tokio::time::advance(LAUNCH_CHECK_BUDGET - Duration::from_millis(1)).await;
+        tokio::time::advance(
+            LAUNCH_CHECK_BUDGET
+                .checked_sub(Duration::from_millis(1))
+                .unwrap(),
+        )
+        .await;
         assert!(!pending.is_finished());
         tokio::time::advance(Duration::from_millis(1)).await;
-        assert!(pending.await.unwrap().is_empty());
+        assert_eq!(pending.await.unwrap(), []);
         assert_eq!(start.elapsed(), LAUNCH_CHECK_BUDGET);
         drop(release);
     }

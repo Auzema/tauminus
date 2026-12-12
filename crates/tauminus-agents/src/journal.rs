@@ -573,6 +573,10 @@ impl Decoder {
             Dropped::count(&self.dropped.malformed);
             return;
         };
+        self.event(event, out);
+    }
+
+    fn event(&mut self, event: EventLine, out: &mut Vec<JournalItem>) {
         let Ok(agent) = LaunchToken::parse(&event.agent) else {
             Dropped::count(&self.dropped.malformed);
             return;

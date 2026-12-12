@@ -635,20 +635,7 @@ async fn run_local(
         () = &mut cancellation => return Err(ExecError::Cancelled),
         () = std::future::ready(()) => (),
     }
-    let transaction = request
-        .git_index_transaction
-        .as_ref()
-        .map(|metadata| IndexTransaction::begin(metadata, &request.pins, &request.dispatch_pins))
-        .transpose()?;
-    if let Some(transaction) = &transaction {
-        let index = transaction.temporary_index();
-        let index = index
-            .to_str()
-            .ok_or_else(|| ExecError::Spawn("invalid temporary Git index path".into()))?;
-        request
-            .env
-            .push(("GIT_INDEX_FILE".into(), index.to_owned()));
-    }
+    let transaction = prepare_index_transaction(&mut request)?;
     let selection = request
         .git_index_transaction
         .as_mut()
@@ -736,6 +723,23 @@ async fn run_local(
     .await;
     drop(snapshot);
     output
+}
+
+fn prepare_index_transaction(
+    request: &mut ExecRequest,
+) -> Result<Option<IndexTransaction>, ExecError> {
+    let Some(metadata) = &request.git_index_transaction else {
+        return Ok(None);
+    };
+    let transaction = IndexTransaction::begin(metadata, &request.pins, &request.dispatch_pins)?;
+    let index = transaction.temporary_index();
+    let index = index
+        .to_str()
+        .ok_or_else(|| ExecError::Spawn("invalid temporary Git index path".into()))?;
+    request
+        .env
+        .push(("GIT_INDEX_FILE".into(), index.to_owned()));
+    Ok(Some(transaction))
 }
 
 async fn prepare_git_snapshot(
@@ -3364,7 +3368,7 @@ mod cancellation_tests {
                     .to_string()
                     .contains("branch, HEAD or upstream changed"),
                 "{error}"
-            )
+            );
         };
         refused(first.push(&id, &scope).await.unwrap_err());
         branch.oid = Some(commit.oid);
