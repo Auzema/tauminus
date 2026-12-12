@@ -1054,12 +1054,6 @@ fieldset.tm-set-confirm {
   white-space: nowrap;
 }
 
-.tm-set-label-tip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .tm-set-ctl-row {
   flex-direction: row;
   align-items: center;
