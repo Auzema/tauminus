@@ -5,7 +5,7 @@ import type { Workbench } from "@/app/workbench.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { useSyncExternalStore } from "react";
 
-import type { HostDependenciesClient } from "@/ipc/index.ts";
+import type { HostDependenciesClient, IdentityView } from "@/ipc/index.ts";
 import type { QuitImpact } from "@/features/lifecycle/quit-impact.ts";
 import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import type { InstallClient, PreflightClient, SettingsClient, SettingView } from "@/ipc/index.ts";
@@ -59,6 +59,7 @@ interface SettingsMountProps {
   controller: SettingsController;
   client: SettingsClient;
   hosts: readonly HostChoice[];
+  identities?: readonly IdentityView[];
   onChange?: (views: readonly SettingView[], host: string | undefined) => void;
   /** What the Keyboard shortcuts group needs. */
   shortcuts?: ShortcutsSetup;
@@ -89,6 +90,7 @@ export function SettingsMount({
   controller,
   client,
   hosts,
+  identities,
   onChange,
   shortcuts,
   historyShell,
@@ -110,6 +112,7 @@ export function SettingsMount({
       backToMore={backToMore}
       client={client}
       hosts={hosts}
+      identities={identities}
       group={request.group}
       host={request.host}
       onClose={() => controller.close()}

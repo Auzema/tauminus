@@ -5,7 +5,12 @@ import { type CSSProperties, useId, useState } from "react";
 
 import { Button, Select, Switch, TextInput } from "@/design/index.ts";
 import type { SelectOption } from "@/design/index.ts";
-import { type SettingValue, type SettingView, settingFromSpec } from "@/ipc/index.ts";
+import {
+  type IdentityView,
+  type SettingValue,
+  type SettingView,
+  settingFromSpec,
+} from "@/ipc/index.ts";
 
 import { FONT_FALLBACK } from "./appearance.ts";
 import type { Entry } from "./catalog.ts";
@@ -34,8 +39,45 @@ function unitWidth(unit: string): CSSProperties & Record<`--${string}`, string> 
   return { "--tm-unit-w": `${unit.length}ch` };
 }
 
+/** Spaces and nonbreaking spaces look alike in the single-line picker. */
+function identityLabelKey(text: string): string {
+  return text.trim().replace(/\s+/gu, " ");
+}
+
+function identityOptions(identities: readonly IdentityView[], value: string): SelectOption[] {
+  const none = "No default identity";
+  const unavailable = "Saved identity unavailable";
+  const labels = new Set([none, unavailable]);
+  const duplicates = new Set<string>();
+  for (const { name } of identities) {
+    const key = identityLabelKey(name);
+    if (labels.has(key)) duplicates.add(key);
+    labels.add(key);
+  }
+  const options: SelectOption[] = [{ value: "", label: none }];
+  for (const { id, name, user } of identities) {
+    let label = name;
+    let key = identityLabelKey(name);
+    if (duplicates.has(key)) {
+      const detail = user ? `${user}, ${id}` : id;
+      // A literal name can already include another identity's qualifier.
+      do {
+        label += ` [${detail}]`;
+        key = identityLabelKey(label);
+      } while (labels.has(key));
+      labels.add(key);
+    }
+    options.push({ value: id, label });
+  }
+  if (!options.some((option) => option.value === value)) {
+    options.push({ value, label: unavailable, disabled: true });
+  }
+  return options;
+}
+
 interface RowProps {
   entry: Entry;
+  identities?: readonly IdentityView[] | undefined;
   /** `undefined` when the store has no such setting. */
   view: SettingView | undefined;
   /** The scope's host, when the scope is Host. */
@@ -53,6 +95,7 @@ interface RowProps {
 /** One setting: label, description, control, and what it says about its value. */
 export function SettingRow({
   entry,
+  identities,
   view,
   host,
   pending,
@@ -115,18 +158,22 @@ export function SettingRow({
         />
       );
     }
-    if (kind.type === "choice") {
-      const options: SelectOption[] = kind.options.map((value) => {
-        const reason = entry.unavailableOptions?.[value];
-        const base = entry.optionLabels?.[value] ?? value;
-        const label = entry.font && !fontAvailable(value) ? `${base} (not installed)` : base;
-        return { value, label, ...(reason ? { disabled: true, reason } : {}) };
-      });
+    if (kind.type === "choice" || entry.id === "connections.identity") {
+      const options: SelectOption[] =
+        kind.type === "choice"
+          ? kind.options.map((value) => {
+              const reason = entry.unavailableOptions?.[value];
+              const base = entry.optionLabels?.[value] ?? value;
+              const label = entry.font && !fontAvailable(value) ? `${base} (not installed)` : base;
+              return { value, label, ...(reason ? { disabled: true, reason } : {}) };
+            })
+          : identityOptions(identities ?? [], String(shown));
       return (
         <Select
           id={controlId}
           value={String(shown)}
           options={options}
+          describeValue={entry.id === "connections.identity"}
           disabled={inherited}
           {...(lockReason ? { reason: lockReason } : {})}
           aria-describedby={noteId}

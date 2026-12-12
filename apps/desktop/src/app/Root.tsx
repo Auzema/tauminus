@@ -802,6 +802,7 @@ export function Root({
           controller={shell.settings.controller}
           client={shell.settings.client}
           hosts={settingsHosts}
+          identities={vault.identities}
           historyShell={shell}
           preflight={shell.preflight}
           agents={shell.agents}
