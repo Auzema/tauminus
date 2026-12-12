@@ -395,6 +395,84 @@ test("About shows and copies the same local diagnostics without network requests
   expect(requests).toEqual([]);
 });
 
+test.describe("Narrow Settings", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test.beforeEach(async ({ page }) => {
+    await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "Workspace views" })
+      .getByRole("button", { name: "More" })
+      .tap();
+    await page.getByRole("main", { name: "More" }).getByRole("button", { name: "Settings" }).tap();
+  });
+
+  test("wraps file descriptions and keeps switches in view across groups", async ({ page }) => {
+    const { dialog } = settings(page);
+    await dialog.getByRole("button", { name: "Files & transfers" }).tap();
+    const description = dialog.getByText(/^Single click opens a preview tab/);
+    await expect(description).toBeVisible();
+    const pane = dialog.locator(".tm-set-main");
+    // Try to scroll to the end of the description before changing groups.
+    const offset = await pane.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+      return el.scrollLeft;
+    });
+    const fits = await description.evaluate((el) => el.scrollWidth <= el.clientWidth);
+    await dialog.getByRole("button", { name: "Back", exact: true }).tap();
+    await dialog.getByRole("button", { name: "Workspace & navigation" }).tap();
+    const rail = dialog.getByRole("switch", { name: "Host names under rail icons" });
+    const agents = dialog.getByRole("switch", { name: "Agents region in sidebar" });
+    await expect(rail).toBeInViewport({ ratio: 1 });
+    await expect(agents).toBeInViewport({ ratio: 1 });
+    expect(offset).toBe(0);
+    expect(fits).toBe(true);
+    await rail.tap();
+    await expect(rail).not.toBeChecked();
+    await page.keyboard.press("Tab");
+    await expect(agents).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(agents).not.toBeChecked();
+  });
+
+  test("Secret sources help works by touch and keyboard beside Keys & vaults", async ({ page }) => {
+    const { dialog } = settings(page);
+    await dialog.getByRole("button", { name: "Security, vault & sync" }).tap();
+    const explanation = /^Identities can store secrets/;
+    const help = dialog.getByRole("button", { name: explanation });
+    const tip = page.getByRole("tooltip");
+    // Tap the visible icon itself, even if a neighbouring button intercepts it.
+    const icon = (await help.locator("svg").boundingBox())!;
+    await page.touchscreen.tap(icon.x + icon.width / 2, icon.y + icon.height / 2);
+    await expect(tip).toHaveText(explanation);
+    await page.keyboard.press("Escape");
+    await expect(tip).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Create vault" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(help).toBeFocused();
+    await expect(tip).toHaveText(explanation);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Tab");
+    await expect(dialog.getByRole("button", { name: "Keys & vaults" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(dialogs(page).vault).toBeVisible();
+  });
+
+  test("Create vault leaves the vault status readable at 320px", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    const { dialog } = settings(page);
+    await dialog.getByRole("button", { name: "Security, vault & sync" }).tap();
+    const status = dialog.getByText("Not created", { exact: true });
+    const create = dialog.getByRole("button", { name: "Create vault" });
+    await expect(status).toBeInViewport({ ratio: 1 });
+    await expect(create).toBeInViewport({ ratio: 1 });
+    const pill = (await status.boundingBox())!;
+    const button = (await create.boundingBox())!;
+    expect(pill.x + pill.width <= button.x || pill.y + pill.height <= button.y).toBe(true);
+  });
+});
+
 test("Files describes manual saves and Security opens the known-hosts tool", async ({ page }) => {
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
