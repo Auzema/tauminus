@@ -24,6 +24,7 @@ crates/
   tauminus-fido/           leaf: FIDO2 assertions from USB security keys (ctap-hid-fido2)
   tauminus-forge/          adapter: GitHub project avatars and their local cache
   tauminus-guard/          executable: the host helper for agent status hooks, the journal and supervised Codex
+  tauminus-hub/            adapter: Hub operator, member HTTPS service and saved-item client
   tauminus-import/         adapter: hosts from CSV, PuTTY, MobaXterm and SecureCRT files
   tauminus-managed/        executable: manages EC2 worktree machines through tauminus-cloud
   tauminus-mosh/           adapter: the upstream mosh-client on a PTY
@@ -49,8 +50,10 @@ xtask/                     `cargo xtask ci | rust | web | deps | bindings`
 docs/                      spec, ADRs, plan, roadmap, benchmarks
 ```
 
-`tauminus-team` is used by no other crate yet. The Hub that serves it is in
-the teams epic of [roadmap.md](roadmap.md).
+`tauminus-hub` uses the signed vault protocol in `tauminus-team`. The
+[member client](adr/0002-hub-server.md) reads a selected desktop export or
+setting and opens shared items on the member's device. The service stores
+signed ciphertext and checks membership on each release.
 
 ## Dependency direction
 
@@ -124,6 +127,7 @@ dependencies:
 | `tauminus-cloud` | app, cli, domain |
 | `tauminus-fido` | none (leaf) |
 | `tauminus-forge` | app, domain |
+| `tauminus-hub` | domain, team |
 | `tauminus-import` | app, charset, domain |
 | `tauminus-mosh` | app, domain, pty |
 | `tauminus-presence` | app |

@@ -1,18 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Local operator commands for data held by a Hub.
+//! Hub operator commands and a separate signed-in member client.
 
 use std::io::{self, BufRead, Write};
 
 use tauminus_team::{DeviceId, Entry, Hash, Invite, Log, Op, VaultId};
 
+pub mod client;
 mod http;
+mod member;
 pub mod member_auth;
 mod receiver;
+pub mod saved;
 pub use receiver::team_logs;
 
-const HELP: &str = "Usage: tauminus-hub audit-membership FIRST_HASH CHECKPOINT_SEQUENCE CHECKPOINT_HASH [--event EVENT]
+const HELP: &str = "Usage: tauminus-hub member --help
+  Share or receive a saved host, setting or snippet from an enrolled device.
+  This client requires no access to the operator database.
+
+Usage: tauminus-hub audit-membership FIRST_HASH CHECKPOINT_SEQUENCE CHECKPOINT_HASH [--event EVENT]
 
 Read a membership log from stdin. Each record is a four-byte big-endian size
 followed by the canonical signed entry. Take both hashes and the sequence from
@@ -148,6 +155,11 @@ pub fn run_operator(
     args: &[String],
     mut out: impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if let [cmd, rest @ ..] = args
+        && cmd == "member"
+    {
+        return member::run(rest, out);
+    }
     if matches!(args, [help] if help == "--help" || help == "-h") {
         writeln!(out, "{HELP}")?;
         return Ok(());

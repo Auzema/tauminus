@@ -15,6 +15,7 @@ publish.workspace = true
 # Blocking local PostgreSQL transactions for the operator process (ADR 0002).
 postgres = "=0.19.15"
 tauminus-team.workspace = true
+tauminus-domain.workspace = true
 http-body-util = "=0.1.5"
 hyper = { version = "=1.12.0", features = ["http1", "server"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
@@ -29,10 +30,13 @@ base64 = "=0.23.1"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+zeroize.workspace = true
+
+# Publish reviewed member files without replacing existing content.
+tempfile = "=3.27.0"
 
 [dev-dependencies]
-# A private directory owns generated and discarded TLS fixtures.
-tempfile = "=3.27.0"
+tauminus-import.workspace = true
 
 [lints]
 workspace = true

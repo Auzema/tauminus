@@ -13,6 +13,8 @@ use tauminus_team::{
 
 #[path = "postgres_receiver/member_requests.rs"]
 mod member_requests;
+#[path = "postgres_receiver/saved_items.rs"]
+mod saved_items;
 #[path = "postgres_receiver/team_logs.rs"]
 mod team_logs_receiver;
 

@@ -58,17 +58,34 @@ and `TAUMINUS_HUB_CLIENT_SECRET`. The issuer uses platform trust by default.
 
 | Method and route | OAuth scope | Required team permission |
 | --- | --- | --- |
+| `POST /v1/items/put` | `tauminus.items.write` | Edit or admin, plus the credentials grant for a secret |
+| `POST /v1/items/use` | `tauminus.items.use` | Use, edit or admin, plus the credentials grant for a secret |
 | `POST /v1/team-logs/view` | `tauminus.logs.view` | View or view-and-export |
 | `POST /v1/team-logs/export` | `tauminus.logs.export` | View-and-export |
 | `POST /v1/team-logs/access` | `tauminus.logs.manage` | Current team administrator |
 | `POST /v1/team-logs/access-audit` | `tauminus.logs.manage` | Current team administrator |
 
-All four routes take a bearer token and JSON fields `vault`, `device` and
-`binding` identifying the caller. View and export also take `version`.
-The IDs, signature and version hash are hexadecimal.
+All routes take a bearer token and JSON fields `vault`, `device` and
+`binding` identifying the caller. Item use, log view and log export also take
+`version`. The two IDs are 32 hexadecimal digits each, the binding signature
+is 128 and the version hash is 64.
 `DeviceKeys::bind_hub_certificate(audience, vault, sha256_der_leaf)` signs the
-device's TLS enrollment. A successful response contains the signed ciphertext
-version as `application/octet-stream` on view or export. A denial has an empty body.
+device's TLS enrollment. Requests reject unknown fields. A denial has an empty body.
+
+The client seals the saved item and any separately shared credentials on the
+writing device. Each upload adds only `envelope` to the caller fields. It holds
+one `SealedItem::to_bytes()` in standard padded base64. The decoded envelope
+is limited to 4 MiB. Only this route allows the corresponding base64 length
+in addition to the usual 8 KiB JSON request limit. The signed writer and
+vault must match the enrolled caller and the write must use the current
+membership checkpoint. A successful upload returns an empty HTTP 204.
+
+Item use selects one version by the SHA-256 digest of the sealed bytes in
+that vault. The Hub checks the current grants and verifies the stored
+version under the membership lock. Item use, log view and log export return
+the exact signed ciphertext bytes as HTTP 200 `application/octet-stream`.
+Removing a member blocks new releases, including a use request queued
+behind the removal. It cannot recall bytes already delivered.
 
 Log access starts with zero grants. An enrolled team administrator can use
 `/v1/team-logs/access` before anyone can read a recording. Include the
@@ -102,6 +119,79 @@ retain their local operating-system trust boundary.
 The member listener reuses the workspace's Hyper HTTP/1.1 and Tokio Rustls
 stack for mTLS, Reqwest for HTTPS introspection, and ring for certificate
 thumbprints. These dependencies are already pinned in the workspace lockfile.
+
+### Share from an enrolled member device
+
+Run `tauminus-hub member --help` on the member's machine. This is a client
+of the HTTPS service. It needs neither database access nor operator keys.
+The device must already be enrolled. The client does not issue invitations,
+sign users in or generate new enrollment material.
+
+Configure the following `TAUMINUS_MEMBER_` variables for the selected vault.
+Keep the input files and new downloads in a private, access-controlled
+directory outside the repository and any synced folder.
+
+| Suffix | Value |
+| --- | --- |
+| `URL`, `AUDIENCE` | Trusted Hub HTTPS origin and exact configured audience |
+| `CA` | Optional private root certificate file (PEM). Omit for platform trust. |
+| `IDENTITY` | File containing the enrolled TLS certificate chain, leaf first, and matching PEM private key |
+| `TOKEN` | File containing the member's current bearer token. A final newline is optional. |
+| `SUBJECT`, `DEVICE` | Account subject and path to the enrolled device's 64 binary bytes (32-byte signing seed followed by 32-byte sealing secret) |
+| `MEMBERSHIP` | Complete signed membership file in the length-prefixed format of `audit-membership` |
+| `FIRST`, `SEQUENCE`, `HEAD` | Independently trusted invite's first hash, latest decimal sequence and latest hash. Hashes are hexadecimal. |
+
+Refresh the file and trusted checkpoint together when rights change.
+Review the selected content before sharing. Everyone with use rights in
+this vault can read the data, including literal text in commands and defaults.
+Do not put credentials in these fields. Use the separate attachment step.
+All examples use shell input redirection from private files.
+
+```sh
+tauminus-hub member share host HOST_ID < tauminus-host-inventory.json
+tauminus-hub member share setting terminal.size < settings.json
+tauminus-hub member share snippet < tauminus-snippet.json
+```
+
+Each successful share prints an opaque item ID and a version digest. Give
+that pair and the kind to the intended recipient through a trusted channel.
+The ID identifies a fresh snapshot, independent of the desktop ID. Sharing
+requires edit rights and the write scope. Receiving requires use rights and
+the use scope. The client seals the selection before uploading it and checks
+the exact receipt, signed version and requested type before saving.
+
+```sh
+tauminus-hub member receive host ITEM VERSION host.csv
+tauminus-hub member receive setting ITEM VERSION shared-setting.json
+tauminus-hub member receive snippet ITEM VERSION snippet.json
+```
+
+- Select an SSH host from the desktop's **Saved host inventory** export.
+  Review the single row and its resolved port in **Add host → File or cloud →
+  A CSV file**. Supply your own login details if needed.
+- Select one shared App boolean, integer or choice from the local settings
+  file. The standalone document contains that one value. Review and set it
+  in Settings. Replacing a profile's settings file would discard other values.
+- Export one snippet with **Include command text and defaults** selected.
+  Review its name, folder and body before saving it as a new snippet in
+  **Host tools → Snippets**. The client never runs a command.
+
+For an optional attachment, use the same item and data version. The sender
+needs both scopes and the credentials grant. Only the separate digest is
+printed. The recipient needs the use scope and the credentials grant.
+
+```sh
+tauminus-hub member attach ITEM VERSION < private-input
+tauminus-hub member receive-credential ITEM VERSION CREDENTIAL_VERSION private-output
+```
+
+An attachment is a separate secrets-key envelope bound to this item and data
+version. It carries up to 64 KiB of opaque bytes. Neither command prints
+credential bytes. Receive commands create a new file and refuse to replace
+one. Every receive requests a fresh release from the Hub. Removing a member
+blocks new releases, including requests made with an old local checkpoint.
+Revocation cannot erase earlier copies. Rotate previously shared credentials
+at their source as described in [ADR 0034](0034-team-vaults.md).
 
 ## Consequences
 
