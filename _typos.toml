@@ -13,6 +13,8 @@ extend-ignore-re = [
     'rh,nd,color', ';;;BA\)', '\(\?:ba\)\?sh',
     # Invalid host and OpenSSH option used by validation and import tests.
     'ba stion', 'Bad configuration option: compresion',
+    # Truncated /effort hint in the compact agent prompt matcher.
+    'effort\|\(e\(f\(fo\?\)\?\)\?\)\?…',
     # Filename suffix typed after the terminal has echoed its prefix.
     '"ine\.md "',
     # Only the encoded payload of a test certificate or key.
