@@ -357,7 +357,8 @@ fn match_banner<'a>(pattern: &str, line: &'a str) -> Option<&'a str> {
 /// | claude | `{v} (Claude Code)` | `1.0.30 (Claude Code)` |
 /// | codex | `codex-cli {v}` | `codex-cli 0.20.0` |
 /// | tmux | `tmux {v}` | `tmux 3.4` |
-/// | gemini, opencode, herdr-core | `gemini {v}`, `opencode {v}`, `herdr-core {v}`, or `{v}` alone on a one-line output | `gemini 0.1.5`, `0.15.3` |
+/// | gemini, herdr-core | `gemini {v}`, `herdr-core {v}`, or `{v}` alone on a one-line output | `gemini 0.1.5` |
+/// | opencode | `opencode v{v}`, `opencode {v}`, or `{v}` alone on a one-line output | `opencode v2.4.1`, `0.15.3` |
 /// | nu, elvish, powershell | `{v}` alone on a one-line output | `0.99.1` |
 fn banner_patterns(tool: &str) -> &'static [&'static str] {
     const BASH: &str = "GNU bash, version {v}({w})-{w} {paren}";
@@ -382,7 +383,7 @@ fn banner_patterns(tool: &str) -> &'static [&'static str] {
         "tmux" => &["tmux {v}"],
         "herdr-core" => &["herdr-core {v}"],
         "gemini" => &["gemini {v}"],
-        "opencode" => &["opencode {v}"],
+        "opencode" => &["opencode {v}", "opencode v{v}"],
         _ => &[],
     }
 }

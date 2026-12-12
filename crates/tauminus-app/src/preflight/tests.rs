@@ -3133,6 +3133,7 @@ fn agent_cli_versions_read_in_the_forms_the_tools_print() {
         ("gemini", "gemini 9.9", Some("9.9")),
         ("gemini", "9.9", Some("9.9")),
         ("gemini", "gemini 0.1.5", Some("0.1.5")),
+        ("gemini", "gemini v2.4.1", None),
         ("gemini", "gemini 1ghp_abcSECRET", None),
         ("gemini", "gemini 9.9 token=abc", None),
         ("gemini", "warning 1ghp_abc\u{1e}9.9", None),
@@ -3142,6 +3143,9 @@ fn agent_cli_versions_read_in_the_forms_the_tools_print() {
         ("codex", "codex-cli 1ghp_abc", None),
         ("opencode", "opencode 0.15.3", Some("0.15.3")),
         ("opencode", "0.15.3", Some("0.15.3")),
+        ("opencode", "opencode v2.4.1", Some("2.4.1")),
+        ("opencode", "opencode v2.4.1 unexpected", None),
+        ("opencode", "v2.4.1", None),
         ("opencode", "opencode 1ghp_abc", None),
     ] {
         assert_eq!(
