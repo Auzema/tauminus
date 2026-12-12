@@ -4048,6 +4048,51 @@ mod agent {
         }
     }
 
+    #[tokio::test]
+    async fn a_reattached_control_pane_marks_its_captured_screen_for_the_view() {
+        let mut server = Server::new("3.4");
+        let session = server.add("work", &[1]);
+        let (key, witness) = server.key(&session);
+        let rig = rig(server);
+        let first = rig.attach(&key, Some(witness)).await.unwrap();
+        rig.close(&first);
+
+        let attached = rig.attach(&key, Some(witness)).await.unwrap();
+        let AttachedHow::Control(opened) = &attached.how else {
+            panic!("a single-pane session attaches in control mode");
+        };
+        let tmux = rig.host.state().controls.last().unwrap().clone();
+        let window = &opened.windows[0];
+        tmux.state()
+            .screens
+            .insert(window.pane.0, vec!["still running".to_owned()]);
+        let agents = Arc::new(crate::agents::AgentSessions::new(
+            Arc::new(NoRuntime),
+            Arc::clone(&rig.sessions),
+            || tauminus_domain::agent_status::HostTime(1),
+        ));
+        let view = Sink::default();
+        agents
+            .show_pane(
+                &rig.tmuxes,
+                &Reads,
+                opened.control,
+                window.window,
+                window.pane,
+                TerminalSize::default(),
+                view.clone(),
+            )
+            .await
+            .unwrap();
+        tests::until("the view received the first screen", || {
+            !view.drawn().is_empty()
+        })
+        .await;
+        let drawn = view.drawn()[0];
+        assert!(String::from_utf8_lossy(&view.bytes()[..drawn]).contains("still running"));
+        rig.close(&attached);
+    }
+
     /// The production path of an agent started by the app and shown with no journal
     /// helper on the host: the attach takes control mode (agent flag, `-E`, no
     /// forwarding), the control client registers each pane by its own launch tag,

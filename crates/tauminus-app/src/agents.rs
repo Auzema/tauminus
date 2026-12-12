@@ -4147,6 +4147,10 @@ impl<S: OutputSink> OutputSink for StreamSink<S> {
         sent
     }
 
+    fn send_drawn(&self) {
+        self.inner.send_drawn();
+    }
+
     fn send_exit(&self, code: Option<u32>) {
         self.inner.send_exit(code);
         self.ended(false);
