@@ -3452,9 +3452,8 @@ export class TerminalController {
       const line = buffer.getLine(y);
       if (!line) break;
       const start = y === from ? fromX : 0;
-      const text = (
-        y === to ? line.translateToString(false, start, toX) : line.translateToString(true, start)
-      ).trimEnd();
+      // xterm skips unused end cells but keeps a written space at a soft wrap.
+      const text = line.translateToString(true, start, y === to ? toX : undefined);
       if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
       else lines.push(text);
     }

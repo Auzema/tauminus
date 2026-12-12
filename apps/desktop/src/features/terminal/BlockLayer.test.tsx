@@ -88,6 +88,44 @@ describe("a shell pane", () => {
 });
 
 describe("a command's block", () => {
+  it.each([20, 40])(
+    "keeps spaces in the header and copied block at %i columns (#885)",
+    async (cols) => {
+      const { controller, screen, show, copied } = await pane();
+      const view = screen.getByTestId("terminal-host").element().parentElement!;
+      await document.fonts.ready;
+      await vi.waitFor(() => {
+        const current = controller.terminal.cols;
+        if (current !== cols) {
+          view.style.width = `${view.clientWidth + (cols - current) * controller.cellSize().width}px`;
+        }
+        expect(current).toBe(cols);
+      });
+
+      const command = "echo abcdefghijkl two";
+      // At 20 columns the first output line fills its last cell with a space.
+      // The second leaves that cell unused because the wide glyph needs two.
+      const output = [
+        "1234567890123456789 two",
+        "1234567890123456789界",
+        "",
+        ...Array.from({ length: controller.terminal.rows }, (_, i) => `line ${i}`),
+      ];
+      await show(
+        `${PROMPT}${command}\r\n\u001b]133;C\u0007${output.join("\r\n")}\u001b]133;D;0\u0007${PROMPT}`,
+      );
+
+      const header = screen.getByRole("button", { name: /^Scroll to /u });
+      await expect.element(header).toBeVisible();
+      const shown = header.element().textContent;
+      await header.click();
+      const actions = screen.getByRole("toolbar", { name: /^Command/u });
+      await actions.getByRole("button", { name: "Copy command" }).click();
+      await actions.getByRole("button", { name: "Copy output" }).click();
+      expect({ shown, copied }).toEqual({ shown: command, copied: [command, output.join("\n")] });
+    },
+  );
+
   it("shows its folder and time on hover, and copies its command and output", async () => {
     const { show, controller, screen, copied } = await pane();
     await show(`${PROMPT}printf 'a\\nb\\n'\r\n\u001b]133;C\u0007a\r\nb\r\n\u001b]133;D;0\u0007`);
