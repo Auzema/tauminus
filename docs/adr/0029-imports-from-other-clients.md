@@ -77,7 +77,7 @@ control either.
 
 ### The user picks the file in the system's dialog
 
-`hosts_import_from(kind)` opens the dialog from Rust, as Zmodem does
+The preview command opens the dialog from Rust, as Zmodem does
 (ADR 0026), under the same one-dialog-at-a-time guard, so no path crosses
 IPC and the view cannot name a file to read. A file is read only if it is
 a regular file, checked before it is opened, so a pipe picked by mistake

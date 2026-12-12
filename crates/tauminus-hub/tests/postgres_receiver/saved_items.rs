@@ -389,25 +389,14 @@ fn three_member_receipts_match_their_sealed_rows() {
     let item = SealedItem::from_bytes(&items[0]).unwrap();
     assert_eq!(hex(&item.header.item), host);
     assert_eq!(hex(digest(&SHA256, &items[0]).as_ref()), item_version);
-    // Replay the exact member upload through the operator transport.
-    ok(&invoke(&["put-item"], &items[0]));
-    let actor = hex(&owner.id().0);
-    let vault_hex = hex(&vault.0);
-    let mut audit = vec!["audit-vault", &vault_hex, &actor, "--event", "share"];
-    assert_eq!(
-        success(invoke(&audit, &[])),
-        format!("1\tshare\t{actor}\t{host}\t{item_version}\t0\n").as_bytes()
+    verify_share_events(
+        &mut db,
+        vault,
+        &owner,
+        &items[0],
+        (&host, &item_version),
+        &recordings,
     );
-    let outsider = hex(&device("not-an-admin").id().0);
-    refused(
-        &invoke(
-            &["audit-vault", &vault_hex, &outsider, "--event", "share"],
-            &[],
-        ),
-        "only a current vault admin may read its membership audit",
-    );
-    audit.extend(["--after", "1"]);
-    ok(&invoke(&audit, &[]));
     let ring = Keyring::open(&log, &owner).unwrap();
     let opened = item.open(&log, &ring).unwrap();
     let csv = saved::decode(Kind::Host, &opened).unwrap();
@@ -450,4 +439,46 @@ fn three_member_receipts_match_their_sealed_rows() {
         .unwrap()
         .is_none()
     );
+}
+
+fn verify_share_events(
+    db: &mut Client,
+    vault: VaultId,
+    owner: &DeviceKeys,
+    first: &[u8],
+    (host, item_version): (&str, &str),
+    recordings: &[(String, String, &[u8])],
+) {
+    // Replay the exact member upload through the operator transport.
+    ok(&invoke(&["put-item"], first));
+    let actor = hex(&owner.id().0);
+    let key = &&vault.0[..];
+    let vault_hex = hex(&vault.0);
+    let mut audit = vec!["audit-vault", &vault_hex, &actor, "--event", "share"];
+    let mut expected = format!("1\tshare\t{actor}\t{host}\t{item_version}\t0\n");
+    for (index, (id, version, _)) in recordings.iter().enumerate() {
+        use std::fmt::Write as _;
+        let wire: Vec<u8> = db.query_one(
+            "SELECT envelope FROM tauminus_hub.team_log_versions WHERE vault=$1 AND encode(digest,'hex')=$2",
+            &[key,version],
+        ).unwrap().get(0);
+        ok(&invoke(&["put-team-log"], &wire));
+        writeln!(
+            expected,
+            "{}\tshare\t{actor}\t{id}\t{version}\t0",
+            index + 2
+        )
+        .unwrap();
+    }
+    assert_eq!(success(invoke(&audit, &[])), expected.as_bytes());
+    let outsider = hex(&device("not-an-admin").id().0);
+    refused(
+        &invoke(
+            &["audit-vault", &vault_hex, &outsider, "--event", "share"],
+            &[],
+        ),
+        "only a current vault admin may read its membership audit",
+    );
+    audit.extend(["--after", "3"]);
+    ok(&invoke(&audit, &[]));
 }

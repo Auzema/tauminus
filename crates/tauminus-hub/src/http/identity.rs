@@ -76,8 +76,42 @@ pub(super) struct Authority {
     endpoint: Url,
     issuer: String,
     audience: String,
+    sign_in: Option<SignInPolicy>,
     encoded_client_id: String,
     encoded_secret: String,
+}
+
+struct SignInPolicy {
+    acr: String,
+    amr: String,
+}
+
+impl SignInPolicy {
+    fn load() -> Result<Option<Self>, Setup> {
+        if std::env::var_os("TAUMINUS_HUB_REQUIRED_ACR").is_none()
+            && std::env::var_os("TAUMINUS_HUB_REQUIRED_AMR").is_none()
+        {
+            return Ok(None);
+        }
+        let acr = setting("REQUIRED_ACR")?;
+        let amr = setting("REQUIRED_AMR")?;
+        if acr.chars().chain(amr.chars()).any(char::is_whitespace) {
+            return Err("required acr and amr must each be one value without whitespace".into());
+        }
+        Ok(Some(Self { acr, amr }))
+    }
+
+    fn accepts(&self, response: &[u8]) -> bool {
+        // Parse these issuer extensions only when required, preserving ordinary introspection.
+        #[derive(Deserialize)]
+        struct Assurance {
+            acr: String,
+            amr: Vec<String>,
+        }
+
+        serde_json::from_slice::<Assurance>(response)
+            .is_ok_and(|claims| claims.acr == self.acr && claims.amr.contains(&self.amr))
+    }
 }
 
 #[derive(Deserialize)]
@@ -159,6 +193,7 @@ impl Authority {
             endpoint,
             issuer: setting("ISSUER")?,
             audience: setting("AUDIENCE")?,
+            sign_in: SignInPolicy::load()?,
             // RFC 6749 section 2.3.1 encodes each credential before Basic joins them.
             encoded_client_id: url::form_urlencoded::byte_serialize(
                 setting("CLIENT_ID")?.as_bytes(),
@@ -230,6 +265,10 @@ impl Authority {
             || !reply
                 .scope
                 .is_some_and(|s| s.split_ascii_whitespace().any(|s| s == required_scope))
+            || self
+                .sign_in
+                .as_ref()
+                .is_some_and(|policy| !policy.accepts(&bytes))
         {
             return Err(Error::Unauthenticated);
         }

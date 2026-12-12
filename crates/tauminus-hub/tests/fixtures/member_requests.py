@@ -62,6 +62,8 @@ class Authority(http.server.BaseHTTPRequestHandler):
             claims = dict(active=True, sub=subject, aud="tauminus-test", iss="https://issuer.invalid",
                           exp=int(time.time()) + (3 if token == "short" else 180),
                           token_type="Bearer", scope=scope)
+            if mode == "signin":
+                claims.update(self.server.assurance)
             if token in ("bound", "other-leaf"):
                 leaf = "reader" if token == "bound" else "other"
                 thumb = hashlib.sha256((profile / (leaf + ".der")).read_bytes()).digest()
@@ -72,6 +74,55 @@ class Authority(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def check_recording_policy(data, request):
+    version = data["selected"]
+    upload = partial(request, "put", who="owner", envelope=data["selected_wire"])
+    add = partial(request, "note", who="owner", token="owner-admin",
+                  version=version, envelope=data["note"])
+    read = partial(request, "read-note", version=version, ordinal=1)
+    delete = partial(request, "delete", who="owner", token="owner-admin", version=version)
+    add(403)
+    upload(204)
+    add(401, token="owner")
+    add(403, who="reader", token="reader-admin")
+    add(403, version=data["version"])
+    add(403, envelope=data["envelope"])
+    add(204)
+    add(204)
+    read(403)
+    request("access", 204, who="owner", token="owner-admin",
+            target_device=data["reader"]["device"], grant="view")
+    read(200)
+    read(403, ordinal=2)
+    read(403, version=data["version"])
+    delete(403, who="reader", token="reader-admin")
+    delete(401, token="owner")
+    read(200)
+    delete(204)
+    read(403)
+    add(403)
+    upload(403)
+    request("view", 403, version=version)
+    request("view", 200)
+    print("Selected team note, access denial, deletion and replay checks passed.", file=sys.stderr)
+
+
+def check_sign_in(provider, request):
+    # Keep the administrator, token, scope and enrolled device fixed across requests.
+    audit = partial(request, "access-audit", who="owner", token="owner-admin")
+    sso = "urn:example:team:sso"
+    provider.assurance = dict(acr=sso, amr=["pwd", "mfa"])
+    assert audit(200) == []
+    for claims in ({}, dict(acr=sso), dict(amr=["mfa"]),
+                   dict(acr=sso + ":other", amr=["mfa"]), dict(acr=sso, amr=["pwd"]),
+                   dict(acr=sso, amr=["MFA"]), dict(acr=sso, amr="mfa"),
+                   dict(acr=[sso], amr=["mfa"]), dict(acr=sso, amr=["mfa", None])):
+        provider.assurance = claims
+        audit(401)
+    print("Synthetic SSO and MFA returned 200. Missing, wrong or malformed assurance returned 401.",
+          file=sys.stderr)
 
 
 def check_recording_audit(data, env, access, request):
@@ -171,7 +222,7 @@ def check_item_grants(request):
 
 
 def exercise():
-    data = json.loads(input()) if mode == "exercise" else None
+    data = None if mode == "saved" else json.loads(input())
     provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Authority)
     read = "tauminus.logs.view"
     both = read + " tauminus.logs.export"
@@ -199,6 +250,14 @@ def exercise():
                     ISSUER="https://issuer.invalid", AUDIENCE="tauminus-test",
                     CLIENT_ID="test:id +%", CLIENT_SECRET="test:+ secret%")
     env = {**os.environ, **{"TAUMINUS_HUB_" + name: str(value) for name, value in settings.items()}}
+    if mode == "signin":
+        policy = dict(TAUMINUS_HUB_REQUIRED_ACR="urn:example:team:sso", TAUMINUS_HUB_REQUIRED_AMR="mfa")
+        for name, value in policy.items():
+            incomplete = {**env, name: value}
+            result = subprocess.run([hub, "serve-members", "127.0.0.1:0"], env=incomplete,
+                                    capture_output=True, timeout=12)
+            assert result.returncode == 1 and not result.stdout and b"TAUMINUS_HUB_REQUIRED_" in result.stderr
+        env.update(policy)
     process = subprocess.Popen([hub, "serve-members", "127.0.0.1:0"], env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, text=True)
     try:
@@ -227,6 +286,8 @@ def exercise():
                 field = "envelope" if action == "put" else "version"
                 body[field] = record[field]
                 expected_bytes = base64.b64decode(record["envelope"])
+            elif action == "read-note":
+                expected_bytes = base64.b64decode(data["note"])
             elif action == "put":
                 token = token or who + "-log-put"
                 body["envelope"] = data["envelope"]
@@ -251,6 +312,10 @@ def exercise():
             finally:
                 conn.close()
 
+        if mode == "signin":
+            check_sign_in(provider, request)
+            return
+
         def access(grant, target="reader", who="owner", expected=204, **kwargs):
             token = kwargs.pop("token", who + "-admin")
             request("access", expected, who=who, token=token, grant=grant,
@@ -268,6 +333,7 @@ def exercise():
         request("view", 403)
         request("export", 403)
         check_recording_audit(data, env, access, request)
+        check_recording_policy(data, request)
         access("view")
         access("view_and_export", target="owner")
         request("view", 200)
@@ -338,7 +404,7 @@ def exercise():
 
 if mode == "prepare":
     prepare()
-elif mode in ("exercise", "saved"):
+elif mode in ("exercise", "saved", "signin"):
     exercise()
 else:
     raise ValueError("unexpected fixture mode")

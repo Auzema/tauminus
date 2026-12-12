@@ -57,6 +57,22 @@ CREATE TABLE IF NOT EXISTS tauminus_hub.team_log_versions (
     envelope bytea NOT NULL CHECK (octet_length(envelope) BETWEEN 1 AND 4194304),
     PRIMARY KEY (vault, digest)
 );
+-- Tombstones prevent a retry from bringing a deleted version back.
+CREATE TABLE IF NOT EXISTS tauminus_hub.deleted_team_logs (
+    vault bytea NOT NULL REFERENCES tauminus_hub.vaults(id),
+    digest bytea NOT NULL CHECK (octet_length(digest) = 32),
+    PRIMARY KEY (vault, digest)
+);
+CREATE TABLE IF NOT EXISTS tauminus_hub.team_log_notes (
+    vault bytea NOT NULL,
+    version bytea NOT NULL,
+    ordinal bigint NOT NULL CHECK (ordinal > 0),
+    digest bytea NOT NULL CHECK (octet_length(digest) = 32),
+    envelope bytea NOT NULL CHECK (octet_length(envelope) BETWEEN 1 AND 65536),
+    PRIMARY KEY (vault, version, ordinal),
+    UNIQUE (vault, digest),
+    FOREIGN KEY (vault, version) REFERENCES tauminus_hub.team_log_versions(vault,digest) ON DELETE CASCADE
+);
 -- A missing grant denies both actions. Export includes permission to view.
 CREATE TABLE IF NOT EXISTS tauminus_hub.team_log_access (
     vault bytea NOT NULL REFERENCES tauminus_hub.vaults(id),

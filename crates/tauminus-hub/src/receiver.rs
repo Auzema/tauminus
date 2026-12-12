@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use postgres::fallible_iterator::FallibleIterator as _;
 use postgres::types::ToSql;
-use postgres::{Client, NoTls, Transaction};
-use tauminus_team::{DeviceId, Entry, Hash, Invite, KeyKind, Log, Role, SealedItem, VaultId};
+use postgres::{Client, IsolationLevel, NoTls, Transaction};
+use tauminus_team::{
+    DeviceId, Entry, Hash, Invite, ItemHeader, KeyKind, Log, Role, SealedItem, VaultId,
+};
 
 use super::{AuditRow, MAX_ENTRY, audit_row, read_entries};
 
@@ -226,7 +228,11 @@ pub(super) fn put() -> Result<(), Error> {
     let digest = item.digest();
     // Verify signatures outside the write lock. After a queued revocation
     // commits, the previously verified checkpoint can no longer authorize a write.
-    let mut tx = db.transaction()?;
+    // The next share ordinal must see writes committed while we waited for the lock.
+    let mut tx = db
+        .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
+        .start()?;
     let locked = tx.query_one(LOCK, &[&&item.header.vault.0[..]])?;
     if checkpoint(&locked)? != log.invite() {
         return Err("membership changed before this write could commit".into());
@@ -243,24 +249,35 @@ pub(super) fn insert_item(
     digest: Hash,
     wire: &[u8],
 ) -> Result<(), Error> {
-    tx.execute(
-        "WITH accepted AS (
-             INSERT INTO tauminus_hub.item_versions (vault, item_id, digest, envelope)
-             VALUES ($1,$2,$3,$4) ON CONFLICT (vault,digest) DO NOTHING
-             RETURNING vault, item_id, digest
-         )
-         INSERT INTO tauminus_hub.share_events
-             (vault, ordinal, membership_sequence, actor_device, item_id, digest)
-         SELECT vault, (SELECT COALESCE(MAX(ordinal),0)+1
-                        FROM tauminus_hub.share_events WHERE vault=$1), $5, $6, item_id, digest
-         FROM accepted",
+    let inserted = tx.execute(
+        "INSERT INTO tauminus_hub.item_versions (vault, item_id, digest, envelope)
+         VALUES ($1,$2,$3,$4) ON CONFLICT (vault,digest) DO NOTHING",
         &[
             &&item.header.vault.0[..],
             &&item.header.item[..],
             &&digest[..],
             &wire,
-            &i64::try_from(item.header.seq)?,
-            &&item.header.writer.0[..],
+        ],
+    )?;
+    if inserted != 0 {
+        record_share(tx, &item.header, digest)?;
+    }
+    Ok(())
+}
+
+/// New items and recordings share one ordinal stream under the vault lock.
+fn record_share(tx: &mut Transaction<'_>, header: &ItemHeader, digest: Hash) -> Result<(), Error> {
+    tx.execute(
+        "INSERT INTO tauminus_hub.share_events
+             (vault, ordinal, membership_sequence, actor_device, item_id, digest)
+         VALUES ($1, (SELECT COALESCE(MAX(ordinal),0)+1
+                      FROM tauminus_hub.share_events WHERE vault=$1), $2,$3,$4,$5)",
+        &[
+            &&header.vault.0[..],
+            &i64::try_from(header.seq)?,
+            &&header.writer.0[..],
+            &&header.item[..],
+            &&digest[..],
         ],
     )?;
     Ok(())

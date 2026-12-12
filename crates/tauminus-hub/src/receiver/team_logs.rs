@@ -10,6 +10,7 @@ use tauminus_team::{DeviceId, Hash, Log, Role, SealedTeamLog, UserId, VaultId};
 use super::{Error, LOCK, checkpoint, current, database, read_envelope};
 
 pub(crate) mod audit;
+pub(crate) mod notes;
 
 /// Identity supplied by the trusted transport, separately from request data.
 /// Constructing this value does not authenticate a network caller.
@@ -85,13 +86,32 @@ pub(crate) fn insert_version(
     digest: Hash,
     wire: &[u8],
 ) -> Result<(), Error> {
-    tx.execute(
+    let key = &record.header.vault.0[..];
+    let version = &digest[..];
+    if tx
+        .query_opt(
+            "SELECT 1 FROM tauminus_hub.deleted_team_logs WHERE vault=$1 AND digest=$2",
+            &[&key, &version],
+        )?
+        .is_some()
+    {
+        return Err("team recording was deleted".into());
+    }
+    let added = tx.execute(
         "INSERT INTO tauminus_hub.team_log_versions(vault,digest,envelope)
-                VALUES ($1,$2,$3) ON CONFLICT (vault,digest) DO UPDATE
-                SET envelope=EXCLUDED.envelope
-                WHERE team_log_versions.envelope <> EXCLUDED.envelope",
-        &[&&record.header.vault.0[..], &&digest[..], &wire],
+         VALUES ($1,$2,$3) ON CONFLICT (vault,digest) DO NOTHING",
+        &[&key, &version, &wire],
     )?;
+    if added == 1 {
+        super::record_share(tx, &record.header, digest)?;
+    } else {
+        // A verified retry can repair corrupted storage without recording a second share.
+        tx.execute(
+            "UPDATE tauminus_hub.team_log_versions SET envelope=$3
+             WHERE vault=$1 AND digest=$2 AND envelope <> $3",
+            &[&key, &version, &wire],
+        )?;
+    }
     Ok(())
 }
 

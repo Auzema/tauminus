@@ -14,6 +14,8 @@ use tauminus_team::seal_team_log;
 pub(super) fn client(dir: &Path, mode: &str) -> Command {
     let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
     command
+        .env_remove("TAUMINUS_HUB_REQUIRED_ACR")
+        .env_remove("TAUMINUS_HUB_REQUIRED_AMR")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/member_requests.py"
@@ -41,6 +43,11 @@ fn request_fixtures(dir: &Path, log: &Log, owner: &DeviceKeys, reader: &DeviceKe
     let other_keys = Keyring::open(&other, owner).unwrap();
     // Exercise the larger upload limit and require Base64 padding.
     let recording = seal_team_log(log, &keys, owner, [7; 16], 1, &[b't'; 8193]).unwrap();
+    let selected = seal_team_log(log, &keys, owner, [8; 16], 3, b"selected").unwrap();
+    let mut binding = b"tauminus-team/recording-note/1".to_vec();
+    binding.extend(selected.digest());
+    let id = digest(&SHA256, &binding).as_ref()[..16].try_into().unwrap();
+    let note = seal_team_log(log, &keys, owner, id, 4, b"private note").unwrap();
     let foreign_log = seal_team_log(&other, &other_keys, owner, [7; 16], 2, b"other").unwrap();
     let foreign = seal_item(
         &other,
@@ -57,6 +64,9 @@ fn request_fixtures(dir: &Path, log: &Log, owner: &DeviceKeys, reader: &DeviceKe
         "reader": proof(dir, "reader", log.vault(), reader),
         "membership_sequence": log.head().0,
         "version": hex(&recording.digest()),
+        "selected": hex(&selected.digest()),
+        "selected_wire": STANDARD.encode(selected.to_bytes()),
+        "note": STANDARD.encode(note.to_bytes()),
         "envelope": STANDARD.encode(recording.to_bytes()),
         "foreign_log": STANDARD.encode(foreign_log.to_bytes()),
         "items": {
@@ -189,6 +199,13 @@ fn signed_in_members_use_enrolled_devices_for_each_log_request() {
         .get(0);
     assert_eq!(indexed, 2);
     let inputs = request_fixtures(dir.path(), &log, &owner, &reader);
+    let mut sign_in = client(dir.path(), "signin")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(sign_in.stdin.take().unwrap(), "{inputs}").unwrap();
+    assert!(sign_in.wait().unwrap().success());
+
     let mut child = client(dir.path(), "exercise")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -217,6 +234,14 @@ fn signed_in_members_use_enrolled_devices_for_each_log_request() {
     drop(input);
     assert!(child.wait().unwrap().success());
     assert_eq!(stored(&mut db, vault).len(), 2);
+    assert!(
+        db.query_opt(
+            "SELECT 1 FROM tauminus_hub.team_log_notes WHERE vault=$1",
+            &[&&vault.0[..]]
+        )
+        .unwrap()
+        .is_none()
+    );
     let recording = db
         .query_one(
             "SELECT envelope FROM tauminus_hub.team_log_versions WHERE vault=$1",

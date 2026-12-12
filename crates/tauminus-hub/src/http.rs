@@ -77,6 +77,9 @@ struct AuditRequest {
 enum Route {
     PutItem,
     PutTeamLog,
+    AddNote,
+    ReadNote,
+    DeleteRecording,
     UseItem,
     Release(team_logs::Action),
     SetAccess,
@@ -154,10 +157,81 @@ fn put_team_log(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, E
     Ok(reply(StatusCode::NO_CONTENT, Vec::new()))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteRequest {
+    vault: String,
+    device: String,
+    binding: String,
+    version: String,
+    envelope: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadNoteRequest {
+    vault: String,
+    device: String,
+    binding: String,
+    version: String,
+    ordinal: u64,
+}
+
+fn add_note(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
+    let request: NoteRequest = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    let proof = device_proof(&request.vault, &request.device, &request.binding)?;
+    let version = crate::parse_hash(&request.version).map_err(|_| Error::Invalid)?;
+    let wire = STANDARD
+        .decode(request.envelope)
+        .map_err(|_| Error::Invalid)?;
+    if wire.len() > 65536 {
+        return Err(Error::Invalid);
+    }
+    let note = SealedTeamLog::from_bytes(&wire).map_err(|_| Error::Invalid)?;
+    member_auth::with_verified_member(
+        caller,
+        &proof,
+        |_, _, _| Ok(()),
+        |tx, log, member| team_logs::notes::add(tx, log, member, version, &note, &wire),
+    )?;
+    Ok(reply(StatusCode::NO_CONTENT, Vec::new()))
+}
+
+fn read_note(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
+    let request: ReadNoteRequest = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    let proof = device_proof(&request.vault, &request.device, &request.binding)?;
+    let version = crate::parse_hash(&request.version).map_err(|_| Error::Invalid)?;
+    let ordinal = i64::try_from(request.ordinal).map_err(|_| Error::Invalid)?;
+    if ordinal <= 0 {
+        return Err(Error::Invalid);
+    }
+    let wire = member_auth::with_verified_member(
+        caller,
+        &proof,
+        |db, vault, device| {
+            team_logs::check_available(db, vault, device, version, team_logs::Action::View)
+        },
+        |tx, log, member| team_logs::notes::next(tx, log, member, version, ordinal),
+    )?;
+    Ok(reply(StatusCode::OK, wire))
+}
+
 fn execute(route: Route, caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
     match route {
         Route::PutItem => put_item(caller, bytes),
         Route::PutTeamLog => put_team_log(caller, bytes),
+        Route::AddNote => add_note(caller, bytes),
+        Route::ReadNote => read_note(caller, bytes),
+        Route::DeleteRecording => {
+            let (proof, version) = version_request(bytes)?;
+            member_auth::with_verified_member(
+                caller,
+                &proof,
+                |_, _, _| Ok(()),
+                |tx, log, member| team_logs::notes::delete(tx, log, member.role(), version),
+            )?;
+            Ok(reply(StatusCode::NO_CONTENT, Vec::new()))
+        }
         Route::UseItem => {
             let (proof, version) = version_request(bytes)?;
             let sealed = member_auth::with_verified_member(
@@ -252,6 +326,11 @@ async fn receive(
     ) {
         (&Method::POST, Some("/v1/items/put")) => ("tauminus.items.write", Route::PutItem),
         (&Method::POST, Some("/v1/items/use")) => ("tauminus.items.use", Route::UseItem),
+        (&Method::POST, Some("/v1/team-logs/note")) => ("tauminus.logs.manage", Route::AddNote),
+        (&Method::POST, Some("/v1/team-logs/read-note")) => ("tauminus.logs.view", Route::ReadNote),
+        (&Method::POST, Some("/v1/team-logs/delete")) => {
+            ("tauminus.logs.manage", Route::DeleteRecording)
+        }
         (&Method::POST, Some("/v1/team-logs/put")) => ("tauminus.logs.write", Route::PutTeamLog),
         (&Method::POST, Some("/v1/team-logs/view")) => (
             "tauminus.logs.view",
@@ -289,6 +368,7 @@ async fn receive(
     let caller = auth.resolve(token, leaf, scope).await?;
     let limit = match route {
         Route::PutItem | Route::PutTeamLog => PUT_LIMIT,
+        Route::AddNote => REQUEST_LIMIT + 65_536_usize.div_ceil(3) * 4,
         _ => REQUEST_LIMIT,
     };
     let bytes = timeout(LIMIT, Limited::new(req.into_body(), limit).collect())

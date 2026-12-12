@@ -61,6 +61,9 @@ and `TAUMINUS_HUB_CLIENT_SECRET`. The issuer uses platform trust by default.
 | `POST /v1/items/put` | `tauminus.items.write` | Edit or admin, plus the credentials grant for a secret |
 | `POST /v1/items/use` | `tauminus.items.use` | Use, edit or admin, plus the credentials grant for a secret |
 | `POST /v1/team-logs/put` | `tauminus.logs.write` | Edit or admin |
+| `POST /v1/team-logs/note` | `tauminus.logs.manage` | Current team administrator |
+| `POST /v1/team-logs/read-note` | `tauminus.logs.view` | Current recording viewer |
+| `POST /v1/team-logs/delete` | `tauminus.logs.manage` | Current team administrator |
 | `POST /v1/team-logs/view` | `tauminus.logs.view` | View or view-and-export |
 | `POST /v1/team-logs/export` | `tauminus.logs.export` | View-and-export |
 | `POST /v1/team-logs/access` | `tauminus.logs.manage` | Current team administrator |
@@ -77,7 +80,7 @@ The client seals each item, credential or recording on the writing device.
 Each upload adds only `envelope` to the caller fields. It holds one
 `SealedItem::to_bytes()` for items or `SealedTeamLog::to_bytes()` for recordings
 in standard padded base64. The decoded envelope is limited to 4 MiB.
-Only the two upload routes allow the corresponding base64 length
+The item and recording upload routes allow the corresponding base64 length
 in addition to the usual 8 KiB JSON request limit. The signed writer and
 vault must match the enrolled caller and the write must use the current
 membership checkpoint. A successful upload returns an empty HTTP 204.
@@ -122,17 +125,81 @@ The member listener reuses the workspace's Hyper HTTP/1.1 and Tokio Rustls
 stack for mTLS, Reqwest for HTTPS introspection, and ring for certificate
 thumbprints. These dependencies are already pinned in the workspace lockfile.
 
+### Recording notes and deletion
+
+Identify a recording by its 64-digit hexadecimal `version` in the selected
+vault. Send that field and the usual caller fields with every request.
+Personal recordings live in separate storage.
+
+- To append a note, an administrator adds `envelope`, a standard padded
+  Base64 encoding of a signed `SealedTeamLog` of at most 65,536 bytes.
+  Seal the note locally using a fresh counter and the data key. For the
+  signed item ID, take the first 16 bytes of SHA-256 over the ASCII string
+  `tauminus-team/recording-note/1` followed by the 32 raw bytes of the
+  recording version. The Hub checks the enrolled signer, current checkpoint
+  and this binding. Retrying the same envelope adds no second note.
+- To read a note, pass its positive `ordinal`, starting at 1. The response
+  is the signed envelope as binary data. Before displaying a note, verify
+  its signature, vault and recording binding and decrypt it locally. The
+  recording and note must still satisfy the retention policy. A missing
+  note or unavailable recording returns an empty HTTP 403.
+- Deleting the selected version removes its notes and leaves its digest
+  in the vault to prevent re-upload of those exact bytes. Share audit
+  entries remain. Deletion cannot recall prior downloads or erase backups.
+
+Successful writes and deletions return an empty HTTP 204. The administrator
+role alone grants no recording reads. Use a separate view grant.
+
+### Require team SSO and a second factor
+
+The operator can require evidence of both steps on every request to
+`serve-members`. First confirm which values the trusted issuer returns from
+HTTPS access-token introspection after team SSO and multi-factor authentication.
+Configure the issuer to assert those values only for qualifying sign-ins.
+An ID token or a claim sent by the member cannot satisfy this check.
+
+Set both variables in the listener's environment and restart it. The values
+below are synthetic. Replace them with your issuer's exact values.
+
+```sh
+export TAUMINUS_HUB_REQUIRED_ACR='urn:example:team:sso'
+export TAUMINUS_HUB_REQUIRED_AMR='mfa'
+```
+
+- `TAUMINUS_HUB_REQUIRED_ACR` must match the entire `acr` string for the team's
+  SSO authentication context.
+- `TAUMINUS_HUB_REQUIRED_AMR` must match one entry in the `amr` array of
+  authentication method strings. Use a value that attests to completed MFA.
+
+Both comparisons are case-sensitive. For the example settings, an otherwise
+valid introspection response with `"acr":"urn:example:team:sso"` and
+`"amr":["pwd","mfa"]` passes this check. Password alone, missing claims,
+incorrect types or mismatches yield an empty HTTP 401 response. Existing
+issuer, audience, token lifetime, route scope, device and team permission
+checks still apply.
+
+Leave both variables unset to keep the default token checks. Setting only
+one prevents startup. Each value must be nonempty UTF-8 of at most 4,096 bytes
+without whitespace or control characters. The policy applies to all vaults
+served by that listener. The Hub relies on the issuer for the meaning of
+the claims and does not perform the sign-in or second-factor challenge.
+
+The loopback test in `ci/hub-postgres.sh` uses a synthetic issuer and the same
+enrolled administrator to check HTTP 200 and HTTP 401 on
+`POST /v1/team-logs/access-audit`. Verify the configured claim mapping with
+your own provider before relying on it in production.
+
 ### Audit a shared version
 
 Run `tauminus-hub init-db` on upgrade before accepting new writes. A new
-item or credential version and its share event commit together. Retrying
+item, credential or recording version and its share event commit together. Retrying
 the same sealed version adds no event. Existing versions are not backfilled.
 
 The local operator can request a page for a current administrator with
 `tauminus-hub audit-vault VAULT_ID DEVICE_ID --event share`. Rows contain a
 vault-local ordinal, the word `share`, the signing device ID, the item ID,
 the version digest and the signed membership sequence, separated by tabs.
-Match the item ID and digest to the member receipt. Pass `--after ORDINAL`
+Match the item or recording ID and digest to the member receipt. Pass `--after ORDINAL`
 to continue after the last ordinal on a page of up to 100 events. The
 event contains no item content, account label or credential value.
 
