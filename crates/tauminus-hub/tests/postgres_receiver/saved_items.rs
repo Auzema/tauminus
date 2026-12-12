@@ -102,14 +102,24 @@ struct Shared<'a> {
 }
 
 impl Member<'_> {
-    fn share<'a>(&self, log: &Log, args: &[&'a str], document: &[u8]) -> Shared<'a> {
+    fn publish(&self, log: &Log, args: &[&str], document: &[u8]) -> (String, String) {
         let receipt = String::from_utf8(success(self.invoke(log, args, document))).unwrap();
-        let (item, version) = receipt.trim().split_once(' ').unwrap();
-        assert_eq!(item.len(), 32);
+        let (id, version) = receipt.trim_end().split_once(' ').unwrap();
+        assert_eq!(id.len(), 32);
         assert_eq!(version.len(), 64);
+        assert!(
+            id.bytes()
+                .chain(version.bytes())
+                .all(|b| b.is_ascii_hexdigit())
+        );
+        (id.to_owned(), version.to_owned())
+    }
+
+    fn share<'a>(&self, log: &Log, args: &[&'a str], document: &[u8]) -> Shared<'a> {
+        let (item, version) = self.publish(log, args, document);
         let digest = String::from_utf8(success(self.invoke(
             log,
-            &["attach", item, version],
+            &["attach", &item, &version],
             ATTACHMENT,
         )))
         .unwrap();
@@ -117,8 +127,8 @@ impl Member<'_> {
         assert_eq!(credential.len(), 64);
         Shared {
             kind: args[1],
-            item: item.to_owned(),
-            version: version.to_owned(),
+            item,
+            version,
             credential,
         }
     }
@@ -299,4 +309,88 @@ fn check_storage(db: &mut Client, vault: VaultId) {
         }
     }
     assert_eq!(secrets, 3);
+}
+
+#[test]
+#[ignore = "requires isolated PostgreSQL, Python 3, and OpenSSL (ci/hub-postgres.sh)"]
+fn three_member_receipts_match_their_sealed_rows() {
+    use ring::digest::{SHA256, digest};
+    use tauminus_hub::saved::{self, Kind};
+    use tauminus_team::{SealedItem, SealedTeamLog};
+
+    let config = database_config();
+    ok(&invoke(&["init-db"], &[]));
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    assert!(fixture(dir, "prepare").status().unwrap().success());
+    let owner = member(dir, "owner", 67);
+    let vault = VaultId::random().unwrap();
+    let (log, first) = Log::create(vault, &owner).unwrap();
+    let entries = [first];
+    ok(&submit(log.invite(), &entries));
+    fs::write(dir.join("history"), framed_membership(&entries)).unwrap();
+    let (_server, url) = serve(dir);
+    let sender = Member {
+        dir,
+        url: url.trim(),
+        who: "owner",
+    };
+
+    let (host, item_version) = sender.publish(&log, &["share", "host", "one"], HOST);
+    let terminal = b"synthetic-terminal-output\r\n";
+    let transcript = br#"{"message":"synthetic-agent-transcript"}"#;
+    let recordings = [terminal.as_slice(), transcript.as_slice()].map(|body| {
+        let (id, version) = sender.publish(&log, &["share-log"], body);
+        (id, version, body)
+    });
+
+    let mut db = config.connect(NoTls).unwrap();
+    let key = &&vault.0[..];
+    let items = stored(&mut db, vault);
+    assert_eq!(items.len(), 1);
+    let item = SealedItem::from_bytes(&items[0]).unwrap();
+    assert_eq!(hex(&item.header.item), host);
+    assert_eq!(hex(digest(&SHA256, &items[0]).as_ref()), item_version);
+    let ring = Keyring::open(&log, &owner).unwrap();
+    let opened = item.open(&log, &ring).unwrap();
+    let csv = saved::decode(Kind::Host, &opened).unwrap();
+    assert!(
+        std::str::from_utf8(&csv)
+            .unwrap()
+            .contains("fixture-private.example")
+    );
+    let rows = db.query(
+        "SELECT encode(digest,'hex'),envelope FROM tauminus_hub.team_log_versions WHERE vault=$1",
+        &[key],
+    ).unwrap();
+    assert_eq!(rows.len(), 2);
+    for (id, version, body) in recordings {
+        let row = rows
+            .iter()
+            .find(|r| r.get::<_, &str>(0) == version)
+            .unwrap();
+        let wire = row.get::<_, &[u8]>(1);
+        assert_eq!(hex(digest(&SHA256, wire).as_ref()), version);
+        let record = SealedTeamLog::from_bytes(wire).unwrap();
+        assert_eq!(hex(&record.header.item), id);
+        assert_eq!(record.open(&log, &ring).unwrap().as_slice(), body);
+        for marker in [
+            b"fixture-private".as_slice(),
+            b"synthetic-terminal",
+            b"synthetic-agent",
+        ] {
+            for bytes in [wire, items[0].as_slice()] {
+                assert!(!bytes.windows(marker.len()).any(|part| part == marker));
+            }
+        }
+    }
+    // Uploading a recording never grants permission to read or export it.
+    assert!(
+        db.query_opt(
+            "SELECT 1 FROM tauminus_hub.team_log_access WHERE vault=$1",
+            &[key]
+        )
+        .unwrap()
+        .is_none()
+    );
 }

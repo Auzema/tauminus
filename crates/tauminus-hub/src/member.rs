@@ -3,7 +3,7 @@
 
 //! The signed-in client runs on the member's device, separately from the operator.
 
-use super::{parse_hash, parse_hex, read_entries};
+use super::{MAX_ENTRY, parse_hash, parse_hex, read_entries};
 use crate::client::{HubConfig, ItemClient, hex};
 use crate::saved::{self, Kind, Selection};
 use ring::rand::{SecureRandom as _, SystemRandom};
@@ -101,6 +101,9 @@ pub(super) fn run(args: &[String], mut output: impl Write) -> Result<(), Error> 
 const USAGE: &str = "Usage: tauminus-hub member COMMAND
   share host HOST_ID | share setting SETTING_ID | share snippet
       Read a desktop JSON document from stdin. Print ITEM VERSION.
+  share-log
+      Read one nonempty team recording as raw bytes from redirected stdin.
+      The sealed recording must fit in 4 MiB. Print LOG_ID VERSION.
   attach ITEM VERSION
       Read a separate credential from stdin. Print CREDENTIAL_VERSION.
   receive host|setting|snippet ITEM VERSION NEW_FILE
@@ -134,6 +137,7 @@ impl Receipt {
 
 enum Operation<'a> {
     Share(Selection<'a>),
+    ShareLog,
     Attach(Receipt),
     Receive(Kind, Receipt, &'a Path),
     Credential(Receipt, Hash, &'a Path),
@@ -152,6 +156,7 @@ impl<'a> Operation<'a> {
             [command, kind] if command == "share" && kind == "snippet" => {
                 Ok(Self::Share(Selection::Snippet))
             }
+            [command] if command == "share-log" => Ok(Self::ShareLog),
             [command, item, version] if command == "attach" => {
                 Ok(Self::Attach(Receipt::parse(item, version)?))
             }
@@ -181,13 +186,15 @@ impl<'a> Operation<'a> {
             Self::Share(selection) => {
                 let input = redirected_input(saved::MAX_DOCUMENT_BYTES)?;
                 let data = saved::encode(selection, &input)?;
-                // Each share is a new immutable snapshot, not an update to the desktop ID.
-                let mut item = [0; 16];
-                SystemRandom::new()
-                    .fill(&mut item)
-                    .map_err(|_| "cannot create item ID")?;
+                let item = fresh_id()?;
                 let version = client.put_item(item, KeyKind::Data, 1, &data).await?;
                 writeln!(output, "{} {}", hex(&item), hex(&version))?;
+            }
+            Self::ShareLog => {
+                let recording = redirected_input(MAX_ENTRY)?;
+                let id = fresh_id()?;
+                let version = client.put_team_log(id, 1, &recording).await?;
+                writeln!(output, "{} {}", hex(&id), hex(&version))?;
             }
             Self::Attach(receipt) => {
                 let credential = redirected_input(MAX_ATTACHMENT)?;
@@ -223,6 +230,15 @@ impl<'a> Operation<'a> {
     }
 }
 
+// Every share creates an independent snapshot with its own ID.
+fn fresh_id() -> Result<[u8; 16], Error> {
+    let mut id = [0; 16];
+    SystemRandom::new()
+        .fill(&mut id)
+        .map_err(|_| "cannot create item ID")?;
+    Ok(id)
+}
+
 fn redirected_input(limit: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
     let input = io::stdin().lock();
     if input.is_terminal() {
@@ -239,4 +255,29 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), Error> {
     file.persist_noclobber(path)
         .map_err(|_| "cannot create member output, choose a new file")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_log_takes_no_inline_recording_or_file_argument() {
+        assert!(matches!(
+            Operation::parse(&["share-log".into()]),
+            Ok(Operation::ShareLog)
+        ));
+        assert!(Operation::parse(&["share-log".into(), "recording.bin".into()]).is_err());
+        assert!(Operation::parse(&["share".into(), "log".into()]).is_err());
+    }
+
+    #[test]
+    fn member_input_preserves_binary_bytes_and_stops_after_one_extra_byte() {
+        let bytes = b"\xff\x00\n";
+        assert_eq!(read_limited(&bytes[..], 3).unwrap().as_slice(), bytes);
+        assert!(read_limited(io::empty(), 3).is_err());
+        let mut input = &b"abcde"[..];
+        assert!(read_limited(&mut input, 3).is_err());
+        assert_eq!(input, b"e");
+    }
 }

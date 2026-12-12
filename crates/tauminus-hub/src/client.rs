@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Share opaque item versions through the member API. The caller supplies a
-//! pinned, verified membership log and refreshes it when membership changes.
+//! Share opaque item versions and team recordings through the member API.
+//! The caller supplies a pinned, verified membership log and refreshes it
+//! when membership changes.
 //! Keep credentials in separate [`KeyKind::Secrets`] items.
 
 use crate::MAX_ENTRY;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use std::{fmt, fmt::Write as _, sync::Arc, time::Duration};
 use tauminus_team::{
     DeviceKeys, Hash, KeyKind, Keyring, Log, SealedItem, TeamError, open_item, seal_item,
+    seal_team_log,
 };
 use tokio_rustls::rustls::{
     ClientConfig, RootCertStore,
@@ -201,9 +203,29 @@ impl<'a> ItemClient<'a> {
         counter: u64,
         plain: &[u8],
     ) -> Result<Hash, ClientError> {
-        let (version, body) = self.member.put_request(item, kind, counter, plain)?;
-        self.post("/v1/items/put", &body, StatusCode::NO_CONTENT)
-            .await?;
+        self.put(item, Upload::Item(kind), counter, plain).await
+    }
+
+    /// Seal one explicitly selected team recording on this device and return
+    /// its version digest once the Hub accepts the upload.
+    pub async fn put_team_log(
+        &self,
+        id: [u8; 16],
+        counter: u64,
+        plain: &[u8],
+    ) -> Result<Hash, ClientError> {
+        self.put(id, Upload::TeamLog, counter, plain).await
+    }
+
+    async fn put(
+        &self,
+        id: [u8; 16],
+        upload: Upload,
+        counter: u64,
+        plain: &[u8],
+    ) -> Result<Hash, ClientError> {
+        let (path, version, body) = self.member.put_request(id, upload, counter, plain)?;
+        self.post(path, &body, StatusCode::NO_CONTENT).await?;
         Ok(version)
     }
 
@@ -259,6 +281,12 @@ async fn read_response(
     Ok(wire)
 }
 
+#[derive(Clone, Copy)]
+enum Upload {
+    Item(KeyKind),
+    TeamLog,
+}
+
 struct Member<'a> {
     log: &'a Log,
     device: &'a DeviceKeys,
@@ -300,23 +328,32 @@ impl<'a> Member<'a> {
 
     fn put_request(
         &self,
-        item: [u8; 16],
-        kind: KeyKind,
+        id: [u8; 16],
+        upload: Upload,
         counter: u64,
         plain: &[u8],
-    ) -> Result<(Hash, Value), ClientError> {
+    ) -> Result<(&'static str, Hash, Value), ClientError> {
         if plain.len() > MAX_ENTRY {
             return Err(ClientError::TooLarge);
         }
-        let sealed = seal_item(self.log, self.ring, self.device, item, kind, counter, plain)
-            .map_err(ClientError::Team)?;
-        let wire = sealed.to_bytes();
+        let (path, version, wire) = match upload {
+            Upload::Item(kind) => {
+                let sealed = seal_item(self.log, self.ring, self.device, id, kind, counter, plain)
+                    .map_err(ClientError::Team)?;
+                ("/v1/items/put", sealed.digest(), sealed.to_bytes())
+            }
+            Upload::TeamLog => {
+                let sealed = seal_team_log(self.log, self.ring, self.device, id, counter, plain)
+                    .map_err(ClientError::Team)?;
+                ("/v1/team-logs/put", sealed.digest(), sealed.to_bytes())
+            }
+        };
         if wire.len() > MAX_ENTRY {
             return Err(ClientError::TooLarge);
         }
         let mut body = self.proof.clone();
         body["envelope"] = Value::String(STANDARD.encode(wire));
-        Ok((sealed.digest(), body))
+        Ok((path, version, body))
     }
 
     fn use_request(&self, kind: KeyKind, version: Hash) -> Result<Value, ClientError> {

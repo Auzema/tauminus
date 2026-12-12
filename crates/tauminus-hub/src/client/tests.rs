@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
-use tauminus_team::{Role, UserId, VaultId};
+use tauminus_team::{Role, SealedTeamLog, UserId, VaultId};
 
 const HUB: HubConfig<'static> = HubConfig {
     base_url: "https://hub.invalid:8443/",
@@ -63,14 +63,21 @@ fn proof_and_sealed_version_match_the_member_wire_format() {
     let (log, _) = Log::create(VaultId([0xab; 16]), &owner).unwrap();
     let ring = Keyring::open(&log, &owner).unwrap();
     let writer = member(&log, &owner, &ring);
-    let (version, put) = writer
-        .put_request(ITEM, KeyKind::Data, 9, b"synthetic shared host")
+    let (path, version, put) = writer
+        .put_request(
+            ITEM,
+            Upload::Item(KeyKind::Data),
+            9,
+            b"synthetic shared host",
+        )
         .unwrap();
+    assert_eq!(path, "/v1/items/put");
     let hash = digest(&SHA256, HUB.leaf_der);
     let binding =
         owner.bind_hub_certificate(HUB.audience, log.vault(), hash.as_ref().try_into().unwrap());
     let wire = envelope(&put);
     let sealed = SealedItem::from_bytes(&wire).unwrap();
+    assert!(SealedTeamLog::from_bytes(&wire).is_err());
     assert_eq!(sealed.header.counter, 9);
     assert_eq!(version, sealed.digest());
     assert_eq!(
@@ -91,12 +98,73 @@ fn proof_and_sealed_version_match_the_member_wire_format() {
 }
 
 #[test]
+fn team_log_upload_uses_the_signed_log_domain_and_member_wire_format() {
+    let owner = device("owner");
+    let (log, _) = Log::create(VaultId([1; 16]), &owner).unwrap();
+    let ring = Keyring::open(&log, &owner).unwrap();
+    let writer = member(&log, &owner, &ring);
+    let recording = b"\xff\x00synthetic team recording\n";
+    let (path, version, body) = writer
+        .put_request(ITEM, Upload::TeamLog, 17, recording)
+        .unwrap();
+    assert_eq!(path, "/v1/team-logs/put");
+    let wire = envelope(&body);
+    let sealed = SealedTeamLog::from_bytes(&wire).unwrap();
+    assert!(SealedItem::from_bytes(&wire).is_err());
+    assert_eq!(sealed.header.item, ITEM);
+    assert_eq!(sealed.header.kind, KeyKind::Data);
+    assert_eq!(sealed.header.counter, 17);
+    assert_eq!(sealed.header.writer, owner.id());
+    assert_eq!(version, sealed.digest());
+    sealed.verify_new_write(&log).unwrap();
+    assert_eq!(sealed.open(&log, &ring).unwrap().as_slice(), recording);
+    assert!(
+        !wire
+            .windows(recording.len())
+            .any(|bytes| bytes == recording)
+    );
+    let mut expected = writer.proof.clone();
+    let encoded = STANDARD.encode(sealed.to_bytes());
+    assert!(encoded.ends_with('='));
+    expected["envelope"] = Value::String(encoded);
+    assert_eq!(body, expected);
+}
+
+#[test]
+fn team_log_upload_limits_both_input_and_sealed_bytes() {
+    let owner = device("owner");
+    let (log, _) = Log::create(VaultId([1; 16]), &owner).unwrap();
+    let ring = Keyring::open(&log, &owner).unwrap();
+    let writer = member(&log, &owner, &ring);
+    let overhead = seal_team_log(&log, &ring, &owner, ITEM, 1, b"")
+        .unwrap()
+        .to_bytes()
+        .len();
+    let max_plain = MAX_ENTRY - overhead;
+    let bytes = vec![0; MAX_ENTRY + 1];
+    let (_, _, body) = writer
+        .put_request(ITEM, Upload::TeamLog, 2, &bytes[..max_plain])
+        .unwrap();
+    assert_eq!(envelope(&body).len(), MAX_ENTRY);
+    for input in [&bytes[..=max_plain], &bytes[..]] {
+        assert_eq!(
+            writer
+                .put_request(ITEM, Upload::TeamLog, 3, input)
+                .unwrap_err(),
+            ClientError::TooLarge
+        );
+    }
+}
+
+#[test]
 fn rejects_substitution_and_invalid_signatures_even_with_the_requested_digest() {
     let owner = device("owner");
     let (log, _) = Log::create(VaultId([1; 16]), &owner).unwrap();
     let ring = Keyring::open(&log, &owner).unwrap();
     let writer = member(&log, &owner, &ring);
-    let (version, put) = writer.put_request(ITEM, KeyKind::Data, 1, b"test").unwrap();
+    let (_, version, put) = writer
+        .put_request(ITEM, Upload::Item(KeyKind::Data), 1, b"test")
+        .unwrap();
     let wire = envelope(&put);
     for (item, kind, hash) in [
         ([2; 16], KeyKind::Data, version),
@@ -138,11 +206,16 @@ fn a_use_grant_is_separate_from_credentials_and_revocation_stops_new_requests() 
         .unwrap();
     log.extend([&add]).unwrap();
     let writer = member(&log, &owner, &keys);
-    let (data, host) = writer
-        .put_request(ITEM, KeyKind::Data, 1, b"shared host")
+    let (_, data, host) = writer
+        .put_request(ITEM, Upload::Item(KeyKind::Data), 1, b"shared host")
         .unwrap();
-    let (secret, credential) = writer
-        .put_request(SECRET, KeyKind::Secrets, 2, b"synthetic secret")
+    let (_, secret, credential) = writer
+        .put_request(
+            SECRET,
+            Upload::Item(KeyKind::Secrets),
+            2,
+            b"synthetic secret",
+        )
         .unwrap();
     let mut pinned = Log::join(&log.invite(), [&first, &add]).unwrap();
     let ring = Keyring::open(&pinned, &reader).unwrap();
@@ -154,7 +227,12 @@ fn a_use_grant_is_separate_from_credentials_and_revocation_stops_new_requests() 
             .as_slice(),
         b"shared host"
     );
-    assert!(user.put_request(ITEM, KeyKind::Data, 3, b"edit").is_err());
+    for upload in [Upload::Item(KeyKind::Data), Upload::TeamLog] {
+        assert!(matches!(
+            user.put_request(ITEM, upload, 3, b"edit"),
+            Err(ClientError::Team(TeamError::NotAllowed(_)))
+        ));
+    }
     assert!(user.use_request(KeyKind::Secrets, secret).is_err());
     assert!(
         user.open(SECRET, KeyKind::Data, secret, &envelope(&credential))

@@ -60,6 +60,7 @@ and `TAUMINUS_HUB_CLIENT_SECRET`. The issuer uses platform trust by default.
 | --- | --- | --- |
 | `POST /v1/items/put` | `tauminus.items.write` | Edit or admin, plus the credentials grant for a secret |
 | `POST /v1/items/use` | `tauminus.items.use` | Use, edit or admin, plus the credentials grant for a secret |
+| `POST /v1/team-logs/put` | `tauminus.logs.write` | Edit or admin |
 | `POST /v1/team-logs/view` | `tauminus.logs.view` | View or view-and-export |
 | `POST /v1/team-logs/export` | `tauminus.logs.export` | View-and-export |
 | `POST /v1/team-logs/access` | `tauminus.logs.manage` | Current team administrator |
@@ -72,10 +73,11 @@ is 128 and the version hash is 64.
 `DeviceKeys::bind_hub_certificate(audience, vault, sha256_der_leaf)` signs the
 device's TLS enrollment. Requests reject unknown fields. A denial has an empty body.
 
-The client seals the saved item and any separately shared credentials on the
-writing device. Each upload adds only `envelope` to the caller fields. It holds
-one `SealedItem::to_bytes()` in standard padded base64. The decoded envelope
-is limited to 4 MiB. Only this route allows the corresponding base64 length
+The client seals each item, credential or recording on the writing device.
+Each upload adds only `envelope` to the caller fields. It holds one
+`SealedItem::to_bytes()` for items or `SealedTeamLog::to_bytes()` for recordings
+in standard padded base64. The decoded envelope is limited to 4 MiB.
+Only the two upload routes allow the corresponding base64 length
 in addition to the usual 8 KiB JSON request limit. The signed writer and
 vault must match the enrolled caller and the write must use the current
 membership checkpoint. A successful upload returns an empty HTTP 204.
@@ -192,6 +194,50 @@ one. Every receive requests a fresh release from the Hub. Removing a member
 blocks new releases, including requests made with an old local checkpoint.
 Revocation cannot erase earlier copies. Rotate previously shared credentials
 at their source as described in [ADR 0034](0034-team-vaults.md).
+
+### Publish a team recording
+
+An enrolled editor or administrator with `tauminus.logs.write` can publish
+one explicitly selected team recording. The member client reads the bytes
+from redirected input, seals them locally and sends the signed envelope to
+`/v1/team-logs/put`. The 4 MiB limit includes the envelope overhead. The
+command prints only the recording ID and the SHA-256 digest of the sealed
+version. It does not collect personal history or grant view or export rights.
+
+```sh
+tauminus-hub member share-log < team-terminal.cast
+tauminus-hub member share-log < team-transcript.json
+```
+
+The client and service distinguish a recording from an ordinary vault item.
+Use the recording view or export route with the receipt digest and an
+explicit grant. The item-use route cannot retrieve a recording.
+
+### Verify a disposable deployment
+
+For a deployment check, record the exact revision and binary digest. Use a
+fresh private database, a separate client on an authorized network and the
+shipped member HTTPS listener. On the client, select one synthetic host and
+two synthetic team recordings (terminal output and an agent transcript).
+Give each a distinct marker. Keep the controls on the client, separate from
+the server evidence. Do not use a personal profile or production data.
+
+1. Send the host with `member share host` and both recordings with
+   `member share-log`. Record the three IDs and sealed version digests.
+2. The operator and a second person independently match each receipt to
+   the corresponding row and original operator logs. Recompute SHA-256
+   over the binary envelope, check the vault and signed ID, and confirm
+   one row in `item_versions` and two in `team_log_versions` for this vault.
+3. Each inspector checks the original logs, stored envelopes and database
+   dump for the markers and unwrapped synthetic keys. Record counts and
+   verify the same checks on positive controls. Keep the controls, original
+   artifacts and access details out of public receipts.
+4. Record both inspections and tear down the disposable service and database.
+
+The local `three_member_receipts_match_their_sealed_rows` test exercises
+the shipped commands and compares the three receipts with the database.
+It runs on loopback and cannot attest to a deployment or an independent
+inspection.
 
 ## Consequences
 

@@ -71,15 +71,27 @@ pub(crate) fn put() -> Result<(), Error> {
         |_| {},
     )?;
     record.verify_new_write(&log)?;
+    let digest = record.digest();
     let mut tx = locked(&mut db, &log)?;
+    insert_version(&mut tx, &record, digest, &bytes)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Store a verified recording under the vault lock without granting read access.
+pub(crate) fn insert_version(
+    tx: &mut Transaction<'_>,
+    record: &SealedTeamLog,
+    digest: Hash,
+    wire: &[u8],
+) -> Result<(), Error> {
     tx.execute(
         "INSERT INTO tauminus_hub.team_log_versions(vault,digest,envelope)
                 VALUES ($1,$2,$3) ON CONFLICT (vault,digest) DO UPDATE
                 SET envelope=EXCLUDED.envelope
                 WHERE team_log_versions.envelope <> EXCLUDED.envelope",
-        &[&&header.vault.0[..], &&record.digest()[..], &bytes],
+        &[&&record.header.vault.0[..], &&digest[..], &wire],
     )?;
-    tx.commit()?;
     Ok(())
 }
 

@@ -5,6 +5,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import hashlib
 import http.client
 import http.server
@@ -106,22 +107,36 @@ def check_recording_audit(data, env, access, request):
     print("The admin found both grant and revoke after revocation; audit row shapes and identifiers matched.", file=sys.stderr)
 
 
-def check_item_uploads(data, request):
-    def put(status, who="owner", **fields):
-        request("put", status, who=who, **fields)
-
-    items = data["items"]
-    put(401, token="owner-use")
+def check_upload_denials(put, envelope, foreign_vault, wrong_kind):
     put(403, who="reader")
     put(403, leaf="other")
-    put(403, envelope=items["foreign"])
-    put(400, subject="owner")
-    put(400, envelope="invalid base64!")
-    put(400, envelope=items["data"]["envelope"].rstrip("="))
-    put(400, envelope=data["envelope"])  # A signed recording is not a vault item.
-    wire = bytearray(base64.b64decode(items["data"]["envelope"]))
+    put(403, envelope=foreign_vault)
+    put(400, envelope=wrong_kind)
+    put(400, envelope=envelope.rstrip("="))
+    wire = bytearray(base64.b64decode(envelope))
     wire[-1] ^= 1
     put(403, envelope=base64.b64encode(wire).decode())
+
+
+def check_log_upload(data, request):
+    put = partial(request, "put", who="owner")
+    for token in ("owner", "owner-admin", "owner-put"):
+        put(401, token=token)
+    put(400, grant="view_and_export")
+    check_upload_denials(put, data["envelope"], data["foreign_log"], data["items"]["data"]["envelope"])
+    put(204)
+    put(204)
+    request("view", 403, who="owner")
+
+
+def check_item_uploads(data, request):
+    put = partial(request, "put", who="owner")
+    items = data["items"]
+    put(401, token="owner-use")
+    put(401, token="owner-log-put")
+    check_upload_denials(put, items["data"]["envelope"], items["foreign"], data["envelope"])
+    put(400, subject="owner")
+    put(400, envelope="invalid base64!")
     put(400, envelope=base64.b64encode(bytes(4 * 1024 * 1024 + 1)).decode())
     request("use", 403, who="owner")
     put(204)
@@ -168,9 +183,11 @@ def exercise():
     for name in ("owner", "reader"):
         provider.tokens[name + "-put"] = (name, "tauminus.items.write")
         provider.tokens[name + "-use"] = (name, "tauminus.items.use")
+        if mode == "exercise":
+            provider.tokens[name + "-log-put"] = (name, "tauminus.logs.write")
     if mode == "saved":
         for member in ("owner", "reader"):
-            provider.tokens[member] = (member, "tauminus.items.write tauminus.items.use")
+            provider.tokens[member] = (member, "tauminus.items.write tauminus.items.use tauminus.logs.write")
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(profile / "server.pem", profile / "server.key")
     provider.socket = tls.wrap_socket(provider.socket, server_side=True)
@@ -197,21 +214,22 @@ def exercise():
         envelope = base64.b64decode(data["envelope"])
 
         def request(action, expected, who="reader", token=None, leaf=None, scheme="Bearer",
-                    item="data", padding=0, **overrides):
+                    item="data", padding=0, resource="team-logs", **overrides):
             leaf = leaf or who
             ctx = ssl.create_default_context(cafile=str(profile/"ca.pem"))
             ctx.minimum_version = ssl.TLSVersion.TLSv1_3
             ctx.load_cert_chain(profile/(leaf + ".pem"), profile/(leaf + ".key"))
             body = dict(data[who])
-            resource = "team-logs"
             expected_bytes = envelope
-            if action in ("put", "use"):
-                resource = "items"
+            if resource == "items":
                 token = token or who + "-" + action
                 record = data["items"][item]
                 field = "envelope" if action == "put" else "version"
                 body[field] = record[field]
                 expected_bytes = base64.b64decode(record["envelope"])
+            elif action == "put":
+                token = token or who + "-log-put"
+                body["envelope"] = data["envelope"]
             elif action in ("view", "export"):
                 body["version"] = data["version"]
             body.update(overrides)
@@ -238,7 +256,9 @@ def exercise():
             request("access", expected, who=who, token=token, grant=grant,
                     target_device=data[target]["device"], **kwargs)
 
-        check_item_uploads(data, request)
+        item_request = partial(request, resource="items")
+        check_log_upload(data, request)
+        check_item_uploads(data, item_request)
         request("view", 403)
         request("export", 403)
         request("export", 403, who="owner")
@@ -251,6 +271,7 @@ def exercise():
         access("view")
         access("view_and_export", target="owner")
         request("view", 200)
+        request("view", 401, who="owner", token="owner-log-put")
         request("view", 200, scheme="bearer")
         request("view", 400, padding=8192)
         request("export", 403)
@@ -287,6 +308,7 @@ def exercise():
         request("export", 403)
         print("promote", flush=True)
         assert input() == "promoted"
+        request("put", 403, who="owner")  # The recording predates the promotion.
         access("view", who="reader")
         request("view", 200)
         request("export", 403)
@@ -300,7 +322,7 @@ def exercise():
         request("view", 200)
         request("export", 200)
         print("Admin HTTPS grants, queued downgrade and explicit revocation passed from zero grants.", file=sys.stderr)
-        check_item_grants(request)
+        check_item_grants(item_request)
         request("view", 403)
         request("export", 403)
         access("view", expected=403)

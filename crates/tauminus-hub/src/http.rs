@@ -20,7 +20,7 @@ use hyper::{
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::Deserialize;
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
-use tauminus_team::{DeviceId, Hash, SealedItem, VaultId};
+use tauminus_team::{DeviceId, Hash, ItemHeader, SealedItem, SealedTeamLog, VaultId};
 use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 use tokio_rustls::TlsAcceptor;
 
@@ -76,6 +76,7 @@ struct AuditRequest {
 #[derive(Clone, Copy)]
 enum Route {
     PutItem,
+    PutTeamLog,
     UseItem,
     Release(team_logs::Action),
     SetAccess,
@@ -97,7 +98,7 @@ fn version_request(bytes: &[u8]) -> Result<(DeviceProof, Hash), Error> {
     Ok((proof, version))
 }
 
-fn put_item(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
+fn put_request(bytes: &[u8]) -> Result<(DeviceProof, Vec<u8>), Error> {
     let request: PutRequest = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
     let proof = device_proof(&request.vault, &request.device, &request.binding)?;
     let wire = STANDARD
@@ -106,6 +107,21 @@ fn put_item(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error
     if wire.len() > crate::MAX_ENTRY {
         return Err(Error::Invalid);
     }
+    Ok((proof, wire))
+}
+
+fn check_writer(
+    header: &ItemHeader,
+    member: &member_auth::VerifiedMember<'_>,
+) -> Result<(), &'static str> {
+    if header.writer != member.device() || header.vault != member.vault() {
+        return Err("envelope does not match the enrolled writer and vault");
+    }
+    Ok(())
+}
+
+fn put_item(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
+    let (proof, wire) = put_request(bytes)?;
     let item = SealedItem::from_bytes(&wire).map_err(|_| Error::Invalid)?;
     let digest = item.digest();
     member_auth::with_verified_member(
@@ -113,11 +129,26 @@ fn put_item(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error
         &proof,
         |_, _, _| Ok(()),
         |tx, log, member| {
-            if item.header.writer != member.device() || item.header.vault != member.vault() {
-                return Err("item does not match the enrolled writer and vault".into());
-            }
+            check_writer(&item.header, member)?;
             item.verify_new_write(log)?;
             receiver::insert_item(tx, &item, digest, &wire)
+        },
+    )?;
+    Ok(reply(StatusCode::NO_CONTENT, Vec::new()))
+}
+
+fn put_team_log(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
+    let (proof, wire) = put_request(bytes)?;
+    let record = SealedTeamLog::from_bytes(&wire).map_err(|_| Error::Invalid)?;
+    let digest = record.digest();
+    member_auth::with_verified_member(
+        caller,
+        &proof,
+        |_, _, _| Ok(()),
+        |tx, log, member| {
+            check_writer(&record.header, member)?;
+            record.verify_new_write(log)?;
+            team_logs::insert_version(tx, &record, digest, &wire)
         },
     )?;
     Ok(reply(StatusCode::NO_CONTENT, Vec::new()))
@@ -126,6 +157,7 @@ fn put_item(caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error
 fn execute(route: Route, caller: &member_auth::SignedIn, bytes: &[u8]) -> Result<Reply, Error> {
     match route {
         Route::PutItem => put_item(caller, bytes),
+        Route::PutTeamLog => put_team_log(caller, bytes),
         Route::UseItem => {
             let (proof, version) = version_request(bytes)?;
             let sealed = member_auth::with_verified_member(
@@ -220,6 +252,7 @@ async fn receive(
     ) {
         (&Method::POST, Some("/v1/items/put")) => ("tauminus.items.write", Route::PutItem),
         (&Method::POST, Some("/v1/items/use")) => ("tauminus.items.use", Route::UseItem),
+        (&Method::POST, Some("/v1/team-logs/put")) => ("tauminus.logs.write", Route::PutTeamLog),
         (&Method::POST, Some("/v1/team-logs/view")) => (
             "tauminus.logs.view",
             Route::Release(team_logs::Action::View),
@@ -255,7 +288,7 @@ async fn receive(
         .map_err(|_| Error::Unavailable)?;
     let caller = auth.resolve(token, leaf, scope).await?;
     let limit = match route {
-        Route::PutItem => PUT_LIMIT,
+        Route::PutItem | Route::PutTeamLog => PUT_LIMIT,
         _ => REQUEST_LIMIT,
     };
     let bytes = timeout(LIMIT, Limited::new(req.into_body(), limit).collect())

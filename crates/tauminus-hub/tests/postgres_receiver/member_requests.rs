@@ -9,6 +9,7 @@ use std::{
     io::{BufRead, BufReader},
     path::Path,
 };
+use tauminus_team::seal_team_log;
 
 pub(super) fn client(dir: &Path, mode: &str) -> Command {
     let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
@@ -30,7 +31,7 @@ fn proof(dir: &Path, name: &str, vault: VaultId, device: &DeviceKeys) -> Value {
     json!({"vault":hex(&vault.0),"device":hex(&device.id().0),"binding":hex(&signature)})
 }
 
-fn item_fixtures(log: &Log, owner: &DeviceKeys) -> Value {
+fn request_fixtures(dir: &Path, log: &Log, owner: &DeviceKeys, reader: &DeviceKeys) -> Value {
     let keys = Keyring::open(log, owner).unwrap();
     let seal = |kind, id: u8, plain: &[u8]| {
         let item = seal_item(log, &keys, owner, [id; 16], kind, u64::from(id), plain).unwrap();
@@ -38,6 +39,9 @@ fn item_fixtures(log: &Log, owner: &DeviceKeys) -> Value {
     };
     let (other, _) = Log::create(VaultId::random().unwrap(), owner).unwrap();
     let other_keys = Keyring::open(&other, owner).unwrap();
+    // Exercise the larger upload limit and require Base64 padding.
+    let recording = seal_team_log(log, &keys, owner, [7; 16], 1, &[b't'; 8193]).unwrap();
+    let foreign_log = seal_team_log(&other, &other_keys, owner, [7; 16], 2, b"other").unwrap();
     let foreign = seal_item(
         &other,
         &other_keys,
@@ -49,9 +53,17 @@ fn item_fixtures(log: &Log, owner: &DeviceKeys) -> Value {
     )
     .unwrap();
     json!({
-        "data": seal(KeyKind::Data, 2, &[b'x'; 8192]),
-        "secret": seal(KeyKind::Secrets, 3, b"synthetic credential"),
-        "foreign": STANDARD.encode(foreign.to_bytes()),
+        "owner": proof(dir, "owner", log.vault(), owner),
+        "reader": proof(dir, "reader", log.vault(), reader),
+        "membership_sequence": log.head().0,
+        "version": hex(&recording.digest()),
+        "envelope": STANDARD.encode(recording.to_bytes()),
+        "foreign_log": STANDARD.encode(foreign_log.to_bytes()),
+        "items": {
+            "data": seal(KeyKind::Data, 2, &[b'x'; 8192]),
+            "secret": seal(KeyKind::Secrets, 3, b"synthetic credential"),
+            "foreign": STANDARD.encode(foreign.to_bytes()),
+        },
     })
 }
 
@@ -176,19 +188,7 @@ fn signed_in_members_use_enrolled_devices_for_each_log_request() {
         .unwrap()
         .get(0);
     assert_eq!(indexed, 2);
-    let keys = Keyring::open(&log, &owner).unwrap();
-    let sealed =
-        tauminus_team::seal_team_log(&log, &keys, &owner, [7; 16], 1, b"private team recording")
-            .unwrap();
-    ok(&invoke(&["put-team-log"], &sealed.to_bytes()));
-    let inputs = json!({
-        "owner": proof(dir.path(), "owner", vault, &owner),
-        "reader": proof(dir.path(), "reader", vault, &reader),
-        "membership_sequence": log.head().0,
-        "version": hex(&sealed.digest()),
-        "envelope": STANDARD.encode(sealed.to_bytes()),
-        "items": item_fixtures(&log, &owner),
-    });
+    let inputs = request_fixtures(dir.path(), &log, &owner, &reader);
     let mut child = client(dir.path(), "exercise")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -217,4 +217,14 @@ fn signed_in_members_use_enrolled_devices_for_each_log_request() {
     drop(input);
     assert!(child.wait().unwrap().success());
     assert_eq!(stored(&mut db, vault).len(), 2);
+    let recording = db
+        .query_one(
+            "SELECT envelope FROM tauminus_hub.team_log_versions WHERE vault=$1",
+            &[&&vault.0[..]],
+        )
+        .unwrap();
+    assert_eq!(
+        STANDARD.encode(recording.get::<_, &[u8]>(0)),
+        inputs["envelope"]
+    );
 }
