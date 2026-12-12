@@ -302,10 +302,19 @@ jobs:
       - name: Build the Windows local approval helper
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # A clean Windows installation may lack the Visual C++ Redistributable.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Ctarget-feature=+crt-static
         run: |
           cargo build --locked --profile guard-helper --target x86_64-pc-windows-msvc --package tauminus-guard
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -LiteralPath target/x86_64-pc-windows-msvc/guard-helper/tauminus-guard.exe -Destination apps/desktop/src-tauri/guard-helper/tauminus-guard-x86_64-pc-windows.exe
+          $helper = 'target/x86_64-pc-windows-msvc/guard-helper/tauminus-guard.exe'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $imports = & $dumpbin /nologo /dependents $helper
+          if ($LASTEXITCODE -ne 0 -or !($imports -match '^\s*kernel32\.dll\s*$')) { throw 'Cannot verify Windows helper imports' }
+          if ($imports -match '^\s*(vcruntime|msvcp|msvcr)\d.*\.dll\s*$') { throw 'Windows helper requires the Visual C++ Redistributable' }
+          Copy-Item -LiteralPath $helper -Destination apps/desktop/src-tauri/guard-helper/tauminus-guard-x86_64-pc-windows.exe
 
       - name: Build, signed and notarized
         if: env.SIGN_MACOS == 'true'
