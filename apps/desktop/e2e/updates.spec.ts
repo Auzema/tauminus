@@ -61,6 +61,43 @@ test("downloads in Settings, stops at Ready to restart, supports Later and Resta
   );
 });
 
+function uncovered(element: Element) {
+  const { x, y, width, height } = element.getBoundingClientRect();
+  return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+}
+
+test.describe("phone updates", () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 568 }, reducedMotion: "reduce" });
+
+  test("Later leaves restart warnings and both choices uncovered on a phone", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("e2e.tauminus.update", "1"));
+    await page.goto("/");
+    await page.getByTestId("update-status-mark").tap();
+    const section = page.getByRole("region", { name: "Application update" });
+    await section.getByRole("button", { name: "Download 9.9.9" }).tap();
+    await section.getByRole("button", { name: "Later" }).tap();
+    const postponed = section.getByText(
+      "Tauminus 9.9.9 will be used on next start. Nothing restarts now.",
+    );
+    await expect(postponed).toBeInViewport({ ratio: 1 });
+    await section.getByRole("button", { name: "Restart…" }).tap();
+    const impact = section.getByRole("group", { name: "Restart impact" });
+    await impact.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await expect(impact).toBeInViewport({ ratio: 1 });
+    await expect(impact).toContainText("1 local terminal and agent tab stop");
+    const cancel = impact.getByRole("button", { name: "Cancel" });
+    const restart = impact.getByRole("button", { name: "Restart now" });
+    // Test the current position before a tap can scroll the target or wait out the toast.
+    expect(await restart.evaluate(uncovered)).toBe(true);
+    expect(await cancel.evaluate(uncovered)).toBe(true);
+    expect(await impact.getByText(/^Everything listed above/u).evaluate(uncovered)).toBe(true);
+    await cancel.tap();
+    await expect(impact).toHaveCount(0);
+    await expect(postponed).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem("e2e.tauminus.restarted"))).toBeNull();
+  });
+});
+
 test("says nothing at start without a new version, and opens Settings when asked", async ({
   page,
 }) => {
