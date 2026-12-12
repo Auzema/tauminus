@@ -872,6 +872,7 @@ fn tree_of(
             sizes,
             children,
         } => PaneTree::Split {
+            focused_child: 0,
             direction: *direction,
             sizes: sizes.clone(),
             children: children

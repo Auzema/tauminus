@@ -135,6 +135,8 @@ export function useKeepFocusOnCaptionPress(enabled = true): void {
 }
 
 interface ModalFocusOptions {
+  /** A successful navigation can choose where the keyboard goes on unmount. */
+  returnFocusRef?: RefObject<(() => void) | null> | undefined;
   /** Escape was pressed in the innermost layer, also when focus had fallen to the page body. */
   onEscape: () => void;
   destructive?: boolean;
@@ -151,10 +153,17 @@ interface ModalFocusOptions {
  */
 export function useModalFocus(
   ref: RefObject<HTMLElement | null>,
-  { onEscape, destructive = false }: ModalFocusOptions,
+  { onEscape, destructive = false, returnFocusRef }: ModalFocusOptions,
 ): void {
   const [opener] = useState(captureOpener);
   const escape = useEffectEvent(onEscape);
+  const restoreFocus = useEffectEvent(() => {
+    if (returnFocusRef?.current) {
+      returnFocusRef.current();
+      if (!focusFellBack()) return;
+    }
+    (opener?.isConnected ? opener : fallbackTarget())?.focus();
+  });
   useKeepFocusOnCaptionPress();
   useEffect(() => {
     const root = ref.current;
@@ -220,7 +229,7 @@ export function useModalFocus(
       // widens, leaves focus with the layer on top: moving it out would make
       // that layer pull it back to its first field.
       if (at >= 0 && at < layers.length) return;
-      (opener?.isConnected ? opener : fallbackTarget())?.focus();
+      restoreFocus();
     };
-  }, [ref, opener, destructive]);
+  }, [ref, destructive]);
 }

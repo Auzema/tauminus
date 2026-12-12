@@ -43,6 +43,12 @@ enum Node {
     Pane(Launch),
     Split {
         direction: DirectionRecord,
+        #[serde(
+            default,
+            rename = "focusedChild",
+            skip_serializing_if = "is_first_child"
+        )]
+        focused_child: u8,
         sizes: Vec<f64>,
         children: Vec<Node>,
     },
@@ -162,6 +168,10 @@ enum Launch {
     },
 }
 
+fn is_first_child(index: &u8) -> bool {
+    *index == 0
+}
+
 impl PaneTreeCodec for JsonPaneTrees {
     fn encode(&self, tree: &PaneTree) -> String {
         let file = TreeFile {
@@ -186,6 +196,7 @@ fn node_of(tree: &PaneTree) -> Node {
         PaneTree::Pane(launch) => Node::Pane(launch_of(launch)),
         PaneTree::Split {
             direction,
+            focused_child,
             sizes,
             children,
         } => Node::Split {
@@ -193,6 +204,7 @@ fn node_of(tree: &PaneTree) -> Node {
                 Direction::Row => DirectionRecord::Row,
                 Direction::Column => DirectionRecord::Column,
             },
+            focused_child: *focused_child,
             // A size that is not finite is written as an equal share; the
             // tree's check repairs the rest.
             sizes: sizes
@@ -286,6 +298,7 @@ fn tree_of(node: Node) -> Result<PaneTree, String> {
         Node::Pane(launch) => PaneTree::Pane(launch_from(launch)?),
         Node::Split {
             direction,
+            focused_child,
             sizes,
             children,
         } => PaneTree::Split {
@@ -293,6 +306,7 @@ fn tree_of(node: Node) -> Result<PaneTree, String> {
                 DirectionRecord::Row => Direction::Row,
                 DirectionRecord::Column => Direction::Column,
             },
+            focused_child,
             sizes,
             children: children
                 .into_iter()

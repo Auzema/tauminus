@@ -18,6 +18,7 @@ fn host(id: &str) -> PaneTree {
 
 fn split(children: Vec<PaneTree>) -> PaneTree {
     PaneTree::Split {
+        focused_child: 0,
         direction: Direction::Row,
         sizes: vec![1.0; children.len()],
         children,
@@ -73,6 +74,26 @@ fn a_tab_holds_at_most_sixteen_panes() {
 }
 
 #[test]
+fn an_out_of_range_focus_keeps_the_split_and_selects_its_first_pane() {
+    let tree = PaneTree::Split {
+        direction: Direction::Row,
+        sizes: vec![1.0, 1.0],
+        focused_child: 2,
+        children: vec![local(), local()],
+    };
+    let PaneTree::Split {
+        focused_child,
+        children,
+        ..
+    } = tree.check().unwrap()
+    else {
+        panic!("lost the split");
+    };
+    assert_eq!(focused_child, 0);
+    assert_eq!(children.len(), 2);
+}
+
+#[test]
 fn unusable_sizes_become_equal_shares() {
     for sizes in [
         vec![1.0],
@@ -82,6 +103,7 @@ fn unusable_sizes_become_equal_shares() {
         vec![f64::INFINITY, 1.0],
     ] {
         let tree = PaneTree::Split {
+            focused_child: 0,
             direction: Direction::Column,
             sizes,
             children: vec![local(), local()],
@@ -96,6 +118,7 @@ fn unusable_sizes_become_equal_shares() {
 #[test]
 fn an_empty_split_and_oversized_fields_are_refused() {
     let empty = PaneTree::Split {
+        focused_child: 0,
         direction: Direction::Row,
         sizes: vec![],
         children: vec![],

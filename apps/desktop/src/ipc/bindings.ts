@@ -3498,13 +3498,13 @@ export type PaneTreeSpec = PaneTreeSpec_Serialize | PaneTreeSpec_Deserialize;
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
  *  split, one per child.
  */
-export type PaneTreeSpec_Deserialize = ({ kind: "pane"; launch: PaneLaunchSpec_Deserialize }) & { children?: never; direction?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec_Deserialize[] }) & { launch?: never };
+export type PaneTreeSpec_Deserialize = ({ kind: "pane"; launch: PaneLaunchSpec_Deserialize }) & { children?: never; direction?: never; focusedChild?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; focusedChild?: number; sizes: (number | null)[]; children: PaneTreeSpec_Deserialize[] }) & { launch?: never };
 
 /**
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
  *  split, one per child.
  */
-export type PaneTreeSpec_Serialize = ({ kind: "pane"; launch: PaneLaunchSpec_Serialize }) & { children?: never; direction?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec_Serialize[] }) & { launch?: never };
+export type PaneTreeSpec_Serialize = ({ kind: "pane"; launch: PaneLaunchSpec_Serialize }) & { children?: never; direction?: never; focusedChild?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; focusedChild: number; sizes: (number | null)[]; children: PaneTreeSpec_Serialize[] }) & { launch?: never };
 
 export type ParitySpec = "none" | "odd" | "even";
 

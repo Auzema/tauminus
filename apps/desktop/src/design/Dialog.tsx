@@ -22,6 +22,7 @@ interface DialogProps {
   description?: ReactNode;
   size?: DialogSize;
   onClose: () => void;
+  returnFocusRef?: RefObject<(() => void) | null>;
   /** Finish a double click whose first click opened this dialog. */
   onOpenerDoubleClick?: () => void;
   /** Mobile Back may return to a previous view inside this dialog. */
@@ -69,6 +70,7 @@ export function Dialog({
   description,
   size = "md",
   onClose,
+  returnFocusRef,
   onOpenerDoubleClick,
   onBack,
   backBlocked,
@@ -139,6 +141,7 @@ export function Dialog({
     then();
   };
   useModalFocus(ref, {
+    returnFocusRef,
     onEscape: () => {
       if (asking) keepEditing();
       else if (

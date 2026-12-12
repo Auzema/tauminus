@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
-import { dialogs, frame } from "./pages/index.ts";
+import { dialogs, frame, palette as commandPalette } from "./pages/index.ts";
 
 const panes = (page: Page) => frame(page).panes;
 const focusedPane = (page: Page) => frame(page).focusedPane;
@@ -81,6 +81,35 @@ test("splits panes and moves focus between them", async ({ page }) => {
   await page.keyboard.press("Control+Shift+E");
   await expect(panes(page)).toHaveCount(3);
 });
+
+for (const side of ["left", "right"] as const) {
+  test(`opening a named workspace sends the next command to its saved ${side} pane`, async ({
+    page,
+  }) => {
+    await page.keyboard.press("Control+Shift+D");
+    const selected = side === "left" ? 0 : 1;
+    await panes(page).nth(selected).locator(".xterm-screen").click();
+    await commandPalette(page).run("Save workspace as");
+    const save = page.getByRole("dialog", { name: "Save workspace as" });
+    await save.getByRole("textbox", { name: "Workspace name" }).fill("split workspace");
+    await save.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(save).toHaveCount(0);
+    await page.keyboard.press("Control+Shift+T");
+    await expect(tabs(page)).toHaveCount(2);
+    await commandPalette(page).run("Open workspace");
+    const open = page.getByRole("dialog", { name: "Open workspace" });
+    await open.getByRole("button", { name: "Open", exact: true }).click();
+    await expect(open).toHaveCount(0);
+    await expect(tabs(page)).toHaveCount(1);
+    await expect(panes(page)).toHaveCount(2);
+    await expect(screenOf(panes(page).nth(selected))).toContainText("$");
+    await typeIn(page, "restored-input");
+    await expect(screenOf(panes(page).nth(selected))).toContainText(
+      "restored-input: command not found",
+    );
+    await expect(screenOf(panes(page).nth(1 - selected))).not.toContainText("restored-input");
+  });
+}
 
 async function launchOpenCode(page: Page) {
   const ui = frame(page);

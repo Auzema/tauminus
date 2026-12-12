@@ -63,6 +63,7 @@ function SavedWorkspaceDialog({
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
+  const returnFocus = useRef<(() => void) | null>(null);
   const formId = useId();
   useEffect(() => {
     if (!client || action === "save") return undefined;
@@ -94,8 +95,10 @@ function SavedWorkspaceDialog({
     setBusy(true);
     try {
       if (action === "save") await shell.savedWorkspaces.saveNamedWorkspace(name);
-      else if (action === "open") await shell.savedWorkspaces.openNamedWorkspace(selected!);
-      else await client.deleteNamed(selected!);
+      else if (action === "open") {
+        if (!(await shell.savedWorkspaces.openNamedWorkspace(selected!))) return;
+        returnFocus.current = () => shell.focusShownPane();
+      } else await client.deleteNamed(selected!);
       close();
     } catch (error) {
       setProblem(messageOf(error));
@@ -108,6 +111,7 @@ function SavedWorkspaceDialog({
   return (
     <Dialog
       size="sm"
+      returnFocusRef={returnFocus}
       title={action === "save" ? "Save workspace as" : verb + " workspace"}
       onClose={() => {
         if (!submitting.current) close();
