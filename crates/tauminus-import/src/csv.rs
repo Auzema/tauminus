@@ -74,14 +74,35 @@ fn csv_records(text: &str) -> impl Iterator<Item = (Vec<String>, usize)> + '_ {
     let text = text
         .trim_start_matches('\u{feff}')
         .trim_start_matches(['\r', '\n']);
-    let header = text.split(['\r', '\n']).next().unwrap_or_default();
-    // The most used of the three; on a tie, the first listed.
-    let separator = [',', ';', '\t']
-        .into_iter()
-        .enumerate()
-        .max_by_key(|&(at, s)| (header.matches(s).count(), std::cmp::Reverse(at)))
-        .map_or(',', |(_, s)| s);
-    records(text, separator)
+    records(text, header_separator(text))
+}
+
+/// Count separators outside quoted fields in the first logical record.
+fn header_separator(text: &str) -> char {
+    let (mut commas, mut semicolons, mut tabs) = (0usize, 0usize, 0usize);
+    let mut quoted = false;
+    let mut bytes = text.bytes().peekable();
+    let mut start = true;
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'"' if quoted && bytes.next_if_eq(&b'"').is_some() => continue,
+            b'"' if quoted || start => quoted = !quoted,
+            _ if quoted => continue,
+            b'\r' | b'\n' => break,
+            b',' => commas += 1,
+            b';' => semicolons += 1,
+            b'\t' => tabs += 1,
+            _ => {}
+        }
+        start = matches!(byte, b',' | b';' | b'\t');
+    }
+    if commas >= semicolons && commas >= tabs {
+        ','
+    } else if semicolons >= tabs {
+        ';'
+    } else {
+        '\t'
+    }
 }
 
 /// The source headers and the count beyond the column limit.

@@ -40,6 +40,24 @@ fn quotes_separators_and_line_breaks_follow_rfc_4180() {
 }
 
 #[test]
+fn quoted_header_text_does_not_choose_the_separator_or_end_the_record() {
+    for text in [
+        "Name;\"Note, label, source, region\";Host\r\nweb;local;web.example\r\n",
+        "\"Note \"\"A\"\"\r\nregion\"\tName\tHost\r\nlocal\tweb\tweb.example\r\n",
+        "Name,\"Note; label; source; region\",Host\nweb,local,web.example\n",
+        "Size\";Name;Host\nsmall;web;web.example\n",
+    ] {
+        let (header, omitted) = headers(text);
+        assert_eq!(header.len(), 3);
+        assert_eq!(omitted, 0);
+        let parsed = mapped(text, &suggested(&header)).unwrap();
+        assert_eq!(parsed.source_items, [1]);
+        assert_eq!(parsed.hosts[0].alias, "web");
+        assert_eq!(parsed.hosts[0].hostname, "web.example");
+    }
+}
+
+#[test]
 fn tabs_a_bom_and_a_missing_label_are_taken() {
     let hosts = hosts("\u{feff}Host\tPort\ndb.internal\t22\n");
     assert_eq!(hosts[0].alias, "db.internal", "the host names it");
