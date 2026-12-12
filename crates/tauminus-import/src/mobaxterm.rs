@@ -163,17 +163,14 @@ fn session(name: &str, kind: Option<usize>, fields: &str, home: &Path) -> Sessio
         if host.trim().is_empty() {
             continue;
         }
-        let port = match crate::port(hop_ports.get(i).copied().unwrap_or_default()) {
-            Ok(Some(0)) | Err(_) => {
-                session.problem.get_or_insert_with(|| {
-                    format!(
-                        "the port for jump host {} must be between 1 and 65535",
-                        i + 1
-                    )
-                });
-                break;
-            }
-            Ok(port) => port,
+        let Ok(port) = crate::port(hop_ports.get(i).copied().unwrap_or_default()) else {
+            session.problem.get_or_insert_with(|| {
+                format!(
+                    "the port for jump host {} must be between 1 and 65535",
+                    i + 1
+                )
+            });
+            break;
         };
         session.jumps.push(Jump {
             host,

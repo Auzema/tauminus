@@ -105,6 +105,43 @@ fn jump(name: &str, host: &str, firewall: &str) -> File {
 }
 
 #[test]
+fn invalid_ssh2_ports_are_reported_for_the_session_and_its_dependents() {
+    for field in [
+        "D:\"[SSH2] Port\"=invalid",
+        "D:\"[SSH2] Port\"=",
+        "D:\"[SSH2] Port\"=00000000",
+        "D:\"[SSH2] Port\"=00010000",
+        "D:\"[SSH2] Port\"=100000000",
+        "S:\"[SSH2] Port\"=2222",
+        "B:\"[SSH2] Port\"=00000002",
+    ] {
+        let hosts = sessions(
+            [
+                file(
+                    &[],
+                    "edge.ini",
+                    &format!("S:\"Hostname\"=edge.example\n{field}"),
+                ),
+                jump("app", "app.example", "Session:edge"),
+                jump("other", "other.example", "None"),
+            ],
+            Path::new("/c"),
+        );
+        assert_eq!(
+            hosts[0].problem.as_deref(),
+            Some("invalid [SSH2] Port"),
+            "{field}"
+        );
+        assert_eq!(
+            hosts[1].problem.as_deref(),
+            Some("jumps through the session edge (invalid [SSH2] Port)"),
+        );
+        assert_eq!(hosts[2].problem, None);
+        assert_eq!(hosts[2].port, None);
+    }
+}
+
+#[test]
 fn a_chain_of_session_jumps_is_followed_and_its_faults_named() {
     let hosts = sessions(
         [

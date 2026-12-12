@@ -111,9 +111,11 @@ pub(crate) fn port(text: &str) -> Result<Option<u16>, String> {
     if text.is_empty() {
         return Ok(None);
     }
-    text.parse::<u16>()
-        .map(Some)
-        .map_err(|_| format!("the port {text} is not a number"))
+    match text.parse::<u16>() {
+        Ok(0) => Err("the port must be between 1 and 65535".into()),
+        Ok(port) => Ok(Some(port)),
+        Err(_) => Err(format!("the port {text} is not a number")),
+    }
 }
 
 /// Most characters a folder path keeps in all: each session holds its own

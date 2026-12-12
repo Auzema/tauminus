@@ -53,15 +53,20 @@ fn other_protocols_bad_ports_and_empty_hosts_are_reported() {
          desk,desk.internal,3389,RDP\n\
          odd,odd.internal,ssh,SSH2\n\
          blank,,22,ssh\n\
+         zero,zero.internal,0,ssh\n\
          ,,,\n",
     );
-    assert_eq!(hosts.len(), 3, "the empty row is dropped");
+    assert_eq!(hosts.len(), 4, "the empty row is dropped");
     assert_eq!(hosts[0].problem.as_deref(), Some("a RDP session, not SSH"));
     assert_eq!(
         hosts[1].problem.as_deref(),
         Some("the port ssh is not a number")
     );
     assert_eq!(hosts[2].problem.as_deref(), Some("no host name is set"));
+    assert_eq!(
+        hosts[3].problem.as_deref(),
+        Some("the port must be between 1 and 65535")
+    );
 }
 
 #[test]

@@ -98,6 +98,20 @@ fn a_deep_folder_is_cut_and_a_bad_port_reported() {
 }
 
 #[test]
+fn explicit_zero_is_not_a_default_session_port() {
+    let hosts = bookmarks(
+        "[Bookmarks]\nzero=#109#0%zero.example%0\nblank=#109#0%blank.example%%user\n",
+        Path::new("."),
+    );
+    assert_eq!(
+        hosts[0].problem.as_deref(),
+        Some("the port must be between 1 and 65535")
+    );
+    assert_eq!(hosts[1].problem, None);
+    assert_eq!(hosts[1].port, None);
+}
+
+#[test]
 fn moba_jump_ports_preserve_defaults_and_reject_invalid_values() {
     let read = |ports: &str| {
         let text = format!(

@@ -76,13 +76,17 @@ fn values(text: &str) -> HashMap<String, Value> {
         if !KEPT.contains(&name) {
             continue;
         }
-        let value = match kind {
-            "S" => Value::Text(value.to_owned()),
-            "D" => match u32::from_str_radix(value.trim(), 16) {
-                Ok(n) => Value::Number(n),
-                Err(_) => continue,
-            },
-            _ => continue,
+        let parsed = match kind {
+            "S" => Some(Value::Text(value.to_owned())),
+            "D" => u32::from_str_radix(value.trim(), 16)
+                .ok()
+                .map(Value::Number),
+            _ => None,
+        };
+        let value = match parsed {
+            Some(value) => value,
+            None if name == "[SSH2] Port" => Value::Unreadable,
+            None => continue,
         };
         values.insert(name.to_owned(), value);
     }
@@ -93,6 +97,7 @@ fn values(text: &str) -> HashMap<String, Value> {
 enum Value {
     Text(String),
     Number(u32),
+    Unreadable,
 }
 
 /// The sessions in `files`; `config` is the `Config` folder, which
@@ -217,11 +222,13 @@ fn session_of(name: &str, values: &HashMap<String, Value>, config: &Path) -> Ses
     let protocol = text("Protocol Name").unwrap_or_else(|| "SSH2".into());
     let ssh2 = protocol.eq_ignore_ascii_case("SSH2");
     let port_key = if ssh2 { "[SSH2] Port" } else { "Port" };
-    let port = number(port_key).map(u16::try_from);
+    let port = number(port_key)
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&n| n != 0);
     let mut session = Session {
         name: name.to_owned(),
         host: text("Hostname").unwrap_or_default(),
-        port: port.and_then(Result::ok),
+        port,
         user: text("Username"),
         ..Session::default()
     };
@@ -229,8 +236,8 @@ fn session_of(name: &str, values: &HashMap<String, Value>, config: &Path) -> Ses
         session.problem = Some(format!("a {protocol} session, not SSH2"));
         return session;
     }
-    if let Some(Err(_)) = port {
-        session.problem = Some("the port is out of range".into());
+    if port.is_none() && values.contains_key(port_key) {
+        session.problem = Some("invalid [SSH2] Port".into());
     }
     if number("Use Global Public Key") == Some(0) {
         session.key = text("Identity Filename V2")
