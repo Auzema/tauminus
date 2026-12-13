@@ -85,11 +85,11 @@ async fn rig() -> Rig {
 }
 
 fn local() -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Local { folder: None })
+    PaneTree::pane(PaneLaunch::Local { folder: None })
 }
 
 fn host(id: &str) -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Host {
+    PaneTree::pane(PaneLaunch::Host {
         folder: None,
         host: id.into(),
         transport: Transport::Ssh,
@@ -599,7 +599,7 @@ async fn a_tab_that_cannot_be_read_becomes_one_placeholder() {
     assert_eq!(loaded.doc.tabs[0].tree, local());
     assert_eq!(
         loaded.doc.tabs[1].tree,
-        PaneTree::Pane(PaneLaunch::Unavailable {
+        PaneTree::pane(PaneLaunch::Unavailable {
             label: UNREADABLE_TAB.into(),
             reason: UnavailableReason::NotRestorable,
             conversation: None,
@@ -865,7 +865,7 @@ async fn an_all_ssh_legacy_workspace_keeps_its_shape_with_placeholders() {
     let tabs = rig.state.tabs(typed.id).await.unwrap();
     assert_eq!(tabs.len(), 2, "every tab stays");
     let placeholder = || {
-        PaneTree::Pane(PaneLaunch::Unavailable {
+        PaneTree::pane(PaneLaunch::Unavailable {
             label: CONNECTION_NOT_SAVED.into(),
             reason: UnavailableReason::ConnectionNotSaved,
             conversation: None,
@@ -1062,7 +1062,7 @@ async fn an_unreadable_legacy_key_stays() {
 #[tokio::test]
 async fn named_workspaces_remap_diff_openers_and_unreadable_tab_reports_on_every_open() {
     let rig = rig().await;
-    let diff = PaneTree::Pane(PaneLaunch::Diff {
+    let diff = PaneTree::pane(PaneLaunch::Diff {
         path: "a".into(),
         root: "/repo".into(),
         scope: None,
@@ -1098,7 +1098,7 @@ async fn named_workspaces_remap_diff_openers_and_unreadable_tab_reports_on_every
         panic!("expected split")
     };
     assert!(
-        matches!(&children[0], PaneTree::Pane(PaneLaunch::Diff { opener: Some(id), .. }) if id == source)
+        matches!(&children[0], PaneTree::Pane { launch: PaneLaunch::Diff { opener: Some(id), .. }, .. } if id == source)
     );
 }
 

@@ -44,7 +44,7 @@ async fn save_and_quit(
         project,
         kind: TabKind::Terminal,
         folder: None,
-        tree: PaneTree::Pane(PaneLaunch::Session {
+        tree: PaneTree::pane(PaneLaunch::Session {
             host: host.to_string(),
             instance: key.instance.to_string(),
             runtime_id: key.runtime_id.to_string(),
@@ -81,14 +81,18 @@ async fn load_session(path: &std::path::Path) -> (SessionKey, u64) {
         panic!("expected one saved tab: {:?}", saved.doc)
     };
     assert_eq!(Some(tab.id.as_str()), saved.doc.active_tab.as_deref());
-    let PaneTree::Pane(PaneLaunch::Session {
-        host,
-        instance,
-        runtime_id,
-        witness,
-        detached: false,
-        conversation: None,
-    }) = &tab.tree
+    let PaneTree::Pane {
+        launch:
+            PaneLaunch::Session {
+                host,
+                instance,
+                runtime_id,
+                witness,
+                detached: false,
+                conversation: None,
+            },
+        ..
+    } = &tab.tree
     else {
         panic!("expected attached session: {:?}", tab.tree)
     };

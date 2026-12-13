@@ -18,6 +18,7 @@ import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import {
   agentKeyId,
   SessionCommandError,
@@ -635,6 +636,43 @@ describe("TabStrip", () => {
     expect(app.workspace.terminal(moved)?.getStatus().kind).not.toBe("exited");
   });
 
+  it.each(["untouched", "after undo", "with surrounding spaces"])(
+    "keeps following the shell title when Rename Pane is submitted %s (#913)",
+    async (edit) => {
+      const { app } = await setup();
+      const store = fakeWorkspace();
+      await app.savedWorkspaces.restoreWorkspace(store);
+      const { id } = app.workspace.activeTab!;
+      await show(app);
+      await running(app, id);
+      const terminal = focusedOf(app, id);
+      terminal.terminal.write("\u001b]0;vim notes\u0007");
+      await expect.poll(tabNames).toEqual(["vim notes"]);
+      await strip().getByRole("button", { name: "More actions for vim notes" }).click();
+      await page.getByRole("menuitem", { name: "Rename Pane…" }).click();
+      const field = page.getByRole("textbox", { name: "Pane name" });
+      await expect.element(field).toHaveValue("vim notes");
+      if (edit === "after undo") await userEvent.keyboard("{End}x");
+      await expect.element(field).toHaveValue(edit === "after undo" ? "vim notesx" : "vim notes");
+      if (edit === "after undo") await userEvent.keyboard("{Backspace}");
+      if (edit === "with surrounding spaces") await field.fill("  vim notes  ");
+      await expect
+        .element(field)
+        .toHaveValue(edit === "with surrounding spaces" ? "  vim notes  " : "vim notes");
+      terminal.terminal.write("\u001b]0;less log\u0007");
+      await expect.poll(() => terminal.title).toBe("less log");
+      await userEvent.keyboard("{Enter}");
+      await expect.element(field).not.toBeInTheDocument();
+      expect(app.workspace.paneName(app.workspace.activeTab!.focused)).toBeUndefined();
+      await expect.element(page.getByRole("region", { name: "less log" })).toBeVisible();
+      await app.savedWorkspaces.saveNamedWorkspace("Notes");
+      await store.close();
+      const [named] = await store.listNamed();
+      expect(store.saved!.tabs[0]!.tree).not.toHaveProperty("name");
+      expect((await store.loadNamed(named!.id)).workspace.tabs[0]!.tree).not.toHaveProperty("name");
+    },
+  );
+
   it("renames a pane from Rename Pane…", async () => {
     const { app, home } = await setup();
     open(app, home, 1);
@@ -648,6 +686,12 @@ describe("TabStrip", () => {
     const pane = app.workspace.activeTab!.focused;
     expect(app.workspace.paneName(pane)).toBe("build");
     await expect.element(page.getByRole("region", { name: "build" })).toBeInTheDocument();
+    await strip().getByRole("button", { name: "More actions for Terminal" }).click();
+    await page.getByRole("menuitem", { name: "Rename Pane…" }).click();
+    await dialog.getByRole("textbox", { name: "Pane name" }).fill("   ");
+    await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(app.workspace.paneName(pane)).toBeUndefined();
   });
 
   it("previews session sharing without publishing links, sending invitations or reporting viewers", async () => {

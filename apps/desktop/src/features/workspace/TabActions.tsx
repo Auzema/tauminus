@@ -338,9 +338,12 @@ export function PaneRenameDialog({
   onSave: (name: string) => void;
   onClose: () => void;
 }) {
+  // The shell may change its title while the dialog is open. Editing and
+  // returning to the opening title must leave the pane following the shell.
+  const [opened] = useState(initial);
   const [value, setValue] = useState(initial);
   const save = () => {
-    onSave(value);
+    if (value.trim() !== opened.trim()) onSave(value);
     onClose();
   };
   return (

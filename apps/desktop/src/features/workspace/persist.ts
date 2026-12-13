@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The open tabs as the backend keeps them (ADR 0042), and back. A tab is
-// kept with its host, project and kind. A pane is kept by how it was launched: a saved host by id, a serial port by its
+// kept with its host, project and kind. A pane keeps its explicit name and
+// how it was launched: a saved host by id, a serial port by its
 // settings, a local shell. A connection typed in by hand is kept as an
 // unavailable pane with a fixed label: its endpoint, jump hosts and proxy
 // command are never written, so nothing read back can connect anywhere.
@@ -85,6 +86,7 @@ function sessionOf(spec: SessionSpec | undefined): string | undefined {
 function treeOf(
   root: LayoutNode,
   launch: (pane: PaneId) => PaneLaunchSpec,
+  nameOf: (pane: PaneId) => string | undefined,
   session: (pane: PaneId) => string | undefined,
   seen: Map<string, PaneLaunchSpec>,
   isFocused: (pane: PaneId, session: string | undefined) => boolean,
@@ -110,10 +112,14 @@ function treeOf(
       }
       seen.set(key, current);
     }
-    return { tree: { kind: "pane", launch: current }, focused: isFocused(root.id, key) };
+    const name = nameOf(root.id);
+    return {
+      tree: { kind: "pane", launch: current, ...(name ? { name } : {}) },
+      focused: isFocused(root.id, key),
+    };
   }
   const kept = root.children.flatMap((child, index) => {
-    const saved = treeOf(child, launch, session, seen, isFocused);
+    const saved = treeOf(child, launch, nameOf, session, seen, isFocused);
     return saved ? [{ ...saved, size: root.sizes[index] ?? 1 }] : [];
   });
   if (kept.length === 0) return undefined;
@@ -142,6 +148,7 @@ export function workspaceSpecOf(
   snapshot: WorkspaceSnapshot,
   specOf: (pane: PaneId) => SessionSpec | undefined,
   detachedOf: (pane: PaneId) => boolean = () => false,
+  nameOf: (pane: PaneId) => string | undefined = () => undefined,
 ): WorkspaceSpec {
   const tabs = snapshot.tabs;
   const active = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
@@ -177,6 +184,7 @@ export function workspaceSpecOf(
               : (treeOf(
                   tab.root,
                   (pane) => launchOf(specOf(pane), detachedOf(pane)),
+                  nameOf,
                   (pane) => sessionOf(specOf(pane)),
                   new Map(),
                   (pane, session) =>
@@ -194,7 +202,9 @@ export function templateOf(
   tree: PaneTreeSpec,
   open: (launch: PaneLaunchSpec) => SessionSpec,
 ): Template<SessionSpec> {
-  if (tree.kind === "pane") return { kind: "pane", spec: open(tree.launch) };
+  if (tree.kind === "pane") {
+    return { kind: "pane", spec: open(tree.launch), ...(tree.name ? { name: tree.name } : {}) };
+  }
   return {
     kind: "split",
     direction: tree.direction,
@@ -212,12 +222,19 @@ export function templateOf(
 export class WorkspaceSaver {
   readonly #client: WorkspacesClient;
   readonly #current: () => WorkspaceSpec;
+  readonly #onFailure: (error: unknown) => void;
+  #failed = false;
   #queued = false;
   #sending: Promise<void> = Promise.resolve();
 
-  constructor(client: WorkspacesClient, current: () => WorkspaceSpec) {
+  constructor(
+    client: WorkspacesClient,
+    current: () => WorkspaceSpec,
+    onFailure: (error: unknown) => void,
+  ) {
     this.#client = client;
     this.#current = current;
+    this.#onFailure = onFailure;
   }
 
   changed(): void {
@@ -242,11 +259,17 @@ export class WorkspaceSaver {
   #send(): void {
     this.#queued = false;
     const workspace = this.#current();
-    this.#sending = this.#sending
-      .then(() => this.#client.save(workspace))
-      .catch((error: unknown) => {
+    this.#sending = this.#sending.then(async () => {
+      try {
+        await this.#client.save(workspace);
+        this.#failed = false;
+      } catch (error) {
         console.warn("could not save the workspace", error);
-      });
+        // Focus and layout changes can retry the same rejected tree many times.
+        if (!this.#failed) this.#onFailure(error);
+        this.#failed = true;
+      }
+    });
   }
 }
 

@@ -5,11 +5,11 @@ use super::*;
 use crate::HostId;
 
 fn local() -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Local { folder: None })
+    PaneTree::pane(PaneLaunch::Local { folder: None })
 }
 
 fn host(id: &str) -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Host {
+    PaneTree::pane(PaneLaunch::Host {
         folder: None,
         host: id.into(),
         transport: Transport::Ssh,
@@ -116,6 +116,24 @@ fn unusable_sizes_become_equal_shares() {
 }
 
 #[test]
+fn a_pane_name_obeys_the_same_byte_bound_as_a_tab_title() {
+    let named = |name| PaneTree::Pane {
+        launch: PaneLaunch::Local { folder: None },
+        name: Some(name),
+    };
+    let full = "é".repeat(MAX_LABEL_BYTES / 2);
+    let pane = named(full.clone());
+    assert_eq!(pane.clone().check().unwrap(), pane);
+    assert!(matches!(
+        named(full + "x").check(),
+        Err(WorkspaceError::Limit {
+            what: "pane name",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn an_empty_split_and_oversized_fields_are_refused() {
     let empty = PaneTree::Split {
         focused_child: 0,
@@ -124,13 +142,13 @@ fn an_empty_split_and_oversized_fields_are_refused() {
         children: vec![],
     };
     assert!(empty.check().is_err());
-    let label = PaneTree::Pane(PaneLaunch::Unavailable {
+    let label = PaneTree::pane(PaneLaunch::Unavailable {
         label: "x".repeat(MAX_LABEL_BYTES + 1),
         reason: UnavailableReason::ConnectionNotSaved,
         conversation: None,
     });
     assert!(label.check().is_err());
-    let folder = PaneTree::Pane(PaneLaunch::Local {
+    let folder = PaneTree::pane(PaneLaunch::Local {
         folder: Some("/".repeat(MAX_FOLDER_BYTES + 1)),
     });
     assert!(folder.check().is_err());
@@ -235,7 +253,7 @@ fn a_preview_restores_with_no_terminal_budget() {
         ..tab(
             "preview",
             "project",
-            PaneTree::Pane(PaneLaunch::Preview { rule: None }),
+            PaneTree::pane(PaneLaunch::Preview { rule: None }),
         )
     };
     let doc = WorkspaceDoc {
@@ -307,7 +325,7 @@ fn seventeen_panes_in_a_tab_and_sixty_five_in_a_workspace_are_refused() {
 }
 
 fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Session {
+    PaneTree::pane(PaneLaunch::Session {
         host: "web".into(),
         instance: instance.into(),
         runtime_id: id.into(),
@@ -337,7 +355,7 @@ fn a_stored_conversation_belongs_to_its_agent_and_host() {
         id: "conversation-17".into(),
         host_id: Some("web".into()),
     };
-    let PaneTree::Pane(mut launch) = session("tmux:1:1", "$0", 5) else {
+    let PaneTree::Pane { mut launch, .. } = session("tmux:1:1", "$0", 5) else {
         unreachable!()
     };
     for (host_id, valid) in [(Some("web"), true), (Some("other"), false), (None, false)] {
@@ -403,7 +421,7 @@ fn a_session_pane_with_a_key_nothing_would_write_is_refused() {
         );
     }
     let long = "x".repeat(MAX_ID_BYTES + 1);
-    let pane = PaneTree::Pane(PaneLaunch::Session {
+    let pane = PaneTree::pane(PaneLaunch::Session {
         host: long,
         instance: "tmux:1:1".into(),
         runtime_id: "$0".into(),
@@ -422,7 +440,7 @@ fn diff_document_restores_at_the_terminal_pane_limit() {
     let mut diff = tab(
         "document",
         "p",
-        PaneTree::Pane(PaneLaunch::Diff {
+        PaneTree::pane(PaneLaunch::Diff {
             path: "src/lib.rs".into(),
             root: "/project".into(),
             scope: None,

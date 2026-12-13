@@ -280,7 +280,7 @@ async fn check_restored(config: &std::path::Path, ports: &Arc<LocalFiles>, expec
 }
 
 fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
-    let pane = PaneTree::Pane(PaneLaunch::Local {
+    let pane = PaneTree::pane(PaneLaunch::Local {
         folder: Some(first.path.as_str().into()),
     });
     WorkspaceDoc {
@@ -305,7 +305,15 @@ fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
                     focused_child: 1,
                     direction: Direction::Row,
                     sizes: vec![40.0, 60.0],
-                    children: vec![pane.clone(), pane],
+                    children: vec![
+                        pane,
+                        PaneTree::Pane {
+                            launch: PaneLaunch::Local {
+                                folder: Some(first.path.as_str().into()),
+                            },
+                            name: Some("Review logs".into()),
+                        },
+                    ],
                 },
             },
             SavedTab {
@@ -315,7 +323,7 @@ fn demo_workspace(first: &tauminus_domain::Project) -> WorkspaceDoc {
                 project: first.id.clone(),
                 kind: TabKind::Agent,
                 folder: Some(first.path.as_str().into()),
-                tree: PaneTree::Pane(PaneLaunch::Unavailable {
+                tree: PaneTree::pane(PaneLaunch::Unavailable {
                     label: "Codex".into(),
                     reason: UnavailableReason::PlainAgent,
                     conversation: Some(Conversation {

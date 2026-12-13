@@ -485,17 +485,20 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (count > MAX_PANES_PER_TAB) return TAB_FULL;
     const fresh = new Map<PaneId, S | undefined>();
     const retained = new Set<PaneId>();
+    const names = new Map<PaneId, string>();
     const root = fromTemplate(
       template,
-      (spec) => {
-        const id = reuse?.(spec);
+      (spec, name) => {
+        let id = reuse?.(spec);
         if (id && this.#background.has(id) && !retained.has(id)) {
           retained.add(id);
-          return id;
+        } else {
+          id = this.#id("pane");
+          fresh.set(id, spec);
         }
-        const created = this.#id("pane");
-        fresh.set(created, spec);
-        return created;
+        const given = tabName(name ?? "");
+        if (given) names.set(id, given);
+        return id;
       },
       () => this.#id("split"),
     );
@@ -504,7 +507,12 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (!root || !focused) return EMPTY;
     if (this.paneCount + fresh.size > MAX_PANES) return ALL_FULL;
     for (const [id, spec] of fresh) this.#newPane(spec, id);
-    for (const id of retained) this.#resumePane(id);
+    // A reused serial controller can have a different name in each layout.
+    for (const id of retained) {
+      this.#paneNames.delete(id);
+      this.#resumePane(id);
+    }
+    for (const [id, name] of names) this.#paneNames.set(id, name);
     this.#add(placement, root, focused, options);
     return OPENED;
   }
@@ -1000,6 +1008,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const entry = this.#background.get(id);
     if (!entry) return;
     this.#background.delete(id);
+    this.#paneNames.delete(id);
     this.#refreshRetained();
     entry.unsubscribe();
     entry.terminal.dispose();
@@ -1092,6 +1101,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const entry = this.#terminals.get(paneId);
     if (!entry) return;
     this.#terminals.delete(paneId);
+    this.#paneNames.delete(paneId);
     entry.unsubscribe();
     entry.terminal.dispose();
   }
