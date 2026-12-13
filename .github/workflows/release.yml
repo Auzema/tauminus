@@ -3,7 +3,8 @@
 
 # Builds the desktop app for Linux, macOS and Windows. A pushed `v*` tag
 # makes a draft release with every bundle attached; a manual run only builds
-# and keeps the bundles as workflow artifacts, to try a change before a tag.
+# and keeps the bundles as workflow artifacts. Platform signing also
+# requires a tag push.
 # Update bundles are signed in a job of their own (ADR 0033).
 # macOS bundles are signed with a Developer ID and notarized when the
 # APPLE_* secrets exist, and built unsigned otherwise; README.md says how
@@ -46,7 +47,7 @@ jobs:
       contents: read
     env:
       # The same condition as the macOS bundle's signing in the build job.
-      SIGN_MACOS: ${{ matrix.name == 'macos' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
+      SIGN_MACOS: ${{ github.event_name == 'push' && github.ref_type == 'tag' && matrix.name == 'macos' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,7 +181,7 @@ jobs:
     env:
       # Whether to sign: tauri reads an APPLE_* variable that is set but
       # empty as one to use, so the signing step runs only with them all.
-      SIGN_MACOS: ${{ matrix.name == 'macos' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
+      SIGN_MACOS: ${{ github.event_name == 'push' && github.ref_type == 'tag' && matrix.name == 'macos' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -249,7 +250,7 @@ jobs:
           done < "$sums"
 
       - name: Check that the tag matches the app version
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
@@ -333,7 +334,7 @@ jobs:
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}
           # Empty on a manual run, which then only builds.
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          tagName: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: Tauminus __VERSION__
           releaseBody: |
             Windows and Linux builds are unsigned, and so is the macOS one
@@ -356,7 +357,7 @@ jobs:
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}
           # Empty on a manual run, which then only builds.
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          tagName: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: Tauminus __VERSION__
           releaseBody: |
             Windows and Linux builds are unsigned, and so is the macOS one
@@ -460,7 +461,7 @@ jobs:
     env:
       DOWNLOAD_HOST: download.kkloudtarus.net
       DOWNLOAD_BUCKET: tauminus-releases
-    environment: ${{ github.ref_type == 'tag' && 'release' || 'updates-dry-run' }}
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || 'updates-dry-run' }}
     permissions:
       contents: write # attaches the signatures and latest.json to the draft release
     steps:
@@ -481,13 +482,13 @@ jobs:
 
       # The release notes are the tag's message (`git tag -a`).
       - name: Read the release notes
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
         run: git tag -l --format='%(contents)' "$TAG" > "$RUNNER_TEMP/notes.txt"
 
       - name: Sign
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -498,44 +499,45 @@ jobs:
             --notes "$RUNNER_TEMP/notes.txt"
 
       - name: Sign with a key made for this run
-        if: github.ref_type != 'tag'
+        if: github.event_name == 'workflow_dispatch'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           target/debug/xtask updater-sign "$RUNNER_TEMP/updates" --version "$version" \
             --base-url "https://$DOWNLOAD_HOST/tauminus/v$version" --dry-run
           cat "$RUNNER_TEMP/updates/latest.json"
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: updates-dry-run
+          path: |
+            ${{ runner.temp }}/updates/latest.json
+            ${{ runner.temp }}/updates/*.sig
+          if-no-files-found: error
+          retention-days: 7
+
       # The bundles go to the download host (Cloudflare R2), which serves
       # them faster than GitHub in the region most users are in; latest.json
       # names them there. latest.json itself is read from the release, so
       # the app sees nothing until the maintainer publishes the draft.
       - name: Upload to the download host
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT }}
           AWS_DEFAULT_REGION: auto
-        run: |
-          # A tag's files never change once uploaded: refuse to overwrite them.
-          # A rerun after a failed upload needs the folder emptied by hand.
-          if aws s3 ls "s3://$DOWNLOAD_BUCKET/tauminus/$TAG/" | grep -q .; then
-            echo "s3://$DOWNLOAD_BUCKET/tauminus/$TAG/ already holds files;" \
-              "empty it before running again" >&2
-            exit 1
-          fi
-          aws s3 cp "$RUNNER_TEMP/updates" "s3://$DOWNLOAD_BUCKET/tauminus/$TAG/" \
-            --recursive --only-show-errors \
-            --cache-control "public, max-age=31536000, immutable"
-          # Each file must be readable where latest.json says it is.
-          for file in "$RUNNER_TEMP"/updates/*; do
-            url="https://$DOWNLOAD_HOST/tauminus/$TAG/$(basename "$file")"
-            curl --fail --silent --show-error --head --retry 5 --retry-all-errors "$url" > /dev/null
-          done
+        run: bash ci/upload-release.sh "$RUNNER_TEMP/updates"
+
+      - name: Verify the public downloads
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash ci/verify-release.sh "$RUNNER_TEMP/updates"
 
       - name: Attach to the draft release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
