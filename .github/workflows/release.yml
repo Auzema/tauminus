@@ -3,9 +3,10 @@
 
 # Builds the desktop app for Linux, macOS and Windows. A pushed `v*` tag
 # makes a draft release with every bundle attached; a manual run only builds
-# and keeps the bundles as workflow artifacts, to try a change before a tag.
+# and keeps the bundles as workflow artifacts. Platform signing also
+# requires a tag push.
 # Update bundles are signed in a job of their own (ADR 0033).
-# On a tag push, macOS bundles are signed and notarized when the
+# macOS bundles are signed with a Developer ID and notarized when the
 # APPLE_* secrets exist, and built unsigned otherwise; README.md says how
 # to open an unsigned build.
 

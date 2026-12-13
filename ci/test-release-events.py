@@ -41,7 +41,7 @@ def check(event, ref, publish):
     assert len(apple) == 2
     for guard in apple:
         assert enabled(guard.split(" && matrix.name")[0]) == publish
-    env = field(flow, "environment")
+    env = field(flow.split("\n  sign:\n")[1], "environment")
     assert env.endswith(" && 'release' || 'updates-dry-run' }}")
     assert enabled(env.removeprefix("${{ ").split(" && 'release'")[0]) == publish
     dry = step("Sign with a key made for this run")
@@ -51,6 +51,10 @@ def check(event, ref, publish):
     print(event, ref, "publish" if publish else "dry run")
 
 
+# A new platform can add a separate signing path. Its tag check needs the event too.
+for line in flow.splitlines():
+    if "github.ref_type" in line:
+        assert "github.event_name == 'push' && github.ref_type == 'tag'" in line, line
 assert 'tags: ["v*"]' in flow
 assert flow.index("bash ci/upload-release.sh") < flow.index("bash ci/verify-release.sh") < flow.index("gh release upload")
 assert 'run: bash ci/upload-release.sh "$RUNNER_TEMP/updates"' in step("Upload to the download host")
