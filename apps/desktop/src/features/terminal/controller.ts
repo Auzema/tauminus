@@ -2924,7 +2924,9 @@ export class TerminalController {
     }
     this.#sent(data);
     this.#recorder?.input(data);
-    this.#input.push({ kind: "text", data });
+    // The Raw draft tracker recognizes a bracketed paste only as a whole write.
+    const isolated = this.#spec.kind === "plain-agent" && pastedText(data) !== undefined;
+    this.#input.push({ kind: "text", data, isolated });
   }
 
   #enqueuePaste(data: string, broadcast?: () => void, delivery?: Delivery): void {

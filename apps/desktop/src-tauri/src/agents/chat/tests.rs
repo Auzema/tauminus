@@ -566,6 +566,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-empty-enter",
         "idle-feff-enter",
         "idle-ctrl-u",
+        "idle-ctrl-u-paste",
         "idle-ctrl-u-exact",
         "idle-ctrl-u-wide",
         "wrapped-ctrl-u-overlap",

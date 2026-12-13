@@ -439,6 +439,16 @@ impl Handoff<'_> {
                 "idle-empty-enter" => ("", ""),
                 "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
                 "idle-ctrl-u" => ("scratch\x15", ""),
+                "idle-ctrl-u-paste" => {
+                    // Replay the writes expected by the controller backpressure test.
+                    let manual = "\x1b[200~ratch\x1b[201~";
+                    for data in ["s", "c", manual] {
+                        let args = json!({"id":session,"data":data});
+                        call(&self.app, "session_write", args).unwrap();
+                    }
+                    wire.push_str(manual);
+                    ("\x15", "")
+                }
                 "idle-ctrl-u-exact" | "idle-ctrl-u-wide" => {
                     let count = if self.scenario == "idle-ctrl-u-exact" {
                         116
@@ -496,6 +506,13 @@ impl Handoff<'_> {
                 );
                 std::thread::yield_now();
             }
+            if self.scenario == "idle-ctrl-u-paste" {
+                assert_eq!(fs::read_to_string(&stops).unwrap(), before);
+                assert_eq!(
+                    fs::read(self.folder.join("raw-pastes")).unwrap(),
+                    wire.as_bytes()
+                );
+            }
             let fresh = if let Some(preview) = retained_note {
                 assert_eq!(fs::read_to_string(&stops).unwrap(), before);
                 assert!(!self.folder.join("raw-pastes").exists());
@@ -509,14 +526,13 @@ impl Handoff<'_> {
             let receipt = self.raw_receipt(&raw, &fresh);
             if receipt.is_err() {
                 assert_eq!(self.prepare_notes(), fresh);
-                assert!(
-                    fs::read(self.folder.join("raw-pastes"))
-                        .unwrap_or_default()
-                        .is_empty()
+                assert_eq!(
+                    fs::read(self.folder.join("raw-pastes")).unwrap_or_default(),
+                    wire.as_bytes()
                 );
                 assert_eq!(fs::read_to_string(&stops).unwrap(), before);
                 eprintln!(
-                    "Idle note refused: case={} saved={} bytes=0",
+                    "Idle note refused: case={} saved={} note_bytes=0",
                     self.scenario, fresh["notes"]
                 );
                 if matches!(
@@ -566,7 +582,7 @@ impl Handoff<'_> {
             );
             if matches!(
                 self.scenario,
-                "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped"
+                "idle-ctrl-u-paste" | "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped"
             ) {
                 self.acknowledge(session, "ordinary after line deletion");
                 let after_control = fs::read_to_string(&stops).unwrap();

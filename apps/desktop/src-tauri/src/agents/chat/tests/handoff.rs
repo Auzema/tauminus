@@ -72,6 +72,7 @@ pub(super) fn run(scenario: &str) {
             | "idle-empty-enter"
             | "idle-feff-enter"
             | "idle-ctrl-u"
+            | "idle-ctrl-u-paste"
             | "idle-ctrl-u-exact"
             | "idle-ctrl-u-wide"
             | "idle-ctrl-a"

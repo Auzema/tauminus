@@ -164,6 +164,48 @@ describe("InputQueue", () => {
     expect(queue.idle).toBe(true);
   });
 
+  it("keeps consecutive manual pastes apart from queued keys on both sides", async () => {
+    const sink = new ManualSink();
+    const queue = new InputQueue(sink, vi.fn<(error: unknown) => void>());
+    const first = text("\x1b[200~ra\x1b[201~");
+    const second = text("\x1b[200~tch\x1b[201~");
+    queue.push(text("s"));
+    queue.push(text("c"));
+    queue.push({ ...first, isolated: true });
+    queue.push({ ...second, isolated: true });
+    queue.push(text("\x15"));
+    queue.push(text("\r"));
+    expect(sink.calls).toEqual([text("s")]);
+
+    while (sink.pendingCount > 0) {
+      // oxlint-disable-next-line no-await-in-loop -- release one write at a time
+      await sink.complete();
+    }
+    expect(sink.calls).toEqual([text("s"), text("c"), first, second, text("\x15\r")]);
+    expect(sink.maxInFlight).toBe(1);
+    expect(queue.idle).toBe(true);
+  });
+
+  it("splits an oversized paste at a UTF-8 boundary and keeps its tail separate", async () => {
+    const sink = new ManualSink();
+    const queue = new InputQueue(sink, vi.fn<(error: unknown) => void>());
+    const start = "\x1b[200~";
+    const head = `${start}${"x".repeat(MAX_CHUNK_BYTES - start.length - 1)}`;
+    const tail = "😀\x1b[201~";
+    queue.push(text("busy"));
+    queue.push(text("a"));
+    queue.push({ ...text(head + tail), isolated: true });
+    queue.push(text("b"));
+
+    while (sink.pendingCount > 0) {
+      // oxlint-disable-next-line no-await-in-loop -- release one write at a time
+      await sink.complete();
+    }
+    expect(sink.calls).toEqual([text("busy"), text("a"), text(head), text(tail), text("b")]);
+    expect(sink.maxInFlight).toBe(1);
+    expect(queue.idle).toBe(true);
+  });
+
   it("preserves order between text and bytes", async () => {
     const sink = new ManualSink();
     const queue = new InputQueue(sink, vi.fn<(error: unknown) => void>());

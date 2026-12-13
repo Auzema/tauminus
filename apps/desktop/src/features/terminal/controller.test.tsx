@@ -1247,6 +1247,41 @@ describe("TerminalController with TerminalView", () => {
       .toBe("uptime\r");
   });
 
+  it.each([true, false])("keeps Raw paste frames separate (plain agent %s)", async (agent) => {
+    const spec: SessionSpec = {
+      kind: "plain-agent",
+      hostId: null,
+      hostLabel: "This computer",
+      label: "Claude",
+    };
+    const { sessions, controller } = setup(agent ? { spec } : {});
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[?2004h"));
+    await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
+
+    const blocked = deferred();
+    sessions.session.write.mockImplementationOnce(() => blocked.promise);
+    controller.terminal.input("s", true);
+    try {
+      await vi.waitFor(() => expect(sessions.session.write.mock.calls).toEqual([["s"]]));
+      controller.terminal.input("c", true);
+      controller.terminal.paste("ratch");
+      controller.terminal.input("\x15", true);
+      controller.terminal.input("\r", true);
+      expect(sessions.session.write).toHaveBeenCalledTimes(1);
+    } finally {
+      blocked.resolve();
+    }
+
+    const frame = "\x1b[200~ratch\x1b[201~";
+    const expected = agent ? ["s", "c", frame, "\x15\r"] : ["s", `c${frame}\x15\r`];
+    await expect
+      .poll(() => sessions.session.write.mock.calls.map(([data]) => data))
+      .toEqual(expected);
+  });
+
   it("removes escapes from inside a bracketed paste before the shell sees it", async () => {
     const { sessions, controller } = setup();
     await mount(controller);
