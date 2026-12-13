@@ -597,7 +597,7 @@ export class SavedWorkspaces {
                   : "The previous agent terminal cannot be reattached. The remote process is unverified."
                 : launch.reason === "connectionNotSaved"
                   ? "This pane was opened over a connection typed in by hand, which is not kept. Choose a saved host to open it."
-                  : "This pane could not be opened again.",
+                  : "This pane cannot be restored. Choose New tab to start a new session.",
             launch,
           );
         default: {

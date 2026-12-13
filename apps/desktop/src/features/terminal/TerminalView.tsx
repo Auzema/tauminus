@@ -229,7 +229,8 @@ export function TerminalView({
           controller.spec.kind === "unavailable" &&
           controller.spec.saved.kind === "unavailable" &&
           (controller.spec.saved.reason === "plainAgent" ||
-            controller.spec.saved.reason === "plainAgentExited") ? (
+            controller.spec.saved.reason === "plainAgentExited" ||
+            controller.spec.saved.reason === "notRestorable") ? (
           <output className="border-t border-line px-3 py-1 text-sm text-muted">
             {status.message}
           </output>
