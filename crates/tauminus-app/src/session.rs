@@ -121,6 +121,13 @@ struct SessionEntry {
     terminator: Weak<dyn Terminator>,
 }
 
+/// A conditional write never waits behind a tracked key or resize. Acquire
+/// admission before taking the agent book, just like queue capacity.
+pub(crate) struct InputPermit {
+    slot: mpsc::OwnedPermit<TerminalInput>,
+    admission: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
 /// Signals from the manager to one session's pump.
 #[derive(Debug, Default)]
 struct SessionControl {
@@ -535,13 +542,20 @@ impl SessionManager {
     pub(crate) fn try_reserve_input(
         &self,
         id: SessionId,
-    ) -> Result<Option<mpsc::OwnedPermit<TerminalInput>>, SessionError> {
-        let sender = lock(&self.sessions)
-            .get(&id)
-            .map(|entry| entry.input.clone())
-            .ok_or(SessionError::NotFound(id))?;
+    ) -> Result<Option<InputPermit>, SessionError> {
+        let (sender, chat) = {
+            let sessions = lock(&self.sessions);
+            let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
+            (entry.input.clone(), entry.control.chat_input.clone())
+        };
+        let Ok(admission) = chat
+            .map(|chat| Arc::clone(&chat.admission).try_lock_owned())
+            .transpose()
+        else {
+            return Ok(None);
+        };
         match sender.try_reserve_owned() {
-            Ok(permit) => Ok(Some(permit)),
+            Ok(slot) => Ok(Some(InputPermit { slot, admission })),
             Err(mpsc::error::TrySendError::Full(_)) => Ok(None),
             Err(mpsc::error::TrySendError::Closed(_)) => Err(SessionError::NotFound(id)),
         }
@@ -550,7 +564,7 @@ impl SessionManager {
     pub(crate) fn admit_text(
         &self,
         id: SessionId,
-        permit: mpsc::OwnedPermit<TerminalInput>,
+        permit: InputPermit,
         text: String,
         nonblocking: bool,
         check: (crate::ports::BeginWrite, crate::ports::ReportWrite),
@@ -563,7 +577,7 @@ impl SessionManager {
     pub(crate) fn admit_guarded_text(
         &self,
         id: SessionId,
-        permit: mpsc::OwnedPermit<TerminalInput>,
+        mut permit: InputPermit,
         text: String,
         nonblocking: bool,
         check: (
@@ -582,10 +596,9 @@ impl SessionManager {
             if input.is_closed() {
                 return Err(SessionError::NotFound(id));
             }
-            let paste = control
-                .chat_input
-                .as_ref()
-                .and_then(|_| ChatInput::paste_completion(&text, &mut complete));
+            let paste = control.chat_input.as_ref().and_then(|_| {
+                ChatInput::paste_completion(&text, &mut complete, &mut permit.admission)
+            });
             let (begin, report) = check;
             let Some(delivery) = InputDelivery::reserve_with_completion(
                 &control.pending_writes,
@@ -604,7 +617,7 @@ impl SessionManager {
             {
                 return Err(SessionError::NotFound(id));
             }
-            permit.send(message.with_delivery(Some(delivery)));
+            permit.slot.send(message.with_delivery(Some(delivery)));
         }
         Ok(true)
     }
@@ -893,7 +906,7 @@ impl SessionManager {
         &self,
         id: SessionId,
         message: TerminalInput,
-        record: fn(&ChatInput, &TerminalInput) -> bool,
+        record: impl FnOnce(&ChatInput, &TerminalInput) -> bool,
     ) -> Result<(), SessionError> {
         // Keys typed together come in one write: a Ctrl+C among them counts.
         let interrupt = match &message {
@@ -920,11 +933,22 @@ impl SessionManager {
             let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
             (entry.input.clone(), Arc::clone(&entry.control))
         };
+        // Fence handoff even while waiting for admission or channel capacity.
         let delivery = InputDelivery::reserve(&control.pending_writes, false, None);
-        if let Some(chat) = &control.chat_input
-            && !record(chat, &message)
-        {
-            return Err(SessionError::NotFound(id));
+        if let Some(chat) = &control.chat_input {
+            let _admission = chat.admission.lock().await;
+            let slot = input
+                .reserve()
+                .await
+                .map_err(|_| SessionError::NotFound(id))?;
+            // The session may have closed while we waited. Release the table
+            // before recording, then send without yielding admission.
+            let live = lock(&self.sessions).contains_key(&id);
+            if !live || input.is_closed() || !record(chat, &message) {
+                return Err(SessionError::NotFound(id));
+            }
+            slot.send(message.with_delivery(delivery));
+            return Ok(());
         }
         input
             .send(message.with_delivery(delivery))

@@ -118,7 +118,12 @@ impl Input {
 }
 
 #[derive(Default)]
-pub struct ChatInput(Mutex<Input>);
+pub struct ChatInput {
+    // Only producers wait here. Output, Stop and the final handoff claim
+    // use the short state lock independently of queue and writer progress.
+    pub(super) admission: Arc<tokio::sync::Mutex<()>>,
+    inner: Mutex<Input>,
+}
 
 impl std::fmt::Debug for ChatInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -128,16 +133,19 @@ impl std::fmt::Debug for ChatInput {
 
 impl ChatInput {
     fn state(&self) -> MutexGuard<'_, Input> {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         state.settle_paste(false);
         state
     }
 
     pub fn new(size: TerminalSize) -> Self {
-        Self(Mutex::new(Input {
-            raw_draft: RawDraft::new(size),
-            ..Input::default()
-        }))
+        Self {
+            admission: Arc::default(),
+            inner: Mutex::new(Input {
+                raw_draft: RawDraft::new(size),
+                ..Input::default()
+            }),
+        }
     }
 
     /// The PTY output pump observes queries before exposing their bytes to the view.
@@ -176,6 +184,7 @@ impl ChatInput {
     pub(super) fn paste_completion(
         text: &str,
         complete: &mut Option<ReportComplete>,
+        admission: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
     ) -> Option<PasteDelivery> {
         let body = text.strip_prefix("\x1b[200~")?.strip_suffix("\x1b[201~")?;
         if body.contains('\x1b') {
@@ -183,6 +192,9 @@ impl ChatInput {
         }
         let delivered = PasteDelivery::default();
         let mark = delivered.clone();
+        // The delivery owns admission even if its caller is cancelled. Its
+        // drop path also completes a refused or abandoned write with false.
+        let admission = admission.take();
         let previous = complete.take();
         *complete = Some(Box::new(move |sent| {
             // A failed completion may have written a partial frame.
@@ -191,6 +203,7 @@ impl ChatInput {
             } else {
                 PasteOutcome::Incomplete
             });
+            drop(admission);
             if let Some(report) = previous {
                 report(sent);
             }
@@ -293,7 +306,8 @@ impl ChatInput {
     /// destructive handoff also requires ordered prompts and verified saved messages.
     pub fn acknowledge(&self) {
         let mut s = self.state();
-        s.settle_paste(true);
+        // A Stop for an earlier submission says nothing about the pending
+        // frame. Keep its draft snapshot until the writer reports the outcome.
         s.raw_epoch = s.raw_epoch.saturating_add(1);
         if let Some(pending) = s.pending_stops.checked_sub(1) {
             s.pending_stops = pending;
@@ -457,18 +471,14 @@ mod tests {
         input.acknowledge();
         let idle = input.raw_turn().unwrap();
         record(keys);
-        assert_eq!(
-            input.0.lock().unwrap().pending_stops,
-            0,
-            "idle after {keys:?}"
-        );
+        assert_eq!(input.state().pending_stops, 0, "idle after {keys:?}");
         assert_eq!(input.with_raw_turn(idle, || ()), Some(()));
         record("ordinary\r");
         record(keys);
-        assert_eq!(input.0.lock().unwrap().pending_stops, 1);
+        assert_eq!(input.state().pending_stops, 1);
         assert!(input.raw_turn().is_none());
         input.acknowledge();
-        assert_eq!(input.0.lock().unwrap().pending_stops, 0);
+        assert_eq!(input.state().pending_stops, 0);
         assert!(input.raw_turn().is_some_and(|turn| turn != idle));
     }
 
@@ -631,7 +641,7 @@ mod tests {
     fn queue_paste(input: &ChatInput) -> (PasteDelivery, ReportComplete) {
         let text = "\x1b[200~note\x1b[201~";
         let mut complete = None;
-        let paste = ChatInput::paste_completion(text, &mut complete).unwrap();
+        let paste = ChatInput::paste_completion(text, &mut complete, &mut None).unwrap();
         assert!(input.record_delivery(&TerminalInput::Text(text.into()), Some(paste.clone())));
         (paste, complete.unwrap())
     }
@@ -649,6 +659,22 @@ mod tests {
             assert!(!input.has_submission());
             assert!(!end(&input, |_| panic!("the writer may have sent bytes")));
         }
+    }
+
+    #[test]
+    fn an_outstanding_stop_during_a_refused_paste_keeps_the_empty_draft() {
+        let input = ChatInput::default();
+        assert!(input.record(&TerminalInput::Text("saved\r".into())));
+        let (paste, complete) = queue_paste(&input);
+        assert!(input.raw_turn().is_none());
+        input.acknowledge();
+        assert!(!input.has_submission());
+        paste.refused();
+        complete(false);
+        assert!(input.has_submission());
+        let idle = input.raw_turn().unwrap();
+        assert!(input.record(&TerminalInput::Text("\x01\r".into())));
+        assert_eq!(input.raw_turn(), Some(idle));
     }
 
     #[test]
@@ -733,7 +759,7 @@ mod tests {
             input.acknowledge();
             let verified = input.raw_turn();
             let mut complete = None;
-            let delivered = ChatInput::paste_completion(text, &mut complete);
+            let delivered = ChatInput::paste_completion(text, &mut complete, &mut None);
             input.record_delivery(&TerminalInput::Text(text.into()), delivered);
             complete.unwrap()(sent);
             input.record(&TerminalInput::Text("\r".into()));
