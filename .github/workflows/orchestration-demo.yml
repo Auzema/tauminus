@@ -76,7 +76,8 @@ jobs:
         working-directory: apps/desktop
         run: pnpm tauri build --no-bundle --config src-tauri/studio.conf.json
       - name: Check the native orchestration engine and CLI inventory
-        run: cargo test --locked -p tauminus-desktop --lib -- orchestra:: cli_catalog:: command_lists_agree
+        run: |
+          cargo test --locked -p tauminus-desktop --lib -- orchestra:: cli_catalog:: command_lists_agree
       - name: Check PowerShell prompt boundaries on Windows
         run: cargo test --locked -p tauminus-pty --lib powershell_ -- --test-threads=1
       - name: Open and close the isolated preview
