@@ -1671,12 +1671,17 @@ fn resolve_links(path: &Path, links: &Links) -> Result<PathBuf, Unsafe> {
     if links.walk {
         return walk_links(path, links.share);
     }
-    std::fs::canonicalize(path).map_err(|e| {
+    let refused = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::NotFound {
             return Unsafe::Missing;
         }
         native_refusal(&e).unwrap_or_else(|| Unsafe::Unreadable(e.to_string()))
-    })
+    };
+    // The kernel's own lookup first, as a shell opening the path makes it:
+    // macOS's realpath(3) reads `file/..` as text and accepts a path the
+    // kernel refuses with ENOTDIR.
+    std::fs::metadata(path).map_err(refused)?;
+    std::fs::canonicalize(path).map_err(refused)
 }
 
 /// The refusals of a Unix path lookup that `std` gives no kind to.
@@ -2426,7 +2431,9 @@ mod tests {
         for name in ["with space", "it's", "back\\slash", "line\nbreak", "-rf"] {
             std::fs::create_dir(dir.join(name)).unwrap();
         }
-        std::fs::create_dir(dir.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
+        let made = crate::made_non_utf8(std::fs::create_dir(
+            dir.join(std::ffi::OsStr::from_bytes(b"bad\xff")),
+        ));
         std::fs::write(dir.join("file"), "x").unwrap();
         std::os::unix::fs::symlink(dir.join("-rf"), dir.join("to-dir")).unwrap();
         std::os::unix::fs::symlink(dir.join("file"), dir.join("to-file")).unwrap();
@@ -2442,18 +2449,18 @@ mod tests {
             .map(|f| (f.name.as_str(), f.exact_name, f.link))
             .collect();
         names.sort_unstable();
-        assert_eq!(
-            names,
-            [
-                ("-rf", true, false),
-                ("back\\slash", true, false),
-                ("bad\u{fffd}", false, false),
-                ("it's", true, false),
-                ("line\nbreak", true, false),
-                ("to-dir", true, true),
-                ("with space", true, false),
-            ]
-        );
+        let mut expected = vec![
+            ("-rf", true, false),
+            ("back\\slash", true, false),
+            ("it's", true, false),
+            ("line\nbreak", true, false),
+            ("to-dir", true, true),
+            ("with space", true, false),
+        ];
+        if made {
+            expected.insert(2, ("bad\u{fffd}", false, false));
+        }
+        assert_eq!(names, expected);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -8166,7 +8173,9 @@ exec git "$@"
 
     #[tokio::test]
     async fn local_git_retains_bounded_status_and_large_tracked_patch_stats() {
-        use tauminus_domain::git_status::{DiffContent, DiffScope, RefreshTrigger};
+        use tauminus_domain::git_status::{
+            DiffContent, DiffScope, MAX_STATUS_BYTES, RefreshTrigger,
+        };
 
         let repo = GitTestRepo::new("read-caps").await;
         let git = tauminus_app::GitChanges::new(Arc::new(LocalHost::new()));
@@ -8192,12 +8201,17 @@ exec git "$@"
         };
         assert_eq!((stats.additions, stats.deletions), (80_000, 1));
 
+        // Enough long untracked paths to pass the status cap, each kept
+        // well inside macOS's 1024-byte path limit with the repository's
+        // own folder in front of it.
         let mut deep = repo.0.clone();
-        for _ in 0..16 {
+        for _ in 0..8 {
             deep.push("directory".repeat(11));
         }
         std::fs::create_dir_all(&deep).unwrap();
-        for file in 0..5400 {
+        let entry = deep.strip_prefix(&repo.0).unwrap().as_os_str().len() + "/file-00000".len();
+        let files = MAX_STATUS_BYTES / entry + 1000;
+        for file in 0..files {
             std::fs::write(deep.join(format!("file-{file:05}")), []).unwrap();
         }
         let snapshot = git
@@ -8205,7 +8219,7 @@ exec git "$@"
             .await
             .unwrap();
         assert!(snapshot.status.truncated);
-        assert!(snapshot.status.entries.len() < 5400);
+        assert!(snapshot.status.entries.len() < files);
         assert!(
             snapshot
                 .status

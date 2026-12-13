@@ -2414,7 +2414,7 @@ mod tests {
         let invalid = root.join(OsStr::from_bytes(b"note-\xff.txt"));
         let valid_name = "note-\u{FFFD}.txt";
         let valid = root.join(valid_name);
-        std::fs::write(&invalid, b"non-UTF-8 name").unwrap();
+        let made = crate::made_non_utf8(std::fs::write(&invalid, b"non-UTF-8 name"));
         std::fs::write(&valid, b"UTF-8 name").unwrap();
 
         let fs = Arc::new(LocalProjectFs::new());
@@ -2438,7 +2438,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(&valid).unwrap(), b"edited");
-        assert_eq!(std::fs::read(&invalid).unwrap(), b"non-UTF-8 name");
+        if made {
+            assert_eq!(std::fs::read(&invalid).unwrap(), b"non-UTF-8 name");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

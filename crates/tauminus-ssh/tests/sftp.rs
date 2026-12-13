@@ -448,7 +448,7 @@ async fn project_listing_preserves_the_valid_replacement_character_filename() {
     std::fs::create_dir(&root).unwrap();
     let invalid = root.join(OsStr::from_bytes(b"note-\xff.txt"));
     let valid = root.join("note-\u{FFFD}.txt");
-    std::fs::write(&invalid, b"invalid-utf8").unwrap();
+    let made = made_non_utf8(std::fs::write(&invalid, b"invalid-utf8"));
     std::fs::write(&valid, b"valid-replacement").unwrap();
     let root = HostPath::parse(fs.family(), root.to_str().unwrap()).unwrap();
     let files = project_files_for_test(Arc::clone(&fs), tauminus_pty::create_download_stage);
@@ -465,6 +465,9 @@ async fn project_listing_preserves_the_valid_replacement_character_filename() {
         .await
         .unwrap();
     assert_eq!(std::fs::read(valid).unwrap(), b"updated");
+    if !made {
+        return;
+    }
     assert_eq!(std::fs::read(&invalid).unwrap(), b"invalid-utf8");
 
     let link = setup.scratch.path("project/invalid-link");
