@@ -157,7 +157,7 @@ async fn sample(
         );
         assert_eq!(contents(&session, STAGE).await, bytes);
         let visible = contents(&session, TARGET).await;
-        assert!(!visible.is_empty());
+        assert_ne!(visible, Vec::<u8>::new());
         assert_eq!(visible, bytes[..visible.len()]);
     } else {
         result.unwrap();

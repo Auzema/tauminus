@@ -151,12 +151,12 @@ pub(super) async fn credential(
     let header = B64.encode(json!({"alg":"ES256","kid":kid}).to_string());
     let claims =
         B64.encode(json!({"iss":"tauminus","aud":[method],"iat":now,"exp":now+60}).to_string());
-    let signed = format!("{header}.{claims}");
+    let signing_input = format!("{header}.{claims}");
     let sig = signer
-        .sign(&rng, signed.as_bytes())
+        .sign(&rng, signing_input.as_bytes())
         .map_err(|_| unavailable())?;
     Ok(Some(Credential {
-        header: bearer(&format!("{signed}.{}", B64.encode(sig.as_ref())))?,
+        header: bearer(&format!("{signing_input}.{}", B64.encode(sig.as_ref())))?,
         _published: Some(published),
     }))
 }

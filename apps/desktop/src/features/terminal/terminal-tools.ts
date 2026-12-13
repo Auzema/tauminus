@@ -71,6 +71,7 @@ export class TerminalTools {
   #stopHistoryPolicy: (() => void) | undefined;
 
   readonly #clipboard: TextClipboard | undefined;
+  #lastBlockWrite: Promise<void> = Promise.resolve();
 
   readonly historyClient: HistoryClient | undefined;
 
@@ -609,6 +610,13 @@ export class TerminalTools {
   async writeClipboardText(text: string): Promise<void> {
     if (!this.#clipboard) throw new Error("Clipboard unavailable");
     await this.#clipboard.writeText(text);
+  }
+
+  /** Start each block write after the previous one settles, across all panes and both controls. */
+  writeBlockClipboardText(text: string): Promise<void> {
+    const write = () => this.writeClipboardText(text);
+    this.#lastBlockWrite = this.#lastBlockWrite.then(write, write);
+    return this.#lastBlockWrite;
   }
 
   copyText(text: string): void {

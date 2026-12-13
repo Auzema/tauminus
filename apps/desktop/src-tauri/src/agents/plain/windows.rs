@@ -810,7 +810,7 @@ pub(super) async fn confirm_task_start(
     // timed-out wrapper must not resume a delayed start after refusal.
     if !exited {
         while let Some(event) = stream.events.recv().await {
-            if matches!(event, tauminus_app::ports::TerminalEvent::Exited { .. }) {
+            if matches!(event, TerminalEvent::Exited { .. }) {
                 break;
             }
         }
@@ -1642,8 +1642,10 @@ mod tests {
 
     /// Where the script maps a letter of its own.
     const MAPPED: &str = "} else {\n                try { Add-Type";
-    /// Where the script removes the letter it mapped.
-    const CLEANUP: &str = "} finally {\n        if ($letter) {";
+    /// Where the script removes the letter it mapped, after it closes the
+    /// batch file it kept open for cmd.exe.
+    const CLEANUP: &str =
+        "} finally {\n        if ($scriptRead) { $scriptRead.Dispose() }\n        if ($letter) {";
 
     #[test]
     fn a_letter_that_maps_the_share_already_is_used_and_never_removed() {
@@ -1703,7 +1705,9 @@ mod tests {
         // The removal runs once cmd.exe has exited, and also when it could
         // not start, with the script's own folder off the share.
         let wait = script
-            .find("$process.WaitForExit()\n        $code = $process.ExitCode\n    } finally {\n        if ($letter) {")
+            .find(&format!(
+                "$process.WaitForExit()\n        $code = $process.ExitCode\n    {CLEANUP}"
+            ))
             .unwrap();
         let cleanup = block(&script, CLEANUP);
         assert!(wait < script.find(cleanup).unwrap());
@@ -1774,7 +1778,7 @@ mod tests {
         // Before the close, the letter is read to count opens and pin its name.
         let before = &cleanup[..closed];
         assert_eq!(before.matches("$letter").count(), 3);
-        assert!(before.starts_with("} finally {\n        if ($letter) {"));
+        assert!(before.starts_with(CLEANUP));
         assert!(before.contains("[Tauminus.Drive]::Opens($letter)"));
     }
 
@@ -2234,6 +2238,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn local_task_checks_its_branch_before_starting_the_program() {
         use std::io::Write as _;
         let folder = tempfile::tempdir().unwrap();
@@ -2342,6 +2350,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn an_unread_launch_expires_without_another_request() {
         let name = launch_pipe();
         let launch = plan(r"C:\Windows\System32\whoami.exe", &[]);
@@ -2370,6 +2382,14 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread")]
+    #[expect(
+        clippy::print_stderr,
+        reason = "a runner without the local drive share says why the test does nothing"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one launch from a network folder, followed to its exit"
+    )]
     async fn a_selected_network_batch_agent_starts_in_its_confirmed_directory() {
         use tauminus_app::ports::TerminalEvent;
         use tauminus_domain::{HostRef, OsFamily, TerminalSize};
@@ -2407,7 +2427,9 @@ mod tests {
         .unwrap();
         let shells = tauminus_app::LocalShells::new(
             std::sync::Arc::new(tauminus_pty::NativePtyLauncher),
-            std::sync::Arc::new(tauminus_app::SessionManager::new(Default::default())),
+            std::sync::Arc::new(tauminus_app::SessionManager::new(
+                tauminus_app::SessionConfig::default(),
+            )),
         );
         let launcher = || {
             let mut launch = super::super::start_of(
@@ -2697,6 +2719,10 @@ mod tests {
 
     /// The network drives of this logon session as (letter, share).
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn mapped() -> Vec<(String, String)> {
         let output = std::process::Command::new("powershell.exe")
             .args([
@@ -2800,6 +2826,10 @@ mod tests {
 
     /// Runs `command` in Windows `PowerShell` and returns its output lines.
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn ps(command: &str) -> Vec<String> {
         let output = std::process::Command::new("powershell.exe")
             .args(["-NoLogo", "-NoProfile", "-Command", command])
@@ -2857,6 +2887,10 @@ mod tests {
 
     /// Polls `done` for up to 60 seconds.
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done() {
@@ -3076,7 +3110,7 @@ mod tests {
         for letter in others {
             map(letter, &elsewhere_share, false);
         }
-        assert_eq!(free_letters(), [last.clone()]);
+        assert_eq!(free_letters(), std::slice::from_ref(last));
         // A stop the script does not answer, as over SSH.
         let mut first = start_waiting("one-letter-first");
         assert_eq!(&first.drive.0, last);
@@ -3089,7 +3123,7 @@ mod tests {
             children(script).is_empty()
         });
         assert!(mapped().contains(&first.drive));
-        assert!(free_letters().is_empty());
+        assert_eq!(free_letters(), Vec::<String>::new());
         // The launch after it runs from the letter the stop left, and leaves
         // it as it found it.
         let mut second = start_waiting("one-letter-second");
@@ -3117,14 +3151,14 @@ mod tests {
             "@(Get-CimInstance Win32_Process -Filter 'ProcessId={batch}').Count"
         ));
         assert_eq!(alive, ["0"]);
-        assert_eq!(free_letters(), [last.clone()]);
+        assert_eq!(free_letters(), std::slice::from_ref(last));
         // So a batch launch on another share, which no letter maps, maps
         // the letter and runs, then removes it as it ends normally.
         let named = by_name(&dir.join("work"));
         assert!(named.is_dir(), "{}", named.display());
         assert!(!mapped().iter().any(|(_, share)| *share == share_of(&named)));
         assert_eq!(letter_of_run(&dir, &named, false), *last);
-        assert_eq!(free_letters(), [last.clone()]);
+        assert_eq!(free_letters(), std::slice::from_ref(last));
         for letter in others {
             unmap(letter, false);
         }
@@ -3317,6 +3351,10 @@ exit 0"
     /// when the script exited (`None` with `during`) and whether the new
     /// mapping survived.
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn replaced_after_a_busy_end(tag: &str, during: bool) -> (Option<bool>, bool) {
         let _launches = one_launcher();
         let before = mapped();

@@ -167,6 +167,13 @@ export interface BlockView {
   readonly hasOutput: boolean;
 }
 
+interface BlockCopyFeedback {
+  readonly attempt: number;
+  readonly id: number;
+  readonly part: "command" | "output";
+  readonly result: "copied" | "blank" | "failed";
+}
+
 /** Pane kinds that run a shell, whose marked commands form blocks. */
 const SHELL_KINDS: ReadonlySet<SessionSpec["kind"]> = new Set(["local", "host", "mosh", "telnet"]);
 
@@ -808,6 +815,9 @@ export class TerminalController {
   readonly #feed: ConfigFeed;
   readonly #stopConfig: () => void;
   readonly #copy: ((text: string) => void) | undefined;
+  readonly #writeBlockText: (text: string) => Promise<void>;
+  #blockCopyAttempt = 0;
+  #blockCopy: BlockCopyFeedback | undefined;
   readonly #ring: (() => void) | undefined;
   /**
    * The grid size the session last heard. Compared with the terminal's own
@@ -883,6 +893,8 @@ export class TerminalController {
       config?: ConfigFeed;
       /** Puts text on the system clipboard, for Copy on select. */
       copy?: (text: string) => void;
+      /** Copies a block through the clipboard writer shared by the workspace's panes. */
+      writeBlockText?: (text: string) => Promise<void>;
       /** Plays the bell sound, for a host whose Bell setting is Sound. */
       ring?: () => void;
       /** Backend-enforced OSC 52 clipboard policy gate. */
@@ -944,6 +956,8 @@ export class TerminalController {
     // Only the DOM renderer draws ligatures.
     if (this.#config.ligatures) this.#webglRetired = true;
     this.#copy = options.copy;
+    this.#writeBlockText =
+      options.writeBlockText ?? ((text) => navigator.clipboard.writeText(text));
     this.#ring = options.ring;
     this.#clipboardGate = options.clipboardGate;
     this.#onClipboardHostAllowed = options.onClipboardHostAllowed;
@@ -3414,20 +3428,34 @@ export class TerminalController {
     return SHELL_KINDS.has(this.#spec.kind) && block ? this.#view(block) : undefined;
   }
 
-  /** Copies a block's command or output: `blank` when it has no text, `failed` without a clipboard. */
-  async copyBlock(id: number, part: "command" | "output"): Promise<"copied" | "blank" | "failed"> {
+  getBlockCopy = (): BlockCopyFeedback | undefined => this.#blockCopy;
+
+  clearBlockCopy(feedback: BlockCopyFeedback): void {
+    if (this.#blockCopy === feedback) {
+      this.#blockCopy = undefined;
+      this.#notify();
+    }
+  }
+
+  /** Both controls report their latest copy in the pane that owns the block. */
+  async copyBlock(id: number, part: "command" | "output"): Promise<BlockCopyFeedback["result"]> {
+    const attempt = ++this.#blockCopyAttempt;
+    if (this.#blockCopy) this.clearBlockCopy(this.#blockCopy);
     const text = this.#blockText(id, part);
-    if (!text?.trim()) return "blank";
-    if (this.#copy) {
-      this.#copy(text);
-      return "copied";
+    let result: BlockCopyFeedback["result"] = "blank";
+    if (text?.trim()) {
+      try {
+        await this.#writeBlockText(text);
+        result = "copied";
+      } catch {
+        result = "failed";
+      }
     }
-    try {
-      await navigator.clipboard.writeText(text);
-      return "copied";
-    } catch {
-      return "failed";
+    if (attempt === this.#blockCopyAttempt && !this.#disposed) {
+      this.#blockCopy = { attempt, id, part, result };
+      this.#notify();
     }
+    return result;
   }
 
   /** A block's command as typed, or its output, from the buffer. */
@@ -3452,9 +3480,8 @@ export class TerminalController {
       const line = buffer.getLine(y);
       if (!line) break;
       const start = y === from ? fromX : 0;
-      const text = (
-        y === to ? line.translateToString(false, start, toX) : line.translateToString(true, start)
-      ).trimEnd();
+      // xterm skips unused end cells but keeps a written space at a soft wrap.
+      const text = line.translateToString(true, start, y === to ? toX : undefined);
       if (line.isWrapped && lines.length > 0) lines[lines.length - 1] += text;
       else lines.push(text);
     }

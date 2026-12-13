@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Check, Copy, ScrollMark } from "@/design/icons.tsx";
 
@@ -27,9 +27,7 @@ export function BlockLayer({
   area: RefObject<HTMLDivElement | null>;
 }) {
   const [shown, setShown] = useState<Shown>({});
-  const [copied, setCopied] = useState<{ id: number; part: "command" | "output" }>();
-  // Each message has its own count, so the same copy again is said again.
-  const [said, setSaid] = useState<{ text: string; count: number }>({ text: "", count: 0 });
+  const feedback = useSyncExternalStore(controller.subscribe, controller.getBlockCopy);
   const wheelRest = useRef(0);
   const pointer = useRef<{ x: number; y: number } | undefined>(undefined);
 
@@ -95,35 +93,35 @@ export function BlockLayer({
 
   // The tick goes back to the copy icon, and the message goes.
   useEffect(() => {
-    if (!copied && !said.text) return undefined;
-    const timer = setTimeout(() => {
-      setCopied(undefined);
-      setSaid((last) => ({ text: "", count: last.count }));
-    }, 1500);
+    if (!feedback) return undefined;
+    const timer = setTimeout(
+      () => controller.clearBlockCopy(feedback),
+      feedback.result === "copied" ? 1500 : 5000,
+    );
     return () => clearTimeout(timer);
-  }, [copied, said]);
+  }, [controller, feedback]);
 
   const { block, sticky, top = 0, cell = 0 } = shown;
-  const copy = (id: number, part: "command" | "output") => {
-    void controller.copyBlock(id, part).then((result) => {
-      setCopied(result === "copied" ? { id, part } : undefined);
-      const text =
-        result === "copied"
-          ? `Copied ${part}`
-          : result === "blank"
-            ? "Nothing to copy: it is blank"
-            : "Could not copy to the clipboard";
-      setSaid((last) => ({ text, count: last.count + 1 }));
-    });
-  };
+  const text =
+    feedback?.result === "copied"
+      ? `Copied ${feedback.part}`
+      : feedback?.result === "blank"
+        ? "Nothing to copy: it is blank"
+        : feedback?.result === "failed"
+          ? "Could not copy to the clipboard"
+          : "";
   const first = block ? Math.max(0, block.firstRow) : 0;
   const last = block ? Math.min(controller.terminal.rows - 1, block.firstRow + block.rows - 1) : -1;
-  const done = block && copied?.id === block.id ? copied.part : undefined;
+  const done =
+    block && feedback?.id === block.id && feedback.result === "copied" ? feedback.part : undefined;
   return (
     <>
-      {/* Says what a click copied; not a status landmark, so a pane per tab adds none. */}
-      <span className="sr-only" aria-live="polite">
-        <span key={said.count}>{said.text}</span>
+      <span
+        className={feedback ? "tm-block-feedback" : "sr-only"}
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        <span key={feedback?.attempt}>{text}</span>
       </span>
       {block && last >= first && (
         <div
@@ -145,7 +143,7 @@ export function BlockLayer({
             aria-label="Copy command"
             title="Copy command"
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => copy(block.id, "command")}
+            onClick={() => void controller.copyBlock(block.id, "command")}
           >
             {done === "command" ? <Check aria-hidden /> : <Copy aria-hidden />}
           </button>
@@ -155,7 +153,7 @@ export function BlockLayer({
               aria-label="Copy output"
               title="Copy output"
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => copy(block.id, "output")}
+              onClick={() => void controller.copyBlock(block.id, "output")}
             >
               {done === "output" ? <Check aria-hidden /> : <ScrollMark aria-hidden />}
             </button>

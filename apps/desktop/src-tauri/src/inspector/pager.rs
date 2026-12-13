@@ -236,11 +236,10 @@ fn install_script(digest: &str, size: usize) -> String {
     format!("{LOCATIONS}\nset -- {digest} {size}\n{INSTALL}")
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn installation_converges_without_overwriting_existing_files() {
         use std::io::Write;

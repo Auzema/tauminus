@@ -28,6 +28,10 @@ impl TopologySink for Quiet {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one launch, reattach and input story against a real host"
+)]
 async fn an_agent_pane_receives_only_user_input_after_launch_and_reattach() {
     let Some(fixture) = private_host().await else {
         return;
@@ -130,7 +134,7 @@ done
                     .await
                 {
                     Err(TmuxError::AlreadyOpen) => {
-                        tokio::time::sleep(Duration::from_millis(25)).await
+                        tokio::time::sleep(Duration::from_millis(25)).await;
                     }
                     result => break result.unwrap(),
                 }

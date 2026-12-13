@@ -14,11 +14,19 @@ use crate::recordings::RecordingPicker;
 
 struct Selection(Mutex<Option<PathBuf>>);
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "RecordingPicker takes the native picker's fallible signature"
+)]
 fn choose(app: &AppHandle<MockRuntime>) -> Result<Option<PathBuf>, CommandError> {
     Ok(app.state::<Selection>().0.lock().unwrap().take())
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one import checked for every kind of file it refuses"
+)]
 fn imports_only_valid_output_into_personal_logs_and_keeps_notes_private() {
     let (app, dir, chunks) = recording_app_with(
         "cast-import",
@@ -112,7 +120,7 @@ fn imports_only_valid_output_into_personal_logs_and_keeps_notes_private() {
         (".bookmarks.sealed", "personal note"),
     ] {
         let file = std::fs::read(archive.join(format!("{raw_id}{suffix}"))).unwrap();
-        assert!(!file.is_empty());
+        assert_ne!(file, Vec::<u8>::new());
         assert!(
             !file
                 .windows(private_text.len())

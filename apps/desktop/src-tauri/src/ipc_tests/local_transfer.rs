@@ -18,8 +18,7 @@ use super::status_subscriptions::app_with_events;
 use super::{SecretFlowCanaries, call, project_with_remote, save_password_identity};
 
 #[cfg(target_os = "linux")]
-#[path = "../../../../../crates/tauminus-ssh/tests/support/mod.rs"]
-mod sshd;
+use super::sshd;
 
 const MASTER: &str = "fixture-228-transfer-vault-master";
 const PASSWORD: &str = "fixture-228-transfer-identity-password";
@@ -302,11 +301,15 @@ fn transfer_upload_replies_exclude_vault_secrets() {
     let body = b"Release notes\n";
     fs::write(&source, body).unwrap();
     fs::create_dir(&into).unwrap();
+    // The user picked the file and approved the remote folder, as the SFTP pane asks.
+    let plan = app
+        .state::<crate::files::grants::TransferGrants>()
+        .upload_plan(&source, u32::try_from(session).unwrap(), &into);
     let upload = || {
         call(
             &app,
             "transfer_upload",
-            json!({"id": session, "local": source, "into": into, "overwrite": false}),
+            json!({"id": session, "local": source, "into": into, "overwrite": false, "plan": plan}),
         )
     };
     let mut notices = app.state::<Arc<Files>>().notice_events();
@@ -325,6 +328,15 @@ fn transfer_upload_replies_exclude_vault_secrets() {
     assert_eq!(row["status"]["kind"], "completed");
     assert_eq!(fs::read(into.join(NOTE)).unwrap(), body);
 
+    // Closing the session ends its approval of the remote folder.
     call(&app, "sftp_close", json!({"id": session})).unwrap();
-    assert_eq!(upload().unwrap_err()["code"], "not_found");
+    assert_eq!(upload().unwrap_err(), closed_session_refusal());
+}
+
+/// The reply to a transfer into a folder of a closed SFTP session: closing
+/// it released the remote folders approved in every plan.
+#[cfg(target_os = "linux")]
+pub(super) fn closed_session_refusal() -> Value {
+    json!({"code": "invalid_argument",
+        "message": "Choose this transfer location in the native dialog", "class": null})
 }

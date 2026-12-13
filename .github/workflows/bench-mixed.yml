@@ -18,8 +18,16 @@ on:
 
 permissions: {}
 
+# One run per branch at a time: runs on the same runner pool would skew each
+# other's measurements. GitHub keeps one waiting run per group, so a newer
+# push replaces a run that has not started yet.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   linux:
+    name: Mixed load (Linux)
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     permissions:
@@ -68,6 +76,7 @@ jobs:
           if-no-files-found: ignore
 
   windows:
+    name: Mixed load (Windows)
     runs-on: windows-latest
     timeout-minutes: 90
     permissions:
@@ -192,6 +201,7 @@ jobs:
           if-no-files-found: ignore
 
   macos:
+    name: Mixed load (macOS)
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     timeout-minutes: 90
     permissions:

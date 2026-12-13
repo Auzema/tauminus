@@ -1596,7 +1596,7 @@ pub(crate) enum AgentListEventView {
         rows: Vec<AgentRowView>,
     },
     Row {
-        row: AgentRowView,
+        row: Box<AgentRowView>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attention: Option<AgentAttentionView>,
     },
@@ -1614,7 +1614,7 @@ impl AgentListEventView {
             },
             ListEvent::Change(AgentChange::Row(row, attention)) => Self::Row {
                 attention: attention.map(Into::into),
-                row: view(&row),
+                row: Box::new(view(&row)),
             },
             ListEvent::Change(AgentChange::Removed(key)) => Self::Removed { key: (&key).into() },
         }
@@ -2347,6 +2347,10 @@ pub(crate) async fn agent_write_input(
 #[tauri::command]
 #[specta::specta]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the IPC binding keeps the fallible shape of the other agent send commands"
+)]
 pub(crate) fn agent_gate_user_send(
     agents: State<'_, AgentsState>,
     session: SessionHandle,

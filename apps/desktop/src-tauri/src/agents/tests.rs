@@ -39,7 +39,7 @@ fn separate_failed_turns_reach_the_view_with_distinct_result_serials() {
         phone_unseen: false,
         cancel_report: 0,
         conversation: None,
-        tracking: Default::default(),
+        tracking: tauminus_app::agents::Tracking::default(),
         pane: None,
         order: String::new(),
     };
@@ -506,15 +506,7 @@ pub(super) mod runtime {
                 assert_eq!(checked.host_binding(), expected);
             }
             #[cfg(unix)]
-            if let Some(received) = self.received_arguments.lock().unwrap().as_mut() {
-                let output = std::process::Command::new("/usr/bin/printf")
-                    .arg("%s\\n")
-                    .args(&start.argv[1..])
-                    .output()
-                    .unwrap();
-                assert!(output.status.success());
-                received.push(String::from_utf8(output.stdout).unwrap());
-            }
+            let records = self.received_arguments.lock().unwrap().is_some();
             self.starts
                 .lock()
                 .unwrap()
@@ -523,6 +515,20 @@ pub(super) mod runtime {
             let lost = self.lose_replies.load(Ordering::Relaxed);
             let wait = self.start_reply.lock().unwrap().take();
             Box::pin(async move {
+                #[cfg(unix)]
+                if records {
+                    let output = tokio::process::Command::new("/usr/bin/printf")
+                        .arg("%s\\n")
+                        .args(&start.argv[1..])
+                        .output()
+                        .await
+                        .unwrap();
+                    assert!(output.status.success());
+                    let printed = String::from_utf8(output.stdout).unwrap();
+                    if let Some(received) = self.received_arguments.lock().unwrap().as_mut() {
+                        received.push(printed);
+                    }
+                }
                 if let Some((queued, reply)) = wait {
                     queued.send(()).unwrap();
                     reply.await.unwrap();
@@ -849,11 +855,9 @@ pub(super) mod runtime {
             }
         }
         assert!(tmux.starts.lock().unwrap().is_empty());
-        assert!(
-            tauri::Manager::state::<AgentsState>(&app)
-                .sessions
-                .rows()
-                .is_empty()
+        assert_eq!(
+            tauri::Manager::state::<AgentsState>(&app).sessions.rows(),
+            Vec::<AgentRow>::new()
         );
     }
 
@@ -1252,7 +1256,7 @@ pub(super) mod runtime {
         );
         let (app, _scratch, tmux, _) = app_over("detached-rescan", &remote);
         let state = tauri::Manager::state::<AgentsState>(&app);
-        assert!(state.sessions.rows().is_empty());
+        assert_eq!(state.sessions.rows(), Vec::<AgentRow>::new());
         for _ in 0..2 {
             let scan = call(&app, "inventory_scan", json!({"hostId": "web"})).unwrap();
             assert_eq!(scan["failure"], Value::Null);
@@ -1940,13 +1944,12 @@ pub(super) mod runtime {
     /// from a path that was not verified, and the row says why.
     #[test]
     fn a_host_with_no_usable_helper_has_no_hook_no_journal_and_says_why() {
+        // This build's own version, with a protocol it does not speak.
+        let other_protocol = format!("tauminus-guard {} protocol 7\n", env!("CARGO_PKG_VERSION"));
         for (name, say) in [
             ("absent", None),
             ("another version", Some("tauminus-guard 9.9.9 protocol 2\n")),
-            (
-                "another protocol",
-                Some("tauminus-guard 0.0.0 protocol 7\n"),
-            ),
+            ("another protocol", Some(other_protocol.as_str())),
         ] {
             let hosts =
                 tauri::async_runtime::block_on(tauminus_app::helper_host::helper_hosts("web"));

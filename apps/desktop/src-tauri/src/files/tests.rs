@@ -143,6 +143,8 @@ fn a_local_file_copies_between_paths_returned_by_native_listings() {
     });
     assert_eq!(std::fs::read(into.join("notes.txt")).unwrap(), b"fixture");
     app.state::<Arc<Files>>().clear_history();
+    // The plan pins the selected folders against deletion until a reload ends it.
+    app.state::<TransferGrants>().page_reloaded();
     drop(app);
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -511,6 +513,8 @@ async fn remote_folder_component_uses_the_download_name_policy() {
             0o700
         );
     }
+    // The stage pins its folder against deletion until it is dropped.
+    drop(stage);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

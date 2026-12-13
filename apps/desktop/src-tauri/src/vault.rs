@@ -344,8 +344,7 @@ pub(crate) fn idle_duration(book: &tauminus_app::settings::SettingsBook) -> Dura
     match book.get("vault.idleMinutes", None) {
         Ok((tauminus_domain::settings::Value::Int(minutes), _)) => u64::try_from(minutes)
             .ok()
-            .map(Duration::from_mins)
-            .unwrap_or(tauminus_app::vault::DEFAULT_IDLE),
+            .map_or(tauminus_app::vault::DEFAULT_IDLE, Duration::from_mins),
         _ => tauminus_app::vault::DEFAULT_IDLE,
     }
 }
@@ -460,6 +459,33 @@ pub(crate) async fn identities_list(
     Ok(identities.into_iter().map(IdentityView::from).collect())
 }
 
+/// Refuses an edit that keeps a secret both in the vault and in a password
+/// manager, or shares a password-manager identity through sync. The three
+/// flags say whether a password, private key and passphrase were typed.
+fn refuse_mixed_sources(
+    next: &SecretRefs,
+    [password, private_key, passphrase]: [bool; 3],
+    generate: bool,
+    sync: Option<bool>,
+) -> Result<(), CommandError> {
+    let both = (password && next.password.is_some())
+        || ((private_key || generate) && next.private_key.is_some())
+        || (passphrase && next.passphrase.is_some());
+    if both {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "a secret is kept in the vault or in a password manager, not both",
+        ));
+    }
+    if sync == Some(true) && !next.is_empty() {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "an identity that reads a password manager is not shared through sync",
+        ));
+    }
+    Ok(())
+}
+
 /// Adds or edits an identity. Returns its id.
 #[tauri::command]
 #[specta::specta]
@@ -486,22 +512,9 @@ pub(crate) async fn identity_save(
     let references: Option<SecretRefs> = references.map(Into::into);
     // What the save would refuse is refused before the user is asked.
     if let Some(next) = &references {
-        let typed = |given: &Option<String>| given.as_ref().is_some_and(|s| !s.is_empty());
-        let both = (typed(&password) && next.password.is_some())
-            || ((typed(&private_key) || generate.is_some()) && next.private_key.is_some())
-            || (typed(&passphrase) && next.passphrase.is_some());
-        if both {
-            return Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                "a secret is kept in the vault or in a password manager, not both",
-            ));
-        }
-        if sync == Some(true) && !next.is_empty() {
-            return Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                "an identity that reads a password manager is not shared through sync",
-            ));
-        }
+        let typed = [&password, &private_key, &passphrase]
+            .map(|given| given.as_ref().is_some_and(|s| !s.is_empty()));
+        refuse_mixed_sources(next, typed, generate.is_some(), sync)?;
     }
     let references_seen = match &references {
         Some(next) => {
@@ -610,18 +623,15 @@ pub(crate) async fn identity_delete<R: tauri::Runtime>(
                 .hosts()
                 .filter(|host| host.protocol != tauminus_domain::Protocol::Telnet)
             {
-                let assigned = match inventory
+                let mut assigned = inventory
                     .identity(&host.id)
-                    .map_err(|err| CommandError::new(ErrorCode::StoreFailed, err.to_string()))?
-                {
-                    Some(identity) => Some(identity),
-                    None => {
-                        if settings_guard.is_none() {
-                            settings_guard = Some(settings.book()?.hold_saved_settings().await?);
-                        }
-                        book.link_settings(&host.id).identity
+                    .map_err(|err| CommandError::new(ErrorCode::StoreFailed, err.to_string()))?;
+                if assigned.is_none() {
+                    if settings_guard.is_none() {
+                        settings_guard = Some(settings.book()?.hold_saved_settings().await?);
                     }
-                };
+                    assigned = book.link_settings(&host.id).identity;
+                }
                 if assigned.as_ref().is_some_and(|value| value.as_str() == id) {
                     actual.push((host.id.as_str().to_owned(), host.label.as_str().to_owned()));
                 }

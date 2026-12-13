@@ -441,10 +441,6 @@ export function registerCommands(shell: Workbench): void {
     needTerminal,
   );
   const NO_COMMANDS = "This pane has no finished command to move to";
-  const COPY_SAID: Partial<Record<"copied" | "blank" | "failed", string>> = {
-    blank: "Nothing to copy: it is blank",
-    failed: "Could not copy to the clipboard",
-  };
   for (const [id, label, step] of [
     ["terminal.previousCommand", "Go to previous command", -1],
     ["terminal.nextCommand", "Go to next command", 1],
@@ -462,9 +458,9 @@ export function registerCommands(shell: Workbench): void {
       },
     });
   }
-  for (const [id, label, part, done] of [
-    ["terminal.copyCommand", "Copy command", "command", "Copied command"],
-    ["terminal.copyOutput", "Copy command output", "output", "Copied output"],
+  for (const [id, label, part] of [
+    ["terminal.copyCommand", "Copy command", "command"],
+    ["terminal.copyOutput", "Copy command output", "output"],
   ] as const) {
     registry.register({
       id,
@@ -479,9 +475,7 @@ export function registerCommands(shell: Workbench): void {
       run: async () => {
         const controller = shell.activeController();
         const block = controller?.copyTarget;
-        if (!controller || !block) return;
-        const result = await controller.copyBlock(block.id, part);
-        shell.hosts.notify(COPY_SAID[result] ?? done);
+        if (controller && block) await controller.copyBlock(block.id, part);
       },
     });
   }

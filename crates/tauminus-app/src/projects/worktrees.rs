@@ -483,6 +483,32 @@ fn location(root: &HostPath, name: &str) -> Option<HostPath> {
     root.parent()?.join(&format!("{repo}-task-{name}")).ok()
 }
 
+/// The task checkout for `name` beside `root`, while nothing is at its path.
+/// Callers check before taking the project-list lock when they can; Git's
+/// registration pins the path absent again at dispatch.
+async fn free_destination(
+    root: &HostPath,
+    name: &str,
+    bound: &dyn BoundHostExec,
+) -> Result<TaskWorktree, TaskWorktreeError> {
+    if !task_name(name) {
+        return Err(TaskWorktreeError::Name);
+    }
+    let path = location(root, name).ok_or(TaskWorktreeError::Repository)?;
+    if !bound
+        .path_absent(path.as_str())
+        .await
+        .map_err(TaskWorktreeError::Execution)?
+    {
+        return Err(TaskWorktreeError::Occupied);
+    }
+    Ok(TaskWorktree {
+        branch: format!("task/{name}"),
+        path,
+        identity: None,
+    })
+}
+
 /// Read only the shared local config of the saved project, with includes disabled.
 async fn orchestration_policy(
     bound: &dyn BoundHostExec,
@@ -925,10 +951,11 @@ impl Projects {
             .setup_commands
             .retain(|cmd| checked.policy.setup_commands.contains(cmd));
         let _writers = checked.project.hold().await?;
+        let tree = free_destination(&checked.path, name, checked.host.as_ref()).await?;
         let worktree = self
             .create_in_checkout(
                 &checked.path,
-                name,
+                tree,
                 checked.host.as_ref(),
                 Some((&repo, &mut checked.pins)),
                 Some(permit),
@@ -981,6 +1008,9 @@ impl Projects {
         origin: &[PathPin],
         bound: &dyn BoundHostExec,
     ) -> Result<TaskWorktree, TaskWorktreeError> {
+        // Other windows may save the project list while the destination is
+        // checked; Git's dispatch pins it absent again under the lock below.
+        let tree = free_destination(root, name, bound).await?;
         // Other windows have their own published snapshot. Keep their project-file
         // writers excluded from the authoritative read through Git's mutation.
         let (_writers, saved) = self
@@ -991,7 +1021,7 @@ impl Projects {
         if !saved.is_some_and(|project| project.host == *host && project.path == *root) {
             return Err(TaskWorktreeError::ProjectChanged);
         }
-        self.create_in_checkout(root, name, bound, None, None, origin)
+        self.create_in_checkout(root, tree, bound, None, None, origin)
             .await
     }
 
@@ -1046,32 +1076,16 @@ impl Projects {
             .map(|(tree, _)| tree)
     }
 
+    /// Registers and populates `tree`, a destination [`free_destination`] checked.
     async fn create_in_checkout(
         &self,
         root: &HostPath,
-        name: &str,
+        mut tree: TaskWorktree,
         bound: &dyn BoundHostExec,
         checked: Option<(&WorktreeRepository, &mut Vec<PathPin>)>,
         permit: Option<crate::agents::OrchestrationPermit>,
         origin: &[PathPin],
     ) -> Result<TaskWorktree, TaskWorktreeError> {
-        if !task_name(name) {
-            return Err(TaskWorktreeError::Name);
-        }
-        let path = location(root, name).ok_or(TaskWorktreeError::Repository)?;
-        let branch = format!("task/{name}");
-        if !bound
-            .path_absent(path.as_str())
-            .await
-            .map_err(TaskWorktreeError::Execution)?
-        {
-            return Err(TaskWorktreeError::Occupied);
-        }
-        let mut tree = TaskWorktree {
-            branch,
-            path,
-            identity: None,
-        };
         checkout::create(bound, root, &tree, checked, permit.as_ref(), origin).await?;
         tree.identity = task_agent_identity(bound, &tree.path).await;
         Ok(tree)

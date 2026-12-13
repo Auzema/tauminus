@@ -450,7 +450,7 @@ impl<R: Runtime> PreviewHost for TauriPreviewHost<R> {
         port: u16,
         reply: tokio::sync::oneshot::Sender<Result<Option<String>, PreviewHostError>>,
     ) -> Result<(), PreviewHostError> {
-        design_pick::pick(self.webview(label)?, port, reply)
+        design_pick::pick(&self.webview(label)?, port, reply)
     }
 
     fn navigate(&self, label: &str, url: &str) -> Result<(), PreviewHostError> {

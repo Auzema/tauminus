@@ -4130,7 +4130,7 @@ export type SecretRefsSpec = {
 	passphrase?: SecretRefSpec | null,
 };
 
-/**  The locations returned by identities_list. Write requests keep their existing slot names. */
+/**  The locations returned by `identities_list`. Write requests keep their existing slot names. */
 export type SecretRefsView = {
 	passwordRef: SecretRefSpec | null,
 	privateKeyRef: SecretRefSpec | null,

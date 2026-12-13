@@ -34,13 +34,14 @@
   gap: 6px;
   /* As wide as its picker, so the search never slides under it. */
   flex: none;
+  max-width: 100%;
   color: var(--tm-muted);
   font-size: var(--tm-fs-xs);
 }
 
 /* The scope picker is as wide as its label, as in the reference. */
 .tm-set-scope .tm-select {
-  flex: none;
+  min-width: 0;
   width: max-content;
   max-width: 300px;
 }
@@ -149,6 +150,10 @@
   padding-bottom: var(--tm-space-2);
   border-bottom: 1px solid var(--tm-line);
   margin-bottom: var(--tm-space-1);
+}
+
+.tm-set-page {
+  overflow-wrap: anywhere;
 }
 
 .tm-set-head:has(> .tm-set-confirm) {
@@ -295,6 +300,10 @@ fieldset.tm-set-confirm {
 }
 
 .tm-set-text > .tm-set-agent-mode-desc {
+  white-space: normal;
+}
+
+.tm-set-connection-actions .tm-set-desc {
   white-space: normal;
 }
 
@@ -757,13 +766,16 @@ fieldset.tm-set-confirm {
   overflow-wrap: anywhere;
 }
 
-.tm-set-main .tm-set-ctl > .tm-btn {
-  height: var(--tm-ctl-h-sm);
+.tm-set-ctl > .tm-btn {
+  height: auto;
+  min-height: var(--tm-ctl-h-sm);
+  max-width: 100%;
   padding: 0 var(--tm-space-1);
   border-color: transparent;
   background: transparent;
   color: var(--tm-accent);
   font-size: var(--tm-fs-xs);
+  white-space: normal;
 }
 
 /* A host's tag (Connections & hosts, Host scope). */
@@ -1052,12 +1064,6 @@ fieldset.tm-set-confirm {
   font-size: var(--tm-fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.tm-set-label-tip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .tm-set-ctl-row {

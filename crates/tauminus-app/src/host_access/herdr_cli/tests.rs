@@ -521,7 +521,13 @@ esac"#,
         }
         let mut child = command.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(line).await.unwrap();
+        // The script refuses a socket that is missing or a link before it
+        // reads its line, and may have exited already: a closed pipe is that
+        // refusal, which its output shows.
+        match stdin.write_all(line).await {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            written => written.unwrap(),
+        }
         drop(stdin);
         child.wait_with_output().await.unwrap().stdout
     }

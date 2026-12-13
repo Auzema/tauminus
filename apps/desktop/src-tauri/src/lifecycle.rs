@@ -404,7 +404,7 @@ pub(crate) fn parse_dbus_bool_property(output: &str) -> Option<bool> {
 /// On timeout, drops the `kill_on_drop(true)` child future so the helper
 /// process is killed and reaped instead of lingering.
 #[cfg_attr(
-    not(any(target_os = "linux", test)),
+    not(any(target_os = "linux", all(test, unix))),
     allow(dead_code, reason = "Bounded async helper command runner")
 )]
 pub(crate) async fn run_command_with_timeout(

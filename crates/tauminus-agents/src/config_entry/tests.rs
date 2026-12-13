@@ -77,6 +77,12 @@ fn entries_for_test(exec: Arc<FakeExec>) -> ConfigEntries {
     )
 }
 
+/// Whether this machine grants the exclusive write lease that every hook
+/// write holds. macOS keeps leases for Apple-entitled callers (see lease.py),
+/// so there the scripts must refuse with 9 and leave the file untouched.
+#[cfg(unix)]
+const LEASES: bool = cfg!(target_os = "linux");
+
 fn host(name: &str) -> HostRef {
     HostRef::Saved(HostId::parse(name).unwrap())
 }
@@ -220,6 +226,7 @@ async fn a_malformed_entry_or_a_failed_write_is_reported() {
 #[cfg(unix)]
 #[test]
 fn a_host_without_python_neither_installs_a_hook_nor_needs_python_to_confirm_absence() {
+    use std::os::unix::fs::PermissionsExt as _;
     use std::process::Command;
     let scratch = std::env::temp_dir().join(format!(
         "tauminus-hook-no-python-{:032x}",
@@ -266,7 +273,6 @@ fn a_host_without_python_neither_installs_a_hook_nor_needs_python_to_confirm_abs
         b"#!/bin/sh\n[ \"$1\" != -P ] || exit 1\nexec /bin/ln \"$@\"\n",
     )
     .unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(bin.join("ln"), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         run(ADD),
@@ -300,7 +306,13 @@ fn a_preexisting_or_ambiguous_line_stays_in_the_file() {
     };
     let original = "first = 1\nstatus = 'fixture-extra'\n";
     std::fs::write(&file, original).unwrap();
-    assert_eq!(run(ADD), Some(0));
+    if LEASES {
+        assert_eq!(run(ADD), Some(0));
+    } else {
+        assert_eq!(run(ADD), Some(9));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        std::fs::write(&file, format!("{original}{line}\n")).unwrap();
+    }
     let added = std::fs::read_to_string(&file).unwrap();
     assert_eq!(added, format!("{original}{line}\n"));
     assert_eq!(run(ADD), Some(3));
@@ -309,9 +321,15 @@ fn a_preexisting_or_ambiguous_line_stays_in_the_file() {
     std::fs::write(&file, &ambiguous).unwrap();
     assert_eq!(run(REMOVE), Some(4));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), ambiguous);
-    std::fs::write(&file, added).unwrap();
-    assert_eq!(run(REMOVE), Some(0));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    std::fs::write(&file, &added).unwrap();
+    if LEASES {
+        assert_eq!(run(REMOVE), Some(0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    } else {
+        assert_eq!(run(REMOVE), Some(9));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), added);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(root).unwrap();
 }
@@ -355,6 +373,10 @@ with tempfile.TemporaryDirectory() as root:
 
 #[cfg(unix)]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one hook removal raced against a save, then retried"
+)]
 fn removal_preserves_a_concurrent_save_and_can_be_retried() {
     use std::os::unix::fs::PermissionsExt as _;
     use std::process::Command;
@@ -396,8 +418,22 @@ fn removal_preserves_a_concurrent_save_and_can_be_retried() {
             b"original\nowned\nnew setting\n"
         );
         std::fs::remove_file(&tool).unwrap();
+        if !LEASES {
+            assert_eq!(run(), Some(9));
+            assert_eq!(
+                std::fs::read(&file).unwrap(),
+                b"original\nowned\nnew setting\n"
+            );
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+            continue;
+        }
         assert_eq!(run(), Some(0));
         assert_eq!(std::fs::read(&file).unwrap(), b"original\nnew setting\n");
+    }
+    if !LEASES {
+        // Every step below publishes, which needs the lease.
+        std::fs::remove_dir_all(dir).unwrap();
+        return;
     }
     let publish = dir.join("mv");
     std::fs::write(&file, b"original\nowned\n").unwrap();
@@ -610,7 +646,17 @@ fn refused_hook_publication_never_truncates_the_original_and_failed_inspection_i
     std::fs::remove_file(dir.join("ls")).unwrap();
     assert!(run(&absent).success());
     std::fs::remove_file(dir.join("mv")).unwrap();
-    assert!(run(&file).success());
-    assert_eq!(std::fs::read(&file).unwrap(), b"alpha\nomega");
+    if LEASES {
+        assert!(run(&file).success());
+        assert_eq!(std::fs::read(&file).unwrap(), b"alpha\nomega");
+    } else {
+        assert_eq!(run(&file).code(), Some(9));
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

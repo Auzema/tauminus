@@ -20,6 +20,7 @@ const MAX_LEDGER_BYTES: usize = 512 * 1024;
 // permitted retry ten minutes beyond its expiry to become visible.
 const ABSENCE_GRACE_SECS: u32 = 600;
 
+#[derive(Clone, Copy)]
 pub(super) enum ReceiptSource {
     Create,
     Inventory,
@@ -272,7 +273,7 @@ impl Book {
             }
             if r.matches(m) {
                 view.project_id = Some(r.ask.worktree.clone());
-                view.checkout = r.ask.checkout.clone();
+                view.checkout.clone_from(&r.ask.checkout);
                 if matches!(m.scope, CloudMachineScope::DigitalOcean(_))
                     && r.create_confirmed
                     && r.instance_id.as_deref() == Some(m.instance_id.as_str())

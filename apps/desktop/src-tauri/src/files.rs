@@ -316,6 +316,10 @@ fn sftp_failed(error: SftpError) -> CommandError {
 /// any question on `on_prompt`.
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects services separately from the wire fields"
+)]
 pub(crate) async fn sftp_open(
     hosts: State<'_, crate::hosts::Hosts>,
     vault: State<'_, Arc<tauminus_app::vault::Vault>>,
@@ -953,7 +957,8 @@ impl FileVersionSpec {
             return Err(invalid("Invalid destination content digest"));
         }
         let mut bytes = [0; 32];
-        for (byte, pair) in bytes.iter_mut().zip(digest.chunks_exact(2)) {
+        let (pairs, _) = digest.as_chunks::<2>();
+        for (byte, pair) in bytes.iter_mut().zip(pairs) {
             *byte = u8::from_str_radix(std::str::from_utf8(pair).map_err(invalid)?, 16)
                 .map_err(invalid)?;
         }

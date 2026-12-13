@@ -268,11 +268,11 @@ fn reftable_task_launch_checks_the_selected_branch_and_receiver() {
     }
     let initial = std::fs::read(&record).unwrap();
     #[cfg(windows)]
-    assert!(
-        !std::fs::read_to_string(path.join("receiver-cwd"))
+    assert_ne!(
+        std::fs::read_to_string(path.join("receiver-cwd"))
             .unwrap()
-            .trim()
-            .is_empty()
+            .trim(),
+        ""
     );
     let sessions = &f.app.state::<crate::agents::AgentsState>().sessions;
     let keys = || {
@@ -328,6 +328,10 @@ fn reftable_task_launch_checks_the_selected_branch_and_receiver() {
 
 #[cfg(windows)]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+)]
 fn task_interpreters_confirm_the_selected_program_before_opening_a_session() {
     const CHILD: &str = "TAUMINUS_TEST_TASK_INTERPRETER_POLICY";
     let Ok(policy) = std::env::var(CHILD) else {
@@ -378,12 +382,9 @@ fn task_interpreters_confirm_the_selected_program_before_opening_a_session() {
     if policy == "Restricted" {
         assert!(open(&f.scratch.0.join("missing.cmd")).is_err());
         assert!(open(&script).is_err());
-        assert!(
-            f.app
-                .state::<crate::agents::AgentsState>()
-                .sessions
-                .rows()
-                .is_empty()
+        assert_eq!(
+            f.app.state::<crate::agents::AgentsState>().sessions.rows(),
+            Vec::<tauminus_app::agents::AgentRow>::new()
         );
         assert!(!marker.exists());
         return;
@@ -1163,6 +1164,7 @@ fn reviewed_committed_task_patches_read_two_clean_branches_and_refuse_sensitive_
     assert!(file(&fixture.tree, "tracked.txt").is_err());
 }
 
+#[cfg(unix)]
 fn committed_selection(fixture: &RemovalFixture) -> serde_json::Value {
     json!({
         "projectId": fixture.project["id"], "projectPath": fixture.project["path"],
@@ -1171,6 +1173,7 @@ fn committed_selection(fixture: &RemovalFixture) -> serde_json::Value {
     })
 }
 
+#[cfg(unix)]
 fn committed_listing(fixture: &RemovalFixture) -> serde_json::Value {
     call(
         &fixture.app,
@@ -1180,6 +1183,7 @@ fn committed_listing(fixture: &RemovalFixture) -> serde_json::Value {
     .unwrap()
 }
 
+#[cfg(unix)]
 fn committed_file(fixture: &RemovalFixture, path: &str) -> serde_json::Value {
     call(
         &fixture.app,
@@ -1190,6 +1194,7 @@ fn committed_file(fixture: &RemovalFixture, path: &str) -> serde_json::Value {
 }
 
 /// Lines of 200 bytes keep the serialized hunks small while the patch bytes stay large.
+#[cfg(unix)]
 fn wide_lines(count: usize) -> String {
     (0..count).fold(String::new(), |mut text, i| {
         use std::fmt::Write as _;
@@ -1555,7 +1560,10 @@ fn project_task_worktree_removal_preserves_late_files_and_the_independent_index(
         run_test_git(recovery, &["rev-parse", "--absolute-git-dir"]),
         original_git_dir
     );
-    assert!(run_test_git(recovery, &["branch", "--show-current"]).is_empty());
+    assert_eq!(
+        run_test_git(recovery, &["branch", "--show-current"]),
+        Vec::<u8>::new()
+    );
     assert_eq!(run_test_git(recovery, &["rev-parse", "HEAD"]), head);
     assert_eq!(
         run_test_git(&fixture.root, &["rev-parse", "refs/heads/task/review"]),
@@ -1606,7 +1614,10 @@ fn assert_recreated_checkout_is_independent(
         run_test_git(path, &["rev-parse", "--absolute-git-dir"]),
         original_git_dir
     );
-    assert!(run_test_git(path, &["status", "--porcelain"]).is_empty());
+    assert_eq!(
+        run_test_git(path, &["status", "--porcelain"]),
+        Vec::<u8>::new()
+    );
     assert_eq!(run_test_git(path, &["show", ":tracked.txt"]), b"base");
     std::fs::write(recovery.join("tracked.txt"), b"recovery-only staging").unwrap();
     run_test_git(recovery, &["add", "--", "tracked.txt"]);
@@ -1615,7 +1626,10 @@ fn assert_recreated_checkout_is_independent(
         b"recovery-only staging"
     );
     assert_eq!(run_test_git(path, &["show", ":tracked.txt"]), b"base");
-    assert!(run_test_git(path, &["status", "--porcelain"]).is_empty());
+    assert_eq!(
+        run_test_git(path, &["status", "--porcelain"]),
+        Vec::<u8>::new()
+    );
     assert_eq!(run_test_git(path, &["rev-parse", "HEAD"]), head);
 }
 
@@ -1679,7 +1693,10 @@ fn project_task_worktree_removal_refuses_lossy_clean_filters_without_running_the
     std::fs::remove_file(&marker).unwrap();
     let notebook = b"cell\noutput: unique task result\n";
     std::fs::write(path.join("notes.nb"), notebook).unwrap();
-    assert!(run_test_git(path, &["status", "--porcelain", "--untracked-files=no"]).is_empty());
+    assert_eq!(
+        run_test_git(path, &["status", "--porcelain", "--untracked-files=no"]),
+        Vec::<u8>::new()
+    );
     assert!(marker.exists());
     std::fs::remove_file(&marker).unwrap();
 
@@ -2067,7 +2084,15 @@ impl BoundHostExec for PausedCheckout {
             {
                 self.gate.pause(PauseAt::ComparisonRead).await;
             }
-            self.gate.pause(PauseAt::GitDispatch).await;
+            // A task checkout's registration. Creation asks Git about the branch
+            // first, and a gate is released only once.
+            if request
+                .argv
+                .windows(2)
+                .any(|pair| pair == ["worktree", "add"])
+            {
+                self.gate.pause(PauseAt::GitDispatch).await;
+            }
             self.inner.run_cancellable(request, cancel).await
         })
     }
@@ -2190,6 +2215,14 @@ fn new_local_terminal_starts_in_the_committed_folder_or_home_after_removal() {
             }),
         )
         .unwrap();
+        // ConPTY waits for the cursor report that xterm.js sends on startup.
+        #[cfg(windows)]
+        call(
+            &app,
+            "session_write",
+            json!({"id": handle, "data": "\u{1b}[1;1R"}),
+        )
+        .unwrap();
         let write = call(
             &app,
             "session_write",
@@ -2287,7 +2320,10 @@ fn reopening_reads_another_windows_saved_worktree_project() {
         "task/fresh"
     );
     assert!(!dir.0.join("original-task-fresh").exists());
-    assert!(run_test_git(&original, &["branch", "--list", "task/fresh"]).is_empty());
+    assert_eq!(
+        run_test_git(&original, &["branch", "--list", "task/fresh"]),
+        Vec::<u8>::new()
+    );
 
     let notes = crate::diff_notes::service(&app.state::<crate::settings::StateDb>()).unwrap();
     tauri::async_runtime::block_on(writer.remove(&id, &notes)).unwrap();
@@ -2300,8 +2336,9 @@ fn reopening_reads_another_windows_saved_worktree_project() {
     );
     assert!(create(path, "removed").is_err());
     for folder in [&original, &moved] {
-        assert!(
-            run_test_git(folder, &["branch", "--list", "task/stale", "task/removed"]).is_empty()
+        assert_eq!(
+            run_test_git(folder, &["branch", "--list", "task/stale", "task/removed"]),
+            Vec::<u8>::new()
         );
         for name in ["stale", "removed"] {
             assert!(

@@ -40,7 +40,7 @@ async fn refusal_after_a_live_resize_clears_permission_on_claude_code_2_1_346() 
     assert_resized_worktree_refusal(stream, "v2.1.346").await;
 }
 
-/// Both independent Windows ConPTY captures have the same redraw boundaries.
+/// Both independent Windows `ConPTY` captures have the same redraw boundaries.
 /// No declines the linked repository's permissions and returns to the composer.
 async fn assert_resized_worktree_refusal(stream: &[u8], version: &str) {
     use crate::screen::Screen;

@@ -239,7 +239,7 @@ pub(super) struct Root {
     directory: File,
     // Deny delete sharing on the root's ancestors so the selected directory
     // retains its location for final-path checks.
-    _ancestry: Vec<File>,
+    ancestry: Vec<File>,
 }
 
 pub(super) struct Located<'a> {
@@ -334,7 +334,7 @@ impl LocalCopyStage {
         let clone = |file: &File| file.try_clone().map_err(|error| map_io(error, &self.path));
         let mut ancestors = self
             .root
-            ._ancestry
+            .ancestry
             .iter()
             .map(clone)
             .collect::<Result<Vec<_>, _>>()?;
@@ -344,7 +344,7 @@ impl LocalCopyStage {
             original: self.path.clone(),
             canonical,
             directory: clone(&self.file)?,
-            _ancestry: ancestors,
+            ancestry: ancestors,
         };
         Ok(super::TransferDirectory(std::sync::Arc::new(root)))
     }
@@ -445,14 +445,14 @@ impl Root {
             original,
             canonical,
             directory,
-            _ancestry: ancestry,
+            ancestry,
         })
     }
 
     pub(super) fn descend(&self, relative: &Path) -> Result<Self, FsError> {
         let mut canonical = self.canonical.clone();
         let mut ancestry = self
-            ._ancestry
+            .ancestry
             .iter()
             .map(File::try_clone)
             .collect::<io::Result<Vec<_>>>()
@@ -483,7 +483,7 @@ impl Root {
             original: self.original.join(relative),
             canonical,
             directory,
-            _ancestry: ancestry,
+            ancestry,
         })
     }
 

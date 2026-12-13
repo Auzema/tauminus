@@ -335,10 +335,6 @@ fn codex_0_174_rejects_the_legacy_flags() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires official Codex 0.174.0 in a disposable Linux container with the read-only managed fixture"]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the offline control reads the installed CLI's effective managed requirements"
-)]
 async fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start() {
     let executable = fs::canonicalize(env::var_os("TAUMINUS_CODEX_CLI").unwrap()).unwrap();
     let managed = Command::new("python3")
@@ -368,10 +364,6 @@ async fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start()
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires the official Linux x86-64 musl Codex 0.143.0 binary and Python 3.11+"]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the offline vendor fixture runs a synchronous PTY driver"
-)]
 async fn codex_0_143_keeps_supervised_approval_over_the_user_file() {
     let executable = fs::canonicalize(
         env::var_os("TAUMINUS_CODEX_CLI").expect("set the path to Codex CLI 0.143.0"),

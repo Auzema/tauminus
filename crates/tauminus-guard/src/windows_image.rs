@@ -175,19 +175,19 @@ mod tests {
         getrandom::fill(&mut nonce).unwrap();
         let root =
             std::env::temp_dir().join(format!("tauminus-image-{:016x}", u64::from_le_bytes(nonce)));
-        std::fs::create_dir(&root).unwrap();
+        fs::create_dir(&root).unwrap();
         let path = root.join("fixture.exe");
-        std::fs::write(&path, b"abc").unwrap();
+        fs::write(&path, b"abc").unwrap();
         let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert!(PinnedImage::verify(&path, &"0".repeat(64), 100).is_err());
         let image = PinnedImage::verify(&path, digest, 100).unwrap();
         assert_eq!(image.path(), path);
-        assert!(std::fs::write(&path, b"changed").is_err());
-        assert!(std::fs::rename(&path, root.join("moved")).is_err());
+        assert!(fs::write(&path, b"changed").is_err());
+        assert!(fs::rename(&path, root.join("moved")).is_err());
         drop(image);
-        std::fs::write(&path, b"changed").unwrap();
+        fs::write(&path, b"changed").unwrap();
         assert!(PinnedImage::verify(&path, digest, 100).is_err());
-        std::fs::remove_file(&path).unwrap();
-        std::fs::remove_dir(root).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 }

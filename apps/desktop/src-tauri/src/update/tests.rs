@@ -21,7 +21,29 @@ fn a_download_comes_from_the_project_s_releases() {
         ))
         .is_ok()
     );
+    assert!(
+        super::check_release_source(&url(
+            "https://download.kkloudtarus.net/tauminus/v1/x.AppImage"
+        ))
+        .is_ok()
+    );
     assert!(super::check_release_source(&url("http://127.0.0.1:8099/x")).is_err());
+    // The download host only over HTTPS, on its default port, in the project's folder.
+    for refused in [
+        "http://download.kkloudtarus.net/tauminus/v1/x.AppImage",
+        "https://download.kkloudtarus.net:8443/tauminus/v1/x.AppImage",
+        "https://download.kkloudtarus.net/other/v1/x.AppImage",
+        "https://download.kkloudtarus.net/tauminusx/v1/x.AppImage",
+        "https://download.kkloudtarus.net/tauminus/../other/x.AppImage",
+        "https://download.kkloudtarus.net/tauminus/%2e%2e/other/x.AppImage",
+        "https://kkloudtarus.net/tauminus/v1/x.AppImage",
+        "https://download.kkloudtarus.net.example.com/tauminus/v1/x.AppImage",
+    ] {
+        assert!(
+            super::check_release_source(&url(refused)).is_err(),
+            "{refused}"
+        );
+    }
 }
 
 #[test]
@@ -207,7 +229,7 @@ mod loopback {
             );
             let progress = tauri::ipc::Channel::new(|_| Ok(()));
             let failed = tauri::async_runtime::block_on(super::super::download_with_timeouts(
-                update,
+                &update,
                 progress,
                 Duration::from_secs(10),
                 Duration::from_secs(1),
@@ -371,10 +393,7 @@ mod signed {
             .pending
             .take()
             .unwrap();
-        download(update, Channel::new(|_| Ok(())))
-            .await
-            .map(|(_, bytes)| bytes)
-            .map_err(|(_, err)| err)
+        download(&update, Channel::new(|_| Ok(()))).await
     }
 
     /// Why the bundle was not handed on; a bundle that was fails the test.
@@ -1607,6 +1626,14 @@ mod signed {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the stalling server runs on its own thread, not a runtime worker"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one update server followed through a stall and the retry"
+    )]
     async fn stalled_download_preserves_pending_for_retry_without_recheck() {
         let bundle = fixture("bundle");
         let signature = text("bundle-99.0.0.sig");

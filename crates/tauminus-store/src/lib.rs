@@ -1250,6 +1250,13 @@ fn write_atomic(path: &Path, bytes: &[u8], temp_name: &str) -> Result<(), StoreE
     write_atomic_by(path, bytes, temp_name, &Gate::new(None), sync_directory)
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "write_atomic_by takes a fallible flush, and only Unix can flush a folder"
+    )
+)]
 fn sync_directory(dir: &Path) -> std::io::Result<()> {
     // A directory cannot be opened for a flush on Windows.
     #[cfg(unix)]

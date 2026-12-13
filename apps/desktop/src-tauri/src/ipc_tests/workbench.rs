@@ -77,6 +77,10 @@ fn open_project(app: &App<MockRuntime>, dir: &Path) -> Value {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one project followed from worktree creation to removal"
+)]
 fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     let (app, scratch) = super::app("project-task-worktree");
     let root = scratch.0.join("notes");
@@ -100,7 +104,10 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     std::fs::write(path.join("keep.txt"), b"user file").unwrap();
     assert!(create("release-notes").is_err());
     assert_eq!(std::fs::read(path.join("keep.txt")).unwrap(), b"user file");
-    assert!(run_test_git(&root, &["branch", "--list", "task/release-notes"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["branch", "--list", "task/release-notes"]),
+        Vec::<u8>::new()
+    );
     assert_eq!(list(), json!([]));
     std::fs::rename(&path, scratch.0.join("preserved")).unwrap();
     let tree = create("release-notes").unwrap();
@@ -167,7 +174,10 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
             .contains("Reopen Task worktrees")
     );
     for folder in [&root, &replacement] {
-        assert!(run_test_git(folder, &["branch", "--list", "task/review"]).is_empty());
+        assert_eq!(
+            run_test_git(folder, &["branch", "--list", "task/review"]),
+            Vec::<u8>::new()
+        );
     }
     assert!(!scratch.0.join("notes-task-review").exists());
     assert!(!scratch.0.join("archive-task-review").exists());
@@ -189,7 +199,10 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
         scratch.0.join("archive-task-review")
     );
     assert_eq!(list(), json!([created]));
-    assert!(run_test_git(&root, &["branch", "--list", "task/review"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["branch", "--list", "task/review"]),
+        Vec::<u8>::new()
+    );
 }
 
 #[test]
@@ -331,7 +344,7 @@ fn import_split(app: &App<MockRuntime>) -> (String, Value) {
     assert_eq!(
         tab["tree"],
         json!({
-            "kind": "split", "direction": "row", "sizes": [40.0, 60.0], "children": [
+            "kind": "split", "direction": "row", "focusedChild": 0, "sizes": [40.0, 60.0], "children": [
                 {"kind": "pane", "launch": {"kind": "local", "folder": null}},
                 {"kind": "pane", "launch": {"kind": "unavailable", "reason": "connectionNotSaved",
                     "label": CONNECTION_NOT_SAVED, "conversation": null}}

@@ -367,7 +367,7 @@ fn let_programs_take_ctrl_c() {
     }
 }
 
-/// Even when CreateProcessW accepts a UNC cwd, cmd.exe silently changes to
+/// Even when `CreateProcessW` accepts a UNC cwd, cmd.exe silently changes to
 /// the Windows directory. Other shells, including PowerShell, can retain it.
 #[cfg(windows)]
 fn check_cmd_working_directory(command: &CommandBuilder) -> Result<(), LaunchError> {
@@ -592,6 +592,10 @@ impl PtyReadiness {
     }
 
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only the pty-reader and pty-writer threads wait here, never an async worker"
+    )]
     fn wait(&self, writing: bool) -> io::Result<()> {
         if writing && self.immediate {
             // A synchronous PIPE_NOWAIT write returns zero when its buffer is full.

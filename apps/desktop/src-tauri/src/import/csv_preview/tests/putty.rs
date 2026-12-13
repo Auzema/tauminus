@@ -43,6 +43,10 @@ fn local_directory_scan_counts_every_entry_and_stops_after_one_lookahead() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one preview, its confirmation and the report it saves"
+)]
 async fn local_sessions_wait_for_confirmation_and_report_the_chosen_duplicate() {
     let dir = scratch("putty-review");
     let sessions = dir.join("sessions");
@@ -651,7 +655,7 @@ async fn both_local_registry_stores_feed_one_review() {
     assert_eq!(at_limit[0].hostname, "first.example");
     assert_eq!(has_more, 1);
     let (none, lower_bound) = tauminus_import::putty::read_registries(&paths, 0).unwrap();
-    assert!(none.is_empty());
+    assert_eq!(none, Vec::<ConfigHost>::new());
     assert_eq!(
         lower_bound, 1,
         "three source entries only need one lookahead"

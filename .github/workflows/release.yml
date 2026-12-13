@@ -3,7 +3,8 @@
 
 # Builds the desktop app for Linux, macOS and Windows. A pushed `v*` tag
 # makes a draft release with every bundle attached; a manual run only builds
-# and keeps the bundles as workflow artifacts, to try a change before a tag.
+# and keeps the bundles as workflow artifacts. Platform signing also
+# requires a tag push.
 # Update bundles are signed in a job of their own (ADR 0033).
 # macOS bundles are signed with a Developer ID and notarized when the
 # APPLE_* secrets exist, and built unsigned otherwise; README.md says how
@@ -46,7 +47,7 @@ jobs:
       contents: read
     env:
       # The same condition as the macOS bundle's signing in the build job.
-      SIGN_MACOS: ${{ matrix.name == 'macos' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
+      SIGN_MACOS: ${{ github.event_name == 'push' && github.ref_type == 'tag' && matrix.name == 'macos' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,7 +181,7 @@ jobs:
     env:
       # Whether to sign: tauri reads an APPLE_* variable that is set but
       # empty as one to use, so the signing step runs only with them all.
-      SIGN_MACOS: ${{ matrix.name == 'macos' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
+      SIGN_MACOS: ${{ github.event_name == 'push' && github.ref_type == 'tag' && matrix.name == 'macos' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -249,7 +250,7 @@ jobs:
           done < "$sums"
 
       - name: Check that the tag matches the app version
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
@@ -265,7 +266,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
-            libayatana-appindicator3-dev librsvg2-dev libfuse2 rpm
+            libayatana-appindicator3-dev librsvg2-dev libfuse2 rpm libarchive-tools
 
       # rustup reads rust-toolchain.toml and installs the pinned compiler.
       - name: Install Rust toolchain
@@ -302,10 +303,19 @@ jobs:
       - name: Build the Windows local approval helper
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # A clean Windows installation may lack the Visual C++ Redistributable.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Ctarget-feature=+crt-static
         run: |
           cargo build --locked --profile guard-helper --target x86_64-pc-windows-msvc --package tauminus-guard
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -LiteralPath target/x86_64-pc-windows-msvc/guard-helper/tauminus-guard.exe -Destination apps/desktop/src-tauri/guard-helper/tauminus-guard-x86_64-pc-windows.exe
+          $helper = 'target/x86_64-pc-windows-msvc/guard-helper/tauminus-guard.exe'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $imports = & $dumpbin /nologo /dependents $helper
+          if ($LASTEXITCODE -ne 0 -or !($imports -match '^\s*kernel32\.dll\s*$')) { throw 'Cannot verify Windows helper imports' }
+          if ($imports -match '^\s*(vcruntime|msvcp|msvcr)\d.*\.dll\s*$') { throw 'Windows helper requires the Visual C++ Redistributable' }
+          Copy-Item -LiteralPath $helper -Destination apps/desktop/src-tauri/guard-helper/tauminus-guard-x86_64-pc-windows.exe
 
       - name: Build, signed and notarized
         if: env.SIGN_MACOS == 'true'
@@ -324,7 +334,7 @@ jobs:
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}
           # Empty on a manual run, which then only builds.
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          tagName: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: Tauminus __VERSION__
           releaseBody: |
             Windows and Linux builds are unsigned, and so is the macOS one
@@ -347,7 +357,7 @@ jobs:
           tauriScript: pnpm tauri
           args: ${{ matrix.args }}
           # Empty on a manual run, which then only builds.
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          tagName: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
           releaseName: Tauminus __VERSION__
           releaseBody: |
             Windows and Linux builds are unsigned, and so is the macOS one
@@ -367,29 +377,47 @@ jobs:
           set -euo pipefail
           sums="$RUNNER_TEMP/guard-helper.sha256"
           stage=$(mktemp -d)
+          # Name the bundle and the file that failed: a bare `test` fails
+          # silently.
+          runs() {
+            if [ ! -x "$1" ]; then
+              echo "$2: $1 is not executable" >&2
+              ls -l "$1" >&2 || true
+              exit 1
+            fi
+          }
           verify() (
+            echo "Checking the guard helpers in $2"
             cd "$1"
             if [ "$RUNNER_OS" = macOS ]; then
               shasum -a 256 -c "$sums"
-              test -x tauminus-guard-aarch64-apple-darwin
-              test -x tauminus-guard-x86_64-apple-darwin
+              runs tauminus-guard-aarch64-apple-darwin "$2"
+              runs tauminus-guard-x86_64-apple-darwin "$2"
             else
               sha256sum -c "$sums"
-              test -x tauminus-guard-x86_64-unknown-linux-musl
+              runs tauminus-guard-x86_64-unknown-linux-musl "$2"
             fi
           )
           if [ "$RUNNER_OS" = macOS ]; then
-            verify target/universal-apple-darwin/release/bundle/macos/*.app/Contents/Resources/guard-helper
+            verify target/universal-apple-darwin/release/bundle/macos/*.app/Contents/Resources/guard-helper "the app"
           else
             bundle="$GITHUB_WORKSPACE/target/release/bundle"
             resource=usr/lib/Tauminus/guard-helper
             (cd "$stage" && "$bundle"/appimage/*.AppImage --appimage-extract > /dev/null)
-            verify "$stage/squashfs-root/$resource"
-            dpkg-deb -x "$bundle"/deb/*.deb "$stage/deb"
-            verify "$stage/deb/$resource"
+            verify "$stage/squashfs-root/$resource" AppImage
+            if ! dpkg-deb -x "$bundle"/deb/*.deb "$stage/deb"; then
+              echo "deb: could not unpack $(ls "$bundle"/deb/*.deb)" >&2
+              exit 1
+            fi
+            verify "$stage/deb/$resource" deb
             mkdir "$stage/rpm"
-            (cd "$stage/rpm" && rpm2cpio "$bundle"/rpm/*.rpm | cpio -idm --quiet)
-            verify "$stage/rpm/$resource"
+            # Ubuntu 22.04's rpm2cpio fails on Tauri's rpm with a shell
+            # arithmetic error; libarchive reads the payload and keeps modes.
+            if ! bsdtar -xpf "$bundle"/rpm/*.rpm -C "$stage/rpm"; then
+              echo "rpm: could not unpack $(ls "$bundle"/rpm/*.rpm)" >&2
+              exit 1
+            fi
+            verify "$stage/rpm/$resource" rpm
           fi
 
       # The bundles the app updates from, for the signing job: the files
@@ -408,7 +436,9 @@ jobs:
               cp target/release/bundle/msi/*.msi target/release/bundle/nsis/*-setup.exe "$out/" ;;
             macOS)
               COPYFILE_DISABLE=1 tar -czf "$out/Tauminus_${version}_universal.app.tar.gz" \
-                -C target/universal-apple-darwin/release/bundle/macos Tauminus.app ;;
+                -C target/universal-apple-darwin/release/bundle/macos Tauminus.app
+              # Not an update bundle: the signer leaves it, and people install from it.
+              cp target/universal-apple-darwin/release/bundle/dmg/*.dmg "$out/" ;;
           esac
           ls -l "$out"
 
@@ -428,7 +458,10 @@ jobs:
     name: Sign updates
     needs: build
     runs-on: ubuntu-24.04
-    environment: ${{ github.ref_type == 'tag' && 'release' || 'updates-dry-run' }}
+    env:
+      DOWNLOAD_HOST: download.kkloudtarus.net
+      DOWNLOAD_BUCKET: tauminus-releases
+    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'release' || 'updates-dry-run' }}
     permissions:
       contents: write # attaches the signatures and latest.json to the draft release
     steps:
@@ -449,35 +482,62 @@ jobs:
 
       # The release notes are the tag's message (`git tag -a`).
       - name: Read the release notes
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
         run: git tag -l --format='%(contents)' "$TAG" > "$RUNNER_TEMP/notes.txt"
 
       - name: Sign
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           target/debug/xtask updater-sign "$RUNNER_TEMP/updates" --version "${TAG#v}" \
-            --base-url "https://github.com/$REPO/releases/download/$TAG" \
+            --base-url "https://$DOWNLOAD_HOST/tauminus/$TAG" \
             --notes "$RUNNER_TEMP/notes.txt"
 
       - name: Sign with a key made for this run
-        if: github.ref_type != 'tag'
-        env:
-          REPO: ${{ github.repository }}
+        if: github.event_name == 'workflow_dispatch'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           target/debug/xtask updater-sign "$RUNNER_TEMP/updates" --version "$version" \
-            --base-url "https://github.com/$REPO/releases/download/v$version" --dry-run
+            --base-url "https://$DOWNLOAD_HOST/tauminus/v$version" --dry-run
           cat "$RUNNER_TEMP/updates/latest.json"
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: updates-dry-run
+          path: |
+            ${{ runner.temp }}/updates/latest.json
+            ${{ runner.temp }}/updates/*.sig
+          if-no-files-found: error
+          retention-days: 7
+
+      # The bundles go to the download host (Cloudflare R2), which serves
+      # them faster than GitHub in the region most users are in; latest.json
+      # names them there. latest.json itself is read from the release, so
+      # the app sees nothing until the maintainer publishes the draft.
+      - name: Upload to the download host
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT }}
+          AWS_DEFAULT_REGION: auto
+        run: bash ci/upload-release.sh "$RUNNER_TEMP/updates"
+
+      - name: Verify the public downloads
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bash ci/verify-release.sh "$RUNNER_TEMP/updates"
+
       - name: Attach to the draft release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

@@ -8,7 +8,7 @@
     reason = "Win32 security descriptors, socket peer identity and job lifetime require Win32 handle APIs"
 )]
 
-use super::{Process, invalid};
+use super::{Process, Reason, invalid};
 use crate::windows_image::{PinnedImage, local_disk, pin_directories};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -337,27 +337,30 @@ pub(super) struct SocketDir {
     path: PathBuf,
     pins: Vec<File>,
 }
+
+fn socket_base(leaf: &str, candidates: [Option<PathBuf>; 2]) -> Result<PathBuf, Reason> {
+    let mut reason = Reason::CheckFailed;
+    for base in candidates
+        .into_iter()
+        .flatten()
+        .filter(|base| local_disk(base))
+    {
+        // Both Winsock and the vendor prefix the filesystem path into a fixed sockaddr_un.
+        let socket = base.join(leaf).join("s");
+        if socket.as_os_str().as_encoded_bytes().len() < 103 {
+            return Ok(base);
+        }
+        reason = Reason::SocketPathTooLong;
+    }
+    Err(reason)
+}
+
 impl SocketDir {
-    pub(super) fn bind() -> io::Result<(Self, UnixListener)> {
+    pub(super) fn bind() -> Result<(Self, UnixListener), Reason> {
         let mut salt = [0u8; 8];
         getrandom::fill(&mut salt).map_err(|_| invalid())?;
         let leaf = format!("tm-{:016x}", u64::from_le_bytes(salt));
-        // Both Winsock and the vendor prefix the advertised filesystem path
-        // into a fixed sockaddr_un. Long TEMP paths can use the account's home.
-        let temp = [Some(std::env::temp_dir()), std::env::home_dir()]
-            .into_iter()
-            .flatten()
-            .find(|base| {
-                local_disk(base)
-                    && base
-                        .join(&leaf)
-                        .join("s")
-                        .as_os_str()
-                        .as_encoded_bytes()
-                        .len()
-                        < 103
-            })
-            .ok_or_else(invalid)?;
+        let temp = socket_base(&leaf, [Some(std::env::temp_dir()), std::env::home_dir()])?;
         let pins = pin_directories(&temp)?;
         let path = temp.join(leaf);
         let user = user_token()?;
@@ -384,6 +387,63 @@ impl Drop for SocketDir {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LEAF: &str = "tm-0123456789abcdef";
+
+    fn base_with_socket_bytes(bytes: usize) -> PathBuf {
+        let cwd = std::env::current_dir().unwrap();
+        let drive = cwd.ancestors().last().unwrap();
+        let mut base = drive.join("é").into_os_string();
+        let socket = Path::new(&base).join(LEAF).join("s");
+        base.push("x".repeat(bytes - socket.as_os_str().as_encoded_bytes().len()));
+        base.into()
+    }
+
+    #[test]
+    fn temp_wins_at_102_socket_bytes_and_home_takes_over_at_103() {
+        let fits = base_with_socket_bytes(102);
+        let full = base_with_socket_bytes(103);
+        let home = base_with_socket_bytes(72);
+        assert_eq!(
+            socket_base(LEAF, [Some(fits.clone()), Some(home)]),
+            Ok(fits.clone())
+        );
+        assert_eq!(
+            socket_base(LEAF, [Some(full), Some(fits.clone())]),
+            Ok(fits)
+        );
+    }
+
+    #[test]
+    fn only_overlong_local_candidates_get_length_guidance() {
+        let full = base_with_socket_bytes(103);
+        let longer = base_with_socket_bytes(154);
+        let unsupported = PathBuf::from(r"\\server\share");
+        let fallback = base_with_socket_bytes(72);
+        let reason = socket_base(LEAF, [Some(full), Some(longer)]).unwrap_err();
+        assert_eq!(reason, Reason::SocketPathTooLong);
+        assert_eq!(
+            reason.to_string(),
+            "Cannot start supervised Codex (socket-path-too-long). The private socket path is too long. Use a shorter local temporary directory or Windows user profile and try again."
+        );
+        assert_eq!(
+            socket_base(LEAF, [Some(unsupported.clone()), Some(fallback.clone())]),
+            Ok(fallback)
+        );
+        assert_eq!(
+            socket_base(LEAF, [Some(unsupported), None]),
+            Err(Reason::CheckFailed)
+        );
+    }
+
+    #[test]
+    fn unrelated_startup_errors_keep_their_diagnostic() {
+        let error = super::super::supervised(Path::new("private-invalid-image"), &[]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Cannot verify supervised Codex startup (check-failed). Check the Codex and helper versions and the host's approval requirements."
+        );
+    }
 
     #[test]
     fn private_socket_reports_the_connecting_process_and_removes_its_directory() {

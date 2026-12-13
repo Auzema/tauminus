@@ -94,6 +94,18 @@ jobs:
           Start-Sleep -Seconds 3
           'TAUMINUS_WINDOWS_AGENTS=1' >> $env:GITHUB_ENV
 
+      # SQLCipher's OpenSSL builds from source, and its Configure needs
+      # Perl modules that Git Bash's perl lacks. Steps that run in bash
+      # use the runner's Strawberry Perl, which has them.
+      - name: Use Strawberry Perl for OpenSSL
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perl = 'C:\Strawberry\perl\bin\perl.exe'
+          & $perl -MLocale::Maketext::Simple -e 1
+          if ($LASTEXITCODE -ne 0) { throw "$perl lacks Locale::Maketext::Simple" }
+          "OPENSSL_SRC_PERL=$perl" >> $env:GITHUB_ENV
+
       # rustup reads rust-toolchain.toml and installs the pinned compiler.
       - name: Install Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -440,6 +452,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Test release publication locally
+        run: |
+          python3 ci/test-release-events.py
+          bash ci/test-upload-release.sh
+          bash ci/test-verify-release.sh
 
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:

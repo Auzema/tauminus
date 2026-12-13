@@ -68,7 +68,9 @@ The look and behaviour of every screen come from the UI reference,
 
 Release builds are not signed yet, so each system warns before the first
 start. Download them only from this repository's
-[releases page](https://github.com/KKloudTarus/tauminus/releases).
+[releases page](https://github.com/KKloudTarus/tauminus/releases), or from
+the same files at `https://download.kkloudtarus.net/tauminus/<tag>/` that
+a release's notes link to.
 
 - **macOS.** Open the `.dmg` and drag Tauminus to Applications. The first
   start is blocked. Open System Settings, then Privacy & Security, find the

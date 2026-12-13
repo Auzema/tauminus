@@ -448,6 +448,70 @@ test("the Connections group keeps a connect timeout across a reload and reads 'A
   await expect(dialog.getByRole("textbox", { name: "Connect timeout" })).toHaveValue("60");
 });
 
+for (const { scenario, width, name } of [
+  { scenario: "desktop", width: 1200, name: "M3 loopback dev-box" },
+  { scenario: "desktop with a long host name", width: 1200, name: "w".repeat(128) },
+  { scenario: "narrow with a long host name", width: 320, name: "w".repeat(128) },
+]) {
+  test(`host connection actions fit and work by keyboard on ${scenario}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 760 });
+    await page.addInitScript((label) => {
+      window.tauminusSeed = {
+        groups: [],
+        hosts: [{ id: "dev", label, address: "reconnect.test" }],
+        projects: [],
+      };
+    }, name);
+    await page.goto("/");
+    const prefs = settings(page);
+    if (width === 320) {
+      await page
+        .getByRole("navigation", { name: "Workspace views" })
+        .getByRole("button", { name: "More" })
+        .click();
+      await page
+        .getByRole("main", { name: "More" })
+        .getByRole("button", { name: "Settings" })
+        .click();
+    } else {
+      await expect(frame(page).tabs.first()).toBeVisible();
+      await prefs.openWithShortcut();
+    }
+    await prefs.group("Connections & hosts");
+    await prefs.choose("Settings scope", `Host: ${name}`);
+
+    const pane = prefs.dialog.locator(".tm-set-main");
+    const run = pane.getByRole("button", { name: "Run preflight again" });
+    const tools = pane.getByRole("button", { name: "Open in Host tools" });
+    const overflow = () => pane.evaluate((el) => el.scrollWidth - el.clientWidth);
+    await expect(run).toBeVisible();
+    expect(await overflow()).toBe(0);
+    await expect(prefs.dialog.getByRole("button", { name: "Settings scope" })).toBeInViewport({
+      ratio: 1,
+    });
+    await expect(pane.getByRole("button", { name: `Override for ${name}` }).first()).toBeInViewport(
+      {
+        ratio: 1,
+      },
+    );
+    await prefs.tagText.focus();
+    await page.keyboard.press("Tab");
+    await expect(run).toBeFocused();
+    await expect(run).toBeInViewport({ ratio: 1 });
+    if (width === 320) {
+      expect((await run.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+    await page.keyboard.press("Enter");
+    await expect(pane.getByRole("status").filter({ hasText: name })).toBeVisible();
+    expect(await overflow()).toBe(0);
+    await page.keyboard.press("Tab");
+    await expect(tools).toBeFocused();
+    await expect(tools).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog", { name: "Host tools" })).toBeVisible();
+  });
+}
+
 test("About shows and copies the same local diagnostics without network requests", async ({
   page,
   context,

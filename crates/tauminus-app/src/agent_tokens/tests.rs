@@ -984,7 +984,6 @@ fn a_token_copy_is_never_buffered_in_the_hosts_temporary_folder() {
 #[cfg(unix)]
 #[test]
 fn the_write_script_creates_a_private_file_and_never_replaces_one() {
-    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     let home = tempfile::tempdir().unwrap();
     let run = |contents: &str, length: usize| {
@@ -995,12 +994,7 @@ fn the_write_script_creates_a_private_file_and_never_replaces_one() {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(contents.as_bytes())
-            .unwrap();
+        feed(&mut child, contents);
         child.wait().unwrap().code()
     };
     let file = home.path().join(".codex/auth.json");
@@ -1032,7 +1026,6 @@ fn write_script(
     path: Option<&std::path::Path>,
     contents: &str,
 ) -> (Option<i32>, String) {
-    use std::io::Write as _;
     let mut command = std::process::Command::new("/bin/sh");
     command
         .args(["-c", WRITE, SCRIPT_NAME, ".codex", "auth.json"])
@@ -1048,17 +1041,27 @@ fn write_script(
         command.env("PATH", joined);
     }
     let mut child = command.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(contents.as_bytes())
-        .unwrap();
+    feed(&mut child, contents);
     let out = child.wait_with_output().unwrap();
     (
         out.status.code(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+/// Writes `contents` to the standard input of [`WRITE`] and closes it. The
+/// script refuses an unsafe folder or an existing file before it reads a
+/// byte, and may have exited already: a closed pipe is that refusal, which
+/// its exit code reports, as the host exec does for a request whose input
+/// is not atomic.
+#[cfg(unix)]
+fn feed(child: &mut std::process::Child, contents: &str) {
+    use std::io::Write as _;
+    let mut stdin = child.stdin.take().unwrap();
+    match stdin.write_all(contents.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        written => written.unwrap(),
+    }
 }
 
 /// What the write left in `~/.codex`.
@@ -1273,6 +1276,7 @@ async fn run_probe_with(
 
 /// Reviews a copy whose probe printed `probed`, confirms it, and returns
 /// what the review found and the question the native dialog asked.
+#[cfg(unix)]
 async fn confirmed_question(probed: ExecOutput) -> (OtherUsers, String) {
     let r = rig().await;
     *r.host.probe.lock().unwrap() = Some(probed);
@@ -1290,7 +1294,7 @@ async fn confirmed_question(probed: ExecOutput) -> (OtherUsers, String) {
 }
 
 /// One login from the same address twice, as `who` lists it.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const SHARED_LOGIN: &[(&str, &str)] = &[
     (
         "who",

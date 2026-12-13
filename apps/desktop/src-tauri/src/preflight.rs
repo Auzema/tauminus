@@ -644,6 +644,18 @@ mod tests {
     }
     #[cfg(windows)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
+    #[expect(
+        clippy::print_stderr,
+        reason = "says which shell the Windows runner started, for a failure to read"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one slow preference read raced against each shell start"
+    )]
     fn a_slow_preference_read_never_starts_a_different_local_shell() {
         use crate::ipc_tests::{app_with_builder, call};
         use serde_json::json;

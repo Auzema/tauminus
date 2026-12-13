@@ -39,22 +39,23 @@ function unitWidth(unit: string): CSSProperties & Record<`--${string}`, string> 
   return { "--tm-unit-w": `${unit.length}ch` };
 }
 
-/** Spaces and nonbreaking spaces look alike in the single-line picker. */
+/** Ignore collapsed whitespace and invisible formatting when comparing saved names. */
 function identityLabelKey(text: string): string {
-  return text.trim().replace(/\s+/gu, " ");
+  return text
+    .replaceAll(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .trim()
+    .replace(/\s+/gu, " ");
 }
 
 function identityOptions(identities: readonly IdentityView[], value: string): SelectOption[] {
-  const none = "No default identity";
-  const unavailable = "Saved identity unavailable";
-  const labels = new Set([none, unavailable]);
+  const labels = new Set<string>();
   const duplicates = new Set<string>();
   for (const { name } of identities) {
     const key = identityLabelKey(name);
     if (labels.has(key)) duplicates.add(key);
     labels.add(key);
   }
-  const options: SelectOption[] = [{ value: "", label: none }];
+  const options: SelectOption[] = [{ value: "", label: "No default identity" }];
   for (const { id, name, user } of identities) {
     let label = name;
     let key = identityLabelKey(name);
@@ -67,10 +68,10 @@ function identityOptions(identities: readonly IdentityView[], value: string): Se
       } while (labels.has(key));
       labels.add(key);
     }
-    options.push({ value: id, label });
+    options.push({ value: id, label: `Vault · ${label}`, searchLabel: label });
   }
   if (!options.some((option) => option.value === value)) {
-    options.push({ value, label: unavailable, disabled: true });
+    options.push({ value, label: "Saved identity unavailable", disabled: true });
   }
   return options;
 }

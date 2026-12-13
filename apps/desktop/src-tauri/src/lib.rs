@@ -1163,6 +1163,21 @@ fn manage_clipboard_gate<R: tauri::Runtime>(app: &tauri::App<R>, sessions: Arc<S
     )));
 }
 
+/// The cloud services, and the expiry of the machines they launched.
+fn manage_cloud<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::Path) {
+    app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
+    app.manage(cloud::managed::Managed::configured(
+        config_dir.join("managed-worktree-machines"),
+    ));
+    app.manage(cloud::azure::Azure::new(
+        config_dir,
+        tauminus_cloud::Clis::new(),
+    ));
+    let machines = cloud::machines::Machines::new(config_dir, tauminus_cloud::Clis::new());
+    machines.start_expiry();
+    app.manage(machines);
+}
+
 /// Builds every adapter and use case and hands them to Tauri as state. The
 /// app and the IPC tests share it, so a command never asks for state the
 /// app does not manage.
@@ -1183,17 +1198,7 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         .set_transfer_host(Arc::clone(&transfers) as Arc<dyn tauminus_app::ports::TransferHost>);
     app.manage(transfers);
     app.manage(zmodem::Choosing::default());
-    app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
-    app.manage(cloud::managed::Managed::configured(
-        config_dir.join("managed-worktree-machines"),
-    ));
-    app.manage(cloud::azure::Azure::new(
-        &config_dir,
-        tauminus_cloud::Clis::new(),
-    ));
-    let machines = cloud::machines::Machines::new(&config_dir, tauminus_cloud::Clis::new());
-    machines.start_expiry();
-    app.manage(machines);
+    manage_cloud(app, &config_dir);
     app.manage(zmodem::ReceiveRoot(
         downloads
             .or_else(|| home.as_ref().map(|home| home.join("Downloads")))
@@ -1610,7 +1615,6 @@ pub fn run() -> anyhow::Result<()> {
                 .set_show(Box::new(move |title, body, sound| {
                     notices::activity::native(&notifier, &title, &body, sound)
                         .show()
-                        .map(|_| ())
                         .map_err(|e| e.to_string())
                 }));
             attach_main_window(app)?;

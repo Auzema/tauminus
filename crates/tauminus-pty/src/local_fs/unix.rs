@@ -329,7 +329,7 @@ fn protected_copy_base(path: &Path, dev: u64) -> io::Result<Option<File>> {
             return Ok(None);
         }
         #[cfg(target_os = "macos")]
-        if macos_acl::has_macos_extended_acl(&directory)? {
+        if has_macos_extended_acl(&directory)? {
             return Ok(None);
         }
     }
@@ -644,7 +644,7 @@ pub(crate) use macos_acl::has_macos_extended_acl;
 
 #[cfg(target_os = "macos")]
 pub(super) fn verify_no_macos_acl(file: &File, path: &Path) -> Result<(), FsError> {
-    match macos_acl::has_macos_extended_acl(file) {
+    match has_macos_extended_acl(file) {
         Ok(false) => Ok(()),
         Ok(true) => Err(acl_error(
             path,

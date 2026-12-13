@@ -14,6 +14,8 @@ import { EMPTY, typeaheadMatch, typeaheadPush } from "./typeahead.ts";
 export interface SelectOption {
   value: string;
   label: string;
+  /** Text matched when typing in the list. Defaults to the visible label. */
+  searchLabel?: string;
   disabled?: boolean;
   /** Why the option is unavailable, shown beside its label. */
   reason?: string;
@@ -173,7 +175,7 @@ export function Select({
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       typed.current = typeaheadPush(typed.current, e.key, e.timeStamp);
       const n = typeaheadMatch(
-        options.map((o) => o.label),
+        options.map((o) => o.searchLabel ?? o.label),
         options.map((o) => o.disabled === true),
         hi,
         typed.current.text,

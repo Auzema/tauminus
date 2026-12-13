@@ -427,6 +427,7 @@ pub(crate) struct CloudMachineInventory {
 impl CloudMachineAsk {
     fn tag(&self) -> String {
         use sha2::{Digest as _, Sha256};
+        use std::fmt::Write as _;
         let hashed = !matches!(self.scope, CloudMachineScope::Ec2(_));
         if !hashed && self.checkout.is_none() {
             return self.worktree.clone();
@@ -440,7 +441,6 @@ impl CloudMachineAsk {
         let digest = hash.finalize();
         // GCE label values have a 63-byte limit. Preserve existing EC2 checkout tags.
         let bytes = if hashed { &digest[..28] } else { &digest[..] };
-        use std::fmt::Write as _;
         let mut tag = String::from("task-");
         for byte in bytes {
             write!(&mut tag, "{byte:02x}").expect("writing to String");

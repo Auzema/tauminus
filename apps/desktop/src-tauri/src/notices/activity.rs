@@ -68,7 +68,7 @@ pub(crate) fn transfers<R: Runtime>(app: AppHandle<R>) {
                         transfer_title(notice),
                     );
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }

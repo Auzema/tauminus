@@ -9,15 +9,12 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tauminus_domain::{PANE_LAUNCH_FORMAT, PANE_TAG_FORMAT, SshTarget};
+use tauminus_domain::{PANE_LAUNCH_FORMAT, PANE_TAG_FORMAT};
 
 use super::*;
-use crate::fakes::{login, prompter};
-use crate::ports::{
-    BoxFuture, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection, SshConnector,
-    TunnelError,
-};
-use crate::{Connections, SessionConfig};
+use crate::SessionConfig;
+use crate::fakes::login;
+use crate::ports::BoxFuture;
 
 /// The window the host has `pane` in: a split window holds all its panes.
 fn window_of_pane(state: &State, pane: u32) -> String {
@@ -3272,11 +3269,15 @@ mod real {
     use tokio::process::{Child, Command};
 
     use super::*;
+    use crate::fakes::prompter;
     use crate::host_access::SshHosts;
     use crate::host_links::TmuxSessionIdentity;
-    use crate::ports::ControlChannel;
-    use crate::{AttachRequest, Attached, AttachedHow, LoginSource, SavedLiveKey};
-    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
+    use crate::ports::{
+        ControlChannel, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection,
+        SshConnector, TunnelError,
+    };
+    use crate::{AttachRequest, Attached, AttachedHow, Connections, LoginSource, SavedLiveKey};
+    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey, SshTarget};
 
     struct Local {
         tmp: std::path::PathBuf,
@@ -5003,13 +5004,21 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
         let at = window as usize - 1;
         let host = host_pane_of(world, window);
         let label = format!("{moves:?}: window {window}");
+        // A session on a pane the host moved is ended by the step that moved
+        // the map, or by tmux's refusal of its capture; the end reaches the
+        // view through the session's pump, a moment later.
+        if let Some((_, sink, pane)) = sessions[at].as_ref()
+            && *pane != host
+        {
+            until(
+                &format!("{label}: the session on a pane the host moved ends"),
+                || !lock(&sink.exits).is_empty(),
+            )
+            .await;
+        }
         let live = sessions[at]
             .as_ref()
             .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane == host);
-        let stale_live = sessions[at]
-            .as_ref()
-            .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane != host);
-        assert!(!stale_live, "{label}: still live on a pane the host moved");
         if !live {
             if let Some((old, _, _)) = sessions[at].take() {
                 let _ = world.sessions.close(old);

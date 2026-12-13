@@ -73,7 +73,7 @@ impl VerifiedRunCaller {
         self.connection.as_ref()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn with_test_connection(
         mut self,
         connection: Arc<dyn crate::ports::SshConnection>,

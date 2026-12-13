@@ -17,14 +17,23 @@ use super::{DRAIN, LocalHost, REMOTE, forward_path, removes, take};
 pub(super) const STREAM_CHUNKS: usize = 64;
 
 /// After a kill, how long the program may take to be gone.
+#[cfg(unix)]
 const KILL_WAIT: Duration = Duration::from_secs(5);
 /// After the program ended, how long its process group may take to empty.
+#[cfg(unix)]
 const GROUP_WAIT: Duration = Duration::from_secs(2);
 
 /// How a program is ended. A zero grace is the immediate kill of every call that cannot be
 /// stopped on request.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Ending {
+    #[cfg_attr(
+        not(unix),
+        expect(
+            dead_code,
+            reason = "only Unix asks a process group to stop; elsewhere a stop kills at once"
+        )
+    )]
     pub(super) grace: Duration,
     /// Kill the group when the grace runs out. Never for a program started through `sudo`:
     /// a killed `sudo` cannot forward a signal to the root-owned program behind it.

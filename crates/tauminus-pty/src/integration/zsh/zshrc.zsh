@@ -57,16 +57,20 @@ if [[ -o interactive && -z ${__tauminus_marks-} ]]; then
         # Without glob_subst, which a user may set, the marks are matched as
         # they are written.
         emulate -L zsh
-        local head=$'%{\e]133;A\a%}' end=$'%{\e]133;B\a%}' rest
+        local head=$'%{\e]133;A\a%}' end=$'%{\e]133;B\a%}' rest report
         if [[ -n $__tauminus_ran ]]; then
             printf '\e]133;D;%s\a' "$__tauminus_status"
             __tauminus_ran=
         fi
         __tauminus_folder
-        while [[ $PS1 == *$head* ]]; do
-            rest=${PS1#*$head}
-            # A report is percent-encoded, so its first BEL ends it.
-            if [[ $rest == $'%{\e]7;'* ]]; then rest=${rest#*$'\a%}'}; fi
+        # Each pass goes by what the cut took, so it ends.
+        while rest=${PS1#*$head}; [[ $rest != "$PS1" ]]; do
+            # A report is percent-encoded, so its first BEL ends it. A user's
+            # own, ended otherwise, has other text before that BEL and stays.
+            report=${rest%%$'\a%}'*}
+            if [[ $rest == $'%{\e]7;'* && $report != *'%{'*'%{'* ]]; then
+                rest=${rest#*$'\a%}'}
+            fi
             PS1=${PS1%%$head*}$rest
         done
         PS1=$head$__tauminus_here${PS1//$end/}$end

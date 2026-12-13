@@ -17,12 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::status_subscriptions::{app_with_events, expect_delivery};
-use super::{SecretFlowCanaries, call};
+use super::{SecretFlowCanaries, call, sshd};
 use crate::settings::StateDb;
-
-// Use the same owned loopback sshd and key generator as the M3/M4 transport tests.
-#[path = "../../../../../crates/tauminus-ssh/tests/support/mod.rs"]
-mod sshd;
 
 const MASTER: &str = "fixture-228-discovery-master";
 const PHRASE: &str = r"fixture-228\discovery-key-passphrase";
@@ -111,11 +107,15 @@ fn check_upload(app: &App<MockRuntime>, host: &str, local: &Path, remote: &Path)
     )
     .unwrap();
     let session = opened["id"].as_u64().unwrap();
+    // The user picked the file and approved the remote folder, as the SFTP pane asks.
+    let plan = app
+        .state::<crate::files::grants::TransferGrants>()
+        .upload_plan(&source, u32::try_from(session).unwrap(), remote);
     let upload = |into: &Path| {
         call(
             app,
             "transfer_upload",
-            json!({"id": session, "local": source, "into": into, "overwrite": false}),
+            json!({"id": session, "local": source, "into": into, "overwrite": false, "plan": plan}),
         )
     };
     let mut notices = app.state::<Arc<Files>>().notice_events();
@@ -148,7 +148,7 @@ fn check_upload(app: &App<MockRuntime>, host: &str, local: &Path, remote: &Path)
     std::fs::create_dir(&refused).unwrap();
     assert_eq!(
         upload(&refused).unwrap_err(),
-        json!({"code": "not_found", "message": "no such file session", "class": null})
+        super::local_transfer::closed_session_refusal()
     );
     let remaining = call(app, "transfers_status", json!({})).unwrap();
     assert_eq!(remaining, rows);

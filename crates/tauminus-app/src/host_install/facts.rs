@@ -3573,11 +3573,13 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         vec!["tauminus", "tok", programs, first, second]
     }
 
+    #[cfg(unix)]
     const STEP: &str = "0123456789abcdef0123456789abcdef";
 
     /// What a `ps` stub starts with: the pid of the check that runs it. The stub walks up through
     /// the parents that run the same shell as itself (the shells the check's `$(...)` and function
     /// call put in between) and stops at the last one: the check. Its parent is the test.
+    #[cfg(unix)]
     const ME_DEF: &str = r#"A="$*"; ME=$PPID; n=0; while [ "$n" -lt 8 ]; do { read -r s < /proc/$ME/stat; } 2>/dev/null; s=${s##*) }; set -- $s; up=${2:-}; [ -n "$up" ] && [ /proc/$up/exe -ef /proc/$$/exe ] || break; ME=$up; n=$((n+1)); done; "#;
 
     /// A `ps` for the token check. The headerless `pid ppid args` listing is `procs` (one row per

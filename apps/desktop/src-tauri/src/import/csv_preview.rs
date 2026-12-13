@@ -130,6 +130,10 @@ pub(crate) struct CsvColumn {
 
 #[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the preview shows about one row, not a state machine"
+)]
 pub(crate) struct CsvRow {
     source_item: u32,
     name: String,
@@ -266,7 +270,7 @@ pub(crate) async fn csv_remap(
 }
 
 impl CsvImport {
-    /// Vault metadata is served by identities_list, separately from the picked file.
+    /// Vault metadata is served by `identities_list`, separately from the picked file.
     pub(crate) async fn identities(
         &self,
         token: u32,
@@ -283,7 +287,11 @@ impl CsvImport {
             .entries
             .iter()
             .filter(|(_, row)| !row.identity_changed())
-            .filter_map(|(_, row)| row.identity.as_ref().map(|id| id.as_str()))
+            .filter_map(|(_, row)| {
+                row.identity
+                    .as_ref()
+                    .map(tauminus_domain::IdentityId::as_str)
+            })
             .collect();
         identities.retain(|identity| reviewed.contains(identity.id.as_str()));
         Ok(identities)
@@ -595,6 +603,10 @@ pub(crate) async fn csv_import_chosen(
     apply(&import, hosts.book()?, token, chosen).await
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one import under the preview lock: check the choice, recheck the rows, save, report"
+)]
 async fn apply(
     import: &CsvImport,
     book: &HostBook,
@@ -1755,6 +1767,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one preview, its concurrent edits and the save that rechecks them"
+    )]
     async fn moba_rechecks_the_selected_duplicate_and_inherited_login_before_saving() {
         let dir = scratch("moba-reviewed-login");
         let path = dir.join("sessions.ini");
@@ -1865,6 +1881,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one preview, its concurrent edits and the save that rechecks them"
+    )]
     async fn file_import_requires_the_reviewed_identity_even_with_the_same_user_and_port() {
         use tauminus_app::settings::{MemorySettingsStore, SettingsBook};
         use tauminus_app::state::MemoryStateStore;
@@ -2114,7 +2134,7 @@ mod tests {
         assert_eq!(web.address.as_str(), "web.example");
         assert_eq!(web.settings.port, Some(2222));
         assert_eq!(
-            web.settings.user.as_ref().map(|u| u.as_str()),
+            web.settings.user.as_ref().map(UserName::as_str),
             Some("deployer")
         );
         assert_eq!(
