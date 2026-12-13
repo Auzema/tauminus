@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { AGENT_GROUPS, CHECK_NAME as GROUP_LABEL } from "@/features/hosts/add-host-environment.ts";
 import { familyOfText } from "@/features/hosts/project-dialog.ts";
 
 import { AgentIcon, BrandMark, ShellIcon } from "@/design/BrandMark.tsx";
@@ -27,17 +28,6 @@ import type {
 import { InstallDialog } from "./InstallDialog.tsx";
 import { Chip, Item, Pill, SectionHead, type Tone } from "./parts.tsx";
 
-const GROUP_LABEL: Record<string, string> = {
-  os: "System",
-  shells: "Shells",
-  access: "Account",
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  gemini: "Gemini CLI",
-  runtimes: "tmux and Herdr",
-};
-
 const STATUS_LABEL: Record<string, string> = {
   found: "Found",
   notFound: "Not found",
@@ -52,7 +42,7 @@ const STATUS_TONE: Record<string, Tone> = {
   failed: "bad",
 };
 
-const AGENT_GROUPS = new Set(["claude", "codex", "opencode", "gemini"]);
+const agents = new Set<string>(AGENT_GROUPS);
 
 type Probe = InventoryView["probes"][number];
 type Found = Probe["data"][number];
@@ -134,7 +124,7 @@ function FoundChips({ probe, item }: { probe: Probe; item: Found }) {
       {probe.group === "shells" ? <ShellIcon name={item.path || item.name} size={12} /> : null}
       <span>{probe.group === "shells" ? shellLabel(item.name) : item.name}</span>
       {version ? <Chip>{version}</Chip> : null}
-      {AGENT_GROUPS.has(probe.group) ? (
+      {agents.has(probe.group) ? (
         <Pill tone={item.signedIn === "signedIn" ? "ok" : "off"}>
           {SIGNED_IN[item.signedIn] ?? item.signedIn}
         </Pill>
@@ -284,10 +274,12 @@ export function EnvironmentPanel({
     shells && (shells.status === "found" || shells.status === "failed") ? shells.data : [];
   const usable = shells?.status === "found";
   const login = choices.find((s) => s.login);
-  const localWindows =
-    host === null &&
-    ((inventory?.defaultShell && familyOfText(inventory.defaultShell) === "windows") ||
-      choices.some((shell) => familyOfText(shell.path) === "windows"));
+  const probes = inventory?.probes ?? [];
+  const windows =
+    probes.some((p) => p.group === "os" && p.data.some((d) => /^windows/iu.test(d.name))) ||
+    (inventory?.defaultShell && familyOfText(inventory.defaultShell) === "windows") ||
+    choices.some((shell) => familyOfText(shell.path) === "windows");
+  const localWindows = host === null && windows;
   const current = inventory?.defaultShell ?? (localWindows ? "" : login?.path);
   const shellOptions = choices.map((shell) => {
     const short =
@@ -302,9 +294,8 @@ export function EnvironmentPanel({
   });
   if (localWindows) shellOptions.unshift({ value: "", label: "System default", disabled: false });
 
-  const probes = inventory?.probes ?? [];
   // Agents a check read and did not find fold into one quiet line, as the launcher does.
-  const absent = probes.filter((p) => AGENT_GROUPS.has(p.group) && p.status === "notFound");
+  const absent = probes.filter((p) => agents.has(p.group) && p.status === "notFound");
   const listed = probes.filter((p) => !absent.includes(p));
   const seen = probes.flatMap((p) => (p.observedMs === null ? [] : [p.observedMs]));
   const checkedAt = seen.length ? Math.max(...seen) : undefined;
@@ -448,7 +439,7 @@ export function EnvironmentPanel({
                   </EnvironmentHelp>
                 }
                 actions={
-                  installs && p.group === "runtimes" && read(p) ? (
+                  installs && !windows && p.group === "runtimes" && read(p) ? (
                     <>
                       {offersTmux(p) ? (
                         <Button size="sm" onClick={() => setInstalling("tmux")}>
@@ -477,6 +468,12 @@ export function EnvironmentPanel({
               </li>
             ) : null}
           </ul>
+          {windows && installs && probes.some((p) => p.group === "runtimes" && read(p)) ? (
+            <p className="tm-set-desc">
+              Windows uses plain terminals. For sessions that survive a disconnect, choose a saved
+              SSH host with tmux.
+            </p>
+          ) : null}
         </>
       ) : null}
       {installs && installing ? (

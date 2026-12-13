@@ -536,6 +536,8 @@
     border-radius: var(--tm-radius-sm);
     background: var(--tm-tooltip-bg);
     color: var(--tm-tooltip-fg);
+    white-space: pre-line;
+    overflow-wrap: anywhere;
     box-shadow: var(--tm-elev-2);
     font-size: var(--tm-fs-xs);
     font-weight: 500;

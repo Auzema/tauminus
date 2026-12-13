@@ -231,6 +231,26 @@ async function staysBeforeReady(dialog: ReturnType<typeof page.getByRole>) {
 }
 
 describe("Add host steps 3 to 5", () => {
+  it("lists each Debian shell once and keeps both bash paths selectable", async () => {
+    const usr = { ...BASH, path: "/usr/bin/bash", login: false };
+    const preflight = new ScriptedPreflight(
+      view([probe("shells", "found", [BASH, ZSH, usr]), probe("runtimes", "notFound")]),
+    );
+    const made = await setup(preflight);
+    await open(made);
+    await connect();
+    await expect.element(page.getByText("Shells: bash, zsh (login: bash)")).toBeVisible();
+    await button("Default shell").click();
+    const options = page.getByRole("option", { name: /bash/ });
+    expect(options.elements()).toHaveLength(2);
+    await expect.element(options.first()).toHaveTextContent("bash 5.2 (/bin/bash)");
+    await expect.element(options.last()).toHaveTextContent("bash 5.2 (/usr/bin/bash)");
+    await options.last().click();
+    await page.getByRole("radio", { name: /Continue without persistence/ }).click();
+    await button("Continue").click();
+    await expect.poll(() => preflight.savedShells).toEqual([usr.path]);
+  });
+
   it("runs preflight once the try signed in, then reaches Ready and opens a Home project", async () => {
     const preflight = new ScriptedPreflight(WITH_TMUX);
     const made = await setup(preflight);
@@ -339,6 +359,9 @@ describe("Add host steps 3 to 5", () => {
     const made = await setup(new ScriptedPreflight(WITH_TMUX), { defaultRuntime: "tmux" });
     await open(made);
     await connect();
+    await expect
+      .element(page.getByText(/lab is saved.*only to the session you open now/))
+      .toBeVisible();
     const survives = page.getByTestId("runtime-survives");
     await expect
       .element(survives)
@@ -396,6 +419,75 @@ describe("Add host steps 3 to 5", () => {
     expect(tabs.map((t) => t.project)).toEqual([projects[0]?.id]);
     expect(made.app.workspace.focusedSpec()).toMatchObject({ kind: "host", hostId: HOST_ID });
     expect(preflight.savedShells).toEqual([ZSH.path]);
+  });
+
+  it("reconnects before planning, and retries a cancelled login with the same choices", async () => {
+    const installs = new FakeInstalls();
+    const made = await setup(new ScriptedPreflight(BARE), { installs });
+    await open(made);
+    await connect();
+    made.projects.requirePassword(HOST_ID);
+    await button("Default shell").click();
+    await page.getByRole("option", { name: /zsh/ }).click();
+    const tmux = page.getByRole("radio", { name: /Install tmux/ });
+    await tmux.click();
+    expect(made.projects.prompts()).toEqual([]);
+    await button("Install tmux").click();
+    const login = page.getByRole("dialog", { name: `Password for ops@${HOST_ID}` });
+    await expect.element(login).toBeVisible();
+    expect(installs.calls).toEqual([]);
+    await login.getByRole("button", { name: "Cancel" }).click();
+    await expect
+      .element(page.getByRole("alert"))
+      .toHaveTextContent("Could not connect to lab: the login was cancelled");
+    await expect.element(current("Choose environment")).toHaveAttribute("aria-current", "step");
+    await expect.element(tmux).toBeChecked();
+    await expect.element(button("Default shell")).toHaveTextContent("zsh 5.9 (/usr/bin/zsh)");
+    await button("Retry install").click();
+    await expect.element(login).toBeVisible();
+    expect(installs.calls).toEqual([]);
+    await userEvent.keyboard(`${FAKE_PASSWORD}{Enter}`);
+    await expect.element(page.getByLabelText("Commands")).toBeVisible();
+    expect(installs.calls.filter((call) => call.startsWith("plan"))).toHaveLength(1);
+    expect(installs.calls.filter((call) => call.startsWith("run"))).toEqual([]);
+    expect(made.app.hosts.getSnapshot().view.hosts.map((h) => h.id)).toEqual([HOST_ID]);
+  });
+
+  it("shows the manual Herdr instructions without asking for another login", async () => {
+    const installs = new FakeInstalls();
+    const made = await setup(new ScriptedPreflight(BARE), { installs });
+    await open(made);
+    await connect();
+    made.projects.requirePassword(HOST_ID);
+    await page.getByRole("radio", { name: /Install Herdr Core/ }).click();
+    await button("Install Herdr Core").click();
+    await expect
+      .element(page.getByText("Herdr Core has no package-manager source to install from."))
+      .toBeVisible();
+    expect(made.projects.prompts()).toEqual([]);
+    expect(installs.calls).toEqual([`plan ${HOST_ID} herdr-core`]);
+  });
+
+  it("drops a delayed reconnect when the wizard closes before the plan opens", async () => {
+    const installs = new FakeInstalls();
+    const made = await setup(new ScriptedPreflight(BARE), { installs });
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reconnect = vi.spyOn(made.app.projects, "connect").mockReturnValue(pending);
+    await open(made);
+    await connect();
+    await page.getByRole("radio", { name: /Install tmux/ }).click();
+    await button("Install tmux").click();
+    expect(reconnect).toHaveBeenCalledWith(HOST_ID, expect.any(Function));
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => made.closed).toEqual(["closed"]);
+    release();
+    await pending;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(installs.calls).toEqual([]);
+    expect(page.getByRole("dialog", { name: /Install tmux on lab/ }).elements()).toHaveLength(0);
   });
 
   it("installs only from its button, re-checks, and says the version was re-checked", async () => {

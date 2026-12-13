@@ -413,6 +413,7 @@ pub const READERS: &[&str] = &[
     "agents.codexArgs",
     "agents.opencodeArgs",
     "agents.geminiArgs",
+    "agents.agyArgs",
     "agents.customArgs",
     "agents.customExecutable",
     "notify.input",
@@ -538,6 +539,7 @@ pub const BUILTIN: &[Definition] = &[
     agent_args("agents.codexArgs"),
     agent_args("agents.opencodeArgs"),
     agent_args("agents.geminiArgs"),
+    agent_args("agents.agyArgs"),
     agent_args("agents.customArgs"),
     Definition {
         id: "agents.customExecutable",

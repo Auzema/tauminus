@@ -53,7 +53,10 @@ impl TokenDestination {
                 file: ".env",
                 format: TokenFormat::DotEnv("GEMINI_API_KEY"),
             }),
-            AgentCli::ClaudeCode | AgentCli::OpenCode | AgentCli::Custom => None,
+            AgentCli::ClaudeCode
+            | AgentCli::OpenCode
+            | AgentCli::Antigravity
+            | AgentCli::Custom => None,
         }
     }
 

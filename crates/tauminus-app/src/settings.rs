@@ -198,6 +198,7 @@ fn check_value(def: &Definition, value: &Value) -> Result<(), SettingsError> {
             | "agents.codexArgs"
             | "agents.opencodeArgs"
             | "agents.geminiArgs"
+            | "agents.agyArgs"
     ) {
         return Ok(());
     }

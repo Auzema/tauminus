@@ -6,8 +6,39 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use tauminus_domain::OsFamily;
 
-pub(super) const GROUPS: [&str; 8] = [
-    "os", "shells", "access", "claude", "codex", "opencode", "gemini", "runtimes",
+pub const GROUPS: [&str; 10] = [
+    "os",
+    "shells",
+    "access",
+    "claude",
+    "codex",
+    "opencode",
+    "gemini",
+    "agy",
+    "other-clis",
+    "runtimes",
+];
+
+/// These can be selected as custom commands. Looking up a path never runs the tool.
+pub const OTHER_CLIS: &[&str] = &[
+    "aider",
+    "amp",
+    "cline",
+    "copilot",
+    "cursor-agent",
+    "droid",
+    "goose",
+    "grok",
+    "hermes",
+    "kilo",
+    "kilocode",
+    "kiro-cli",
+    "mistral-vibe",
+    "ollama",
+    "omp",
+    "pi",
+    "qwen",
+    "vibe",
 ];
 
 #[cfg(test)]
@@ -89,6 +120,22 @@ pub(super) fn argv_for(family: OsFamily, group: &str, cached: Option<&str>) -> V
     }
 }
 
+// A non-interactive SSH login often omits the user's installation directories.
+// Look there only after PATH, without sourcing shell profiles or walking the filesystem.
+pub const POSIX_CLI_LOOKUP: &str = r#"locate_cli() {
+  candidate=$(command -v "$1") || candidate=
+  case "$candidate" in
+    /*) if [ -f "$candidate" ] && [ -x "$candidate" ]; then printf '%s' "$candidate"; return; fi;;
+  esac
+  case "$1" in tmux|herdr-core) return 1;; esac
+  case "${HOME:-}" in /*) ;; *) return 1;; esac
+  for bin in .local/bin .opencode/bin .agy/bin .antigravity/bin .antigravity/antigravity/bin .npm-global/bin .bun/bin .volta/bin .cargo/bin; do
+    candidate=$HOME/$bin/$1
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then printf '%s' "$candidate"; return; fi
+  done
+  return 1
+}"#;
+
 const POSIX: &str = r#"set -eu
 export LC_ALL=C
 found() { printf 'found\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5"; }
@@ -112,9 +159,7 @@ auth() {
   printf '\n'
 }
 discover() {
-  path=$(command -v "$1") || return 0
-  case "$path" in /*) ;; *) return 0;; esac
-  [ -x "$path" ] || return 0
+  path=$(locate_cli "$1") || return 0
   emit "$1" "$path" "$2" no
   case "$1" in codex|claude) auth "$1" "$path";; esac
 }
@@ -145,10 +190,12 @@ found root "$root" '' unknown no"#
         "codex" => "discover codex --version".into(),
         "opencode" => "discover opencode --version".into(),
         "gemini" => "discover gemini --version".into(),
+        "agy" => "discover agy --version".into(),
+        "other-clis" => format!("for cli in {}; do discover \"$cli\" ''; done", OTHER_CLIS.join(" ")).into(),
         "runtimes" => "discover tmux -V\ndiscover herdr-core --version".into(),
         _ => unreachable!("fixed probe group"),
     };
-    format!("{POSIX}\n{body}\n")
+    format!("{POSIX}\n{POSIX_CLI_LOOKUP}\n{body}\n")
 }
 
 /// Every shell name the POSIX probe looks up on PATH, in one place. The login shell and
@@ -366,7 +413,10 @@ function Emit($name, $path, $arguments, $login = 'no') {
   [Console]::Write((Native $path $arguments))
   [Console]::WriteLine("`tunknown`t$login")
 }
-function Discover($name, $flag) {
+"#;
+
+/// Shared by preflight and explicit CLI checks. Only absolute local paths are eligible.
+pub const WINDOWS_CLI_LOOKUP: &str = r"function LocateCli($name) {
   # Every match, then one by a fixed preference: a real executable, then the command
   # shims, and a PowerShell script last because an execution policy may refuse it while a
   # .cmd shim of the same package still runs.
@@ -376,8 +426,39 @@ function Discover($name, $flag) {
     $command = Get-Command ($name + $wanted) -All -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($command) { break }
   }
-  if (!$command) { return }
-  $path = $command.Source
+  if ($command) { return $command.Source }
+  if ($name -in @('tmux','herdr-core')) { return }
+  $homeDir = [Environment]::GetFolderPath('UserProfile')
+  $appData = [Environment]::GetFolderPath('ApplicationData')
+  $localData = [Environment]::GetFolderPath('LocalApplicationData')
+  $bins = @(
+    [IO.Path]::Combine($homeDir,'.local\bin'),
+    [IO.Path]::Combine($homeDir,'.opencode\bin'),
+    [IO.Path]::Combine($homeDir,'.agy\bin'),
+    [IO.Path]::Combine($homeDir,'.antigravity\bin'),
+    [IO.Path]::Combine($homeDir,'.antigravity\antigravity\bin'),
+    [IO.Path]::Combine($homeDir,'.bun\bin'),
+    [IO.Path]::Combine($homeDir,'.cargo\bin'),
+    [IO.Path]::Combine($homeDir,'scoop\shims'),
+    [IO.Path]::Combine($appData,'npm'),
+    [IO.Path]::Combine($localData,'agy\bin'),
+    [IO.Path]::Combine($localData,'Volta\bin'),
+    [IO.Path]::Combine($localData,'pnpm'),
+    [IO.Path]::Combine($localData,'Programs\Antigravity\bin')
+  )
+  foreach ($bin in $bins) {
+    if ($bin -notmatch '^[a-z]:[\\/]') { continue }
+    foreach ($ext in @('.exe','.com','.cmd','.bat','.ps1')) {
+      $candidate = [IO.Path]::Combine($bin, $name + $ext)
+      if ([IO.File]::Exists($candidate)) { return $candidate }
+    }
+  }
+}";
+
+const WINDOWS_DISCOVER: &str = r#"function Discover($name, $flag) {
+  $path = LocateCli $name
+  if (!$path) { return }
+  if (!$flag) { Found $name $path ''; return }
   Emit $name $path @($flag)
   if ($name -in @('claude','codex')) {
     [Console]::Write("auth`t$name`t")
@@ -395,6 +476,7 @@ pub(super) fn windows_prelude() -> &'static str {
 }
 
 pub(super) fn windows(group: &str) -> String {
+    let extra;
     let body = match group {
         "os" => {
             "Found Windows $env:PROCESSOR_ARCHITECTURE ([Environment]::OSVersion.Version.ToString())"
@@ -424,8 +506,16 @@ foreach ($name in @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'bash.exe', 'zsh.ex
         "codex" => "Discover codex --version",
         "opencode" => "Discover opencode --version",
         "gemini" => "Discover gemini --version",
+        "agy" => "Discover agy --version",
+        "other-clis" => {
+            extra = format!(
+                "foreach ($cli in @('{}')) {{ Discover $cli '' }}",
+                OTHER_CLIS.join("','")
+            );
+            &extra
+        }
         "runtimes" => "Discover tmux -V\nDiscover herdr-core --version",
         _ => unreachable!("fixed probe group"),
     };
-    format!("{WINDOWS}\n{body}\nexit 0\n")
+    format!("{WINDOWS}\n{WINDOWS_CLI_LOOKUP}\n{WINDOWS_DISCOVER}\n{body}\nexit 0\n")
 }

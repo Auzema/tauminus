@@ -787,7 +787,7 @@ it("reads the host agent inventory and rescans only when requested", async () =>
     />,
   );
   await expect
-    .element(screen.getByText(/^Tauminus starts an agent only when you choose it in New tab\./u))
+    .element(screen.getByText(/^Use New tab for a single agent\. In Orchestration Studio/u))
     .toBeVisible();
   await expect.element(screen.getByText(/^Not checked yet\./u)).toBeVisible();
   // A custom command has no check, so its status source shows before any.

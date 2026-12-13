@@ -923,8 +923,48 @@ mod integrated {
             )
             .is_some()
         );
-        run(&mut handle, "cmd /c exit 3", 3).await;
-        run(&mut handle, "Write-Output ok", 0).await;
+        // Older ConPTY can deliver the OSCs before the text they mark. The
+        // input mark must follow this prompt, even on an empty Enter, and
+        // the output must be between C and D, not under the next prompt.
+        let prompt = |out: &[u8]| {
+            let input = find(out, PROMPT_END).unwrap();
+            assert!(
+                find(&out[..input], b"PS ").is_some(),
+                "input before prompt: {:?}",
+                String::from_utf8_lossy(out)
+            );
+        };
+        prompt(&seen);
+        for (line, status, output) in [
+            ("echo hi", 0, "hi"),
+            ("cmd /c exit 1", 1, ""),
+            ("", 0, ""),
+            ("echo next", 0, "next"),
+        ] {
+            let mut out = Vec::new();
+            if line.is_empty() {
+                handle
+                    .input
+                    .send(TerminalInput::Data(b"\r".to_vec()))
+                    .await
+                    .unwrap();
+                read_to(&mut handle, PROMPT_END, &mut out).await;
+                assert!(find(&out, b"\x1b]133;C").is_none());
+                assert!(find(&out, b"\x1b]133;D").is_none());
+            } else {
+                out = run(&mut handle, line, status).await;
+                let start = find(&out, b"\x1b]133;C\x07").unwrap();
+                let end = find(&out, b"\x1b]133;D;").unwrap();
+                assert!(find(&out[..start], b"\r\n").is_some(), "{out:?}");
+                if !output.is_empty() {
+                    assert!(
+                        find(&out[start..end], output.as_bytes()).is_some(),
+                        "{out:?}"
+                    );
+                }
+            }
+            prompt(&out);
+        }
         handle.terminator.kill();
     }
 

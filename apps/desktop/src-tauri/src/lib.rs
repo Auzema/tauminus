@@ -37,6 +37,8 @@ mod links;
 mod migration_notice;
 mod mosh;
 mod notices;
+mod cli_catalog;
+mod orchestra;
 mod preflight;
 mod preview;
 mod projects;
@@ -90,6 +92,9 @@ macro_rules! registered_commands {
             device_view::device_view_list,
             device_view::device_view_capture,
             preflight::preflight_run,
+            cli_catalog::cli_inspect,
+            cli_catalog::cli_check_model,
+            orchestra::orchestra::<tauri::Wry>,
             preflight::inventory_get,
             inventory::inventory_scan::<tauri::Wry>,
             inventory::inventory_herdr_spaces,
@@ -1520,6 +1525,7 @@ pub fn run() -> anyhow::Result<()> {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(orchestra::Runs::default())
         .manage(update::Updates::default())
         .invoke_handler(bounded_invoke_handler(invoke_handler()))
         .setup(|app| {

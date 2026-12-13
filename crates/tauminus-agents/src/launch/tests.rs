@@ -38,7 +38,7 @@ fn argv(plan: &LaunchPlan) -> Vec<&str> {
 
 #[test]
 fn each_agent_launches_with_its_supervised_flags_before_the_users_arguments() {
-    let golden: [(AgentCli, &[&str]); 4] = [
+    let golden: [(AgentCli, &[&str]); 5] = [
         (
             AgentCli::ClaudeCode,
             &[
@@ -72,6 +72,7 @@ fn each_agent_launches_with_its_supervised_flags_before_the_users_arguments() {
             ],
         ),
         (AgentCli::OpenCode, &["/bin/opencode", "--model", "opus"]),
+        (AgentCli::Antigravity, &["/bin/agy", "--model", "opus"]),
     ];
     for (cli, expected) in golden {
         let executable = format!("/bin/{}", cli.command().unwrap());
@@ -80,14 +81,17 @@ fn each_agent_launches_with_its_supervised_flags_before_the_users_arguments() {
         assert_eq!(plan.cli, cli);
         assert_eq!(
             plan.mode,
-            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
-                .then_some(AgentMode::Supervised)
+            (!matches!(
+                cli,
+                AgentCli::OpenCode | AgentCli::Antigravity | AgentCli::Custom
+            ))
+            .then_some(AgentMode::Supervised)
         );
     }
 }
 
 #[test]
-fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
+fn full_access_flags_are_defined_only_for_supported_clis() {
     let empty: &[&str] = &[];
     assert_eq!(
         full_access_args(AgentCli::ClaudeCode),
@@ -99,9 +103,13 @@ fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
     );
     assert_eq!(full_access_args(AgentCli::GeminiCli), &["--yolo"]);
     assert_eq!(full_access_args(AgentCli::OpenCode), empty);
+    assert_eq!(full_access_args(AgentCli::Antigravity), empty);
     assert_eq!(full_access_args(AgentCli::Custom), empty);
+}
 
-    let golden: [(AgentCli, &str, &[&str], &[&str]); 5] = [
+#[test]
+fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
+    let golden: [(AgentCli, &str, &[&str], &[&str]); 6] = [
         (
             AgentCli::ClaudeCode,
             "/bin/claude",
@@ -158,6 +166,12 @@ fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
             &["/bin/opencode", "--model", "opus"],
         ),
         (
+            AgentCli::Antigravity,
+            "/bin/agy",
+            &["/bin/agy", "--model", "opus"],
+            &["/bin/agy", "--model", "opus"],
+        ),
+        (
             AgentCli::Custom,
             "/opt/agent/run",
             &["/opt/agent/run", "--model", "opus"],
@@ -174,8 +188,11 @@ fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
         let supervised = direct_plan(executable, &req).unwrap();
         assert_eq!(
             supervised.mode,
-            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
-                .then_some(AgentMode::Supervised),
+            (!matches!(
+                cli,
+                AgentCli::OpenCode | AgentCli::Antigravity | AgentCli::Custom
+            ))
+            .then_some(AgentMode::Supervised),
             "{cli}"
         );
         assert_eq!(argv(&supervised), supervised_expected, "{cli} supervised");
@@ -184,8 +201,11 @@ fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
         let full = plan(executable, &req).unwrap();
         assert_eq!(
             full.mode,
-            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
-                .then_some(AgentMode::FullAccess),
+            (!matches!(
+                cli,
+                AgentCli::OpenCode | AgentCli::Antigravity | AgentCli::Custom
+            ))
+            .then_some(AgentMode::FullAccess),
             "{cli}"
         );
         assert_eq!(argv(&full), full_access_expected, "{cli} full-access");
@@ -283,7 +303,7 @@ fn plan_or_error(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
 
 #[test]
 fn user_arguments_cannot_set_the_hook_or_approval_flags_again() {
-    let refused: [(AgentCli, &[&str], &str); 23] = [
+    let refused: [(AgentCli, &[&str], &str); 26] = [
         (
             AgentCli::ClaudeCode,
             &["--permission-mode", "bypassPermissions"],
@@ -338,6 +358,13 @@ fn user_arguments_cannot_set_the_hook_or_approval_flags_again() {
             "--approvalMode",
         ),
         (AgentCli::GeminiCli, &["-dy"], "-y"),
+        (
+            AgentCli::Antigravity,
+            &["--dangerously-skip-permissions"],
+            "--dangerously-skip-permissions",
+        ),
+        (AgentCli::Antigravity, &["--mode=auto"], "--mode"),
+        (AgentCli::Antigravity, &["--settings", "{}"], "--settings"),
         // Aliases and tools approved ahead of time turn approvals off too.
         (AgentCli::Codex, &["--yolo"], "--yolo"),
         (
@@ -765,4 +792,12 @@ fn a_claude_code_launch_names_its_conversation_with_a_validated_uuid_only() {
 
 fn plan_of(request: &LaunchRequest) -> Result<(), LaunchError> {
     direct_plan("/usr/bin/agent", request).map(drop)
+}
+
+#[test]
+fn an_unverified_codex_build_does_not_recommend_upgrading_blindly() {
+    let message = LaunchError::UnsupportedCodexApproval("0.177.4".into()).to_string();
+    assert!(message.contains("0.177.4"));
+    assert!(message.contains("verified for this platform"));
+    assert!(!message.contains("updating Codex"));
 }

@@ -998,7 +998,7 @@ fn resume_words(
         )),
         AgentCli::ClaudeCode => Ok(vec!["--resume".to_owned(), id.to_owned()]),
         AgentCli::Codex => Ok(vec!["resume".to_owned(), id.to_owned()]),
-        AgentCli::OpenCode | AgentCli::GeminiCli | AgentCli::Custom => Err(
+        AgentCli::OpenCode | AgentCli::GeminiCli | AgentCli::Antigravity | AgentCli::Custom => Err(
             AgentRuntimeError::Unavailable(format!("{cli} cannot resume a conversation yet")),
         ),
     }

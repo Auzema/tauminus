@@ -187,7 +187,7 @@ pub fn cancel_key(cli: Option<AgentCli>) -> Result<CancelKey, AgentRuntimeError>
         Some(AgentCli::ClaudeCode | AgentCli::Codex | AgentCli::OpenCode | AgentCli::GeminiCli) => {
             Ok(CancelKey::Escape)
         }
-        Some(AgentCli::Custom) => Err(AgentRuntimeError::Unavailable(
+        Some(AgentCli::Custom | AgentCli::Antigravity) => Err(AgentRuntimeError::Unavailable(
             "this agent has no known cancel key".into(),
         )),
         None => Err(AgentRuntimeError::Unavailable(

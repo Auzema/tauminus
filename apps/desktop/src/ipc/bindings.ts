@@ -27,6 +27,9 @@ export const commands = {
 	deviceViewList: () => typedError<LocalDeviceViewTarget[], CommandError>(__TAURI_INVOKE("device_view_list")),
 	deviceViewCapture: (platform: LocalDeviceViewPlatform, id: string) => typedError<string, CommandError>(__TAURI_INVOKE("device_view_capture", { platform, id })),
 	preflightRun: (hostId: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
+	cliInspect: (request: string) => typedError<string, CommandError>(__TAURI_INVOKE("cli_inspect", { request })),
+	cliCheckModel: (request: string) => typedError<string, CommandError>(__TAURI_INVOKE("cli_check_model", { request })),
+	orchestra: (request: string) => typedError<string, CommandError>(__TAURI_INVOKE("orchestra", { request })),
 	inventoryGet: (hostId: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
 	inventoryScan: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
 	/**
@@ -1250,7 +1253,7 @@ export type AgentAttentionView = "needsInput" | "failed" | "interrupted" | "comp
 
 /**  One agent CLI's row of the matrix. */
 export type AgentCapabilitiesView = {
-	/**  `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`. */
+	/**  `claude-code`, `codex`, `opencode`, `gemini-cli`, `antigravity` or `custom`. */
 	id: string,
 	name: string,
 	launch: SupportView,
@@ -1456,7 +1459,7 @@ export type AgentStartView = {
 	taskCheckout?: TaskCheckoutSelection | null,
 	/**  The saved host; `null` for this computer. */
 	hostId: string | null,
-	/**  `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`. */
+	/**  `claude-code`, `codex`, `opencode`, `gemini-cli`, `antigravity` or `custom`. */
 	cli: string,
 	args: string[],
 	projectId: string | null,

@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { commands } from "./bindings.ts";
+import { hasNativeWindow } from "./lifecycle.ts";
+import { SessionCommandError } from "./sessions.ts";
+
+export interface OrchestraTarget {
+  cli: string;
+  hostId: string | null;
+  projectId: string;
+  model: string;
+  fallbackModels: string[];
+  profile?: string;
+  fullAccess?: boolean;
+  task?: string;
+  worktree?: boolean;
+  executable?: string;
+}
+
+export interface OrchestraPlan {
+  parent: OrchestraTarget;
+  workers: OrchestraTarget[];
+  prompt: string;
+}
+
+export type OrchestraPhase = "queued" | "running" | "completed" | "failed" | "stopped" | "retrying";
+
+export interface OrchestraNode extends OrchestraTarget {
+  id: string;
+  phase: OrchestraPhase;
+  output: string;
+  error: string;
+  events: string[];
+  branch: string;
+  path: string;
+  diff: string;
+  startedMs: number;
+  endedMs?: number;
+}
+
+export interface OrchestraRun {
+  id: string;
+  prompt: string;
+  parent: OrchestraNode;
+  workers: OrchestraNode[];
+}
+
+type Request =
+  | { action: "start"; plan: OrchestraPlan }
+  | { action: "list"; known?: Record<string, number> }
+  | { action: "stop"; runId: string; nodeId?: string }
+  | { action: "send"; runId: string; nodeId: string; message: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function strings(list: unknown): list is string[] {
+  return Array.isArray(list) && list.every((item: unknown) => typeof item === "string");
+}
+
+function isNode(value: unknown): value is OrchestraNode {
+  if (!isRecord(value)) return false;
+  return (
+    ["id", "cli", "projectId", "model", "output", "error", "path", "branch", "diff"].every(
+      (key) => typeof value[key] === "string",
+    ) &&
+    (value["hostId"] === null || typeof value["hostId"] === "string") &&
+    typeof value["phase"] === "string" &&
+    ["queued", "running", "retrying", "completed", "failed", "stopped"].includes(value["phase"]) &&
+    typeof value["startedMs"] === "number" &&
+    (value["endedMs"] === undefined || typeof value["endedMs"] === "number") &&
+    strings(value["events"]) &&
+    strings(value["fallbackModels"]) &&
+    ["profile", "executable", "task"].every(
+      (key) => value[key] === undefined || typeof value[key] === "string",
+    ) &&
+    ["fullAccess", "worktree"].every(
+      (key) => value[key] === undefined || typeof value[key] === "boolean",
+    )
+  );
+}
+
+function isRun(value: unknown): value is OrchestraRun {
+  return (
+    isRecord(value) &&
+    typeof value["id"] === "string" &&
+    typeof value["prompt"] === "string" &&
+    isNode(value["parent"]) &&
+    Array.isArray(value["workers"]) &&
+    value["workers"].every(isNode)
+  );
+}
+
+async function dispatch(request: Request): Promise<unknown> {
+  if (!hasNativeWindow()) {
+    const { simulate } = await import("./fake-orchestra.ts");
+    return simulate(request);
+  }
+  const response = await commands.orchestra(JSON.stringify(request));
+  if (response.status === "error") throw new SessionCommandError(response.error);
+  const decoded: unknown = JSON.parse(response.data);
+  return decoded;
+}
+
+export async function startOrchestra(plan: OrchestraPlan): Promise<OrchestraRun> {
+  const run = await dispatch({ action: "start", plan });
+  if (!isRun(run))
+    throw new Error("Check the run list before trying again. The start reply was incomplete.");
+  pending = undefined;
+  window.dispatchEvent(new Event("tauminus-runs-changed"));
+  return run;
+}
+
+let cache = new Map<string, { rev: number; run: OrchestraRun }>();
+let pending: Promise<OrchestraRun[]> | undefined;
+
+async function fetchRuns(): Promise<OrchestraRun[]> {
+  const previous = cache;
+  const known = Object.fromEntries(Array.from(previous, ([id, entry]) => [id, entry.rev]));
+  const response = await dispatch({ action: "list", known });
+  const fail = new Error("The run list could not be read.");
+  if (!Array.isArray(response)) throw fail;
+  if (!hasNativeWindow()) {
+    if (!response.every(isRun)) throw fail;
+    return response;
+  }
+  const fresh = new Map<string, { rev: number; run: OrchestraRun }>();
+  const runs: OrchestraRun[] = [];
+  for (const row of response as unknown[]) {
+    if (!Array.isArray(row) || row.length !== 3) throw fail;
+    const [id, rev, update] = row as unknown[];
+    if (typeof id !== "string" || typeof rev !== "number") throw fail;
+    const old = previous.get(id);
+    const run = update === null && old?.rev === rev ? old.run : update;
+    if (!isRun(run) || run.id !== id) throw fail;
+    fresh.set(id, { rev, run });
+    runs.push(run);
+  }
+  cache = fresh;
+  return runs;
+}
+
+export function listOrchestras(): Promise<OrchestraRun[]> {
+  pending ??= fetchRuns().finally(() => {
+    pending = undefined;
+  });
+  return pending;
+}
+
+export async function stopOrchestra(runId: string, nodeId?: string): Promise<void> {
+  await dispatch({ action: "stop", runId, ...(nodeId !== undefined && { nodeId }) });
+  pending = undefined;
+  window.dispatchEvent(new Event("tauminus-runs-changed"));
+}
+
+export async function sendOrchestra(runId: string, nodeId: string, message: string): Promise<void> {
+  await dispatch({ action: "send", runId, nodeId, message });
+  pending = undefined;
+  window.dispatchEvent(new Event("tauminus-runs-changed"));
+}
+
+export type OrchestraRequest = Request;

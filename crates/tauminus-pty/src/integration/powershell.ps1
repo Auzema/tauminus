@@ -19,8 +19,16 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and
     $Global:__TauminusError = $null
     $Global:__TauminusUserPrompt = $function:prompt
     $Global:__TauminusWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
+    $Global:__TauminusLegacyConPty = $false
 
-    function Global:__TauminusOsc([string] $Body) {
+    function Global:__TauminusOsc([string] $Body, [switch] $AfterText) {
+        # Older ConPTY forwards OSC immediately but paints console text on
+        # a separate frame. Flushing Console.Out cannot order those streams.
+        # Allow two 60 Hz frames: one is sometimes missed under load. This
+        # is a mitigation, since ConPTY has no paint acknowledgement.
+        if ($AfterText -and $Global:__TauminusLegacyConPty) {
+            [Threading.Thread]::Sleep(35)
+        }
         [Console]::Write("$([char]27)]$Body$([char]7)")
     }
 
@@ -67,7 +75,7 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and
                 if ($code -is [int] -and $code -ne 0 -and
                     ($code -ne $Global:__TauminusCode -or -not $fresh -or $native)) { $status = $code }
             }
-            __TauminusOsc "133;D;$status"
+            __TauminusOsc "133;D;$status" -AfterText
             $Global:__TauminusRan = $false
         }
         __TauminusOsc '133;A'
@@ -78,6 +86,7 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and
         $text = (& $Global:__TauminusUserPrompt) -join ''
         if ($null -ne $code) { $Global:LASTEXITCODE = $code }
         if (-not $text) { $text = 'PS> ' }
+        if ($Global:__TauminusLegacyConPty) { return $text }
         "$text$([char]27)]133;B$([char]7)"
     }
 
@@ -90,9 +99,15 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and
 
     # PSReadLine reads the line: a command starts once it returns one.
     if (Get-Command PSConsoleHostReadLine -CommandType Function -ErrorAction SilentlyContinue) {
+        # Only on pre-24H2 Windows: wait at each text boundary.
+        # Emit B here so the host has already written the prompt.
+        $Global:__TauminusLegacyConPty = $Global:__TauminusWindows -and [Environment]::OSVersion.Version.Build -lt 26100
         $Global:__TauminusReadLine = $function:PSConsoleHostReadLine
         function Global:PSConsoleHostReadLine {
             Set-StrictMode -Off
+            if ($Global:__TauminusLegacyConPty) {
+                __TauminusOsc '133;B' -AfterText
+            }
             if (-not $Global:__TauminusOk) { Write-Error 'failed' -ErrorAction Ignore }
             $line = & $Global:__TauminusReadLine
             if ($line -and $line.Trim()) {
@@ -100,7 +115,8 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and
                 $Global:__TauminusCode = $Global:LASTEXITCODE
                 $Global:__TauminusError = $null
                 if ($Global:Error.Count) { $Global:__TauminusError = $Global:Error[0] }
-                __TauminusOsc '133;C'
+                # PSReadLine has just echoed the command and its line break.
+                __TauminusOsc '133;C' -AfterText
             }
             $line
         }

@@ -383,6 +383,12 @@ fn banner_patterns(tool: &str) -> &'static [&'static str] {
         "tmux" => &["tmux {v}"],
         "herdr-core" => &["herdr-core {v}"],
         "gemini" => &["gemini {v}"],
+        "agy" => &[
+            "agy {v}",
+            "agy v{v}",
+            "Antigravity CLI {v}",
+            "Antigravity CLI v{v}",
+        ],
         "opencode" => &["opencode {v}", "opencode v{v}"],
         _ => &[],
     }
@@ -399,7 +405,7 @@ const MKSH: [&str; 2] = ["@(#)MIRBSD KSH {rv} {date}", "@(#)LEGACY KSH {rv} {dat
 fn prints_bare_version(tool: &str) -> bool {
     matches!(
         tool.strip_suffix(".exe").unwrap_or(tool),
-        "nu" | "elvish" | "powershell" | "opencode" | "gemini" | "herdr-core"
+        "nu" | "elvish" | "powershell" | "opencode" | "gemini" | "agy" | "herdr-core"
     )
 }
 

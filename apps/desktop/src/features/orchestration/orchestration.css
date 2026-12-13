@@ -1,0 +1,309 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+@layer components {
+  .orchestra > .tm-dialog-main > .tm-dialog-body {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+  .orchestra .tm-dialog-foot {
+    font-size: var(--tm-fs-sm);
+    overflow-wrap: anywhere;
+  }
+  .orchestra-nav,
+  .orchestra-toggle,
+  .orchestra-run-picker,
+  .orchestra-guide {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+  }
+  .orchestra-nav {
+    flex-wrap: wrap;
+    padding: 4px 12px 10px;
+    border-bottom: 1px solid var(--tm-line);
+  }
+  .orchestra-nav [aria-pressed="true"],
+  .orchestra-toggle [aria-pressed="true"],
+  .orchestra-tree button[aria-current],
+  .orchestra-sidebar > [aria-pressed="true"] {
+    background: var(--tm-accent-soft);
+    color: var(--tm-accent);
+  }
+  .orchestra-guide {
+    gap: 16px;
+    padding: 10px 16px;
+    background: var(--tm-rail);
+    border-bottom: 1px solid var(--tm-line);
+    box-shadow: inset 3px 0 var(--tm-accent);
+    line-height: 1.45;
+  }
+  .orchestra-guide p {
+    max-width: 76ch;
+    color: var(--tm-text2);
+  }
+  .orchestra-run-picker {
+    gap: 10px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--tm-line);
+  }
+  .orchestra-layout {
+    display: grid;
+    grid-template-columns: clamp(208px, 28%, 252px) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+  }
+  .orchestra-sidebar,
+  .orchestra-page {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    scroll-padding-block: 12px;
+    gap: 14px;
+  }
+  .orchestra-sidebar {
+    gap: 10px;
+    padding: 12px;
+    background: var(--tm-bg);
+    border-right: 1px solid var(--tm-line);
+  }
+  .orchestra-page {
+    flex: 1;
+    padding: 16px 20px 20px;
+  }
+  .orchestra-sidebar > *,
+  .orchestra-page > * {
+    flex-shrink: 0;
+    min-width: 0;
+  }
+  .orchestra-page h3 {
+    font-size: var(--tm-fs-md);
+    font-weight: 600;
+  }
+  .orchestra-tree li {
+    position: relative;
+  }
+  .orchestra-tree li + li {
+    padding: 4px 0 0 18px;
+  }
+  /* The elbow ends at each worker's mark. The spine stops at the last worker. */
+  .orchestra-tree li + li::before,
+  .orchestra-tree li + li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset: 0 auto 50% 10px;
+    width: 8px;
+    border: solid var(--tm-line-strong);
+    border-width: 0 0 1px 1px;
+    border-bottom-left-radius: 4px;
+  }
+  .orchestra-tree li + li:not(:last-child)::after {
+    inset: 0 auto 0 10px;
+    border-width: 0 0 0 1px;
+    border-radius: 0;
+  }
+  .orchestra-tree button {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 7px;
+    text-align: left;
+    width: 100%;
+    padding: 8px;
+    border-radius: var(--tm-radius);
+    line-height: 1.4;
+  }
+  .orchestra-tree button:hover:not([aria-current]) {
+    background: var(--tm-hover);
+  }
+  .orchestra-tree button[aria-current] {
+    box-shadow: inset 2px 0 var(--tm-accent);
+  }
+  .orchestra-state {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    font-size: var(--tm-fs-xs);
+    font-weight: 500;
+    color: var(--tm-muted);
+  }
+  .orchestra-state[data-phase="running"] {
+    color: var(--tm-accent);
+  }
+  .orchestra-state[data-phase="completed"] {
+    color: var(--tm-green);
+  }
+  .orchestra-state[data-phase="retrying"] {
+    color: var(--tm-amber);
+  }
+  .orchestra-state[data-phase="failed"],
+  .orchestra-error {
+    color: var(--tm-red);
+  }
+
+  .orchestra-pair,
+  .orchestra-comparison,
+  .orchestra-review,
+  .orchestra-cli {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .orchestra-cli {
+    grid-template-columns: auto minmax(0, 1fr) 142px auto;
+    align-items: center;
+  }
+  .orchestra-account {
+    display: grid;
+    gap: 10px;
+  }
+  .orchestra-cli + .orchestra-account,
+  .orchestra-account:has(dl) {
+    margin-top: 8px;
+    padding: 12px;
+    background: var(--tm-bg);
+    border-radius: var(--tm-radius);
+  }
+  .orchestra-account dd {
+    font-weight: 500;
+  }
+  .orchestra-review {
+    grid-template-columns: minmax(120px, 30%) minmax(0, 1fr);
+    padding-block: 12px;
+    border-top: 1px solid var(--tm-line);
+    line-height: 1.6;
+  }
+  .orchestra-path,
+  .orchestra-events,
+  .orchestra-hint {
+    color: var(--tm-muted);
+    line-height: 1.5;
+    font-size: var(--tm-fs-xs);
+  }
+  .orchestra-path,
+  .orchestra-output {
+    font-family: var(--font-mono);
+    user-select: text;
+    white-space: pre-wrap;
+  }
+  .orchestra-pair + .orchestra-path {
+    margin-top: -9px;
+  }
+  .orchestra-note,
+  .orchestra-events,
+  .orchestra-output {
+    padding: 10px 12px;
+    border-radius: var(--tm-radius);
+    background: var(--tm-bg);
+  }
+  .orchestra-note {
+    background: var(--tm-warn-bg);
+    color: var(--tm-text);
+    border-inline-start: 2px solid var(--tm-amber);
+  }
+  .orchestra-events,
+  .orchestra-output {
+    max-height: 32vh;
+    overflow: auto;
+    border: 1px solid var(--tm-line);
+  }
+  .orchestra-events {
+    max-height: 100px;
+  }
+  .orchestra-output {
+    line-height: 1.55;
+    font-size: var(--tm-fs-xs);
+  }
+  .orchestra-output [data-change="add"] {
+    background: var(--tm-diff-add-bg);
+    color: var(--tm-diff-add-fg);
+  }
+  .orchestra-output [data-change="delete"] {
+    background: var(--tm-diff-del-bg);
+    color: var(--tm-diff-del-fg);
+  }
+  .orchestra-comparison > section {
+    padding-block: 10px;
+    border-top: 1px solid var(--tm-line);
+  }
+  .orchestra-comparison > section:first-child {
+    grid-column: 1 / -1;
+  }
+
+  /* With little room, keep one vertical scroll surface and put the team
+     across the top. The action footer remains outside the scroll surface. */
+  @container dialog-viewport (width < 740px) or (height < 480px) {
+    .orchestra-layout {
+      display: flex;
+      flex-direction: column;
+      flex: none;
+    }
+    .orchestra-sidebar {
+      border-right: 0;
+      border-bottom: 1px solid var(--tm-line);
+      flex-flow: row wrap;
+      align-items: center;
+    }
+    .orchestra-tree {
+      display: flex;
+      width: 100%;
+      overflow: auto;
+      padding: 3px;
+    }
+    .orchestra-tree li {
+      flex: 0 0 142px;
+    }
+    .orchestra-tree li + li {
+      padding: 0 0 0 8px;
+    }
+    .orchestra-tree li + li::before,
+    .orchestra-tree li + li:not(:last-child)::after {
+      display: none;
+    }
+    .orchestra-tree .orchestra-state {
+      grid-column: 2 / -1;
+    }
+    .orchestra-page {
+      flex: none;
+      overflow: visible;
+      padding: 14px;
+    }
+    .orchestra-guide {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .orchestra-guide > div:last-child {
+      margin-left: auto;
+    }
+    .orchestra-comparison {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @container dialog-viewport (width < 540px) {
+    .orchestra-nav {
+      padding-inline: 6px;
+    }
+    .orchestra-nav svg {
+      display: none;
+    }
+    .orchestra-pair,
+    .orchestra-review {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+    }
+    .orchestra-cli {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+    .orchestra-cli .tm-select {
+      grid-column: 2;
+    }
+  }
+}

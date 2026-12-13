@@ -67,7 +67,7 @@ pub fn capabilities(cli: AgentCli, family: Option<OsFamily>) -> Capabilities {
                 "Codex runs per-run hooks only with --dangerously-bypass-hook-trust, which also runs the hooks of your user and project settings",
             ),
         },
-        AgentCli::OpenCode | AgentCli::GeminiCli => Capabilities {
+        AgentCli::OpenCode | AgentCli::GeminiCli | AgentCli::Antigravity => Capabilities {
             cli,
             launch: Support::Available,
             status: Source::Process,

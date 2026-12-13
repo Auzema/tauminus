@@ -18,6 +18,7 @@
 //! | Claude Code | `--permission-mode default`, and `--session-id <uuid>` for a new conversation | `--settings` with inline JSON, on a POSIX host |
 //! | Codex | Version-specific human approval and sandbox settings (ADR 0045) | none: they need the user's yes (ADR 0037) |
 //! | Gemini CLI | `--approval-mode default` | none known |
+//! | Antigravity | none on the command line | none known |
 //! | `OpenCode` | none on the command line | none known |
 //! | Custom | none | none |
 //!
@@ -96,7 +97,7 @@ pub enum LaunchError {
     #[error("the hook command is not an absolute plain path, or is too long or holds a NUL")]
     BadHook,
     #[error(
-        "No verified supervised approval policy for Codex {0}. Choose another agent or run the host check again after updating Codex."
+        "No verified supervised approval policy for Codex {0}. Use a Codex version verified for this platform, then scan again. You can also choose another agent."
     )]
     UnsupportedCodexApproval(String),
     #[error(
@@ -236,7 +237,7 @@ pub fn supervised_args(cli: AgentCli) -> &'static [&'static str] {
             "workspace-write",
         ],
         AgentCli::GeminiCli => &["--approval-mode", "default"],
-        AgentCli::OpenCode | AgentCli::Custom => &[],
+        AgentCli::OpenCode | AgentCli::Antigravity | AgentCli::Custom => &[],
     }
 }
 
@@ -249,7 +250,7 @@ pub fn full_access_args(cli: AgentCli) -> &'static [&'static str] {
         AgentCli::ClaudeCode => &["--permission-mode", "bypassPermissions"],
         AgentCli::Codex => &["--dangerously-bypass-approvals-and-sandbox"],
         AgentCli::GeminiCli => &["--yolo"],
-        AgentCli::OpenCode | AgentCli::Custom => &[],
+        AgentCli::OpenCode | AgentCli::Antigravity | AgentCli::Custom => &[],
     }
 }
 
@@ -418,6 +419,11 @@ fn flags(cli: AgentCli) -> Flags {
             ],
             short: &['y'],
             takes_value: &['m', 'p', 'i', 'e'],
+            ..NONE
+        },
+        AgentCli::Antigravity => Flags {
+            long: &["--dangerously-skip-permissions", "--mode", "--settings"],
+            takes_value: &['i', 'p', 'r'],
             ..NONE
         },
         AgentCli::OpenCode | AgentCli::Custom => NONE,

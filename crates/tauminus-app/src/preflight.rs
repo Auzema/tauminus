@@ -14,13 +14,14 @@ mod scripts;
 
 pub use outcome::Reason;
 use outcome::{Parsed, merge_probe};
+pub use scripts::{GROUPS, OTHER_CLIS, POSIX_CLI_LOOKUP, WINDOWS_CLI_LOOKUP};
 pub(crate) use scripts::{payload, wire_argv};
 
 /// The groups and argv of the probe, for the tests of the layers between the script generator
 /// and the wire.
 #[cfg(test)]
-pub(crate) fn probe_groups() -> [&'static str; 8] {
-    scripts::GROUPS
+pub(crate) fn probe_groups() -> [&'static str; GROUPS.len()] {
+    GROUPS
 }
 #[cfg(test)]
 pub(crate) fn probe_argv(family: OsFamily, group: &str, cached: Option<&str>) -> Vec<String> {
@@ -281,7 +282,7 @@ impl Preflight {
             }
             Err(_) => HostInventory::default(),
         };
-        for group in scripts::GROUPS {
+        for group in GROUPS {
             if let Some(probe) = inventory.probes.iter_mut().find(|p| p.group == group) {
                 probe.status = CheckStatus::Failed;
                 probe.reason = Some(reason.message().to_owned());
@@ -519,6 +520,9 @@ fn record_of(group: &str, fields: &[&str], version: &str) -> Result<Discovery, R
         _ => return Err(Reason::BadState),
     };
     let name = outcome::label(fields[1]).ok_or(Reason::BadRecord)?;
+    if group == "other-clis" && !OTHER_CLIS.contains(&name.as_str()) {
+        return Err(Reason::BadRecord);
+    }
     // The os and access groups keep an architecture, a user id or a root flag in the path
     // field; every other group keeps the path of a program.
     let path = if matches!(group, "os" | "access") {
@@ -572,7 +576,7 @@ async fn probe_inventory(
     exec: &dyn HostExec,
     inventory: &mut HostInventory,
 ) {
-    for group in scripts::GROUPS {
+    for group in GROUPS {
         // The verified login shell of the last check goes to the probe as an argument, so the
         // probe can say whether it still exists.
         let cached = (group == "shells")

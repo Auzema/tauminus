@@ -6,6 +6,7 @@ import { AgentIcon } from "@/design/BrandMark.tsx";
 import { AgentMark, Refresh } from "@/design/icons.tsx";
 import { Button } from "@/design/index.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
+import { AGENT_GROUPS, CHECK_NAME } from "@/features/hosts/add-host-environment.ts";
 
 import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
 
@@ -19,12 +20,7 @@ const SOURCE_LABEL: Record<Source, string> = {
   process: "process presence",
 };
 
-const agentNames: Record<string, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  gemini: "Gemini CLI",
-};
+const agentGroups = new Set<string>(AGENT_GROUPS);
 
 export function AgentInventory({
   check,
@@ -64,12 +60,14 @@ export function AgentInventory({
       active = false;
     };
   }, [agents, family]);
-  const probes = inventory?.probes.filter((p) => Object.hasOwn(agentNames, p.group)) ?? [];
+  const probes = inventory?.probes.filter((p) => agentGroups.has(p.group)) ?? [];
+  const extras = inventory?.probes.find((p) => p.group === "other-clis");
+  const detected = extras?.status === "found" ? extras.data : [];
   const sourceOf = (name: string) => capabilities.find((row) => row.name === name);
   // An agent with no inventory line (a custom command, or any agent before a
   // check or when the host is offline): its status source is known without
   // one, so it is listed on its own.
-  const probed = new Set(probes.map((probe) => agentNames[probe.group]));
+  const probed = new Set(probes.map((probe) => CHECK_NAME[probe.group]));
   const unprobed = capabilities.filter((row) => !probed.has(row.name));
   // As the reference: every agent on its own line, found or not, with where it runs
   // from and where its status comes from.
@@ -92,7 +90,7 @@ export function AgentInventory({
           {error}
         </p>
       )}
-      {!busy && !error && !probes.length && (
+      {!busy && !error && !probes.length && !extras && (
         <p className="tm-set-desc">Not checked yet. Rescan only reads; nothing is installed.</p>
       )}
       {capabilityError && (
@@ -100,10 +98,15 @@ export function AgentInventory({
           Could not read agent status sources.
         </p>
       )}
-      {(probes.length > 0 || unprobed.length > 0) && (
+      {extras?.status === "failed" && !busy && (
+        <p role="alert" className="tm-set-error">
+          Other CLI check failed. {extras.reason}
+        </p>
+      )}
+      {(probes.length > 0 || detected.length > 0 || unprobed.length > 0) && (
         <ul className="tm-set-agents">
           {probes.map((probe) => {
-            const name = agentNames[probe.group] ?? probe.group;
+            const name = CHECK_NAME[probe.group] ?? probe.group;
             const item = probe.data[0];
             const source = sourceOf(name);
             const state =
@@ -139,6 +142,21 @@ export function AgentInventory({
               </li>
             );
           })}
+          {detected.map((item) => (
+            <li key={item.path}>
+              <div>
+                <span className="tm-set-agent-name">
+                  <AgentMark />
+                  <strong>{item.name}</strong>
+                </span>
+                <span data-tone="ok">Found</span>
+              </div>
+              <code className="tm-set-trunc" data-tip={item.path}>
+                {item.path}
+              </code>
+              <p className="tm-set-desc">Launches as a custom command</p>
+            </li>
+          ))}
           {unprobed.map((row) => (
             <li key={row.id}>
               <div>

@@ -54,6 +54,9 @@ export function FirstLaunchHint({ shell }: { shell: Workbench }) {
         <Button size="sm" onClick={() => run("palette.projects")}>
           Open a project
         </Button>
+        <Button size="sm" onClick={() => run("agents.guide")}>
+          Quick guide
+        </Button>
       </div>
       <IconButton
         size="sm"

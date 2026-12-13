@@ -46,17 +46,19 @@ pub enum AgentCli {
     Codex,
     OpenCode,
     GeminiCli,
+    Antigravity,
     /// A command the user configured; nothing about it is known.
     Custom,
 }
 
 impl AgentCli {
     /// Every kind, in the order the launcher and Settings list them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::OpenCode,
         Self::GeminiCli,
+        Self::Antigravity,
         Self::Custom,
     ];
 
@@ -68,6 +70,7 @@ impl AgentCli {
             Self::Codex => "codex",
             Self::OpenCode => "opencode",
             Self::GeminiCli => "gemini-cli",
+            Self::Antigravity => "antigravity",
             Self::Custom => "custom",
         }
     }
@@ -80,6 +83,7 @@ impl AgentCli {
             Self::Codex => "Codex",
             Self::OpenCode => "OpenCode",
             Self::GeminiCli => "Gemini CLI",
+            Self::Antigravity => "Antigravity",
             Self::Custom => "Custom command",
         }
     }
@@ -93,6 +97,7 @@ impl AgentCli {
             Self::Codex => Some("codex"),
             Self::OpenCode => Some("opencode"),
             Self::GeminiCli => Some("gemini"),
+            Self::Antigravity => Some("agy"),
             Self::Custom => None,
         }
     }

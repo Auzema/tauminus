@@ -378,7 +378,13 @@ export function AddHostDialog({
     if (continuing && id !== undefined && mine === attempt.current) {
       setSavedId(id);
       setVerify(undefined);
-      setAdded({ id, label: name, target: checkAs, onPrompt: ask(mine, "ready") });
+      setAdded({
+        id,
+        label: name,
+        target: checkAs,
+        onPrompt: ask(mine, "ready"),
+        isCurrent: () => mine === attempt.current,
+      });
       return;
     }
     if (mine === attempt.current) {

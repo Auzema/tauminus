@@ -87,6 +87,7 @@ function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
       [
         ["opencode", "OpenCode"],
         ["gemini-cli", "Gemini CLI"],
+        ["antigravity", "Antigravity"],
       ] as const
     ).map(([id, name]): AgentCapabilitiesView => ({
       id,

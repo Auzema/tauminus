@@ -92,6 +92,8 @@ import { paneProjectPath, sessionHost } from "@/features/workspace/session-place
 import { NeedsInputButton } from "@/features/agents/NeedsInput.tsx";
 import { ConnectionCounts } from "@/features/hosts/ConnectionCounts.tsx";
 
+const Orchestration = lazy(() => import("@/features/orchestration/Orchestration.tsx"));
+
 const DeviceViewDialog = lazy(async () => ({
   default: (await import("@/features/mobile/DeviceViewDialog.tsx")).DeviceViewDialog,
 }));
@@ -172,6 +174,7 @@ export function Root({
     lastConfirmedRuntimes,
     windowMaximized,
     deviceViewOpen,
+    orchestrationOpen,
     lifecycleStatus,
     closeBehavior,
     minimizeBehavior,
@@ -919,6 +922,17 @@ export function Root({
         />
       )}
       <Palette shell={shell} />
+      {orchestrationOpen && (
+        <Suspense fallback={null}>
+          <Orchestration
+            shell={shell}
+            project={project}
+            openGuide={orchestrationOpen === "guide"}
+            {...(typeof orchestrationOpen === "object" && { selection: orchestrationOpen })}
+            onClose={() => shell.setState({ ...shell.getState(), orchestrationOpen: false })}
+          />
+        </Suspense>
+      )}
       {deviceViewOpen && shell.deviceView && (
         <Suspense fallback={null}>
           <DeviceViewDialog

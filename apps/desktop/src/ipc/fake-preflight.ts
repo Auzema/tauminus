@@ -70,6 +70,8 @@ function foundProbes(host: string | null, now: number): ProbeView[] {
     probe("codex", "found", now, [fact("codex", "/usr/bin/codex", "codex 1.0", "signedIn")]),
     probe("opencode", "found", now, [fact("opencode", "/usr/bin/opencode", "1.0")]),
     probe("gemini", "notFound", now, [], "not installed"),
+    probe("agy", "found", now, [fact("agy", "/usr/bin/agy", "1.0")]),
+    probe("other-clis", "found", now, [fact("aider", "/usr/bin/aider", null)]),
     probe("runtimes", "found", now, [fact("tmux", "/usr/bin/tmux", "tmux 3.4")]),
   ];
 }
@@ -125,6 +127,8 @@ export class FakeInventory implements PreflightClient {
         "codex",
         "opencode",
         "gemini",
+        "agy",
+        "other-clis",
         "runtimes",
       ];
       const probes = groups.map((group) => {

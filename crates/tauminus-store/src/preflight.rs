@@ -134,7 +134,7 @@ fn encode(inventory: &HostInventory) -> Result<String, StateError> {
 }
 fn decode(payload: &str) -> Result<HostInventory, StateError> {
     let document: Document = serde_json::from_str(payload).map_err(|_| invalid())?;
-    if document.version != 1 || document.probes.len() > 8 {
+    if document.version != 1 || document.probes.len() > tauminus_app::preflight::GROUPS.len() {
         return Err(invalid());
     }
     let mut probes = Vec::new();
@@ -362,9 +362,7 @@ mod tests {
     /// reads back exactly or is refused at write time, and a refused write leaves the old row.
     #[tokio::test]
     async fn every_limit_round_trips_or_is_refused_at_write_time() {
-        let groups = [
-            "os", "shells", "access", "claude", "codex", "opencode", "gemini", "runtimes",
-        ];
+        let groups = tauminus_app::preflight::GROUPS;
         let mut cases: Vec<(String, HostInventory)> = Vec::new();
         for n in [0, 1, 63, 64, 65] {
             cases.push((
@@ -383,23 +381,25 @@ mod tests {
             },
         ));
         cases.push((
-            "eight groups".into(),
+            "all groups".into(),
             HostInventory {
                 probes: groups.iter().map(|g| probe(g, 4, false)).collect(),
                 ..HostInventory::default()
             },
         ));
         cases.push((
-            "eight groups of 64".into(),
+            "all groups of 64".into(),
             HostInventory {
                 probes: groups.iter().map(|g| probe(g, 64, false)).collect(),
                 ..HostInventory::default()
             },
         ));
         cases.push((
-            "nine groups".into(),
+            "one group over the limit".into(),
             HostInventory {
-                probes: (0..9).map(|i| probe(&format!("g{i}"), 1, false)).collect(),
+                probes: (0..=groups.len())
+                    .map(|i| probe(&format!("g{i}"), 1, false))
+                    .collect(),
                 ..HostInventory::default()
             },
         ));

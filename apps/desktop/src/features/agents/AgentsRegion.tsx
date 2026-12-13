@@ -21,12 +21,14 @@ import {
   More,
   Offline,
   TerminalMark,
+  TunnelMark,
   Warning,
 } from "@/design/icons.tsx";
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { AgentIcon } from "@/design/BrandMark.tsx";
 import { type MenuItem, Menu, useMenu } from "@/design/Menu.tsx";
+import { RunTree } from "@/features/orchestration/RunTree.tsx";
 import { PhoneAgentRow } from "./PhoneAgentRow.tsx";
 import { useFrame } from "@/app/Frame.tsx";
 import { type AgentRowView, agentKeyId } from "@/ipc/agents.ts";
@@ -653,14 +655,26 @@ interface AgentsListProps {
  * rows through this. It reads the store, the names around a row and a live
  * clock, so the relative times advance once a minute.
  */
-export function AgentsList({
-  store,
-  shell,
-  open,
-  opening,
-  menuId,
-  phone = false,
-}: AgentsListProps) {
+export function AgentsList(props: AgentsListProps) {
+  return (
+    <>
+      <button
+        type="button"
+        className="mx-1 flex shrink-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-[length:var(--tm-fs-sm)] font-medium text-foreground hover:bg-hover focus-visible:-outline-offset-1"
+        onClick={() => props.shell.commands.run("agents.orchestrate")}
+        aria-haspopup="dialog"
+        data-tip="Set up a parent and workers, scan CLIs and compare results"
+      >
+        <TunnelMark className="text-accent" />
+        Orchestration
+      </button>
+      <RunTree shell={props.shell} />
+      <Sessions {...props} />
+    </>
+  );
+}
+
+function Sessions({ store, shell, open, opening, menuId, phone = false }: AgentsListProps) {
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   // Re-read the names around a row whenever the hosts, projects or inventory change.
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
@@ -699,7 +713,12 @@ export function AgentsList({
     );
   if (!snapshot.loaded) return null;
   if (snapshot.groups.length === 0)
-    return <p className="px-3.5 py-1.5 text-[12px] text-muted">No agent sessions</p>;
+    return (
+      <div className="px-3.5 py-1.5 text-[12px] text-muted">
+        <p>No agent sessions</p>
+        <p>Use New tab for one agent or Orchestration for a team.</p>
+      </div>
+    );
   return (
     <>
       {snapshot.groups.map((group) => (
@@ -799,7 +818,7 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
   return (
     <section
       aria-label="Agents"
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface-1 text-[13px]"
+      className="tm-scroll-page flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface-1 text-[13px]"
     >
       {heading}
       <AgentsList

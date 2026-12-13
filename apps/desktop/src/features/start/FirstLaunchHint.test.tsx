@@ -87,6 +87,7 @@ describe("first-launch hint", () => {
       "Connect SSH host",
       "Import from ~/.ssh/config",
       "Open a project",
+      "Quick guide",
       "",
     ]);
   });
@@ -104,7 +105,9 @@ describe("first-launch hint", () => {
     expect(run).toHaveBeenLastCalledWith("hosts.import");
     await userEvent.click(region.getByRole("button", { name: "Open a project" }));
     expect(run).toHaveBeenLastCalledWith("palette.projects");
-    expect(run).toHaveBeenCalledTimes(3);
+    await userEvent.click(region.getByRole("button", { name: "Quick guide" }));
+    expect(run).toHaveBeenLastCalledWith("agents.guide");
+    expect(run).toHaveBeenCalledTimes(4);
     expect(connect).not.toHaveBeenCalled();
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
   });

@@ -138,6 +138,8 @@ export function registerCommands(shell: Workbench): void {
       | "workspace.open"
       | "workspace.delete"
       | "device.view"
+      | "agents.orchestrate"
+      | "agents.guide"
       | "workspace.retained",
     label: string,
     group: CommandGroup,
@@ -165,6 +167,20 @@ export function registerCommands(shell: Workbench): void {
       shell.focusActivePane();
     };
 
+  add(
+    "agents.orchestrate",
+    "Open Orchestration Studio",
+    "Terminal & agents",
+    ["parent", "workers", "agent team", "CLI", "scan", "profiles", "quota", "model"],
+    () => shell.setState({ ...shell.getState(), orchestrationOpen: true, navSheet: false }),
+  );
+  add(
+    "agents.guide",
+    "Replay the Tauminus guide",
+    "Navigate",
+    ["tutorial", "highlights", "getting started", "orchestration", "workers"],
+    () => shell.setState({ ...shell.getState(), orchestrationOpen: "guide", navSheet: false }),
+  );
   add(
     "device.view",
     "View a local mobile emulator",

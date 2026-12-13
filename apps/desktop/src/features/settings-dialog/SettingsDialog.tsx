@@ -943,10 +943,23 @@ export function SettingsDialog({
                 online={host?.ssh !== false && host?.online !== false}
               />
             )}
-            <p className="tm-set-desc tm-set-block">
-              Tauminus starts an agent only when you choose it in New tab. It never launches or
-              chains agents by itself.
-            </p>
+            <div className="tm-set-block space-y-2">
+              <p className="tm-set-desc">
+                Use New tab for a single agent. In Orchestration Studio, choose which CLIs can
+                plan or run tasks, inspect accounts and review the team before starting.
+              </p>
+              {historyShell && (
+                <Button
+                  size="sm"
+                  onClick={() => leave.current?.(() => {
+                    onClose();
+                    historyShell.commands.run("agents.orchestrate");
+                  })}
+                >
+                  Open Orchestration Studio
+                </Button>
+              )}
+            </div>
             <p className="tm-set-desc">
               Restore attaches only to the original session. When it is gone, start a new one from
               New tab.
@@ -1107,7 +1120,7 @@ export function SettingsDialog({
             />
           </span>
         </div>
-        <nav ref={groupNav} className="tm-set-nav" aria-label="Settings groups">
+        <nav ref={groupNav} className="tm-set-nav tm-scroll-page" aria-label="Settings groups">
           {GROUPS.map((g) => {
             const n = views ? changedIn(g.id) : 0;
             const here = !searching && group === g.id;
@@ -1132,7 +1145,7 @@ export function SettingsDialog({
             );
           })}
         </nav>
-        <div ref={groupContent} tabIndex={-1} className="tm-set-main">
+        <div ref={groupContent} tabIndex={-1} className="tm-set-main tm-scroll-page">
           {searching && views ? (
             <output className="tm-sr">
               {shownMatches.length}{" "}

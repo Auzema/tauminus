@@ -57,6 +57,8 @@ export interface AddedHost {
   target: string;
   /** SSH questions when opening the saved host, cancelled when this wizard try ends. */
   onPrompt: PromptHandler;
+  /** A close or a new sign-in invalidates pending work, even before unmount. */
+  isCurrent: () => boolean;
 }
 
 interface Options {
@@ -218,9 +220,33 @@ export function useEnvironmentSteps({
     setStep("ready");
   };
 
+  // Preflight released its connection. The install dialog plans as soon as it mounts,
+  // so sign in to the saved host first, with the wizard still handling SSH questions.
+  const reviewInstall = async (intent: InstallIntent) => {
+    if (!host) return;
+    const current = () => host.isCurrent() && installIntent.current === intent;
+    completedInstall.current = undefined;
+    installIntent.current = intent;
+    setFailure(undefined);
+    // Herdr only shows manual instructions. It never requests a live lease.
+    if (intent.runtime === "herdr-core") {
+      setInstalling(intent);
+      return;
+    }
+    setBusy(`Connecting to ${host.label}…`);
+    try {
+      await shell.projects.connect(host.id, host.onPrompt);
+      if (current()) setInstalling(intent);
+    } catch (error) {
+      if (current()) setFailure(`Could not connect to ${host.label}: ${messageOf(error)}`);
+    } finally {
+      if (current()) setBusy(undefined);
+    }
+  };
+
   /** After an install ended: a failed one says why; a successful one counts once a new check finds it. */
   const recheck = async (intent: InstallIntent) => {
-    const current = () => alive.current && installIntent.current === intent;
+    const current = () => host?.isCurrent() && installIntent.current === intent;
     if (!host || !shell.installs || !current()) return;
     const wanted = intent.runtime;
     const name = RUNTIME_NAME[wanted];
@@ -409,8 +435,8 @@ export function useEnvironmentSteps({
           label="Default shell"
           hint={
             facts.login
-              ? `Login shell on ${host.label}: ${facts.login.path}. New terminals start the shell chosen here; open ones keep theirs.`
-              : "New terminals start the shell chosen here; open ones keep theirs."
+              ? `Login shell on ${host.label}: ${facts.login.path}. Your choice applies to new terminals on this device.`
+              : "Your choice applies to new terminals on this device."
           }
         >
           {(control) => (
@@ -432,6 +458,10 @@ export function useEnvironmentSteps({
           )}
         </Field>
         <RadioGroup label="Session runtime" className="mt-3 grid gap-2">
+          <p className="m-0 text-xs text-muted">
+            {host.label} is saved. This choice applies only to the session you open now. Future
+            terminals keep their default runtime.
+          </p>
           {options.map((option) => (
             <Radio
               key={option.value}
@@ -505,16 +535,12 @@ export function useEnvironmentSteps({
             disabled={blocked !== undefined}
             {...(blocked !== undefined && { reason: blocked })}
             busy={busy !== undefined}
-            onClick={() => {
-              setFailure(undefined);
-              const intent: InstallIntent = {
+            onClick={() =>
+              void reviewInstall({
                 runtime,
                 operation: runtime === "tmux" && facts.tmuxUpdateReason ? "update" : "install",
-              };
-              completedInstall.current = undefined;
-              installIntent.current = intent;
-              setInstalling(intent);
-            }}
+              })
+            }
           >
             {failure ? "Retry install" : choice?.label}
           </Button>
@@ -641,7 +667,7 @@ function Failure({ title }: { title: string }) {
 
 /** What preflight found, one line per kind; a failed check names its reason. */
 function PreflightList({ host, facts }: { host: AddedHost; facts: PreflightFacts }) {
-  const shells = facts.shells.map((s) => s.name).join(", ");
+  const shells = [...new Set(facts.shells.map((s) => s.name))].join(", ");
   return (
     <div className="mb-3">
       <p className="mt-0 mb-2 text-sm text-muted">

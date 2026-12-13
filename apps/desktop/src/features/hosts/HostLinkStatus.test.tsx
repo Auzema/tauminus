@@ -1,15 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import "@/design/tokens.css";
+import "@/design/primitives.css";
+
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { TooltipLayer } from "@/design/Tooltip.tsx";
+import { html } from "@/design/test-support.tsx";
 import type { ConnectionView, ErrorClassView, HostLinkClient, LinkView } from "@/ipc/index.ts";
 
 import { ConnectionCounts } from "./ConnectionCounts.tsx";
 import { HostFixDialog, HostLinkStatus } from "./HostLinkStatus.tsx";
-import { ERROR_CLASSES, type HostStatusView } from "./host-status.ts";
+import { ERROR_CLASSES, type HostStatusView, statusLines } from "./host-status.ts";
 
 function status(connection: ConnectionView): HostStatusView {
   return {
@@ -89,6 +95,28 @@ function Row({
 }
 
 describe("HostLinkStatus", () => {
+  it("keeps each host status line separate and wraps a long reason in the tooltip", async () => {
+    const link = status({
+      kind: "unreachable",
+      sinceMs: 0,
+      reason: "a".repeat(120),
+      class: "networkOrDns",
+    });
+    const { client } = fakeClient({ db: link });
+    const view = await render(
+      <>
+        <TooltipLayer />
+        <Row client={client} />
+      </>,
+    );
+    await userEvent.hover(view.getByRole("button", { name: /^Reconnect db/ }));
+    const tip = page.getByRole("tooltip");
+    await expect.element(tip).toBeVisible();
+    const node = html(tip.element());
+    expect(node.innerText.split("\n")).toEqual(statusLines(link));
+    expect(node.scrollWidth).toBeLessThanOrEqual(node.clientWidth);
+  });
+
   it("opens the key review for a changed host key, not a toast", async () => {
     const { client, reconnect } = fakeClient({
       db: status({

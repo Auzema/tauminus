@@ -1,0 +1,126 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: Tauminus Studio demo
+on:
+  push:
+    branches: ["demo/orchestration"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-helpers:
+    if: github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          cargo xtask guard-helper
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: studio-linux-helpers
+          path: target/guard-helper-dist/tauminus-guard-*
+          if-no-files-found: error
+          retention-days: 2
+
+  desktop:
+    needs: linux-helpers
+    if: github.event.repository.fork
+    runs-on: windows-latest
+    timeout-minutes: 100
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 8
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Prepare pinned tools
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE) { rustup toolchain install }
+          pnpm install --frozen-lockfile
+      - name: Build local Windows helper
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -Ctarget-feature=+crt-static
+        shell: pwsh
+        run: |
+          cargo build --locked --profile guard-helper --target x86_64-pc-windows-msvc --package tauminus-guard
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath target/x86_64-pc-windows-msvc/guard-helper/tauminus-guard.exe -Destination apps/desktop/src-tauri/guard-helper/tauminus-guard-x86_64-pc-windows.exe
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: studio-linux-helpers
+          path: apps/desktop/src-tauri/guard-helper
+      - name: Package the standalone preview
+        working-directory: apps/desktop
+        run: pnpm tauri build --no-bundle --config src-tauri/studio.conf.json
+      - name: Check the native orchestration engine and CLI inventory
+        run: cargo test --locked -p tauminus-desktop --lib -- orchestra:: cli_catalog:: command_lists_agree
+      - name: Check PowerShell prompt boundaries on Windows
+        run: cargo test --locked -p tauminus-pty --lib powershell_ -- --test-threads=1
+      - name: Open and close the isolated preview
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'Tauminus-Studio'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Copy-Item target/release/tauminus-desktop.exe "$out/Tauminus-Studio.exe"
+          Copy-Item -LiteralPath apps/desktop/src-tauri/guard-helper -Destination $out -Recurse
+          Copy-Item LICENSE, docs/studio-preview.md -Destination $out
+          $exe = "$out/Tauminus-Studio.exe"
+          $process = Start-Process -FilePath $exe -WorkingDirectory $out -WindowStyle Hidden -PassThru
+          try {
+            Start-Sleep -Seconds 12
+            if ($process.HasExited) { throw "Studio exited at startup with code $($process.ExitCode)" }
+            $process.Refresh()
+            if (-not $process.Responding) { throw 'Studio did not respond' }
+          } finally {
+            if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+          }
+          $env:GITHUB_SHA | Set-Content -LiteralPath "$out/REVISION.txt" -Encoding ascii
+          (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash | Set-Content -LiteralPath "$out/SHA256.txt" -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Tauminus-Studio-windows-x64
+          path: ${{ runner.temp }}/Tauminus-Studio/
+          if-no-files-found: error
+          retention-days: 14
+
+  browser:
+    if: github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/desktop exec playwright install --with-deps chromium
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm --dir apps/desktop exec vitest run --maxWorkers=2 orchestration AddHostDialog.environment EnvironmentPanel Controls.test Launcher.plain Launcher.inventory command-blocks BlockLayer cli-catalog AgentInventory HostLinkStatus FirstLaunchHint

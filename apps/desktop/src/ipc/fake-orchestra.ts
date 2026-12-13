@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The browser fixture never invokes a provider. All replies identify themselves.
+import type {
+  OrchestraNode,
+  OrchestraRequest,
+  OrchestraRun,
+  OrchestraTarget,
+} from "./orchestra.ts";
+
+const runs: OrchestraRun[] = [];
+let counter = 0;
+
+function node(target: OrchestraTarget, id: string): OrchestraNode {
+  return {
+    ...target,
+    id,
+    phase: "running",
+    output: "",
+    error: "",
+    startedMs: Date.now(),
+    path: "/demo/" + target.projectId,
+    branch: target.worktree ? "task/" + id : "main",
+    diff: "",
+    events: ["Preview only · no CLI or provider was contacted"],
+  };
+}
+
+export function simulate(request: OrchestraRequest) {
+  if (request.action === "list") return structuredClone(runs);
+  if (request.action === "start") {
+    if (!request.plan.prompt.trim() || !request.plan.workers.length)
+      throw new Error("Enter a task and choose at least one worker.");
+    const run: OrchestraRun = {
+      id: "preview-" + ++counter,
+      prompt: request.plan.prompt,
+      parent: node(request.plan.parent, "parent"),
+      workers: request.plan.workers.map((target, index) => node(target, "worker-" + (index + 1))),
+    };
+    runs.unshift(run);
+    window.setTimeout(() => {
+      for (const item of [...run.workers, run.parent]) {
+        if (item.phase !== "running") continue;
+        item.phase = "completed";
+        item.endedMs = Date.now();
+        item.output = "Preview only · " + (item.task || run.prompt);
+      }
+    }, 2000);
+    return structuredClone(run);
+  }
+  const run = runs.find((item) => item.id === request.runId);
+  if (!run) throw new Error("Run not found.");
+  for (const item of [run.parent, ...run.workers]) {
+    if (
+      request.nodeId &&
+      request.nodeId !== item.id &&
+      !(request.action === "stop" && request.nodeId === run.parent.id)
+    )
+      continue;
+    if (request.action === "send") {
+      item.output = "Preview only · " + request.message;
+      item.phase = "completed";
+    } else if (item.phase === "running") item.phase = "stopped";
+  }
+  return null;
+}

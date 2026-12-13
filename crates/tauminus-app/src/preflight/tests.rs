@@ -91,6 +91,8 @@ fn round(shell: &str) -> Vec<Result<ExecOutput, ExecError>> {
         output("found\tcodex\t/usr/bin/codex\tcodex 1.0\tyes\tno\n"),
         output("found\topencode\t/usr/bin/opencode\t1.0\tunknown\tno\n"),
         output(""),
+        output("found\tagy\t/usr/bin/agy\tagy 2.1\tunknown\tno\n"),
+        output("found\taider\t/usr/bin/aider\t\tunknown\tno\n"),
         output(""),
     ]
 }
@@ -136,6 +138,15 @@ async fn os_probe_reads_only_the_literal_linux_id_and_keeps_uname_facts() {
         assert_eq!(os.version.as_deref(), Some("6.12"));
         assert_eq!(os.distro_id.as_deref(), expected, "{content:?}");
     }
+}
+
+#[test]
+fn only_known_additional_command_names_are_offered_for_launch() {
+    let record = b"found\tarbitrary\t/usr/bin/arbitrary\t\tunknown\tno\n";
+    assert!(parse("other-clis", record).is_err());
+    let valid = b"found\taider\tC:\\Program Files\\bin\\aider.cmd\t\tunknown\tno\r\n";
+    let (_, _, found) = parse("other-clis", valid).unwrap();
+    assert_eq!(found[0].name, "aider");
 }
 
 #[test]
@@ -219,9 +230,16 @@ async fn linux_macos_windows_fixtures_preserve_paths_versions_login_and_readines
             result.probe("claude").unwrap().status,
             CheckStatus::NotFound
         );
+        assert_eq!(
+            result.probe("agy").unwrap().data[0].version.as_deref(),
+            Some("2.1")
+        );
+        let other = &result.probe("other-clis").unwrap().data;
+        assert_eq!(other[0].name, "aider");
+        assert_eq!(other[0].version, None);
         let requests = fake.requests.lock().unwrap();
-        assert_eq!(requests.len(), 8);
-        for (request, group) in requests.iter().zip(scripts::GROUPS) {
+        assert_eq!(requests.len(), GROUPS.len());
+        for (request, group) in requests.iter().zip(GROUPS) {
             assert_eq!(request.argv, scripts::argv(family, group));
             assert!(request.live_only);
             assert_eq!(request.timeout, EXEC_TIMEOUT);
@@ -442,7 +460,7 @@ async fn a_port_that_never_returns_is_still_bounded_to_fifteen_seconds_per_probe
         .preflight_run(&HostRef::Local, OsFamily::Posix, 0)
         .await
         .unwrap();
-    assert_eq!(result.probes.len(), 8);
+    assert_eq!(result.probes.len(), GROUPS.len());
     for probe in result.probes {
         assert_eq!(probe.status, CheckStatus::Failed);
         assert_eq!(probe.reason.as_deref(), Some("probe exceeded 15 s"));
@@ -863,7 +881,7 @@ async fn transport_failure_is_persisted_without_erasing_last_success_or_preferen
     assert_eq!(failed.default_shell.as_deref(), Some("/bin/fish"));
     assert_eq!(
         fake.requests.lock().unwrap().len(),
-        8,
+        GROUPS.len(),
         "cache reads execute nothing"
     );
 }
@@ -946,7 +964,7 @@ async fn saved_host_checks_the_live_server_separately_from_the_installed_tmux_cl
     let mut responses = Vec::new();
     for (server, code, _, _) in cases {
         let mut scan = round("found\tfish\t/bin/fish\t4\tunknown\tyes\n");
-        scan[7] = output("found\ttmux\t/usr/bin/tmux\ttmux 3.2\tunknown\tno\n");
+        scan[GROUPS.len() - 1] = output("found\ttmux\t/usr/bin/tmux\ttmux 3.2\tunknown\tno\n");
         responses.extend(scan);
         let mut reply = output(server).unwrap();
         reply.code = Some(code);
@@ -1053,7 +1071,11 @@ async fn a_lease_that_finishes_after_the_endpoint_was_edited_writes_nothing() {
         .run_bound(&saved(), OsFamily::Posix, 4, Some("endpoint-a".into()))
         .await;
     assert!(late.is_err(), "the old lease must be discarded");
-    assert_eq!(fake.requests.lock().unwrap().len(), 8, "no probe ran for A");
+    assert_eq!(
+        fake.requests.lock().unwrap().len(),
+        GROUPS.len(),
+        "no probe ran for A"
+    );
     let now = preflight.inventory_get(&saved()).await.unwrap();
     assert_eq!(now, chosen);
     assert_eq!(now.default_shell.as_deref(), Some("/bin/zsh"));
@@ -1098,9 +1120,51 @@ async fn an_endpoint_edit_during_a_refresh_discards_that_refresh() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn ssh_cli_lookup_prefers_path_then_user_bins_without_running_extra_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home with spaces");
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = controlled_path(root.path());
+    let write = |file: &std::path::Path, body: &str| {
+        std::fs::write(file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let scan = |group: &str| {
+        let argv = scripts::wire_argv(&scripts::argv(OsFamily::Posix, group));
+        let output = std::process::Command::new("/bin/sh")
+            .args(&argv[1..])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        parse(group, &output.stdout).unwrap().2
+    };
+    write(&bin.join("agy"), r#"[ "$1" = --version ] && echo 1.5.30"#);
+    let found = scan("agy");
+    assert_eq!(found[0].path, bin.join("agy").to_str().unwrap());
+    assert_eq!(found[0].version.as_deref(), Some("1.5.30"));
+    write(&root.path().join("agy"), "echo 2.0.0");
+    assert_eq!(scan("agy")[0].version.as_deref(), Some("2.0.0"));
+    for name in OTHER_CLIS {
+        write(&bin.join(name), r#": > "$HOME/ran""#);
+    }
+    let extra = scan("other-clis");
+    assert_eq!(
+        extra.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+        OTHER_CLIS
+    );
+    assert!(!home.join("ran").exists());
+}
+
 #[test]
 fn windows_scripts_bound_native_bytes_before_any_line_parsing() {
-    for group in scripts::GROUPS {
+    for group in GROUPS {
         let script = scripts::windows(group);
         // A native command piped into a cmdlet is line-buffered by PowerShell first.
         for forbidden in ["2>&1", "| ForEach-Object { [Console]::Write"] {
@@ -1124,7 +1188,7 @@ fn windows_scripts_bound_native_bytes_before_any_line_parsing() {
 
 #[test]
 fn windows_scripts_load_only_powershells_own_modules_before_any_command_lookup() {
-    for group in scripts::GROUPS {
+    for group in GROUPS {
         let script = scripts::windows(group);
         let off = script
             .find("$PSModuleAutoLoadingPreference = 'None'")
@@ -2064,7 +2128,7 @@ async fn a_non_interactive_entry_cannot_be_saved_as_the_default_shell() {
 
 #[test]
 fn every_windows_tool_launch_goes_through_one_launcher_that_knows_command_shims() {
-    for group in scripts::GROUPS {
+    for group in GROUPS {
         let script = scripts::windows(group);
         // One launcher: the only place a process is started, and the only quoting.
         assert_eq!(script.matches("Process]::Start").count(), 1, "{group}");
@@ -2387,7 +2451,7 @@ fn known(group: &str) -> Vec<Discovery> {
             fact("zsh", "/opt/x/zsh", Some("5.9"), SignIn::Unknown, true),
             fact("bash", "/bin/bash", Some("5.2"), SignIn::Unknown, false),
         ],
-        "claude" | "codex" | "opencode" | "gemini" => {
+        "claude" | "codex" | "opencode" | "gemini" | "agy" | "other-clis" => {
             vec![fact(
                 group,
                 "/usr/bin/tool",
@@ -2419,7 +2483,7 @@ fn known(group: &str) -> Vec<Discovery> {
 /// is shown as read and is never put back; only a conclusive check drops a fact.
 #[test]
 fn the_merge_table_has_one_answer_for_every_reading_of_every_group() {
-    for group in scripts::GROUPS {
+    for group in GROUPS {
         let before = verified(group, known(group));
         // Inconclusive reading: the old facts stay, each with its own old observation time.
         for (label, outcome) in [
@@ -2703,7 +2767,7 @@ async fn hostile_output_never_reaches_the_inventory() {
     ];
     let allowed: std::collections::BTreeSet<_> = Reason::ALL.iter().map(|r| r.message()).collect();
     for payload in payloads {
-        let responses = (0..8).map(|_| output(&payload)).collect();
+        let responses = (0..GROUPS.len()).map(|_| output(&payload)).collect();
         let (preflight, _) = setup(responses);
         let inventory = preflight
             .preflight_run(&HostRef::Local, OsFamily::Posix, 1)
@@ -3269,6 +3333,10 @@ fn korn_shell_banners_need_their_known_form_and_version_shape() {
 #[test]
 fn agent_cli_versions_read_in_the_forms_the_tools_print() {
     for (tool, output, expected) in [
+        ("agy", "Antigravity CLI v2.1.4", Some("2.1.4")),
+        ("agy", "agy 1.2.3", Some("1.2.3")),
+        ("agy", "1.2.3", Some("1.2.3")),
+        ("agy", "agy 1.2.3 token=abc", None),
         ("gemini", "gemini 9.9", Some("9.9")),
         ("gemini", "9.9", Some("9.9")),
         ("gemini", "gemini 0.1.5", Some("0.1.5")),

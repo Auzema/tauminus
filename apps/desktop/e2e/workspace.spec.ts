@@ -308,7 +308,10 @@ test("opens the launcher under New tab and starts the shell picked there", async
   await expect(agents.getByRole("menuitem")).toHaveText([
     /^Codex/u,
     /^OpenCode/u,
+    /^Antigravity/u,
+    /^aider/u,
     /^2 more agents not installed/u,
+    /^Orchestration/u,
     /^Create task worktree…/u,
   ]);
   await expect(

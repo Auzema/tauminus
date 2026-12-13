@@ -45,7 +45,7 @@ export interface PreflightFacts {
 }
 
 /** The checks' names, as Settings shows them. */
-const CHECK_NAME: Record<string, string> = {
+export const CHECK_NAME: Record<string, string> = {
   os: "System",
   shells: "Shells",
   access: "Account",
@@ -53,10 +53,12 @@ const CHECK_NAME: Record<string, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   gemini: "Gemini CLI",
+  agy: "Antigravity",
+  "other-clis": "Other CLIs",
   runtimes: "tmux and Herdr",
 };
 
-const AGENT_GROUPS = ["claude", "codex", "opencode", "gemini"] as const;
+export const AGENT_GROUPS = ["claude", "codex", "opencode", "gemini", "agy"] as const;
 
 const checkName = (group: string) => CHECK_NAME[group] ?? group;
 const AGENT_NAMES = new Set<string>(AGENT_GROUPS.map(checkName));
@@ -195,14 +197,14 @@ export function runtimeOptions(facts: PreflightFacts, canInstall: boolean): Runt
     {
       value: "herdr-core",
       label: "Install Herdr Core",
-      detail: "Agent-aware sessions. Tauminus shows how to install it when it cannot.",
+      detail: "View manual installation instructions for Herdr Core.",
       survives: HERDR_TERMINAL,
       unavailable: herdr ? `${described(herdr)} is installed` : noInstall,
     },
     {
       value: "none",
       label: "Continue without persistence",
-      detail: "Plain SSH.",
+      detail: "Open a plain SSH terminal without installing anything.",
       survives: "Sessions end when the connection drops.",
       unavailable: undefined,
     },

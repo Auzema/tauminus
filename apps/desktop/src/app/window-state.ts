@@ -120,6 +120,7 @@ export interface WindowState {
   /** The Inspector's width, saved per device in `state.db`. */
   inspectorWidth: number;
   deviceViewOpen?: boolean;
+  orchestrationOpen?: boolean | "guide" | { runId: string; node: number };
   capturesOpen: boolean;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
   frameMode: FrameMode;

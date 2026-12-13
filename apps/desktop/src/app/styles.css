@@ -118,6 +118,32 @@
     background: var(--tm-line-strong) padding-box;
   }
 
+  /* Give long menus and pages a visible drag target. In WebView2 a non-auto
+     scrollbar-width or color suppresses the styled scrollbar entirely. */
+  :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page) {
+    scrollbar-width: auto;
+    scrollbar-color: var(--tm-muted) var(--tm-rail);
+  }
+  @supports selector(::-webkit-scrollbar) {
+    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page) {
+      scrollbar-color: auto;
+    }
+    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page)::-webkit-scrollbar {
+      width: 14px;
+      height: 14px;
+    }
+    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page)::-webkit-scrollbar-track {
+      background: var(--tm-rail);
+    }
+    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page)::-webkit-scrollbar-thumb {
+      border-width: 2px;
+      background: var(--tm-dim) padding-box;
+    }
+    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page)::-webkit-scrollbar-thumb:hover {
+      background: var(--tm-muted) padding-box;
+    }
+  }
+
   :focus-visible {
     outline: var(--tm-focus-ring);
     outline-offset: 1px;

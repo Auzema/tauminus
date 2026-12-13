@@ -1486,6 +1486,7 @@ fn launch_arguments_preserve_literal_values_and_reject_invalid_settings() {
         "agents.codexArgs",
         "agents.opencodeArgs",
         "agents.geminiArgs",
+        "agents.agyArgs",
         "agents.customArgs",
     ] {
         let def = registry.get(id).unwrap();

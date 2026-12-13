@@ -781,6 +781,31 @@ describe("a command's block", () => {
     expect(first()?.id).toBe(kept);
   });
 
+  it("keeps PowerShell blocks on their own rows across a failure and a blank Enter", async () => {
+    const { controller, show, copied } = await pane({ kind: "local", project: "home" });
+    const start = "\x1b]133;A\x07\x1b]7;file://host/C%3A/\x07";
+    const input = "PS C:\\> \x1b]133;B\x07";
+    const output = "\r\n\x1b]133;C\x07";
+    const ok = "\x1b]133;D;0\x07";
+    await show("\x1b]1337;ShellIntegrationVersion=1;shell=powershell\x07" + start + input);
+    await show("\x1b[93mecho \x1b[mhi" + output + "hi\r\n" + ok + start + input);
+    expect(controller.copyTarget).toMatchObject({ firstRow: 0, rows: 2, exit: 0 });
+    await controller.copyBlock(controller.copyTarget!.id, "command");
+    await controller.copyBlock(controller.copyTarget!.id, "output");
+    await show("cmd /c exit 1" + output + "\x1b]133;D;1\x07" + start + input);
+    const failed = controller.copyTarget!;
+    expect(failed).toMatchObject({ firstRow: 2, rows: 1, exit: 1, hasOutput: false });
+    await controller.copyBlock(failed.id, "command");
+    // ConPTY can send A before the line break. Only B anchors the input.
+    await show(start + "\r\n" + input);
+    expect(controller.copyTarget?.id).toBe(failed.id);
+    await show("echo next" + output + "next\r\n" + ok + start + input);
+    expect(controller.copyTarget).toMatchObject({ firstRow: 4, rows: 2, exit: 0 });
+    await controller.copyBlock(controller.copyTarget!.id, "command");
+    await controller.copyBlock(controller.copyTarget!.id, "output");
+    expect(copied).toEqual(["echo hi", "hi", "cmd /c exit 1", "echo next", "next"]);
+  });
+
   it("takes the folder a prompt reports after a line that ran nothing, and without command marks", async () => {
     const { show, controller } = await pane();
     await show(prompt("/srv/app"));
