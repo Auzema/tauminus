@@ -13,7 +13,11 @@ The rebuild turns Tauminus into a terminal and coding-agent workspace across
 hosts ([ADR 0036](adr/0036-agent-workspace.md)). Each milestone ends in an app
 a user can use. Code the new design does not need is deleted along the way
 (deletion map: [plan/epic.md](plan/epic.md#311-deletion-map)). The table counts the
-140 plan issues as of 2026-12-11.
+140 plan issues as of 2026-12-13.
+
+[Tauminus v0.1.0](https://github.com/KKloudTarus/tauminus/releases/tag/v0.1.0)
+shipped on 2026-12-13. Two M11 issues stayed open for final cleanup and
+verification across platforms.
 
 - Plan, decisions log D1 to D61, target architecture and coverage: [plan/epic.md](plan/epic.md).
 - Plan ids (`M3-06`) mapped to issue numbers: [plan/issues.md](plan/issues.md).
@@ -38,8 +42,10 @@ a user can use. Code the new design does not need is deleted along the way
 | [M10 Phone layout](plan/epic.md#m10-phone-layout) | [#211](https://github.com/KKloudTarus/tauminus/issues/211) to [#220](https://github.com/KKloudTarus/tauminus/issues/220) | 10 of 10 plan issues completed. | use every surface of the app at phone width: four bottom tabs, a terminal with a key row, agent answers as keys, hosts as cards, and Files, Changes, Ports, Transfers and Preview under More. |
 | [M11 Security and performance](plan/epic.md#m11-security-and-performance) | [#221](https://github.com/KKloudTarus/tauminus/issues/221) to [#231](https://github.com/KKloudTarus/tauminus/issues/231) | 9 of 11 plan issues completed. | rely on published budgets and a reviewed security posture: the terminal, editor and lists meet their gates in CI, the guard, vault, IPC and agent paths have a written threat review with fixes, and dependencies are audited. |
 
-The two open M11 items are final cleanup and the three-platform demo and
-mixed-load report. [Final cleanup](https://github.com/KKloudTarus/tauminus/issues/230) · [Demo and budgets](https://github.com/KKloudTarus/tauminus/issues/231)
+The [deletion-map check](https://github.com/KKloudTarus/tauminus/actions/runs/49042212159/job/150851075760#step:8:1)
+passed on the release commit. [Final cleanup](https://github.com/KKloudTarus/tauminus/issues/230)
+still needs the comparison audit. The [three-platform demo and mixed-load
+report](https://github.com/KKloudTarus/tauminus/issues/231) remain open.
 
 Requirements deferred on purpose are tracked in
 [#233](https://github.com/KKloudTarus/tauminus/issues/233) and listed in
@@ -50,15 +56,16 @@ out of the first release, and [#814](https://github.com/KKloudTarus/tauminus/iss
 ## After the EPIC
 
 The plan describes five follow-on epics, and decision D45 lists their outstanding
-ADRs. Post-release issues start once the first release ships and work outside
-that backlog is complete. [EPIC plan, section 5](plan/epic.md#5-roadmap-after-the-epic)
+ADRs. The post-release issues can start once all work outside that
+backlog is complete. [Worker concurrency](https://github.com/KKloudTarus/tauminus/issues/807)
+comes last. [EPIC plan, section 5](plan/epic.md#5-roadmap-after-the-epic)
 
 | Epic | What it adds | Release status |
 |---|---|---|
 | Always-on daemon, relay and native phone apps | A daemon on the host that keeps work going with no client attached, an end-to-end encrypted relay with pairing by QR code, iOS and Android apps, several devices in one session, agent sleep, phone approvals | The daemon, relay, native phone apps and live terminal sharing are scheduled after the first release. [Device workflows](https://github.com/KKloudTarus/tauminus/issues/810) · [Hosting decision](adr/0039-hosted-services.md) |
-| Worktrees and the task loop | A Git worktree per task on any host, fan-out of one prompt to several agents, the `tauminus` command for agents, drafted commits and pull requests, GitHub and Linear issues | You can create task worktrees and review fast-forward merges, pushes and conflict resolutions on this computer or a saved SSH host. Worker fan-out and comparison remain on the release checklist. Manual GitHub and Linear integration follows the release. [Task loop](https://github.com/KKloudTarus/tauminus/issues/689) · [Forge follow-up](https://github.com/KKloudTarus/tauminus/issues/809) |
+| Worktrees and the task loop | A Git worktree per task on any host, fan-out of one prompt to several agents, the `tauminus` command for agents, drafted commits and pull requests, GitHub and Linear issues | You can create task worktrees and review fast-forward merges, pushes and conflict resolutions on this computer or a saved SSH host. [Worker prompt delivery](https://github.com/KKloudTarus/tauminus/issues/851) and comparison remain open. Manual GitHub and Linear integration follows the release. [Task loop](https://github.com/KKloudTarus/tauminus/issues/689) · [Forge follow-up](https://github.com/KKloudTarus/tauminus/issues/809) |
 | Chat view and the in-app browser | A chat view per agent session as a second process, a browser with Design Mode, an emulator view, PDF preview | PDF preview is on `main`. The remaining CLI/Chat, Design Mode and emulator work follows the release. [Workbench follow-up](https://github.com/KKloudTarus/tauminus/issues/811) |
-| Hub, teams and automations | Team vaults served by the Hub, roles, SSO, provisioning, team session logs, live sharing, supervised automations, export and backup | The team protocol is on `main`. The team Hub and its deployed privacy check remain release work. External events and scheduled agent runs follow the release. [Team protocol](adr/0034-team-vaults.md) · [Hub release checklist](https://github.com/KKloudTarus/tauminus/issues/692) · [Automations](https://github.com/KKloudTarus/tauminus/issues/808) |
+| Hub, teams and automations | Team vaults served by the Hub, roles, SSO, provisioning, team session logs, live sharing, supervised automations, export and backup | The team protocol is on `main`. The team Hub and its independent deployment check remain open. External events and scheduled agent runs follow the release. [Team protocol](adr/0034-team-vaults.md) · [Hub checklist](https://github.com/KKloudTarus/tauminus/issues/692) · [Automations](https://github.com/KKloudTarus/tauminus/issues/808) |
 | Cloud machines and the hosted offering | A cloud VM per worktree through the user's own cloud tools, the hosted relay, Hub and managed VMs | Worktree VM provisioning and managed VM support have merged. The Hub and relay track their own encryption checks. [Cloud implementation](https://github.com/KKloudTarus/tauminus/pull/766) · [Scope decision](https://github.com/KKloudTarus/tauminus/issues/694#issuecomment-7596623983) |
 
 Rules that apply to every epic and version:
