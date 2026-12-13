@@ -117,6 +117,11 @@ jobs:
         shell: bash
         run: mkdir -p apps/desktop/dist
 
+      # Run the receiver suite before unrelated desktop failures can skip it.
+      - name: Verify Hub grants and revocations at the PostgreSQL receiver
+        if: runner.os == 'Linux'
+        run: bash ci/hub-postgres.sh
+
       - name: Test Wry native IPC bounds
         shell: bash
         run: |
@@ -161,10 +166,6 @@ jobs:
       - name: History search benchmark
         if: runner.os == 'Linux'
         run: cargo test -p tauminus-store --release --locked -- --ignored a_million_lines --nocapture
-
-      - name: Verify Hub grants and revocations at the PostgreSQL receiver
-        if: runner.os == 'Linux'
-        run: bash ci/hub-postgres.sh
 
       # v0.4: FIDO2 keys log in through the agent, and through the security
       # key with no agent (ci/sk-agent.sh; ADR 0027).
