@@ -312,7 +312,7 @@ async fn a_shared_host_is_named_in_the_warning() {
     r.host.set_users(&["alice", "bob", "x\u{1b}[31m"]);
     let review = r
         .tokens
-        .review(r.web.clone(), AgentCli::GeminiCli, &r.record)
+        .review(r.web.clone(), AgentCli::Codex, &r.record)
         .await
         .unwrap();
     assert_eq!(
@@ -331,13 +331,13 @@ async fn a_shared_host_is_named_in_the_warning() {
     );
     assert!(!question.contains('\u{1b}'));
     r.tokens
-        .copy(&review.review, &r.web, AgentCli::GeminiCli)
+        .copy(&review.review, &r.web, AgentCli::Codex)
         .await
         .unwrap();
     assert_eq!(r.consent.asked.lock().unwrap()[0], question);
     assert_eq!(
         r.host.writes()[0].stdin.as_deref(),
-        Some(format!("GEMINI_API_KEY={TOKEN}\n").as_bytes())
+        Some(format!("{{\"OPENAI_API_KEY\":\"{TOKEN}\"}}\n").as_bytes())
     );
 }
 

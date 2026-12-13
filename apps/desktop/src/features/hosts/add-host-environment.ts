@@ -52,13 +52,23 @@ export const CHECK_NAME: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
-  gemini: "Gemini CLI",
   agy: "Antigravity",
   "other-clis": "Other CLIs",
   runtimes: "tmux and Herdr",
 };
 
-export const AGENT_GROUPS = ["claude", "codex", "opencode", "gemini", "agy"] as const;
+export const AGENT_GROUPS = ["claude", "codex", "opencode", "agy"] as const;
+
+/** Keep retired entries in saved inventories, outside current checks and launch choices. */
+export function activeProbes(inventory: InventoryView): Probe[] {
+  return inventory.probes
+    .filter((probe) => probe.group !== "gemini")
+    .map((probe) =>
+      probe.group === "other-clis"
+        ? Object.assign({}, probe, { data: probe.data.filter((item) => item.name !== "gemini") })
+        : probe,
+    );
+}
 
 const checkName = (group: string) => CHECK_NAME[group] ?? group;
 const AGENT_NAMES = new Set<string>(AGENT_GROUPS.map(checkName));
@@ -74,17 +84,18 @@ function versionOnly(fact: Fact): string | null {
 
 /** Reads one stored inventory. A check that never ran counts as failed. O(probes x facts). */
 export function readPreflight(inventory: InventoryView): PreflightFacts {
-  const byGroup = new Map(inventory.probes.map((p) => [p.group, p]));
+  const probes = activeProbes(inventory);
+  const byGroup = new Map(probes.map((p) => [p.group, p]));
   const found = (group: string) => {
     const probe = byGroup.get(group);
     return probe?.status === "found" ? probe.data : [];
   };
   const system = found("os")[0];
   const shells = found("shells");
-  const failed: CheckNote[] = inventory.probes
+  const failed: CheckNote[] = probes
     .filter((p) => p.status === "failed")
     .map((p) => ({ check: checkName(p.group), reason: p.reason ?? "the check failed" }));
-  if (inventory.probes.length === 0) failed.push({ check: "Preflight", reason: "no check ran" });
+  if (probes.length === 0) failed.push({ check: "Preflight", reason: "no check ran" });
   // No terminal could start: the check is not clean, whatever its status.
   else if (shells.length === 0 && byGroup.get("shells")?.status !== "failed") {
     failed.push({ check: "Shells", reason: "no shell found" });
@@ -112,7 +123,7 @@ export function readPreflight(inventory: InventoryView): PreflightFacts {
     runtimesUnchecked: runtimesChecked
       ? undefined
       : (runtimes?.reason ?? (runtimes ? "the check did not finish" : "no check ran")),
-    unsupported: inventory.probes
+    unsupported: probes
       .filter((p) => p.status === "unsupported")
       .map((p) => ({ check: checkName(p.group), reason: p.reason ?? "no check available" })),
     failed,

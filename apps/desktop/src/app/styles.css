@@ -128,18 +128,42 @@
     :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page) {
       scrollbar-color: auto;
     }
-    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page)::-webkit-scrollbar {
+    :is(
+      .tm-menu,
+      .tm-select-list,
+      .tm-dialog-body,
+      .tm-phone-launch,
+      .tm-scroll-page
+    )::-webkit-scrollbar {
       width: 14px;
       height: 14px;
     }
-    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page)::-webkit-scrollbar-track {
+    :is(
+      .tm-menu,
+      .tm-select-list,
+      .tm-dialog-body,
+      .tm-phone-launch,
+      .tm-scroll-page
+    )::-webkit-scrollbar-track {
       background: var(--tm-rail);
     }
-    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page)::-webkit-scrollbar-thumb {
+    :is(
+      .tm-menu,
+      .tm-select-list,
+      .tm-dialog-body,
+      .tm-phone-launch,
+      .tm-scroll-page
+    )::-webkit-scrollbar-thumb {
       border-width: 2px;
       background: var(--tm-dim) padding-box;
     }
-    :is(.tm-menu, .tm-select-list, .tm-dialog-body, .tm-phone-launch, .tm-scroll-page)::-webkit-scrollbar-thumb:hover {
+    :is(
+        .tm-menu,
+        .tm-select-list,
+        .tm-dialog-body,
+        .tm-phone-launch,
+        .tm-scroll-page
+      )::-webkit-scrollbar-thumb:hover {
       background: var(--tm-muted) padding-box;
     }
   }
@@ -591,15 +615,17 @@
 }
 
 /*
- * xterm.js draws its own scrollbar: a 14 px track with a wide grey slider
- * that stays while the pointer is over the pane. Draw it as the app's other
- * scrollbars: a 6 px rounded thumb in the scroll colour, inset from the
- * edge, darker on hover and while dragged. It still fades after scrolling.
+ * Keep xterm's 14 px track in place and expose the scrollback thumb even
+ * when the pointer is over the editor. Xterm owns the geometry and input.
  */
+.xterm .xterm-scrollable-element > .scrollbar.vertical:has(> .slider) {
+  opacity: 1 !important;
+  transition: none !important;
+}
 .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
-  left: 5px !important;
-  width: 6px !important;
-  border-radius: 3px;
+  left: 2px !important;
+  width: 10px !important;
+  border-radius: 5px;
   background: var(--tm-scroll) !important;
 }
 .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,

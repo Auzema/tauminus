@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
-import { AGENT_GROUPS, CHECK_NAME as GROUP_LABEL } from "@/features/hosts/add-host-environment.ts";
+import {
+  activeProbes,
+  AGENT_GROUPS,
+  CHECK_NAME as GROUP_LABEL,
+} from "@/features/hosts/add-host-environment.ts";
 import { familyOfText } from "@/features/hosts/project-dialog.ts";
 
 import { AgentIcon, BrandMark, ShellIcon } from "@/design/BrandMark.tsx";
@@ -274,7 +278,7 @@ export function EnvironmentPanel({
     shells && (shells.status === "found" || shells.status === "failed") ? shells.data : [];
   const usable = shells?.status === "found";
   const login = choices.find((s) => s.login);
-  const probes = inventory?.probes ?? [];
+  const probes = inventory ? activeProbes(inventory) : [];
   const windows =
     probes.some((p) => p.group === "os" && p.data.some((d) => /^windows/iu.test(d.name))) ||
     (inventory?.defaultShell && familyOfText(inventory.defaultShell) === "windows") ||
@@ -391,7 +395,7 @@ export function EnvironmentPanel({
           checked.
         </p>
       ) : null}
-      {inventory && inventory.probes.length > 0 ? (
+      {inventory && probes.length > 0 ? (
         <>
           <SectionHead
             title={

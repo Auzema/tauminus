@@ -94,8 +94,9 @@ export function LocalAgentDefault({ agents }: { agents: () => Promise<AgentsClie
       <div className="tm-set-text">
         <span className="tm-set-label">Launch mode</span>
         <p className="tm-set-desc tm-set-agent-mode-desc">
-          How new agents start on this computer. Running ones keep theirs. Closing an agent's
-          terminal ends its process.
+          In Supervised mode, Antigravity runs in a sandbox. Full access lets local agents run tools
+          without approval and skips the Codex and Antigravity sandboxes. Running agents keep their
+          launch mode. Closing an agent's terminal ends its process.
         </p>
         {error && (
           <p role="alert" className="tm-set-error">

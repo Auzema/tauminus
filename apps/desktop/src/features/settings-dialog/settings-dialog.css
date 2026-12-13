@@ -1255,13 +1255,23 @@ button.tm-set-info {
    name, its facts below in one dim line, its actions at the right. */
 .tm-set-inline-label {
   display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
   align-items: center;
   gap: var(--tm-space-2);
   color: var(--tm-muted);
   font-size: var(--tm-fs-xs);
 }
+.tm-set-inline-label > span {
+  flex: none;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 .tm-set-inline-label > .tm-select {
-  min-width: 140px;
+  width: auto;
+  min-width: min(140px, 70%);
+  max-width: 20rem;
 }
 .tm-set-upd-section > .tm-set-desc {
   margin: 0;
@@ -1302,7 +1312,8 @@ button.tm-set-info {
   width: 13px;
   height: 13px;
 }
-.tm-dep-state[data-state="upToDate"] > svg {
+.tm-dep-state[data-state="upToDate"] > svg,
+.tm-dep-state[data-state="installed"] > svg {
   color: var(--tm-green);
 }
 .tm-dep-state[data-state="updateAvailable"] {

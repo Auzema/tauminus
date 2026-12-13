@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! An explicit check of one previously discovered CLI. Nothing here is run by inventory
-//! reads, scans or launches. Only a model check with inference enabled can send a prompt.
+//! Checks of a previously discovered CLI. Inventory reads and scans never run these
+//! commands. A worker catalog lookup only lists models.
+mod endpoint;
 mod provider;
 #[cfg(test)]
 mod tests;
@@ -12,7 +13,7 @@ use crate::preflight::PreflightState;
 use provider::{Info, ModelCheck, valid_model};
 use serde::Deserialize;
 use std::time::Duration;
-use tauminus_app::ports::{ExecOutput, ExecRequest, HostExec};
+use tauminus_app::ports::{ExecError, ExecOutput, ExecRequest, HostExec};
 use tauminus_app::preflight::{OTHER_CLIS, POSIX_CLI_LOOKUP, WINDOWS_CLI_LOOKUP};
 use tauminus_domain::agent_launch::AgentCli;
 use tauminus_domain::preflight::{CheckStatus, HostInventory};
@@ -21,6 +22,8 @@ use tauminus_pty::LocalHost;
 use tauri::State;
 
 const RESCAN: &str = "Scan this host again before checking the CLI.";
+const MAX_OUTPUT: usize = 512 * 1024;
+const TIMED_OUT: &str = "The CLI check timed out.";
 const TEST_PROMPT: &str = "Reply with only OK. Do not use tools or read files.";
 
 #[derive(Deserialize)]
@@ -31,6 +34,7 @@ struct Request {
     host_id: Option<String>,
     command: String,
     model: Option<String>,
+    provider: Option<endpoint::Provider>,
     #[serde(default)]
     inference: bool,
 }
@@ -51,17 +55,23 @@ impl Request {
         let request: Self = serde_json::from_str(input).map_err(|_| invalid())?;
         if check != request.model.is_some()
             || (!check && request.inference)
+            || (request.provider.is_some()
+                && (check || request.host_id.is_some() || request.command != "opencode"))
             || request.model.as_deref().is_some_and(|m| !valid_model(m))
             || (!request.known() && !OTHER_CLIS.contains(&request.command.as_str()))
             || (request.inference && !request.known())
         {
             return Err(invalid());
         }
-        let host = match request.host_id.as_deref() {
-            Some(id) => HostRef::Saved(HostId::parse(id).map_err(|_| invalid())?),
-            None => HostRef::Local,
-        };
+        let host = request.host()?;
         Ok((request, host))
+    }
+
+    fn host(&self) -> Result<HostRef, CommandError> {
+        match self.host_id.as_deref() {
+            Some(id) => HostId::parse(id).map(HostRef::Saved).map_err(|_| invalid()),
+            None => Ok(HostRef::Local),
+        }
     }
 
     fn known(&self) -> bool {
@@ -104,7 +114,49 @@ pub(crate) async fn cli_check_model(
 }
 
 async fn respond(state: &PreflightState, input: &str, check: bool) -> Result<String, CommandError> {
-    let (request, host) = Request::parse(input, check)?;
+    let (mut request, host) = Request::parse(input, check)?;
+    let provider = request.provider.take();
+    with_cli(state, host, &request, async |cli| {
+        if let Some(p) = provider {
+            return endpoint::check(p).await;
+        }
+        let reply = match request.model.as_deref() {
+            Some(model) => serde_json::to_string(&cli.check(model, request.inference).await?),
+            None => serde_json::to_string(&cli.inspect().await?),
+        };
+        reply.map_err(|_| failed("The CLI result could not be displayed."))
+    })
+    .await
+}
+
+/// Worker selection never asks for account details, usage, or a test completion.
+pub(crate) async fn worker_models(
+    state: &PreflightState,
+    host_id: Option<String>,
+    command: &str,
+) -> Result<Vec<String>, CommandError> {
+    if !matches!(command, "agy" | "opencode" | "codex") {
+        return Err(invalid());
+    }
+    let request = Request {
+        command: command.to_owned(),
+        host_id,
+        model: None,
+        inference: false,
+        provider: None,
+    };
+    with_cli(state, request.host()?, &request, async |cli| {
+        Ok(cli.catalog().await?.models)
+    })
+    .await
+}
+
+async fn with_cli<T>(
+    state: &PreflightState,
+    host: HostRef,
+    request: &Request,
+    action: impl AsyncFnOnce(Tool<'_>) -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
     let (preflight, folders) = state.ready()?;
     let inventory = preflight
         .inventory_get(&host)
@@ -148,17 +200,14 @@ async fn respond(state: &PreflightState, input: &str, check: bool) -> Result<Str
         command: &request.command,
         path,
     };
-    let reply = match request.model {
-        Some(model) => serde_json::to_string(&cli.check(&model, request.inference).await?),
-        None => serde_json::to_string(&cli.inspect().await?),
-    };
+    let reply = action(cli).await?;
     if !preflight
         .binding_is_current(&host, inventory.host_binding.as_deref())
         .await
     {
         return Err(failed(RESCAN));
     }
-    reply.map_err(|_| failed("The CLI result could not be displayed."))
+    Ok(reply)
 }
 
 struct Tool<'a> {
@@ -168,6 +217,76 @@ struct Tool<'a> {
     command: &'a str,
     path: &'a str,
 }
+
+// HostExec closes its input after writing. Keep a separate app-server pipe open
+// until the requested replies arrive. The enclosing LocalHost job owns the whole
+// process tree and its deadline, including cmd.exe / node for an npm shim.
+const WINDOWS_CODEX: &str = r#"
+$start = [Diagnostics.ProcessStartInfo]::new()
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.WorkingDirectory = $env:SystemRoot
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$start.FileName = $tool
+$start.Arguments = 'app-server'
+switch ([IO.Path]::GetExtension($tool)) {
+  { $_ -in '.exe','.com' } { }
+  { $_ -in '.cmd','.bat' } {
+    $start.FileName = [IO.Path]::Combine($env:SystemRoot,'System32','cmd.exe')
+    $start.Arguments = '/d /v:off /s /c ""' + $tool + '" app-server"'
+  }
+  '.ps1' {
+    $start.FileName = [IO.Path]::Combine($PSHOME,'powershell.exe')
+    $start.Arguments = '-NoLogo -NoProfile -NonInteractive -File "' + $tool + '" app-server'
+  }
+  default { exit 125 }
+}
+$server = [Diagnostics.Process]::Start($start)
+try {
+  $drain = $server.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+  $writer = $server.StandardInput
+  $writer.AutoFlush = $true
+  $writer.WriteLine([Console]::In.ReadLine())
+  $pending = @(1)
+  # Bound raw bytes, including notifications and unterminated lines, before decoding.
+  $buffer = [byte[]]::new($plan.limit)
+  $stream = $server.StandardOutput.BaseStream
+  $offset = $used = 0
+  while ($pending.Count) {
+    if ($used -eq $buffer.Length) { exit 124 }
+    $count = $stream.Read($buffer, $used, $buffer.Length - $used)
+    if (!$count) { exit 124 }
+    $used += $count
+    while ($pending.Count) {
+      $end = [Array]::IndexOf($buffer, [byte]10, $offset, $used - $offset)
+      if ($end -lt 0) { break }
+      $line = [Text.Encoding]::UTF8.GetString($buffer, $offset, $end - $offset)
+      $offset = $end + 1
+      try { $reply = ConvertFrom-Json -InputObject $line } catch { continue }
+      if ($reply.id -isnot [int] -and $reply.id -isnot [long]) { continue }
+      if ($reply.method -or $pending -notcontains $reply.id) { continue }
+      if (!$reply.PSObject.Properties['result'] -and !$reply.PSObject.Properties['error']) { continue }
+      $pending = @($pending | Where-Object { $_ -ne $reply.id })
+      if ($reply.id -eq 1) {
+        if ($null -eq $reply.result) { exit 124 }
+        while ($null -ne ($rpc = [Console]::In.ReadLine())) {
+          $id = (ConvertFrom-Json -InputObject $rpc).id
+          if ($null -ne $id) { $pending += $id }
+          $writer.WriteLine($rpc)
+        }
+      } else {
+        [Console]::WriteLine($line.TrimEnd([char]13))
+      }
+    }
+  }
+} finally {
+  $server.StandardInput.Close()
+  if (!$server.WaitForExit(1000)) { $server.Kill() }
+  $server.Dispose()
+}
+exit 0"#;
 
 impl Tool<'_> {
     // Re-resolve the same fixed name and compare it with the scan. Neither a cached path
@@ -196,6 +315,20 @@ exec "$tool" "$@""#
                 ExecRequest::new(words)
             }
             OsFamily::Windows => {
+                let invoke = if input.is_some() {
+                    if self.command != "codex"
+                        || args != ["app-server"]
+                        || *self.host != HostRef::Local
+                    {
+                        return Err(invalid());
+                    }
+                    WINDOWS_CODEX
+                } else {
+                    r"$words = @($plan.words)
+& $tool @words
+if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+if (!$?) { exit 1 }"
+                };
                 let root = std::env::var_os("SystemRoot").ok_or_else(|| failed(RESCAN))?;
                 let shell = std::path::PathBuf::from(root)
                     .join("System32/WindowsPowerShell/v1.0/powershell.exe");
@@ -211,10 +344,7 @@ $tool = LocateCli $plan.name
 if (!$tool -or $tool -ne $plan.path -or $tool -notmatch '^[a-z]:[\\/]' -or $tool -match '[%!\r\n"]') {{ exit 125 }}
 Set-Location -LiteralPath $env:SystemRoot
 $env:NO_COLOR='1'
-$words = @($plan.words)
-if ($plan.pipe) {{ [Console]::In.ReadToEnd() | & $tool @words }} else {{ & $tool @words }}
-if ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}
-if (!$?) {{ exit 1 }}"#
+{invoke}"#
                 );
                 let mut req = ExecRequest::new(vec![
                     shell.to_string_lossy().into_owned(),
@@ -224,7 +354,9 @@ if (!$?) {{ exit 1 }}"#
                     "-Command".into(),
                     script,
                 ]);
-                let plan = serde_json::json!({"name":self.command, "path":self.path, "words":args, "pipe":input.is_some()});
+                let plan = serde_json::json!({
+                    "name": self.command, "path": self.path, "words": args, "limit": MAX_OUTPUT,
+                });
                 req.env
                     .push(("TAUMINUS_CLI_CHECK".into(), plan.to_string()));
                 req
@@ -233,7 +365,7 @@ if (!$?) {{ exit 1 }}"#
         req.stdin = input;
         req.live_only = true;
         Ok(req
-            .limited(512 * 1024, Duration::from_secs(30))
+            .limited(MAX_OUTPUT, Duration::from_secs(30))
             .with_stderr(16 * 1024))
     }
 
@@ -241,12 +373,21 @@ if (!$?) {{ exit 1 }}"#
         let request = self.request(args, input)?;
         let output = tokio::time::timeout(request.timeout, self.exec.run(self.host, request))
             .await
-            .map_err(|_| failed("The CLI check timed out."))?
-            .map_err(|_| failed("The CLI could not finish. Check the host connection."))?;
+            .map_err(|_| failed(TIMED_OUT))?
+            .map_err(|error| match error {
+                ExecError::TimedOut => failed(TIMED_OUT),
+                _ => failed("The CLI could not finish. Check the host connection."),
+            })?;
         if output.code == Some(125) {
             return Err(failed(RESCAN));
         }
-        if output.truncated || output.stopped_at_cap || output.code.is_none() {
+        if output.truncated
+            || output.stopped_at_cap
+            || output.code.is_none()
+            || (self.family == OsFamily::Windows
+                && args == ["app-server"]
+                && output.code != Some(0))
+        {
             return Err(failed("The CLI did not return a complete result."));
         }
         Ok(output)
@@ -280,22 +421,26 @@ if (!$?) {{ exit 1 }}"#
         Ok(info)
     }
 
+    async fn catalog(&self) -> Result<Info, CommandError> {
+        let mut info = Info::new(self.command);
+        match self.command {
+            "codex" => info.codex(
+                &self
+                    .run(&["app-server"], Some(provider::codex_input(false)))
+                    .await?,
+            ),
+            "agy" | "opencode" => {
+                info.models(&self.run(&["models"], None).await?, self.command);
+            }
+            "ollama" => info.models(&self.run(&["list"], None).await?, self.command),
+            _ => {}
+        }
+        Ok(info)
+    }
+
     async fn check(&self, model: &str, inference: bool) -> Result<ModelCheck, CommandError> {
         if !inference {
-            let mut info = Info::new(self.command);
-            match self.command {
-                "codex" => info.codex(
-                    &self
-                        .run(&["app-server"], Some(provider::codex_input(false)))
-                        .await?,
-                ),
-                "agy" | "opencode" => {
-                    info.models(&self.run(&["models"], None).await?, self.command);
-                }
-                "ollama" => info.models(&self.run(&["list"], None).await?, self.command),
-                _ => {}
-            }
-            return Ok(info.check(model));
+            return Ok(self.catalog().await?.check(model));
         }
         let args: &[&str] = match self.command {
             "codex" => &[
@@ -333,18 +478,22 @@ if (!$?) {{ exit 1 }}"#
                     .split_once('/')
                     .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty()) =>
             {
-                &["run", "--agent", "plan", "--model", model, TEST_PROMPT]
+                &[
+                    "run",
+                    "--format",
+                    "json",
+                    "--agent",
+                    "plan",
+                    "--model",
+                    model,
+                    TEST_PROMPT,
+                ]
             }
-            "gemini" => &[
-                "--approval-mode",
-                "plan",
-                "--model",
-                model,
-                "--prompt",
-                TEST_PROMPT,
-            ],
             _ => return Err(invalid()),
         };
-        Ok(provider::test_result(&self.run(args, None).await?))
+        Ok(provider::test_result(
+            self.command,
+            &self.run(args, None).await?,
+        ))
     }
 }

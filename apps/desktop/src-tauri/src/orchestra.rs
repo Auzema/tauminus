@@ -4,6 +4,7 @@
 //! Explicit, reviewed batches of one-shot CLI tasks. The coordinator owns the
 //! destinations and the process lifetimes. Agent replies contain text, never
 //! executable arguments, new hosts, credentials or a grant to start a process.
+pub(crate) mod bridge;
 mod engine;
 mod process;
 #[cfg(test)]
@@ -186,6 +187,9 @@ impl Plan {
     deny_unknown_fields
 )]
 enum Request {
+    Roles {
+        rules: Vec<bridge::Rule>,
+    },
     Start {
         plan: Box<Plan>,
     },
@@ -432,7 +436,11 @@ async fn resolve<R: tauri::Runtime>(
     parent: bool,
 ) -> Result<Destination, CommandError> {
     let cli = target.validate(parent)?;
-    let project = ProjectId::parse(&target.project_id).map_err(|e| invalid(e.to_string()))?;
+    let project = if target.project_id == ProjectId::home().to_string() {
+        ProjectId::home()
+    } else {
+        ProjectId::parse(&target.project_id).map_err(|e| invalid(e.to_string()))?
+    };
     let row = projects
         .list()
         .await
@@ -440,7 +448,7 @@ async fn resolve<R: tauri::Runtime>(
         .find(|p| p.project.id == project && p.host_known)
         .ok_or_else(|| invalid("Choose a saved project on a known host."))?;
     let info = crate::projects::view(&row);
-    if info.host != target.host_id || info.home {
+    if info.host != target.host_id || (info.home && (target.worktree || target.host_id.is_some())) {
         return Err(refused("Choose a registered project on this host."));
     }
     let host = row.project.host;
@@ -647,6 +655,10 @@ pub(crate) async fn orchestra<R: tauri::Runtime>(
     let request: Request =
         serde_json::from_str(&request).map_err(|_| invalid("Invalid orchestration request."))?;
     match request {
+        Request::Roles { rules } => {
+            app.state::<bridge::Policy>().update(rules)?;
+            Ok("null".into())
+        }
         Request::List { known } => {
             // A polling window keeps its own last response. Copy only changed
             // runs across IPC, even when earlier diffs are large.

@@ -23,8 +23,6 @@ pub const MAX_LISTED_USERS: usize = 20;
 pub enum TokenFormat {
     /// `{"OPENAI_API_KEY":"<token>"}`, as `codex login --with-api-key` writes it.
     CodexAuth,
-    /// One `NAME=<token>` line of a dotenv file.
-    DotEnv(&'static str),
 }
 
 /// The file a CLI reads its token from, under the account's home.
@@ -48,12 +46,8 @@ impl TokenDestination {
                 file: "auth.json",
                 format: TokenFormat::CodexAuth,
             }),
-            AgentCli::GeminiCli => Some(Self {
-                folder: ".gemini",
-                file: ".env",
-                format: TokenFormat::DotEnv("GEMINI_API_KEY"),
-            }),
-            AgentCli::ClaudeCode
+            AgentCli::GeminiCli
+            | AgentCli::ClaudeCode
             | AgentCli::OpenCode
             | AgentCli::Antigravity
             | AgentCli::Custom => None,
@@ -71,14 +65,13 @@ impl TokenDestination {
     pub fn frame(&self) -> (String, &'static str) {
         match self.format {
             TokenFormat::CodexAuth => ("{\"OPENAI_API_KEY\":\"".to_owned(), "\"}\n"),
-            TokenFormat::DotEnv(name) => (format!("{name}="), "\n"),
         }
     }
 }
 
 /// Whether `text` can be written as a token: 1 to [`MAX_TOKEN_BYTES`]
 /// printable ASCII bytes with no space, quote, backslash or `$`, so it stays
-/// one literal word in JSON and dotenv without escaping. O(n).
+/// one literal word in JSON without escaping. O(n).
 #[must_use]
 pub fn is_token_text(text: &str) -> bool {
     !text.is_empty()
@@ -110,11 +103,13 @@ mod tests {
             TokenDestination::for_cli(AgentCli::Codex).map(|d| d.display()),
             Some("~/.codex/auth.json".to_owned())
         );
-        assert_eq!(
-            TokenDestination::for_cli(AgentCli::GeminiCli).map(|d| d.display()),
-            Some("~/.gemini/.env".to_owned())
-        );
-        for cli in [AgentCli::ClaudeCode, AgentCli::OpenCode, AgentCli::Custom] {
+        for cli in [
+            AgentCli::ClaudeCode,
+            AgentCli::OpenCode,
+            AgentCli::GeminiCli,
+            AgentCli::Antigravity,
+            AgentCli::Custom,
+        ] {
             assert_eq!(TokenDestination::for_cli(cli), None, "{cli}");
         }
     }
@@ -125,13 +120,6 @@ mod tests {
         assert_eq!(
             format!("{}sk-1{}", codex.0, codex.1),
             "{\"OPENAI_API_KEY\":\"sk-1\"}\n"
-        );
-        let gemini = TokenDestination::for_cli(AgentCli::GeminiCli)
-            .unwrap()
-            .frame();
-        assert_eq!(
-            format!("{}g-1{}", gemini.0, gemini.1),
-            "GEMINI_API_KEY=g-1\n"
         );
     }
 

@@ -50,7 +50,7 @@ pub struct HostDependency {
 }
 
 pub fn dependencies(inventory: &HostInventory) -> Vec<HostDependency> {
-    ["tmux", "herdr", "claude", "codex", "opencode", "gemini"]
+    ["tmux", "herdr", "claude", "codex", "opencode", "agy"]
         .map(|id| dependency(inventory, id))
         .into()
 }
@@ -77,9 +77,26 @@ fn dependency(inventory: &HostInventory, id: &'static str) -> HostDependency {
             "claude" => "Check the Claude Code installation method on this host. Follow the matching update instructions at https://code.claude.com/docs/en/setup.",
             "codex" => "Check how Codex CLI was installed on this host. Follow the matching instructions at https://developers.openai.com/codex/cli/.",
             "opencode" => "Check the OpenCode installation method on this host, then follow its instructions at https://opencode.ai/docs/.",
-            _ => "Use the Gemini CLI instructions for the installation method on this host at https://geminicli.com/docs/get-started/installation/.",
+            _ => "Use the Antigravity CLI instructions for this host at https://antigravity.google/cli.",
         }.to_owned()),
     };
+    if runtime
+        && inventory.probe("os").is_some_and(|probe| {
+            probe
+                .data
+                .iter()
+                .any(|item| item.name.eq_ignore_ascii_case("Windows"))
+        })
+    {
+        // An older package-manager result cannot offer an install on Windows.
+        row.status = S::Unsupported;
+        row.reason = Some(
+            "Windows uses plain terminals. For persistent sessions, choose an SSH host with tmux."
+                .into(),
+        );
+        row.instructions = None;
+        return row;
+    }
     if id != "tmux" {
         if id == "herdr" {
             row.compatibility =
@@ -259,7 +276,7 @@ pub(super) fn record_package(
 ) {
     match result {
         Ok(facts) => {
-            for id in ["claude", "codex", "opencode", "gemini"] {
+            for id in ["claude", "codex", "opencode", "agy"] {
                 if inventory
                     .probe(id)
                     .is_some_and(|p| matches!(p.status, CheckStatus::Found | CheckStatus::NotFound))

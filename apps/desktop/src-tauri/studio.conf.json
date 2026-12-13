@@ -1,6 +1,6 @@
 {
   "productName": "Tauminus Studio",
-  "identifier": "io.github.auzema.tauminus.studio",
+  "identifier": "io.github.auzema.tauminus.studio.preview2",
   "plugins": {
     "updater": {
       "endpoints": []

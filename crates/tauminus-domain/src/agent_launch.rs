@@ -45,6 +45,7 @@ pub enum AgentCli {
     ClaudeCode,
     Codex,
     OpenCode,
+    /// Retained for decoding historical records only. Excluded from ALL and from_id.
     GeminiCli,
     Antigravity,
     /// A command the user configured; nothing about it is known.
@@ -52,12 +53,11 @@ pub enum AgentCli {
 }
 
 impl AgentCli {
-    /// Every kind, in the order the launcher and Settings list them.
-    pub const ALL: [Self; 6] = [
+    /// Every active CLI, in the order the launcher and Settings list them.
+    pub const ALL: [Self; 5] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::OpenCode,
-        Self::GeminiCli,
         Self::Antigravity,
         Self::Custom,
     ];
@@ -88,24 +88,34 @@ impl AgentCli {
         }
     }
 
-    /// The command preflight looks for on a host; none for a custom command,
-    /// whose executable the user gives.
+    /// The command preflight looks for on a host. Retired CLIs and custom
+    /// commands have no inventory entry.
     #[must_use]
     pub fn command(self) -> Option<&'static str> {
         match self {
             Self::ClaudeCode => Some("claude"),
             Self::Codex => Some("codex"),
             Self::OpenCode => Some("opencode"),
-            Self::GeminiCli => Some("gemini"),
             Self::Antigravity => Some("agy"),
-            Self::Custom => None,
+            Self::GeminiCli | Self::Custom => None,
         }
     }
 
-    /// O(1).
+    /// Only active IDs are accepted for new launches and other requests.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|cli| cli.id() == id)
+    }
+
+    /// Read existing conversations and hook receipts without making a
+    /// retired CLI available for new requests.
+    #[must_use]
+    pub fn from_stored_id(id: &str) -> Option<Self> {
+        if id == Self::GeminiCli.id() {
+            Some(Self::GeminiCli)
+        } else {
+            Self::from_id(id)
+        }
     }
 }
 

@@ -22,6 +22,14 @@ export interface ModelCheck {
   note: string;
 }
 
+export interface ProviderCheck extends ModelCheck {
+  models: string[];
+}
+
+function isModelList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((model: unknown) => typeof model === "string");
+}
+
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -35,8 +43,7 @@ function isInfo(v: unknown): v is CliInfo {
     [v["account"], v["plan"], v["usage"], v["balance"]].every(
       (value) => value === null || typeof value === "string",
     ) &&
-    Array.isArray(v["models"]) &&
-    v["models"].every((m: unknown) => typeof m === "string") &&
+    isModelList(v["models"]) &&
     typeof v["note"] === "string" &&
     typeof v["canCheck"] === "boolean"
   );
@@ -67,7 +74,7 @@ async function call<T>(
 
 /** Explicit action only. May ask the installed CLI for its catalog and local usage. */
 export async function inspectCli(hostId: string | null, command: string): Promise<CliInfo> {
-  if (!hasNativeWindow()) {
+  if (import.meta.env.MODE === "e2e" || (import.meta.env.MODE === "test" && !hasNativeWindow())) {
     const { previewCli } = await import("./fake-cli-catalog.ts");
     return previewCli(command);
   }
@@ -81,9 +88,45 @@ export async function checkCliModel(
   model: string,
   inference = false,
 ): Promise<ModelCheck> {
-  if (!hasNativeWindow()) {
+  if (import.meta.env.MODE === "e2e" || (import.meta.env.MODE === "test" && !hasNativeWindow())) {
     const { previewCheck } = await import("./fake-cli-catalog.ts");
     return previewCheck(command, model, inference);
   }
   return call(commands.cliCheckModel, { hostId, command, model, inference }, isCheck);
+}
+
+/** Local OpenCode only. Omitting model lists IDs. Supplying one sends a billable test. */
+export async function checkOpenCodeProvider({
+  baseUrl,
+  apiKey,
+  model,
+}: {
+  baseUrl: string;
+  apiKey?: string;
+  model?: string;
+}): Promise<ProviderCheck> {
+  if (model !== undefined && !model.trim()) throw new Error("Enter a model ID to test.");
+  if (import.meta.env.MODE === "e2e" || (import.meta.env.MODE === "test" && !hasNativeWindow())) {
+    const { previewProvider } = await import("./fake-cli-catalog.ts");
+    return previewProvider(model);
+  }
+  const provider = { baseUrl, ...(apiKey && { apiKey }), model };
+  try {
+    const result = await call(
+      commands.cliInspect,
+      { hostId: null, command: "opencode", provider },
+      (v): v is ProviderCheck => record(v) && isModelList(v["models"]) && isCheck(v),
+    );
+    // Model IDs originate at the endpoint. Never offer a reflected key as
+    // a model name that could end up in a run plan.
+    const { status, note, models } = result;
+    if (!apiKey || (!note.includes(apiKey) && !models.some((id) => id.includes(apiKey))))
+      return { status, note, models };
+  } catch (error) {
+    // Only the adapter's display-safe errors may reach the UI. A transport
+    // failure can include the serialized request.
+    if (error instanceof SessionCommandError && (!apiKey || !error.message.includes(apiKey)))
+      throw error;
+  }
+  throw new Error("Could not verify the provider response. Check the API settings and retry.");
 }

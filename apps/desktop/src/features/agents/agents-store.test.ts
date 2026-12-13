@@ -45,6 +45,40 @@ async function settle(): Promise<void> {
 const ids = (store: AgentsStore): string[] =>
   store.getSnapshot().groups.flatMap((group) => group.rows.map((row) => agentKeyId(row.key)));
 
+it("keeps Antigravity supervised until local consent and on every saved host", async () => {
+  const client = new FakeAgents();
+  const request = {
+    cli: "antigravity",
+    hostId: null,
+    projectId: null,
+    folder: null,
+    executable: null,
+    args: ["--model", "gemini-pro"],
+  };
+  client.confirmFullAccess = () => false;
+  await expect(client.setHostMode(null, "fullAccess")).rejects.toMatchObject({ code: "cancelled" });
+  client.openPlain(request);
+  client.confirmFullAccess = () => true;
+  await client.setHostMode(null, "fullAccess");
+  client.openPlain(request);
+  await expect(client.setHostMode("web", "fullAccess")).rejects.toMatchObject({
+    code: "not_allowed",
+  });
+  client.openPlain({ ...request, hostId: "web" });
+  expect(client.rows().map((row) => row.launchMode)).toEqual([
+    "supervised",
+    "fullAccess",
+    "supervised",
+  ]);
+  await expect(client.start({ ...request, cli: "gemini-cli" })).rejects.toMatchObject({
+    code: "invalid_argument",
+  });
+  await expect(client.start({ ...request, args: ["--sandbox=false"] })).rejects.toMatchObject({
+    code: "launch_failed",
+  });
+  expect(client.rows()).toHaveLength(3);
+});
+
 /** A working session on `web`, made `startOrder`-th by the backend. */
 function session(runtimeId: string, startOrder: number): AgentRowView {
   return {

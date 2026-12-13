@@ -569,12 +569,12 @@ async fn an_agent_the_host_lacks_or_an_inventory_that_cannot_say_is_unavailable(
     let world = world();
     let error = world
         .runtime
-        .start(&start(AgentCli::GeminiCli, &[]))
+        .start(&start(AgentCli::Antigravity, &[]))
         .await
         .unwrap_err();
     assert_eq!(
         error,
-        AgentRuntimeError::Unavailable("Gemini CLI is not installed on this host".into())
+        AgentRuntimeError::Unavailable("Antigravity is not installed on this host".into())
     );
     *world.inventory.broken.lock().unwrap() = Some(InventoryError("never checked".into()));
     let error = world

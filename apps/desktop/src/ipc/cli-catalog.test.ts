@@ -4,7 +4,7 @@
 import { expect, it, vi } from "vitest";
 import { commands } from "./bindings.ts";
 import * as lifecycle from "./lifecycle.ts";
-import { checkCliModel, inspectCli } from "./cli-catalog.ts";
+import { checkCliModel, checkOpenCodeProvider, inspectCli } from "./cli-catalog.ts";
 
 it("passes the chosen host and requires a separate opt-in for a test prompt", async () => {
   using native = vi.spyOn(lifecycle, "hasNativeWindow").mockReturnValue(true);
@@ -62,4 +62,66 @@ it("does not offer test prompts for detected custom commands", async () => {
     signedIn: "unknown",
   });
   expect((await checkCliModel("build-id", "aider", "test")).status).toBe("unknown");
+});
+
+const baseUrl = "https://provider.example.test/v1";
+
+it("sends only local OpenCode endpoint settings and opts in to model tests separately", async () => {
+  using native = vi.spyOn(lifecycle, "hasNativeWindow").mockReturnValue(true);
+  const listing = { status: "available", note: "Listed.", models: ["vendor/chat"] };
+  const tested = { status: "limited", note: "Rate limit.", models: [] };
+  using inspect = vi
+    .spyOn(commands, "cliInspect")
+    .mockResolvedValueOnce({ status: "ok", data: JSON.stringify(listing) })
+    .mockResolvedValueOnce({ status: "ok", data: JSON.stringify(tested) });
+  const provider = { baseUrl, apiKey: "test-only", model: "vendor/chat" };
+  expect(await checkOpenCodeProvider({ baseUrl })).toEqual(listing);
+  expect(await checkOpenCodeProvider(provider)).toEqual(tested);
+  await expect(checkOpenCodeProvider({ baseUrl, model: " " })).rejects.toThrow("model ID");
+  expect(inspect.mock.calls).toEqual([
+    [JSON.stringify({ hostId: null, command: "opencode", provider: { baseUrl } })],
+    [JSON.stringify({ hostId: null, command: "opencode", provider })],
+  ]);
+  expect(native).toHaveBeenCalled();
+});
+
+it("rejects invalid endpoint results and does not surface request details on failure", async () => {
+  using native = vi.spyOn(lifecycle, "hasNativeWindow").mockReturnValue(true);
+  using inspect = vi.spyOn(commands, "cliInspect");
+  const provider = { baseUrl, apiKey: "test-only" };
+  const invalidResults = [
+    { status: "available", note: "", models: [1] },
+    { status: "ok", note: "", models: [] },
+    { status: "limited", models: [] },
+    { status: "unknown", note: "" },
+    { status: "available", note: "Listed.", models: ["vendor/" + provider.apiKey] },
+    { status: "unknown", note: provider.apiKey, models: [] },
+  ];
+  await Promise.all(
+    invalidResults.map(async (invalid) => {
+      inspect.mockResolvedValueOnce({ status: "ok", data: JSON.stringify(invalid) });
+      await expect(checkOpenCodeProvider(provider)).rejects.toThrow("provider response");
+    }),
+  );
+  inspect.mockRejectedValueOnce(new Error(JSON.stringify(provider)));
+  await expect(checkOpenCodeProvider(provider)).rejects.toThrow("provider response");
+  inspect.mockResolvedValueOnce({
+    status: "error",
+    error: { code: "check_failed", message: "Offline." },
+  });
+  await expect(checkOpenCodeProvider(provider)).rejects.toThrow("Offline.");
+  expect(native).toHaveBeenCalled();
+});
+
+it("keeps endpoint previews offline, including the explicit model test", async () => {
+  using inspect = vi.spyOn(commands, "cliInspect");
+  const listing = await checkOpenCodeProvider({ baseUrl });
+  expect(listing.models.length).toBeGreaterThan(0);
+  expect(listing.status).toBe("unknown");
+  expect(await checkOpenCodeProvider({ baseUrl, model: "vendor/chat" })).toMatchObject({
+    status: "unknown",
+    models: [],
+    note: expect.stringContaining("No request"),
+  });
+  expect(inspect).not.toHaveBeenCalled();
 });

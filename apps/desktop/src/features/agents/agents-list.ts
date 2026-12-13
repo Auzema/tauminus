@@ -164,7 +164,7 @@ const CLI_NAME: Record<string, string> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
-  "gemini-cli": "Gemini CLI",
+  "gemini-cli": "Retired agent",
   antigravity: "Antigravity",
   custom: "Custom",
 };

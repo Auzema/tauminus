@@ -3,7 +3,7 @@
 
 import type { HostDependenciesClient, HostDependencyView } from "./host-dependencies.ts";
 
-const fakeDependencyIds = ["tmux", "herdr", "claude", "codex", "opencode", "gemini"] as const;
+const fakeDependencyIds = ["tmux", "herdr", "claude", "codex", "opencode", "agy"] as const;
 
 function initial(id: string): HostDependencyView {
   return {

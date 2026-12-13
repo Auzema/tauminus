@@ -14,6 +14,17 @@ describe("ForegroundWatch", () => {
     vi.useRealTimers();
   });
 
+  it("shows no badge for a retired CLI reported by an older backend", async () => {
+    const watch = new ForegroundWatch(
+      async () => ({ running: true, agent: "gemini-cli" }),
+      () => {},
+    );
+    watch.poke();
+    await vi.advanceTimersByTimeAsync(FIRST_LOOK_MS);
+    expect(watch.agent).toBeUndefined();
+    watch.dispose();
+  });
+
   it("reads only after Enter, then while something runs, and drops the mark when it exits", async () => {
     let state: ForegroundView = { running: false, agent: null };
     const read = vi.fn<() => Promise<ForegroundView>>(() => Promise.resolve(state));

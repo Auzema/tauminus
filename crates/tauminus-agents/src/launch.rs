@@ -17,8 +17,7 @@
 //! |---|---|---|
 //! | Claude Code | `--permission-mode default`, and `--session-id <uuid>` for a new conversation | `--settings` with inline JSON, on a POSIX host |
 //! | Codex | Version-specific human approval and sandbox settings (ADR 0045) | none: they need the user's yes (ADR 0037) |
-//! | Gemini CLI | `--approval-mode default` | none known |
-//! | Antigravity | none on the command line | none known |
+//! | Antigravity | `--sandbox` | none known |
 //! | `OpenCode` | none on the command line | none known |
 //! | Custom | none | none |
 //!
@@ -27,7 +26,7 @@
 //! Flags that approve tools ahead of time (`--allowedTools`) count as turning
 //! approvals off. The check is conservative: a word that looks like one of
 //! these flags is refused even where it is the value of another flag.
-//! Checking stops at `--`, after which every word is an operand.
+//! Checking stops at `--` except for Antigravity, which may consume it as a value.
 //!
 //! # Environment
 //!
@@ -82,6 +81,8 @@ pub enum LaunchError {
     ParentChanged,
     #[error("Not installed on {host}")]
     NotInstalled { cli: AgentCli, host: String },
+    #[error("This CLI is retired. Choose an active CLI for a new launch.")]
+    Retired,
     #[error("the executable is empty or holds a control character")]
     BadExecutable,
     #[error("enter the full path to the custom executable on this host")]
@@ -236,8 +237,8 @@ pub fn supervised_args(cli: AgentCli) -> &'static [&'static str] {
             "--sandbox",
             "workspace-write",
         ],
-        AgentCli::GeminiCli => &["--approval-mode", "default"],
-        AgentCli::OpenCode | AgentCli::Antigravity | AgentCli::Custom => &[],
+        AgentCli::Antigravity => &["--sandbox"],
+        AgentCli::OpenCode | AgentCli::GeminiCli | AgentCli::Custom => &[],
     }
 }
 
@@ -249,13 +250,16 @@ pub fn full_access_args(cli: AgentCli) -> &'static [&'static str] {
     match cli {
         AgentCli::ClaudeCode => &["--permission-mode", "bypassPermissions"],
         AgentCli::Codex => &["--dangerously-bypass-approvals-and-sandbox"],
-        AgentCli::GeminiCli => &["--yolo"],
-        AgentCli::OpenCode | AgentCli::Antigravity | AgentCli::Custom => &[],
+        AgentCli::Antigravity => &["--dangerously-skip-permissions"],
+        AgentCli::OpenCode | AgentCli::GeminiCli | AgentCli::Custom => &[],
     }
 }
 
 /// Checks whether the adapter can enforce the mode throughout the launch.
 pub fn check_mode(host: &HostRef, cli: AgentCli, mode: AgentMode) -> Result<(), LaunchError> {
+    if cli == AgentCli::GeminiCli {
+        return Err(LaunchError::Retired);
+    }
     if mode == AgentMode::FullAccess {
         if matches!(host, HostRef::Saved(_)) {
             // The saved-host adapters have no per-tool revocation for a running CLI.
@@ -284,6 +288,9 @@ pub fn plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, Lau
 }
 
 fn direct_plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
+    if request.cli == AgentCli::GeminiCli {
+        return Err(LaunchError::Retired);
+    }
     let mode_args = match request.mode {
         AgentMode::Supervised => supervised_args(request.cli),
         AgentMode::FullAccess => full_access_args(request.cli),
@@ -409,24 +416,20 @@ fn flags(cli: AgentCli) -> Flags {
             takes_value: &['a', 's', 'p', 'c', 'm', 'i', 'C'],
             config: &["approval_policy", "sandbox", "hooks", "profile"],
         },
-        AgentCli::GeminiCli => Flags {
-            long: &[
-                "--approval-mode",
-                "--approvalMode",
-                "--yolo",
-                "--allowed-tools",
-                "--allowedTools",
-            ],
-            short: &['y'],
-            takes_value: &['m', 'p', 'i', 'e'],
-            ..NONE
-        },
         AgentCli::Antigravity => Flags {
-            long: &["--dangerously-skip-permissions", "--mode", "--settings"],
+            long: &[
+                "--dangerously-skip-permissions",
+                "--mode",
+                "--settings",
+                "--sandbox",
+                "--no-sandbox",
+                "--remote-agent",
+                "--remote-control",
+            ],
             takes_value: &['i', 'p', 'r'],
             ..NONE
         },
-        AgentCli::OpenCode | AgentCli::Custom => NONE,
+        AgentCli::OpenCode | AgentCli::GeminiCli | AgentCli::Custom => NONE,
     }
 }
 
@@ -435,7 +438,7 @@ fn reserved(cli: AgentCli, args: &[String]) -> Option<String> {
     let flags = flags(cli);
     let mut words = args.iter();
     while let Some(word) = words.next() {
-        if word == "--" {
+        if word == "--" && cli != AgentCli::Antigravity {
             return None;
         }
         if let Some(long) = word.strip_prefix("--") {

@@ -188,6 +188,34 @@ async fn a_different_candidate_after_review_does_not_run_the_old_approval() {
 }
 
 #[tokio::test]
+async fn windows_has_no_runtime_actions_even_with_a_cached_package_update() {
+    let r = rig(&facts("3.4-1", "3.4-2", "newer"));
+    r.host.set_runtimes(Ok(TMUX_34));
+    let mut inventory = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(
+        dependencies(&inventory)[0].action,
+        Some(DependencyAction::Update)
+    );
+    let os = inventory
+        .probes
+        .iter_mut()
+        .find(|p| p.group == "os")
+        .unwrap();
+    os.data[0].name = "Windows".into();
+    let rows = dependencies(&inventory);
+    for row in &rows[..2] {
+        assert_eq!(row.status, DependencyStatus::Unsupported);
+        assert!(row.action.is_none() && row.instructions.is_none());
+        assert!(row.reason.as_deref().unwrap().contains("Windows"));
+    }
+    assert!(rows.iter().all(|row| row.id != "gemini"));
+    assert!(
+        rows.iter()
+            .any(|row| row.id == "agy" && row.instructions.is_some())
+    );
+}
+
+#[tokio::test]
 async fn an_absent_core_and_a_present_core_without_a_source_have_different_states() {
     let r = rig(FACTS_APT_USER);
     let absent = dependencies(&r.installs.check_dependencies(&r.web).await.unwrap());

@@ -77,6 +77,7 @@ jobs:
         run: pnpm tauri build --no-bundle --config src-tauri/studio.conf.json
       - name: Check the native orchestration engine and CLI inventory
         run: |
+          cargo build --locked --release -p tauminus-desktop --bin tauminus-worker
           cargo test --locked -p tauminus-desktop --lib -- orchestra:: cli_catalog:: command_lists_agree
       - name: Check PowerShell prompt boundaries on Windows
         run: cargo test --locked -p tauminus-pty --lib powershell_ -- --test-threads=1
@@ -87,7 +88,8 @@ jobs:
           New-Item -ItemType Directory -Path $out | Out-Null
           Copy-Item target/release/tauminus-desktop.exe "$out/Tauminus-Studio.exe"
           Copy-Item -LiteralPath apps/desktop/src-tauri/guard-helper -Destination $out -Recurse
-          Copy-Item LICENSE, docs/studio-preview.md -Destination $out
+          Copy-Item target/release/tauminus-worker.exe -Destination $out
+          Copy-Item LICENSE, docs/studio-workers.md, docs/studio-preview.md -Destination $out
           $exe = "$out/Tauminus-Studio.exe"
           $process = Start-Process -FilePath $exe -WorkingDirectory $out -WindowStyle Hidden -PassThru
           try {

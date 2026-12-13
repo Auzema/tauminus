@@ -97,7 +97,7 @@ pub struct Conversation {
 
 impl Conversation {
     fn check(&self) -> Result<(), WorkspaceError> {
-        if crate::agent_launch::AgentCli::from_id(&self.cli).is_none()
+        if crate::agent_launch::AgentCli::from_stored_id(&self.cli).is_none()
             || crate::AgentRef::parse(&self.id).is_err()
         {
             return Err(WorkspaceError::Invalid {

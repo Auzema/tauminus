@@ -40,28 +40,28 @@ import "./orchestration.css";
 type Page = "team" | "accounts" | "runs" | "review";
 const guide = [
   {
-    title: "Find your way around",
+    title: "Welcome to Tauminus Studio",
     page: "team",
     role: 0,
-    text: "Add a project under Hosts. Use New tab for a shell or one coding agent. Inspect files and changes on the right. For terminal highlights, open Settings → Notifications → Highlights and triggers.",
+    text: "Manage terminals, projects and coding agents across your PC and each connected SSH host. Start in Home with New tab → Coding agents → Claude Code. You can delegate directly from that tab or build a team here.",
   },
   {
     title: "Choose CLIs for this host",
     page: "accounts",
     role: 0,
-    text: "Scan CLIs and choose who can plan or run tasks. Account shows usage and models. For full local access, request the launch default here, then opt in for each agent in Team.",
+    text: "Scan each host and choose Parent, Worker or Both. Details shows login, models and providers. Full access needs local confirmation. Reopen your parent tab after enabling it.",
   },
   {
     title: "Give the parent a goal",
     page: "team",
     role: 0,
-    text: "Describe the outcome and how to verify it. The parent plans tasks and summarizes the results. Select a saved project, a CLI and an optional model.",
+    text: "Try “Use Tauminus to split this review among three Gemini workers. Choose a model for each task and report back.” Claude can discover Gemini models through Antigravity (agy).",
   },
   {
     title: "Split the work",
     page: "team",
     role: 1,
-    text: "Add up to six workers on this computer or connected SSH hosts. Assign a task or let the parent decide. Use separate Git worktrees for independent edits.",
+    text: "Use Team to choose workers yourself, or let your parent assign up to six. For remote work, select a project on each connected SSH host. Use separate worktrees for parallel edits.",
   },
   {
     title: "Review and follow the run",
@@ -110,7 +110,12 @@ export default function Orchestration({
   const [targets, setTargets] = useState(() => {
     const prefs = readPreferences(storage);
     return [0, 1].map((i) =>
-      defaultTarget(project?.host ?? null, project && !project.home ? project.id : "", i, prefs),
+      defaultTarget(
+        project?.host ?? null,
+        project?.id ?? projects.find((p) => p.home && p.host === null)?.id ?? "",
+        i,
+        prefs,
+      ),
     );
   });
   const [index, setIndex] = useState(0);

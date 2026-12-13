@@ -64,6 +64,19 @@ const CLEAN = inventory([
 const NO_RUNTIME = inventory([probe("shells", "found", [BASH]), probe("runtimes", "notFound", [])]);
 
 describe("readPreflight", () => {
+  it("ignores retired check failures without changing the saved inventory", () => {
+    const legacy = probe("gemini", "failed", [], "old failure");
+    const saved = inventory([
+      ...CLEAN.probes,
+      legacy,
+      probe("agy", "found", [fact("agy", "agy 1.5.30")]),
+    ]);
+    const facts = readPreflight(saved);
+    expect(facts.failed).toEqual([]);
+    expect(facts.agents.map((agent) => agent.name)).toEqual(["Codex", "Antigravity"]);
+    expect(saved.probes).toContain(legacy);
+  });
+
   it("lists shells with the login shell, agents found, runtimes and unsupported checks", () => {
     const facts = readPreflight(CLEAN);
     expect(facts.os).toBe("Linux 6.12 (x86_64)");

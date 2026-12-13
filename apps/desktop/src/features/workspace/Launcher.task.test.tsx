@@ -47,7 +47,7 @@ async function launcherOn(tags: string[] = [], custom?: string) {
   const inventory = await preflight.run(hostId);
   const codexProbe = inventory.probes.find((p) => p.group === "codex")!;
   const installedAgent = codexProbe.data[0]!;
-  for (const name of ["claude", "gemini"]) {
+  for (const name of ["claude", "agy"]) {
     const probe = inventory.probes.find((p) => p.group === name)!;
     probe.status = "found";
     probe.data = [{ ...installedAgent, name, path: "/usr/bin/" + name }];

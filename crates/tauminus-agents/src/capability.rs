@@ -69,7 +69,11 @@ pub fn capabilities(cli: AgentCli, family: Option<OsFamily>) -> Capabilities {
         },
         AgentCli::OpenCode | AgentCli::GeminiCli | AgentCli::Antigravity => Capabilities {
             cli,
-            launch: Support::Available,
+            launch: if cli == AgentCli::GeminiCli {
+                Support::Unavailable("this CLI is retired")
+            } else {
+                Support::Available
+            },
             status: Source::Process,
             status_note: Some("no hook, status report or screen rule is known for this agent yet"),
             structured: Support::Unavailable(NOT_MEASURED),

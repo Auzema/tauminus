@@ -7,11 +7,27 @@ use super::*;
 fn every_agent_round_trips_through_its_id() {
     for cli in AgentCli::ALL {
         assert_eq!(AgentCli::from_id(cli.id()), Some(cli));
+        assert_eq!(AgentCli::from_stored_id(cli.id()), Some(cli));
     }
     assert_eq!(AgentCli::from_id("claude"), None);
     // Screen rule files name the agents the same way.
     assert_eq!(AgentCli::ClaudeCode.id(), "claude-code");
     assert_eq!(AgentCli::Codex.id(), "codex");
+}
+
+#[test]
+fn retired_ids_are_readable_only_as_history() {
+    assert_eq!(
+        AgentCli::from_stored_id("gemini-cli"),
+        Some(AgentCli::GeminiCli)
+    );
+    assert_eq!(AgentCli::from_stored_id("missing"), None);
+    assert_eq!(AgentCli::from_id("gemini-cli"), None);
+    assert_eq!(AgentCli::GeminiCli.command(), None);
+    assert_eq!(
+        AgentCli::from_id("antigravity").unwrap().command(),
+        Some("agy")
+    );
 }
 
 #[test]

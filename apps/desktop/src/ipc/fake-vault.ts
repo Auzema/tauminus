@@ -21,12 +21,6 @@ function fail(code: SessionCommandError["code"], message: string): never {
   throw new SessionCommandError({ code, message });
 }
 
-/** The file each agent CLI reads a copied token from. */
-const TOKEN_FILES: Record<string, string> = {
-  codex: "~/.codex/auth.json",
-  "gemini-cli": "~/.gemini/.env",
-};
-
 /** The one vault the e2e build shares between the vault and SSH fakes. */
 type FakeVault = VaultClient & {
   unlocked(): boolean;
@@ -256,8 +250,7 @@ export function fakeVault(idleSetting?: () => number): FakeVault {
     installed: () => installed,
     async reviewAgentToken(host, agent, credentialRecord) {
       open();
-      const destination = TOKEN_FILES[agent];
-      if (!destination) fail("unsupported", "this agent reads its token from no file");
+      if (agent !== "codex") fail("unsupported", "this agent reads its token from no file");
       const found = identities.find((i) => i.id === credentialRecord);
       if (!found?.hasPassword) fail("not_found", "the vault record is gone or has no password");
       if (found.sync) fail("not_allowed", "this vault record is shared through sync");
@@ -276,9 +269,9 @@ export function fakeVault(idleSetting?: () => number): FakeVault {
         host,
         hostLabel: host ?? "This computer",
         agent,
-        agentName: agent === "codex" ? "Codex" : "Gemini CLI",
+        agentName: "Codex",
         credentialRecordName: found.name,
-        destination,
+        destination: "~/.codex/auth.json",
         otherUsers: others,
         shared: names.length > 0,
       };

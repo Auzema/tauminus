@@ -945,16 +945,18 @@ export function SettingsDialog({
             )}
             <div className="tm-set-block space-y-2">
               <p className="tm-set-desc">
-                Use New tab for a single agent. In Orchestration Studio, choose which CLIs can
-                plan or run tasks, inspect accounts and review the team before starting.
+                Use New tab for a single agent. In Orchestration Studio, choose which CLIs can plan
+                or run tasks, inspect accounts and review the team before starting.
               </p>
               {historyShell && (
                 <Button
                   size="sm"
-                  onClick={() => leave.current?.(() => {
-                    onClose();
-                    historyShell.commands.run("agents.orchestrate");
-                  })}
+                  onClick={() =>
+                    leave.current?.(() => {
+                      onClose();
+                      historyShell.commands.run("agents.orchestrate");
+                    })
+                  }
                 >
                   Open Orchestration Studio
                 </Button>

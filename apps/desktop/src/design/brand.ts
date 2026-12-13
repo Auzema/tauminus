@@ -52,7 +52,7 @@ const AGENT_MARKS: Readonly<Record<string, Mark>> = {
   Cursor: mark("cursor", "Cursor", { mono: true }),
 };
 
-/** The mark of an agent CLI, or `undefined` for one without a mark (Gemini CLI, a custom command). */
+/** The mark of an agent CLI, or `undefined` for one without a mark. */
 export function agentMark(agent: string | undefined): Mark | undefined {
   return agent !== undefined && Object.hasOwn(AGENT_MARKS, agent) ? AGENT_MARKS[agent] : undefined;
 }

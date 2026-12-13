@@ -4,11 +4,10 @@
 import type { ForegroundAgentView, ForegroundView } from "@/ipc/sessions.ts";
 
 /** The display name for each badge identifier returned by the local PTY. */
-const AGENT_NAMES: Record<ForegroundAgentView, string> = {
+const AGENT_NAMES: Partial<Record<ForegroundAgentView, string>> = {
   "claude-code": "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
-  "gemini-cli": "Gemini CLI",
   hermes: "Hermes",
   omp: "oh-my-pi",
   pi: "Pi",

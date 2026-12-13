@@ -69,14 +69,7 @@ fn the_matrix_serialises_to_the_ipc_type_the_launcher_and_settings_read() {
     let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
     assert_eq!(
         ids,
-        [
-            "claude-code",
-            "codex",
-            "opencode",
-            "gemini-cli",
-            "antigravity",
-            "custom"
-        ]
+        ["claude-code", "codex", "opencode", "antigravity", "custom"]
     );
 
     let claude = &rows[0];
@@ -95,8 +88,8 @@ fn the_matrix_serialises_to_the_ipc_type_the_launcher_and_settings_read() {
     assert_eq!(codex["preToolHook"]["state"], "needsConsent");
     assert_ne!(codex["preToolHook"]["reason"].as_str().unwrap(), "");
 
-    assert_eq!(rows[4]["name"], "Antigravity");
-    let custom = &rows[5];
+    assert_eq!(rows[3]["name"], "Antigravity");
+    let custom = &rows[4];
     assert_eq!(custom["status"], "process");
     assert!(custom["statusNote"].as_str().is_some());
     for key in ["structured", "resume", "preToolHook"] {
@@ -911,7 +904,8 @@ pub(super) mod runtime {
     fn a_start_the_runtime_cannot_make_has_a_code_and_leaves_no_record() {
         let (app, _scratch, tmux, events) = app("agent-start-refused");
         // An agent the host check did not find.
-        let absent = call(&app, "agent_start", start_request("gemini-cli", "web-app")).unwrap_err();
+        let absent =
+            call(&app, "agent_start", start_request("antigravity", "web-app")).unwrap_err();
         assert_eq!(absent["code"], "unsupported");
         // An argument that turns approvals off.
         let mut flag = start_request("claude-code", "web-app");

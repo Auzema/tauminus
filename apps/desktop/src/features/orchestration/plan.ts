@@ -25,7 +25,6 @@ const supported: Agent[] = [
   { cli: "codex", command: "codex", name: "Codex", role: "both" },
   { cli: "antigravity", command: "agy", name: "Antigravity", role: "both" },
   { cli: "opencode", command: "opencode", name: "OpenCode", role: "worker" },
-  { cli: "gemini-cli", command: "gemini", name: "Gemini CLI", role: "worker" },
 ];
 
 export function catalog(inventory?: InventoryView): Agent[] {
@@ -43,7 +42,12 @@ export function catalog(inventory?: InventoryView): Agent[] {
   });
   const extras = probes.find((row) => row.group === "other-clis");
   for (const item of extras?.data ?? []) {
-    if (!item.path || entries.some((agent) => agent.command === item.name)) continue;
+    if (
+      item.name === "gemini" ||
+      !item.path ||
+      entries.some((agent) => agent.command === item.name)
+    )
+      continue;
     entries.push({
       cli: "custom",
       command: item.name,
@@ -174,7 +178,9 @@ export function modelIssue(target: OrchestraTarget) {
 
 export type Destination = { id: Host; name: string; connected: boolean; prod: boolean };
 export function projectOptions(projects: readonly ProjectView[], host: Host) {
-  return projects.filter((p) => p.host === host && p.hostKnown && !p.home && p.path);
+  return projects.filter(
+    (p) => p.host === host && p.hostKnown && (!p.home || host === null) && p.path,
+  );
 }
 
 export function issue(
@@ -190,8 +196,9 @@ export function issue(
   const system = inventory?.probes.find((p) => p.group === "os" && p.status === "found")?.data[0]
     ?.name;
   if (host.id && system && /windows/iu.test(system)) return "Choose a POSIX SSH host.";
-  if (!projectOptions(projects, target.hostId).some((p) => p.id === target.projectId))
-    return "Choose a saved project.";
+  const selected = projectOptions(projects, target.hostId).find((p) => p.id === target.projectId);
+  if (!selected) return "Choose a project or Home on this computer.";
+  if (selected.home && target.worktree) return "Choose a saved Git project for a worktree.";
   if (!inventory?.probes.length) return "Scan CLIs on this host.";
   const agent = agentOf(target, catalog(inventory));
   if (!agent) return "Choose a CLI.";

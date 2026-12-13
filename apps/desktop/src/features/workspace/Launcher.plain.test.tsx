@@ -104,7 +104,7 @@ it.each([
   },
 );
 
-it.each(["OpenCode", "Antigravity", "aider", "Custom command"])(
+it.each(["OpenCode", "aider", "Custom command"])(
   "disables %s only while worktree and worker access is selected",
   async (name) => {
     const hosts = fakeHosts();
@@ -168,6 +168,9 @@ it.each(["OpenCode", "Antigravity", "aider", "Custom command"])(
       await expect.element(row).toHaveAccessibleDescription(/cannot enforce the run mode/u);
       await expect
         .element(view.getByRole("menuitem", { name: "Codex", exact: true }))
+        .not.toHaveAttribute("aria-disabled", "true");
+      await expect
+        .element(view.getByRole("menuitem", { name: "Antigravity", exact: true }))
         .not.toHaveAttribute("aria-disabled", "true");
       await access.click();
       await expect.element(access).not.toBeChecked();

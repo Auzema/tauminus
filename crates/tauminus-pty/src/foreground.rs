@@ -17,12 +17,11 @@ use tauminus_app::ports::{Foreground, ForegroundAgent};
 
 #[cfg(any(windows, target_os = "linux", test))]
 fn agent(name: &str) -> Option<ForegroundAgent> {
-    use ForegroundAgent::{ClaudeCode, Codex, Cursor, GeminiCli, Hermes, Omp, OpenCode, Pi};
+    use ForegroundAgent::{ClaudeCode, Codex, Cursor, Hermes, Omp, OpenCode, Pi};
     Some(match name {
         "claude" => ClaudeCode,
         "codex" => Codex,
         "opencode" => OpenCode,
-        "gemini" => GeminiCli,
         "hermes" => Hermes,
         "omp" => Omp,
         "pi" => Pi,
@@ -100,10 +99,6 @@ fn classify<R: Read>(name: &str, cmdline: impl FnOnce() -> Option<R>) -> Foregro
             (
                 "node_modules/opencode-ai/bin/opencode",
                 ForegroundAgent::OpenCode,
-            ),
-            (
-                "node_modules/@google/gemini-cli/dist/index.js",
-                ForegroundAgent::GeminiCli,
             ),
         ]
         .into_iter()
@@ -238,7 +233,6 @@ mod tests {
             "claude",
             "codex",
             "opencode",
-            "gemini",
             "hermes",
             "omp",
             "pi",
@@ -251,7 +245,7 @@ mod tests {
                 Foreground::Agent(agent(name).unwrap())
             );
         }
-        for name in ["less", "sh", "other", "codex-notes"] {
+        for name in ["less", "sh", "other", "codex-notes", "gemini"] {
             assert_eq!(
                 classify(name, || -> Option<&[u8]> {
                     panic!("unexpected cmdline read")
@@ -281,11 +275,6 @@ mod tests {
             ),
             (
                 "node",
-                "node\0/lib/node_modules/@google/gemini-cli/dist/index.js\0",
-                "gemini",
-            ),
-            (
-                "node",
                 "node\0/lib/node_modules/opencode-ai/bin/opencode\0",
                 "opencode",
             ),
@@ -298,6 +287,10 @@ mod tests {
             );
         }
         for (exe, argv) in [
+            (
+                "node",
+                "node\0/lib/node_modules/@google/gemini-cli/dist/index.js\0",
+            ),
             ("less", "less\0/private/codex\0"),
             ("node", "node\0-e\0/test/bin/codex\0"),
             ("node", "node\0/work/other.js\0/test/bin/codex\0"),

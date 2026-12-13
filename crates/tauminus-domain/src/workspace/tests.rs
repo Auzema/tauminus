@@ -349,6 +349,18 @@ fn a_session_pane_keeps_a_key_the_runtime_would_accept() {
 }
 
 #[test]
+fn retired_cli_conversations_remain_readable() {
+    let mut saved = Conversation {
+        cli: "gemini-cli".into(),
+        id: "conversation-17".into(),
+        host_id: None,
+    };
+    assert!(saved.check().is_ok());
+    saved.cli = "unknown-cli".into();
+    assert!(saved.check().is_err());
+}
+
+#[test]
 fn a_stored_conversation_belongs_to_its_agent_and_host() {
     let conversation = Conversation {
         cli: "codex".into(),

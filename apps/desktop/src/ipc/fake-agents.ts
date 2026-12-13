@@ -86,7 +86,6 @@ function defaultCapabilities(family?: HostFamilyView): AgentCapabilitiesView[] {
     ...(
       [
         ["opencode", "OpenCode"],
-        ["gemini-cli", "Gemini CLI"],
         ["antigravity", "Antigravity"],
       ] as const
     ).map(([id, name]): AgentCapabilitiesView => ({
@@ -408,13 +407,26 @@ export class FakeAgents implements AgentsClient {
     plain = false,
     resumeMode?: LaunchModeView,
   ): AgentKeyView {
+    if (request.cli === "gemini-cli") {
+      throw failure("invalid_argument", "Choose an active agent CLI.");
+    }
+    if (
+      request.cli === "antigravity" &&
+      request.args.some((arg) =>
+        /^--(?:dangerously-skip-permissions|mode|settings|sandbox|no-sandbox|remote-agent|remote-control)(?:=|$)/u.test(
+          arg,
+        ),
+      )
+    ) {
+      throw failure("launch_failed", "Antigravity launch permissions are managed by the app.");
+    }
     const mode =
       resumeMode ??
       (request.hostId === null ? (this.#hostModes.get(null) ?? "supervised") : "supervised");
     if (mode === "fullAccess" && request.hostId !== null) {
       throw failure("not_allowed", "Full access is available only for agents on this computer.");
     }
-    const hasApprovalMode = ["claude-code", "codex", "gemini-cli"].includes(request.cli);
+    const hasApprovalMode = ["claude-code", "codex", "antigravity"].includes(request.cli);
     if (mode === "fullAccess" && !hasApprovalMode) {
       throw failure("not_allowed", "This CLI has no approval-mode arguments.");
     }

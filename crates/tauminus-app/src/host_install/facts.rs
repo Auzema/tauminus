@@ -463,7 +463,7 @@ pub(super) fn probe_request(token: &str) -> crate::ports::ExecRequest {
 /// distro security rebuild whose upstream "tmux -V" stays the same. No index refresh.
 const PACKAGE_SH: &str = r#"
 # The login's PATH is only data. Resolve the executable into a known layout without starting it.
-for agent in claude codex opencode gemini; do
+for agent in claude codex opencode agy; do
   rest=$OLDPATH
   while :; do
     dir=${rest%%:*}
@@ -476,7 +476,7 @@ for agent in claude codex opencode gemini; do
           case "$RES" in
             /nix/store/*/bin/"$agent") rec "$agent" "$p" 'Nix store';;
             /opt/homebrew/Cellar/"$agent"/*/bin/"$agent"|/usr/local/Cellar/"$agent"/*/bin/"$agent") rec "$agent" "$p" 'Homebrew Cellar';;
-            */node_modules/@openai/codex/bin/codex.js|*/node_modules/@anthropic-ai/claude-code/cli.js|*/node_modules/@google/gemini-cli/dist/index.js|*/node_modules/opencode-ai/bin/opencode) rec "$agent" "$p" 'Node package';;
+            */node_modules/@openai/codex/bin/codex.js|*/node_modules/@anthropic-ai/claude-code/cli.js|*/node_modules/opencode-ai/bin/opencode) rec "$agent" "$p" 'Node package';;
           esac
         fi
         break
@@ -1071,7 +1071,7 @@ impl Draft {
             .then(|| s.to_owned())
         };
         match kind {
-            "codex" | "claude" | "opencode" | "gemini" => {
+            "codex" | "claude" | "opencode" | "agy" => {
                 if !matches!(b, "Node package" | "Nix store" | "Homebrew Cellar") {
                     return None;
                 }
@@ -1102,7 +1102,7 @@ impl Draft {
 
     fn take(&mut self, kind: &str, a: &str, b: &str) -> Option<()> {
         match kind {
-            "codex" | "claude" | "opencode" | "gemini" | "candidate" | "package" => {
+            "codex" | "claude" | "opencode" | "agy" | "candidate" | "package" => {
                 return self.dependency_record(kind, a, b);
             }
             "uid" if self.uid.is_none() && b.is_empty() => self.uid = Some(a.parse().ok()?),

@@ -196,15 +196,24 @@ async fn changes(job: &Arc<Job>, index: usize, dest: &Destination) {
 }
 
 async fn plan(job: &Arc<Job>, parent: &Destination) -> Result<String, String> {
-    let prompt=job.edit(|v|{
-        let roster=v.workers.iter().map(|n|json!({
-            "id":n.id,"agent":n.target.cli,"model":n.target.model,"assigned":n.target.task,
-            "isolatedCheckout":n.target.worktree
-        })).collect::<Vec<_>>();
-        format!("You coordinate a coding team. Plan the task only. Do not edit files or run tools. \
-            Divide the user request among the listed workers. Preserve fixed assignments. \
-            Return ONLY a JSON object with a tasks map from worker ID to a self-contained task string, \
-            e.g. {{\"tasks\":{{\"worker-1\":\"...\"}}}}.\nRoster: {}\nUser request: {}",json!(roster),v.prompt)
+    let prompt = job.edit(|view| {
+        let roster = view.workers.iter().map(|worker| {
+            json!({
+                "id": worker.id,
+                "agent": worker.target.cli,
+                "model": worker.target.model,
+                "assigned": worker.target.task,
+                "isolatedCheckout": worker.target.worktree,
+                "onCoordinatorHost": worker.target.host_id==view.parent.target.host_id,
+            })
+        }).collect::<Vec<_>>();
+        format!(
+            "You coordinate a coding team. Plan the task only. Do not edit files or run tools. \
+             Divide the user request among the listed workers. Preserve fixed assignments. \
+             Return ONLY a JSON object with a tasks map from worker ID to a self-contained task string, \
+             e.g. {{\"tasks\":{{\"worker-1\":\"...\"}}}}.\nRoster: {}\nUser request: {}",
+             json!(roster),view.prompt
+        )
     });
     ask(job, 0, parent, &prompt).await.map_err(Failure::message)
 }
@@ -213,16 +222,25 @@ async fn run(
     job: &Arc<Job>,
     projects: Arc<Projects>,
     mut destinations: Vec<Destination>,
+    interactive: bool,
 ) -> Result<String, String> {
     let parent = Arc::new(destinations.remove(0));
     job.node(0, |n| {
         if n.phase.live() {
             n.phase = Phase::Running;
-            n.event("Planning assignments.");
+            n.event(if interactive {
+                "Assignments received from the parent tab."
+            } else {
+                "Planning assignments."
+            });
         }
     });
     prepare(job, 0, &projects, &parent).await?;
-    let proposal = plan(job, &parent).await?;
+    let proposal = if interactive {
+        String::new()
+    } else {
+        plan(job, &parent).await?
+    };
     let allocation = parse_reply(&proposal);
     let mut tasks = JoinSet::new();
     let control = Arc::new(tokio::sync::Mutex::new(()));
@@ -284,6 +302,15 @@ async fn run(
     if job.stopped(0) {
         return Err("Stopped.".into());
     }
+    if interactive {
+        return Ok(job.edit(|v| {
+            v.workers
+                .iter()
+                .map(|n| format!("{} · {:?}", n.id, n.phase))
+                .collect::<Vec<_>>()
+                .join("\n")
+        }));
+    }
     summarize(job, &parent, &prompt).await
 }
 
@@ -324,7 +351,15 @@ pub(super) async fn coordinate(
     projects: Arc<Projects>,
     destinations: Vec<Destination>,
 ) {
-    let result = run(&job, projects, destinations).await;
+    finish_run(job, projects, destinations, false).await;
+}
+pub(super) async fn finish_run(
+    job: Arc<Job>,
+    projects: Arc<Projects>,
+    destinations: Vec<Destination>,
+    interactive: bool,
+) {
+    let result = run(&job, projects, destinations, interactive).await;
     job.edit(|v| {
         for worker in &mut v.workers {
             if worker.phase.live() {
@@ -364,6 +399,8 @@ pub(super) async fn follow_up<R: tauri::Runtime>(
                 "The task checkout changed. Review it before a new run.",
             ));
         }
+        dest.path.clone_from(&node.path);
+    } else if dest.project.is_home() && target.host_id.is_none() {
         dest.path.clone_from(&node.path);
     } else if node.path != dest.path {
         return Err(refused("Project folder changed. Start a new run."));

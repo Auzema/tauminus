@@ -15,6 +15,7 @@ import { tauriLinks } from "@/ipc/links.ts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { type Workbench } from "@/app/workbench.ts";
+import { activeProbes } from "@/features/hosts/add-host-environment.ts";
 import { type LaunchPlace, type TabLauncher } from "@/app/window-state.ts";
 import { sessionHost } from "@/features/workspace/session-place.ts";
 import {
@@ -102,13 +103,12 @@ const agentTools = [
   ["claude", "Claude Code", "https://code.claude.com/docs/en/setup"],
   ["codex", "Codex", "https://developers.openai.com/codex/cli/"],
   ["opencode", "OpenCode", "https://opencode.ai/docs/"],
-  ["gemini", "Gemini CLI", "https://geminicli.com/docs/get-started/installation/"],
   ["agy", "Antigravity", "https://antigravity.google/cli"],
 ] as const;
 
 function cliId(group: string): string {
   if (group === "agy") return "antigravity";
-  return group === "claude" ? "claude-code" : group === "gemini" ? "gemini-cli" : group;
+  return group === "claude" ? "claude-code" : group;
 }
 
 /** `codex` from `/usr/bin/codex` or `C:\\Tools\\codex.exe`. */
@@ -155,7 +155,7 @@ export function agentRows(
       });
     }
   }
-  const extras = inventory.probes.find((probe) => probe.group === "other-clis");
+  const extras = activeProbes(inventory).find((probe) => probe.group === "other-clis");
   if (extras?.status === "found") {
     for (const item of extras.data) {
       const reason = unavailable?.("custom");
@@ -174,7 +174,10 @@ export function agentRows(
     ...(missing.length
       ? [
           {
-            label: missing.length / 2 + " more agents not installed",
+            label:
+              missing.length === 2
+                ? "1 more agent not installed"
+                : missing.length / 2 + " more agents not installed",
             icon: expanded ? <ChevronDown /> : <ChevronRight />,
             expanded,
             run: toggle,
@@ -577,7 +580,7 @@ export function Launcher({
       ([, agent]) => agent.request.cli === cliId(group) && agent.request.orchestration,
     );
     if (waiting) return `Choose Retry attaching ${waiting[1].label} to open its existing session.`;
-    if (orchestration && (group === "custom" || group === "opencode" || group === "agy"))
+    if (orchestration && (group === "custom" || group === "opencode"))
       return "This agent cannot enforce the run mode required for worktree and worker access.";
     return place.unavailable;
   };

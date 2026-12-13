@@ -1253,7 +1253,7 @@ export type AgentAttentionView = "needsInput" | "failed" | "interrupted" | "comp
 
 /**  One agent CLI's row of the matrix. */
 export type AgentCapabilitiesView = {
-	/**  `claude-code`, `codex`, `opencode`, `gemini-cli`, `antigravity` or `custom`. */
+	/**  `claude-code`, `codex`, `opencode`, `antigravity` or `custom`. */
 	id: string,
 	name: string,
 	launch: SupportView,
@@ -1459,7 +1459,7 @@ export type AgentStartView = {
 	taskCheckout?: TaskCheckoutSelection | null,
 	/**  The saved host; `null` for this computer. */
 	hostId: string | null,
-	/**  `claude-code`, `codex`, `opencode`, `gemini-cli`, `antigravity` or `custom`. */
+	/**  `claude-code`, `codex`, `opencode`, `antigravity` or `custom`. */
 	cli: string,
 	args: string[],
 	projectId: string | null,

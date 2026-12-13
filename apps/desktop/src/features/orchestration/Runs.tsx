@@ -15,6 +15,7 @@ import {
   type OrchestraNode,
   type OrchestraPhase,
 } from "@/ipc/orchestra.ts";
+import { hasNativeWindow } from "@/ipc/lifecycle.ts";
 import { TeamTree } from "./Team.tsx";
 import { agentName, maxTask, roleName, taskIssue, type Destination } from "./plan.ts";
 
@@ -52,7 +53,9 @@ export function useRuns() {
         setRuns(response);
         setLoading(false);
         setError("");
-        if (response.some(active)) timer = window.setTimeout(() => void poll(), 1000);
+        const busy = response.some(active);
+        if (busy || hasNativeWindow())
+          timer = window.setTimeout(() => void poll(), busy ? 1000 : 3500);
       } catch (reason) {
         if (disposed) return;
         setError(messageOf(reason));

@@ -8,6 +8,7 @@ mod agent_tokens;
 mod agents;
 #[cfg(feature = "bench-terminal-trace")]
 mod bench_echo;
+mod cli_catalog;
 mod clipboard;
 mod cloud;
 mod commands;
@@ -37,7 +38,6 @@ mod links;
 mod migration_notice;
 mod mosh;
 mod notices;
-mod cli_catalog;
 mod orchestra;
 mod preflight;
 mod preview;
@@ -1526,6 +1526,7 @@ pub fn run() -> anyhow::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(orchestra::Runs::default())
+        .manage(orchestra::bridge::Policy::default())
         .manage(update::Updates::default())
         .invoke_handler(bounded_invoke_handler(invoke_handler()))
         .setup(|app| {

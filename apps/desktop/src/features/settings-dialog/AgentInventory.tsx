@@ -6,7 +6,7 @@ import { AgentIcon } from "@/design/BrandMark.tsx";
 import { AgentMark, Refresh } from "@/design/icons.tsx";
 import { Button } from "@/design/index.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
-import { AGENT_GROUPS, CHECK_NAME } from "@/features/hosts/add-host-environment.ts";
+import { activeProbes, AGENT_GROUPS, CHECK_NAME } from "@/features/hosts/add-host-environment.ts";
 
 import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
 
@@ -60,15 +60,16 @@ export function AgentInventory({
       active = false;
     };
   }, [agents, family]);
-  const probes = inventory?.probes.filter((p) => agentGroups.has(p.group)) ?? [];
-  const extras = inventory?.probes.find((p) => p.group === "other-clis");
+  const checks = inventory ? activeProbes(inventory) : [];
+  const probes = checks.filter((p) => agentGroups.has(p.group));
+  const extras = checks.find((p) => p.group === "other-clis");
   const detected = extras?.status === "found" ? extras.data : [];
   const sourceOf = (name: string) => capabilities.find((row) => row.name === name);
   // An agent with no inventory line (a custom command, or any agent before a
   // check or when the host is offline): its status source is known without
   // one, so it is listed on its own.
   const probed = new Set(probes.map((probe) => CHECK_NAME[probe.group]));
-  const unprobed = capabilities.filter((row) => !probed.has(row.name));
+  const unprobed = capabilities.filter((row) => row.id !== "gemini-cli" && !probed.has(row.name));
   // As the reference: every agent on its own line, found or not, with where it runs
   // from and where its status comes from.
   return (

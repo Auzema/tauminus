@@ -161,19 +161,47 @@
     grid-template-columns: auto minmax(0, 1fr) 142px auto;
     align-items: center;
   }
-  .orchestra-account {
+  .orchestra-details,
+  .orchestra-models,
+  .orchestra-endpoints,
+  .orchestra-provider {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
   }
-  .orchestra-cli + .orchestra-account,
-  .orchestra-account:has(dl) {
-    margin-top: 8px;
+  .orchestra-details {
+    grid-column: 1 / -1;
     padding: 12px;
     background: var(--tm-bg);
     border-radius: var(--tm-radius);
   }
-  .orchestra-account dd {
+  .orchestra-details dd {
     font-weight: 500;
+  }
+  .orchestra-endpoints {
+    border-top: 1px solid var(--tm-line);
+    padding-top: 12px;
+  }
+  .orchestra-provider-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+    gap: 8px;
+    max-height: max(145px, 30vh);
+    overflow: auto;
+    padding: 2px;
+  }
+  .orchestra-provider {
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--tm-line);
+    border-radius: var(--tm-radius);
+    background: var(--tm-rail);
+  }
+  .orchestra-provider-test {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 8px;
   }
   .orchestra-review {
     grid-template-columns: minmax(120px, 30%) minmax(0, 1fr);
@@ -302,8 +330,12 @@
     .orchestra-cli {
       grid-template-columns: auto minmax(0, 1fr) auto;
     }
-    .orchestra-cli .tm-select {
+    .orchestra-cli > .tm-select {
       grid-column: 2;
+    }
+    .orchestra-details,
+    .orchestra-provider {
+      padding: 10px;
     }
   }
 }

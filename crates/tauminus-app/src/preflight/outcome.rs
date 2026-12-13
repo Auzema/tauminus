@@ -357,7 +357,7 @@ fn match_banner<'a>(pattern: &str, line: &'a str) -> Option<&'a str> {
 /// | claude | `{v} (Claude Code)` | `1.0.30 (Claude Code)` |
 /// | codex | `codex-cli {v}` | `codex-cli 0.20.0` |
 /// | tmux | `tmux {v}` | `tmux 3.4` |
-/// | gemini, herdr-core | `gemini {v}`, `herdr-core {v}`, or `{v}` alone on a one-line output | `gemini 0.1.5` |
+/// | agy, herdr-core | `agy {v}`, `Antigravity CLI v{v}`, `herdr-core {v}`, or `{v}` alone on a one-line output | `agy 1.5.30` |
 /// | opencode | `opencode v{v}`, `opencode {v}`, or `{v}` alone on a one-line output | `opencode v2.4.1`, `0.15.3` |
 /// | nu, elvish, powershell | `{v}` alone on a one-line output | `0.99.1` |
 fn banner_patterns(tool: &str) -> &'static [&'static str] {
@@ -382,7 +382,6 @@ fn banner_patterns(tool: &str) -> &'static [&'static str] {
         "codex" => &["codex-cli {v}"],
         "tmux" => &["tmux {v}"],
         "herdr-core" => &["herdr-core {v}"],
-        "gemini" => &["gemini {v}"],
         "agy" => &[
             "agy {v}",
             "agy v{v}",
@@ -405,7 +404,7 @@ const MKSH: [&str; 2] = ["@(#)MIRBSD KSH {rv} {date}", "@(#)LEGACY KSH {rv} {dat
 fn prints_bare_version(tool: &str) -> bool {
     matches!(
         tool.strip_suffix(".exe").unwrap_or(tool),
-        "nu" | "elvish" | "powershell" | "opencode" | "gemini" | "agy" | "herdr-core"
+        "nu" | "elvish" | "powershell" | "opencode" | "agy" | "herdr-core"
     )
 }
 

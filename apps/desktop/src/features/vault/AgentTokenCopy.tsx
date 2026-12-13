@@ -10,12 +10,6 @@ import { InfoTip } from "@/features/settings-dialog/parts.tsx";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 import type { AgentTokenReviewView, IdentityView } from "@/ipc/vault.ts";
 
-/** The agent CLIs that read a copied token from a file Tauminus can create. */
-const TOKEN_AGENTS: readonly SelectOption[] = [
-  { value: "codex", label: "Codex" },
-  { value: "gemini-cli", label: "Gemini CLI" },
-];
-
 interface AgentTokenClient {
   reviewAgentToken(
     host: string | null,
@@ -72,7 +66,6 @@ export function AgentTokenCopy({
   unlocked: boolean;
   unlock: () => void;
 }) {
-  const [agent, setAgent] = useState("codex");
   const [record, setRecord] = useState<string>();
   const [review, setReview] = useState<AgentTokenReviewView>();
   const [busy, setBusy] = useState(false);
@@ -98,7 +91,7 @@ export function AgentTokenCopy({
     setError(undefined);
     setNotice(undefined);
     try {
-      setReview(await client.reviewAgentToken(host, agent, chosen.value));
+      setReview(await client.reviewAgentToken(host, "codex", chosen.value));
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -154,11 +147,7 @@ export function AgentTokenCopy({
         </>
       ) : (
         <>
-          <Field label="Agent CLI">
-            {(control) => (
-              <Select {...control} value={agent} options={TOKEN_AGENTS} onChange={setAgent} />
-            )}
-          </Field>
+          <p>Copy a Codex token to this host.</p>
           <Field
             label="Vault record"
             hint={records.length ? undefined : "No vault record holds a password."}

@@ -270,6 +270,11 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         link.1.clone_from(&pin);
     }
     let mut plan = plan;
+    let bridge = if host == HostRef::Local {
+        crate::orchestra::bridge::Bridge::attach(&app, &mut plan, request.folder.as_deref()).await
+    } else {
+        None
+    };
     if let Some(pin) = &pin
         && family == OsFamily::Posix
     {
@@ -324,6 +329,9 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         let _ = sessions.close(session);
         let _ = agents.sessions.remove(&key);
         return Err(error.into());
+    }
+    if let Some(bridge) = bridge {
+        bridge.serve(app.clone(), handle);
     }
     Ok(opened)
 }

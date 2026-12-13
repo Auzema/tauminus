@@ -43,7 +43,7 @@ impl<R: tauri::Runtime> AgentConsent for DialogAgentConsent<R> {
                 "Allow full access",
                 "Allow",
                 format!(
-                    "Allow agents on \u{201c}{host}\u{201d} to run in full access without asking for approval? Codex also disables its sandbox."
+                    "Allow agents on \u{201c}{host}\u{201d} to run in full access without asking for approval? Codex also disables its sandbox. Antigravity skips tool approvals and runs without the Studio sandbox flag."
                 ),
             ),
             AgentConsentPrompt::Orchestration(message) => {

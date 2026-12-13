@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { watchParentRoles } from "@/ipc/parent-roles.ts";
 import {
   agentKeyId,
   agentsClient,
@@ -94,6 +95,7 @@ export class Workbench {
 
   constructor(options: WorkbenchOptions) {
     this.orchestrationStorage = options.storage;
+    const stopRoles = watchParentRoles(options.storage);
     this.diffNotes = new DiffNoteDelivery(this, options);
     this.tabs = new TabController(this, options);
     this.preview = new PreviewController(this, options);
@@ -235,6 +237,7 @@ export class Workbench {
     const stopSettings = this.settings.onConnectionsChange(refreshHostSystems);
     const stopVault = this.vault.subscribe(refreshHostSystems);
     this.#stopHostSystems = () => {
+      stopRoles();
       stopHosts();
       stopSettings();
       stopVault();

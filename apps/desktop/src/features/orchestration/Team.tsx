@@ -8,7 +8,8 @@ import { AgentIcon } from "@/design/BrandMark.tsx";
 import { AgentMark, ArrowDown, ArrowUp, GitBranch, Plus, Trash, Warning } from "@/design/icons.tsx";
 import { Button, Checkbox, Field, IconButton, Select, TextInput } from "@/design/index.ts";
 import { Textarea } from "@/design/Field.tsx";
-import { Account, HostSelect, type CatalogState } from "./Catalog.tsx";
+import { HostSelect, type CatalogState } from "./Catalog.tsx";
+import { CliDetails } from "./CliDetails.tsx";
 import {
   agentName,
   agentOf,
@@ -306,11 +307,12 @@ export function Team(props: TeamProps) {
             )}
           </div>
         )}
-        {selected && installed && host?.connected && hasModel && (
-          <Account
+        {selected && hasModel && (
+          <CliDetails
             key={JSON.stringify([hostId, selected.command])}
             state={state}
             agent={selected}
+            online={!!host?.connected}
             model={model}
             onModel={(next) => replace({ ...target, model: next })}
           />
@@ -383,8 +385,8 @@ function Fallbacks({
         </Button>
       </div>
       <p className="orchestra-hint">
-        If this worker runs out of credit, the parent can retry with the next approved provider in
-        order. Other errors stop the worker.
+        The parent can choose a listed provider if credit runs out. Put preferred providers first.
+        After a tool runs, a retry requires the same OpenCode session. Other errors stop the worker.
       </p>
       {models.map((model, i) => (
         <div key={"priority-" + (i + 1)} className="flex items-center gap-1">

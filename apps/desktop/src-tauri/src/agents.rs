@@ -113,7 +113,7 @@ impl From<Source> for StatusSourceView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentCapabilitiesView {
-    /// `claude-code`, `codex`, `opencode`, `gemini-cli`, `antigravity` or `custom`.
+    /// `claude-code`, `codex`, `opencode`, `antigravity` or `custom`.
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) launch: SupportView,
@@ -1676,7 +1676,7 @@ pub(crate) struct AgentStartView {
     pub(crate) task_checkout: Option<crate::projects::TaskCheckoutSelection>,
     /// The saved host; `null` for this computer.
     pub(crate) host_id: Option<String>,
-    /// `claude-code`, `codex`, `opencode`, `gemini-cli`, `antigravity` or `custom`.
+    /// `claude-code`, `codex`, `opencode`, `antigravity` or `custom`.
     pub(crate) cli: String,
     pub(crate) args: Vec<String>,
     pub(crate) project_id: Option<String>,

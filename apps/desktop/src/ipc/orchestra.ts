@@ -94,7 +94,7 @@ function isRun(value: unknown): value is OrchestraRun {
 }
 
 async function dispatch(request: Request): Promise<unknown> {
-  if (!hasNativeWindow()) {
+  if (import.meta.env.MODE === "e2e" || (import.meta.env.MODE === "test" && !hasNativeWindow())) {
     const { simulate } = await import("./fake-orchestra.ts");
     return simulate(request);
   }
@@ -108,21 +108,28 @@ export async function startOrchestra(plan: OrchestraPlan): Promise<OrchestraRun>
   const run = await dispatch({ action: "start", plan });
   if (!isRun(run))
     throw new Error("Check the run list before trying again. The start reply was incomplete.");
-  pending = undefined;
-  window.dispatchEvent(new Event("tauminus-runs-changed"));
+  changed();
   return run;
 }
 
 let cache = new Map<string, { rev: number; run: OrchestraRun }>();
 let pending: Promise<OrchestraRun[]> | undefined;
+let generation = 0;
+
+function changed() {
+  generation++;
+  pending = undefined;
+  window.dispatchEvent(new Event("tauminus-runs-changed"));
+}
 
 async function fetchRuns(): Promise<OrchestraRun[]> {
+  const ticket = generation;
   const previous = cache;
   const known = Object.fromEntries(Array.from(previous, ([id, entry]) => [id, entry.rev]));
   const response = await dispatch({ action: "list", known });
   const fail = new Error("The run list could not be read.");
   if (!Array.isArray(response)) throw fail;
-  if (!hasNativeWindow()) {
+  if (import.meta.env.MODE === "e2e" || (import.meta.env.MODE === "test" && !hasNativeWindow())) {
     if (!response.every(isRun)) throw fail;
     return response;
   }
@@ -138,27 +145,29 @@ async function fetchRuns(): Promise<OrchestraRun[]> {
     fresh.set(id, { rev, run });
     runs.push(run);
   }
+  if (ticket !== generation) return listOrchestras();
   cache = fresh;
   return runs;
 }
 
 export function listOrchestras(): Promise<OrchestraRun[]> {
-  pending ??= fetchRuns().finally(() => {
-    pending = undefined;
-  });
+  if (!pending) {
+    const read = fetchRuns().finally(() => {
+      if (pending === read) pending = undefined;
+    });
+    pending = read;
+  }
   return pending;
 }
 
 export async function stopOrchestra(runId: string, nodeId?: string): Promise<void> {
   await dispatch({ action: "stop", runId, ...(nodeId !== undefined && { nodeId }) });
-  pending = undefined;
-  window.dispatchEvent(new Event("tauminus-runs-changed"));
+  changed();
 }
 
 export async function sendOrchestra(runId: string, nodeId: string, message: string): Promise<void> {
   await dispatch({ action: "send", runId, nodeId, message });
-  pending = undefined;
-  window.dispatchEvent(new Event("tauminus-runs-changed"));
+  changed();
 }
 
 export type OrchestraRequest = Request;

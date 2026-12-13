@@ -56,16 +56,7 @@ fn arguments(cli: AgentCli, settings: &Target, resume: Option<&str>) -> Vec<Stri
             }
             args
         }
-        AgentCli::GeminiCli => vec![
-            "--prompt",
-            "Process the task on stdin.",
-            "--approval-mode",
-            if settings.full_access {
-                "yolo"
-            } else {
-                "default"
-            },
-        ],
+        AgentCli::GeminiCli => Vec::new(),
         AgentCli::Antigravity => vec![
             "--print",
             "Process the task on stdin.",
@@ -106,6 +97,11 @@ fn command(
     input: &str,
     resume: Option<&str>,
 ) -> Result<ExecRequest, Failure> {
+    if dest.cli == AgentCli::GeminiCli {
+        return Err(Failure::Other(
+            "This CLI has been retired. Choose Antigravity.".to_owned(),
+        ));
+    }
     let args = arguments(dest.cli, settings, resume);
     let mut request = if dest.remote.is_none() && cfg!(windows) {
         // A fixed wrapper sets the working directory without interpolating

@@ -131,7 +131,7 @@ set -eu
 task=$(cat)
 case "$task" in
   *"You coordinate a coding team"*) echo '{"tasks":{"worker-1":"write test for $(touch should-not-run)"}}';;
-  *"No tool call was recorded"*) echo '{"model":"second/coder"}';;
+  *"No tool call was recorded"*|*"The worker used tools"*) echo '{"model":"second/coder"}';;
   *"Summarize results"*) case "$task" in *"fixture worker finished"*) echo "reviewed the result";; *) exit 8;; esac;;
   *"write test"*) case "$*" in
     *"first/coder"*) echo '{"type":"error","error":{"data":{"statusCode":402}}}'; exit 1;;
@@ -153,7 +153,7 @@ fn fixture(root: &std::path::Path) -> std::path::PathBuf {
 const text=fs.readFileSync(0,"utf8");
 const argv=process.argv.slice(2);
 if(text.includes("You coordinate a coding team"))console.log(JSON.stringify({tasks:{"worker-1":"write test for $(touch should-not-run)"}}));
-else if(text.includes("No tool call was recorded"))console.log(JSON.stringify({model:"second/coder"}));
+else if(text.includes("No tool call was recorded")||text.includes("The worker used tools"))console.log(JSON.stringify({model:"second/coder"}));
 else if(text.includes("Summarize results")&&text.includes("fixture worker finished"))console.log("reviewed the result");
 else if(text.includes("write test")&&argv.includes("first/coder")){console.log(JSON.stringify({type:"error",error:{data:{statusCode:402}}}));process.exitCode=1;}
 else if(text.includes("write test")&&argv.includes("second/coder")){fs.writeFileSync("assigned.txt",text);console.log(JSON.stringify({type:"text",part:{text:"fixture worker finished"}}));}
@@ -276,5 +276,123 @@ async fn isolated_worker_writes_only_in_a_registered_git_checkout() {
         );
         assert!(worker.diff.contains("assigned.txt"));
         assert!(!root.join("assigned.txt").exists());
+    });
+}
+
+#[derive(Default)]
+struct Remote {
+    calls: std::sync::Mutex<Vec<tauminus_app::ports::ExecRequest>>,
+}
+
+impl tauminus_app::ports::HostExec for Remote {
+    fn run<'a>(
+        &'a self,
+        host: &'a HostRef,
+        request: tauminus_app::ports::ExecRequest,
+    ) -> tauminus_app::ports::BoxFuture<
+        'a,
+        Result<tauminus_app::ports::ExecOutput, tauminus_app::ports::ExecError>,
+    > {
+        assert!(matches!(host, HostRef::Saved(_)));
+        assert!(request.live_only);
+        let argv = &request.argv;
+        let stdout = if argv[0] == "git" {
+            if argv.iter().any(|s| s == "branch") {
+                "main"
+            } else {
+                ""
+            }
+        } else if argv.iter().any(|s| s == "first/coder") {
+            r#"{"type":"tool_use","sessionID":"ses_fixture1"}
+{"type":"error","error":{"data":{"code":"insufficient_quota","statusCode":429}}}"#
+        } else {
+            assert!(argv.windows(2).any(|a| a == ["--session", "ses_fixture1"]));
+            assert!(argv.windows(2).any(|a| a == ["--model", "second/coder"]));
+            assert!(
+                String::from_utf8_lossy(request.stdin.as_ref().unwrap())
+                    .contains("Continue the unfinished assignment")
+            );
+            r#"{"type":"text","part":{"text":"fixture worker finished"}}"#
+        };
+        self.calls.lock().unwrap().push(request);
+        Box::pin(async move {
+            Ok(tauminus_app::ports::ExecOutput {
+                code: Some(0),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: vec![],
+                truncated: false,
+                stopped_at_cap: false,
+                post_pin_error: None,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn remote_worker_continues_its_exact_session_after_quota_during_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let projects = project_book(tmp.path()).await;
+    let script = fixture(tmp.path());
+    let job = job(tmp.path().to_str().unwrap());
+    let remote = Arc::new(Remote::default());
+    let destinations = job.edit(|v| {
+        let mut target = destination(&v.workers[0], &script);
+        target.remote = Some(remote.clone());
+        target.host = HostRef::Saved(tauminus_domain::HostId::parse("build").unwrap());
+        target.path = "/srv/worker checkout".into();
+        target.program = "/home/test/bin/opencode".into();
+        v.workers[0].path.clone_from(&target.path);
+        v.workers[0].target.host_id = Some("build".into());
+        vec![destination(&v.parent, &script), target]
+    });
+    engine::coordinate(job.clone(), projects, destinations).await;
+    job.edit(|v| {
+        assert_eq!(
+            v.parent.phase,
+            Phase::Completed,
+            "{} / {}",
+            v.parent.error,
+            v.workers[0].error
+        );
+        assert_eq!(v.workers[0].branch, "main");
+        assert_eq!(v.workers[0].target.model, "second/coder");
+    });
+    let calls = remote.calls.lock().unwrap();
+    let requests: Vec<_> = calls.iter().filter(|r| r.argv[0] != "git").collect();
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.argv[4] == "/srv/worker checkout" && r.argv[5] == "/home/test/bin/opencode")
+    );
+}
+
+#[tokio::test]
+async fn interactive_tab_delegates_without_a_second_planner_or_summary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = fixture(tmp.path());
+    let projects = project_book(tmp.path()).await;
+    let job = job(tmp.path().to_str().unwrap());
+    let destinations = job.edit(|v| {
+        let worker = &mut v.workers[0];
+        worker.target.task = "write test from interactive tab".into();
+        worker.target.model = "second/coder".into();
+        worker.target.fallback_models.clear();
+        vec![
+            destination(&v.parent, &tmp.path().join("must-never-run")),
+            destination(worker, &script),
+        ]
+    });
+    engine::finish_run(job.clone(), projects, destinations, true).await;
+    job.edit(|v| {
+        assert_eq!(v.parent.phase, Phase::Completed, "{}", v.parent.error);
+        assert_eq!(
+            v.workers[0].phase,
+            Phase::Completed,
+            "{}",
+            v.workers[0].error
+        );
+        assert_eq!(v.workers[0].output, "fixture worker finished");
+        assert_eq!(v.workers[0].target.task, "write test from interactive tab");
     });
 }

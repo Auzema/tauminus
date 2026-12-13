@@ -4,6 +4,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { listOrchestras, type OrchestraNode, type OrchestraRun } from "@/ipc/orchestra.ts";
+import { hasNativeWindow } from "@/ipc/lifecycle.ts";
 import { agentName } from "./plan.ts";
 
 function live(n: OrchestraNode) {
@@ -27,11 +28,11 @@ export function RunTree({ shell }: { shell: Workbench }) {
           setRuns((last) =>
             last.length === items.length && last.every((row, i) => row === items[i]) ? last : items,
           );
-          if (items.some((item) => live(item.parent) || item.workers.some(live)))
-            timer = window.setTimeout(refresh, 1500);
+          const active = items.some((item) => live(item.parent) || item.workers.some(live));
+          if (active || hasNativeWindow()) timer = window.setTimeout(refresh, active ? 1500 : 3500);
         })
         .catch(() => {
-          /* The Runs panel exposes the error and a manual retry. */
+          if (current === ticket && hasNativeWindow()) timer = window.setTimeout(refresh, 10000);
         });
     }
     refresh();

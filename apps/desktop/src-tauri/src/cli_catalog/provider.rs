@@ -14,7 +14,7 @@ pub(super) struct Info {
     plan: Option<String>,
     usage: Option<String>,
     balance: Option<String>,
-    models: Vec<String>,
+    pub(super) models: Vec<String>,
     note: &'static str,
     can_check: bool,
     #[serde(skip)]
@@ -122,10 +122,6 @@ impl Info {
             "agy" => (
                 true,
                 "Antigravity reports models and quota where supported by the installed CLI.",
-            ),
-            "gemini" => (
-                true,
-                "Use Gemini CLI to view account details and models. Enter a model ID here to test it.",
             ),
             "ollama" => (
                 false,
@@ -317,9 +313,13 @@ impl Info {
             .as_f64()
             .filter(|n| (0.0..=1.0).contains(n))
             .map(|n| format!("{:.0}% remaining", n * 100.0))
+            .or_else(|| grouped_quota(&data))
             .or_else(|| quota_rows(&data));
         if self.account.is_some() || self.usage.is_some() || self.balance.is_some() {
             self.signed_in = "signedIn";
+            if self.account.is_none() {
+                self.note = "Antigravity reports quota for the active login but does not expose the account email here.";
+            }
         }
     }
 
@@ -340,25 +340,69 @@ impl Info {
     }
 }
 
-// "agy usage --json" can wrap the same quota table as the /usage command.
-// Extract only known model groups, windows and percentages from those rows.
+// Only export recognized product and window labels. Both the structured groups
+// and the fallback table can contain other account-specific display text.
+fn quota_group(label: &str) -> Option<&'static str> {
+    let label = label.to_ascii_lowercase();
+    if label.contains("gemini") {
+        Some("Gemini")
+    } else if label.contains("claude") && label.contains("gpt") {
+        Some("Claude/GPT")
+    } else if label.contains("claude") {
+        Some("Claude")
+    } else if label.contains("gpt") {
+        Some("GPT")
+    } else {
+        None
+    }
+}
+
+fn quota_period(label: &str) -> &'static str {
+    let label = label.to_ascii_lowercase();
+    if label.contains("week") {
+        " weekly"
+    } else if ["5h", "5 h", "5-hour", "five hour"]
+        .iter()
+        .any(|s| label.contains(s))
+    {
+        " 5h"
+    } else {
+        ""
+    }
+}
+
+fn grouped_quota(data: &Value) -> Option<String> {
+    let mut rows = Vec::new();
+    for group in data["command"]["data"]["groups"].as_array()?.iter().take(8) {
+        let Some(name) = group["name"].as_str().and_then(quota_group) else {
+            continue;
+        };
+        for bucket in group["buckets"].as_array().into_iter().flatten().take(4) {
+            let Some(n) = bucket["remaining_fraction"]
+                .as_f64()
+                .filter(|n| (0.0..=1.0).contains(n))
+            else {
+                continue;
+            };
+            let period = bucket["name"]
+                .as_str()
+                .or_else(|| bucket["window"].as_str())
+                .map_or("", quota_period);
+            rows.push(format!("{name}{period} {:.0}% remaining", n * 100.0));
+        }
+    }
+    (!rows.is_empty()).then(|| rows.join(", "))
+}
+
 fn quota_rows(data: &Value) -> Option<String> {
-    let table = data["result"].as_str().or_else(|| data.as_str())?;
+    let table = data["response"]
+        .as_str()
+        .or_else(|| data["result"].as_str())
+        .or_else(|| data.as_str())?;
     let mut rows = Vec::new();
     let mut group = None;
     for line in table.lines().take(80) {
-        let lower = line.to_ascii_lowercase();
-        group = if lower.contains("gemini") {
-            Some("Gemini")
-        } else if lower.contains("claude") && lower.contains("gpt") {
-            Some("Claude/GPT")
-        } else if lower.contains("claude") {
-            Some("Claude")
-        } else if lower.contains("gpt") {
-            Some("GPT")
-        } else {
-            group
-        };
+        group = quota_group(line).or(group);
         let Some(name) = group else { continue };
         let Some((before, _)) = line.split_once('%') else {
             continue;
@@ -371,13 +415,10 @@ fn quota_rows(data: &Value) -> Option<String> {
         else {
             continue;
         };
-        let period = if lower.contains("week") {
-            " weekly"
-        } else if ["5h", "5 h", "5-hour"].iter().any(|s| lower.contains(s)) {
-            " 5h"
-        } else {
-            ""
-        };
+        let period = quota_period(line);
+        if line.to_ascii_lowercase().contains("used") {
+            continue;
+        }
         rows.push(format!("{name}{period} {percent}% remaining"));
         if rows.len() == 6 {
             break;
@@ -386,53 +427,130 @@ fn quota_rows(data: &Value) -> Option<String> {
     (!rows.is_empty()).then(|| rows.join(", "))
 }
 
-pub(super) fn test_result(output: &ExecOutput) -> ModelCheck {
-    if output.code == Some(0)
-        && stdout(output)
-            .lines()
-            .any(|l| l.trim().eq_ignore_ascii_case("OK"))
+const LIMITED: ModelCheck = ModelCheck {
+    status: "limited",
+    note: "The CLI reported a quota, credit or rate limit.",
+};
+const UNAVAILABLE: ModelCheck = ModelCheck {
+    status: "unavailable",
+    note: "The CLI refused the model or account. Check sign-in and the model ID.",
+};
+const UNKNOWN: ModelCheck = ModelCheck {
+    status: "unknown",
+    note: "The CLI did not confirm the test. Check the connection and account before retrying.",
+};
+
+fn failure_message(detail: &str) -> Option<ModelCheck> {
+    let text = detail.to_ascii_lowercase();
+    let has = |terms: &[&str]| terms.iter().any(|term| text.contains(term));
+    let mut codes = text.split(|c: char| !c.is_ascii_alphanumeric());
+    if codes.clone().any(|code| matches!(code, "402" | "429"))
+        || has(&[
+            "quota",
+            "rate limit",
+            "rate_limit",
+            "ratelimit",
+            "insufficient credits",
+            "insufficient_credits",
+            "insufficient balance",
+            "out of credits",
+            "credit balance is too low",
+            "payment required",
+        ])
     {
+        Some(LIMITED)
+    } else if codes.any(|code| matches!(code, "401" | "403" | "404"))
+        || has(&[
+            "model not found",
+            "modelnotfound",
+            "unknown model",
+            "invalid model",
+            "model_not_found",
+            "providerautherror",
+            "invalid_api_key",
+            "unauthorized",
+            "not authorized",
+            "not logged in",
+        ])
+    {
+        Some(UNAVAILABLE)
+    } else {
+        None
+    }
+}
+
+// OpenCode can report an API error and exit successfully. Never classify the
+// serialized event as a whole: session IDs, timestamps and generated text can
+// all happen to contain a status code.
+fn opencode_error(event: &Value) -> ModelCheck {
+    let error = &event["error"];
+    let data = &error["data"];
+    for status in [
+        &data["statusCode"],
+        &error["statusCode"],
+        &event["statusCode"],
+        &data["code"],
+        &error["code"],
+    ] {
+        match status.as_u64().or_else(|| status.as_str()?.parse().ok()) {
+            Some(402 | 429) => return LIMITED,
+            Some(401 | 403 | 404) => return UNAVAILABLE,
+            _ => {}
+        }
+    }
+    [
+        &error["name"],
+        &data["code"],
+        &error["code"],
+        &data["type"],
+        &error["type"],
+        &data["message"],
+        &error["message"],
+        &event["message"],
+        error,
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .find_map(failure_message)
+    .unwrap_or(UNKNOWN)
+}
+
+fn expected_reply(text: &str) -> bool {
+    text.trim().trim_end_matches('.').eq_ignore_ascii_case("OK")
+}
+
+pub(super) fn test_result(command: &str, output: &ExecOutput) -> ModelCheck {
+    let mut confirmed = false;
+    for line in stdout(output).lines() {
+        if command != "opencode" {
+            confirmed |= expected_reply(line);
+            continue;
+        }
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match event["type"].as_str() {
+            Some("error") => return opencode_error(&event),
+            Some("text") => {
+                confirmed |= event["part"]["text"].as_str().is_some_and(expected_reply);
+            }
+            _ => {}
+        }
+    }
+    if output.code != Some(0) {
+        if let Some(failure) = failure_message(&String::from_utf8_lossy(&output.stderr)) {
+            return failure;
+        }
+        if command != "opencode" {
+            return failure_message(stdout(output)).unwrap_or(UNKNOWN);
+        }
+        return UNKNOWN;
+    }
+    if confirmed {
         return ModelCheck {
             status: "available",
             note: "The CLI returned the expected test reply.",
         };
     }
-    if output.code != Some(0) {
-        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-        if [
-            "quota",
-            "rate limit",
-            "rate_limit",
-            "insufficient credits",
-            "429",
-        ]
-        .iter()
-        .any(|s| stderr.contains(s))
-        {
-            return ModelCheck {
-                status: "limited",
-                note: "The CLI reported a quota or rate limit.",
-            };
-        }
-        if [
-            "model not found",
-            "unknown model",
-            "invalid model",
-            "model_not_found",
-            "not authorized",
-            "not logged in",
-        ]
-        .iter()
-        .any(|s| stderr.contains(s))
-        {
-            return ModelCheck {
-                status: "unavailable",
-                note: "The CLI refused the model or account. Check sign-in and the model ID.",
-            };
-        }
-    }
-    ModelCheck {
-        status: "unknown",
-        note: "The CLI did not confirm the test. Check the connection and account before retrying.",
-    }
+    UNKNOWN
 }

@@ -92,6 +92,10 @@ describe("SettingsDialog structure", () => {
       />,
     );
     const label = "Codex launch arguments";
+    await expect
+      .element(screen.getByRole("textbox", { name: "Antigravity launch arguments" }))
+      .toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Gemini CLI launch arguments" }).query()).toBeNull();
     const field = screen.getByRole("textbox", { name: label });
     await expect.element(field).toBeDisabled();
     await userEvent.click(rowButton(label, "Override"));

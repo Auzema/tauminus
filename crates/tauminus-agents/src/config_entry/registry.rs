@@ -94,10 +94,7 @@ impl Registry {
             Some(s) => HostRef::Saved(HostId::parse(&s).map_err(error)?),
             None => HostRef::Local,
         };
-        let cli = AgentCli::ALL
-            .into_iter()
-            .find(|cli| cli.id() == r.cli)
-            .ok_or_else(|| error("unknown agent"))?;
+        let cli = AgentCli::from_stored_id(&r.cli).ok_or_else(|| error("unknown agent"))?;
         let entry = ConfigEntry {
             cli,
             file: r.file,

@@ -40,6 +40,9 @@ describe("Terminal group environment", () => {
     "updates help opened by %s when a pending check finds different missing agents",
     async (via) => {
       const saved = await new FakeInventory().run(null);
+      const opencode = saved.probes.find((p) => p.group === "opencode")!;
+      opencode.status = "notFound";
+      opencode.data = [];
       let finishCheck!: (view: InventoryView) => void;
       const client: PreflightClient = {
         get: () => Promise.resolve(saved),
@@ -74,7 +77,7 @@ describe("Terminal group environment", () => {
       };
       await check.click();
       await reveal();
-      await expect.element(tip).toHaveTextContent("Claude Code, Gemini CLI");
+      await expect.element(tip).toHaveTextContent("Claude Code, OpenCode");
       finishCheck({
         ...saved,
         probes: saved.probes.map((p) => ({
@@ -82,14 +85,14 @@ describe("Terminal group environment", () => {
           group: p.group === "claude" ? "codex" : p.group === "codex" ? "claude" : p.group,
         })),
       });
-      await expect.element(tip).toHaveTextContent("Codex, Gemini CLI");
-      await expect.element(missing).toHaveAccessibleDescription("Codex, Gemini CLI");
+      await expect.element(tip).toHaveTextContent("Codex, OpenCode");
+      await expect.element(missing).toHaveAccessibleDescription("Codex, OpenCode");
       await userEvent.keyboard("{Escape}");
       await expect.element(tip).not.toBeInTheDocument();
       await expect.element(via === "hover" ? check : missing).toHaveFocus();
       await check.click();
       await reveal();
-      await expect.element(tip).toHaveTextContent("Codex, Gemini CLI");
+      await expect.element(tip).toHaveTextContent("Codex, OpenCode");
       finishCheck({ ...saved, probes: saved.probes.filter((p) => p.status !== "notFound") });
       await expect.element(missing).not.toBeInTheDocument();
       await expect.element(tip).not.toBeInTheDocument();
