@@ -14,7 +14,7 @@ mod websocket;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use uds_windows::UnixStream;
+use uds_windows::{UnixListener, UnixStream};
 #[cfg(windows)]
 use windows::{ServerInput, SocketDir, peer_matches, signal_watcher, spawn_server};
 #[cfg(unix)]
@@ -82,19 +82,35 @@ const FEATURES: &[&str] = &[
     "exec_permission_approvals",
 ];
 
-/// Why supervised Codex did not start. The helper prints only the id.
+/// Why supervised Codex did not start. Diagnostics contain only fixed text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reason {
     BadInput,
     CheckFailed,
+    #[cfg(windows)]
+    SocketPathTooLong,
 }
 
-impl Reason {
-    pub(crate) fn id(self) -> &'static str {
-        match self {
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let id = match self {
             Self::BadInput => "bad-input",
             Self::CheckFailed => "check-failed",
-        }
+            #[cfg(windows)]
+            Self::SocketPathTooLong => return f.write_str(
+                "Cannot start supervised Codex (socket-path-too-long). The private socket path is too long. Use a shorter local temporary directory or Windows user profile and try again.",
+            ),
+        };
+        write!(
+            f,
+            "Cannot verify supervised Codex startup ({id}). Check the Codex and helper versions and the host's approval requirements."
+        )
+    }
+}
+
+impl From<io::Error> for Reason {
+    fn from(_: io::Error) -> Self {
+        Self::CheckFailed
     }
 }
 
@@ -102,7 +118,7 @@ impl Reason {
 /// through the supervised proxy.
 pub(crate) fn supervised(executable: &Path, args: &[OsString]) -> Result<ExitCode, Reason> {
     #[cfg(windows)]
-    let image = windows::vendor_image(executable).map_err(failed)?;
+    let image = windows::vendor_image(executable)?;
     #[cfg(windows)]
     let executable = image.path();
     #[cfg(unix)]
@@ -112,8 +128,10 @@ pub(crate) fn supervised(executable: &Path, args: &[OsString]) -> Result<ExitCod
     if !safe_tui_args(args) {
         return Err(Reason::BadInput);
     }
-    let stop = signal_watcher().map_err(failed)?;
-    run_session(executable, args, Rules::new()?, &stop).map_err(failed)
+    let stop = signal_watcher()?;
+    let rules = Rules::new()?;
+    let socket = SocketDir::bind()?;
+    run_session(executable, args, rules, &stop, socket).map_err(Reason::from)
 }
 
 fn accepts_server(agent: &Value) -> bool {
@@ -122,10 +140,6 @@ fn accepts_server(agent: &Value) -> bool {
         .and_then(|s| s.split_once(' '))
         .and_then(|(agent, _)| agent.strip_prefix("codex-tui/"))
         .is_some_and(|version| SUPERVISED_CODEX_VERSIONS.contains(&version))
-}
-
-fn failed<T>(_error: T) -> Reason {
-    Reason::CheckFailed
 }
 
 #[cfg(unix)]
@@ -158,12 +172,12 @@ impl Rules {
             .or_else(|| std::env::home_dir().map(|path| path.join(".codex")))
             .filter(|path| path.is_absolute())
             .ok_or(Reason::BadInput)?;
-        let cwd = std::env::current_dir().map_err(failed)?;
+        let cwd = std::env::current_dir()?;
         if cwd.to_str().is_none() {
             return Err(Reason::BadInput);
         }
         let rules = Self { home, cwd };
-        rules.check(&rules.cwd).map_err(failed)?;
+        rules.check(&rules.cwd)?;
         Ok(rules)
     }
 
@@ -283,8 +297,8 @@ fn run_session(
     args: &[OsString],
     rules: Rules,
     stop: &AtomicBool,
+    (directory, listener): (SocketDir, UnixListener),
 ) -> io::Result<ExitCode> {
-    let (directory, listener) = SocketDir::bind()?;
     let (mut server, initialized, disabled_mcp) = start_server(executable, &rules, stop)?;
     let endpoint = format!("unix://{}", directory.socket_path().display());
     let mut tui = Process(

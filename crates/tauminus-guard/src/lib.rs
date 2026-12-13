@@ -202,9 +202,9 @@ fn run_exit(success: bool) -> ExitCode {
 #[cfg(any(unix, windows))]
 fn run_supervised(executable: &std::path::Path, args: &[OsString]) -> ExitCode {
     codex::supervised(executable, args).unwrap_or_else(|reason| {
-                say(io::stderr(), format_args!("Cannot verify supervised Codex startup ({}). Check the Codex and helper versions and the host's approval requirements.", reason.id()));
-                ExitCode::from(DENY)
-            })
+        say(io::stderr(), format_args!("{reason}"));
+        ExitCode::from(DENY)
+    })
 }
 
 #[cfg(unix)]
