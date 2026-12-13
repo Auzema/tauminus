@@ -201,6 +201,7 @@ function HiddenMark({
     <button
       type="button"
       data-hidden-mark={most}
+      data-block-obstacle
       data-tip="Restore panes"
       className={badge}
       onClick={onRestore}
@@ -208,7 +209,7 @@ function HiddenMark({
       {label}
     </button>
   ) : (
-    <output data-hidden-mark={most} className={badge}>
+    <output data-hidden-mark={most} data-block-obstacle className={badge}>
       {label}
     </output>
   );
@@ -535,6 +536,7 @@ function TerminalPane({
       {broadcasting && (
         <span
           data-testid="broadcast-badge"
+          data-block-obstacle
           className="pointer-events-none absolute top-2 right-3 z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold text-black"
         >
           {/* The panes it types to are hidden, so it types to none. */}
@@ -594,6 +596,7 @@ function PaneControls({
   return (
     <div
       data-pane-controls
+      data-block-obstacle
       className={cx(
         sharePreview ? "top-8" : "top-1.5",
         "absolute right-1.5 z-20 flex gap-0.5 rounded-[var(--tm-radius-sm)] bg-terminal",

@@ -177,7 +177,86 @@ async function prodSplit() {
 
 const prodLine = () => document.querySelector<HTMLElement>('[data-testid="prod-line"]');
 
+function buttonAtCenter(button: Element) {
+  const box = button.getBoundingClientRect();
+  return button.ownerDocument
+    .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    ?.closest("button");
+}
+
+async function hoverCopy(toolbar: Locator, name: string) {
+  const button = toolbar.getByRole("button", { name });
+  await userEvent.hover(button);
+  await new Promise<void>((done) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done())),
+  );
+  await expect.element(button).toBeVisible();
+  expect(buttonAtCenter(button.element())).toBe(button.element());
+}
+
 describe("the look of a split", () => {
+  it.each(["short", "dense"])(
+    "keeps copy targets clear of pane controls with %s output (#899)",
+    async (kind) => {
+      const { app } = await opened();
+      await split(app, "row");
+      const [left] = paneIds(tab(app).root);
+      const pane = section(left!);
+      const controller = app.workspace.terminal(left!)!;
+      const term = controller.terminal;
+      await document.fonts.ready;
+      term.options.letterSpacing = Math.floor(
+        (7 - controller.cellSize().width) * window.devicePixelRatio,
+      );
+      pane.style.width = "320px";
+      const grid = pane.querySelector(".xterm-screen")!;
+      await vi.waitFor(() =>
+        expect(Math.abs(320 - grid.getBoundingClientRect().width)).toBeLessThan(55),
+      );
+      expect(pane.getBoundingClientRect().width).toBe(320);
+      const header = "QA_PS_PROFILE> ";
+      const command = kind === "short" ? "echo report" : "a".repeat(term.cols - header.length - 1);
+      const output = kind === "short" ? "report" : "x".repeat(term.cols - 1);
+      const marked = "\u001b]133;A\u0007" + header + "\u001b]133;B\u0007";
+      await new Promise<void>((done) =>
+        term.write(
+          "\u001bc" +
+            marked +
+            command +
+            "\r\n\u001b]133;C\u0007" +
+            output +
+            "\r\n\u001b]133;D;7\u0007" +
+            marked,
+          done,
+        ),
+      );
+      await userEvent.hover(pane);
+      const corner = pane.querySelector<HTMLElement>("[data-pane-controls]")!;
+      await vi.waitFor(() => expect(getComputedStyle(corner).pointerEvents).toBe("auto"));
+      const cells = grid.getBoundingClientRect();
+      grid.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: cells.left + 5,
+          clientY: cells.top + controller.cellSize().height / 2,
+        }),
+      );
+      const toolbar = page.getByRole("toolbar", { name: /^Command/u });
+      await expect.element(toolbar).toBeVisible();
+      for (const name of ["Copy command", "Copy output", "Maximize pane", "Close pane"]) {
+        const button = pane.querySelector("button[aria-label='" + name + "']")!;
+        expect(buttonAtCenter(button)).toBe(button);
+      }
+      const box = toolbar.element().getBoundingClientRect();
+      const controls = corner.getBoundingClientRect();
+      expect(
+        box.right <= controls.left || box.top >= controls.bottom || box.bottom <= controls.top,
+      ).toBe(true);
+      await hoverCopy(toolbar, "Copy command");
+      await hoverCopy(toolbar, "Copy output");
+    },
+  );
+
   it("draws no line and dims nothing while the tab holds one pane", async () => {
     const { app } = await opened();
     const [only] = paneIds(tab(app).root);
@@ -674,6 +753,57 @@ describe("maximise and restore", () => {
     expect(app.getState().maximized).toBeUndefined();
     await expect.poll(() => hidden.getActivity()).toBe("idle");
     expect(document.querySelector("[data-hidden-mark]")).toBeNull();
+  });
+
+  it("keeps both copy targets clear when a hidden pane rings during paused broadcast (#899)", async () => {
+    const { app, left, right } = await maximisedSplit();
+    app.terminalInput.broadcast.set([left, right]);
+    app.tabs.toggleMaximize();
+    const pane = section(right);
+    const grid = pane.querySelector(".xterm-screen")!;
+    const controller = app.workspace.terminal(right)!;
+    await document.fonts.ready;
+    container().style.width = "404px";
+    await expect
+      .poll(() => pane.querySelector('[data-testid="broadcast-badge"]')?.textContent)
+      .toBe("Broadcast paused");
+    await vi.waitFor(() =>
+      expect(Math.abs(404 - grid.getBoundingClientRect().width)).toBeLessThan(55),
+    );
+    const prompt = "\u001b]133;A\u0007$ \u001b]133;B\u0007";
+    await new Promise<void>((done) =>
+      controller.terminal.write(
+        "\u001bc" +
+          prompt +
+          "echo report\r\n\u001b]133;C\u0007report\r\n\u001b]133;D;0\u0007" +
+          prompt,
+        done,
+      ),
+    );
+    const cells = grid.getBoundingClientRect();
+    grid.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: cells.left + 5,
+        clientY: cells.top + controller.cellSize().height / 2,
+      }),
+    );
+    const toolbar = page.getByRole("toolbar", { name: /^Command/u });
+    await expect.element(toolbar).toBeVisible();
+    app.workspace.terminal(left)!.terminal.write("\u0007");
+    const mark = page.getByRole("button", { name: hiddenLabel("waiting", 1) });
+    await expect.element(mark).toBeVisible();
+    const badge = mark.element().getBoundingClientRect();
+    await vi.waitFor(() => {
+      const box = toolbar.element().getBoundingClientRect();
+      expect(box.right <= badge.left || box.left >= badge.right || box.top >= badge.bottom).toBe(
+        true,
+      );
+    });
+    await hoverCopy(toolbar, "Copy command");
+    await hoverCopy(toolbar, "Copy output");
+    await mark.click();
+    expect(app.getState().maximized).toBeUndefined();
   });
 
   it("counts new output in hidden panes apart from what needs the user", () => {
