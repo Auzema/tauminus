@@ -640,6 +640,43 @@ pub(super) mod runtime {
         });
     }
 
+    /// The connector of the test hosts, whose name resolves nowhere. A real
+    /// dial would fail and retry on the reconnect ladder's clock, and each
+    /// retry shows the link connecting and then lost again: whenever the link
+    /// watcher sees that, the host's rows go stale and its reports are dropped,
+    /// at a moment no test chose. Here every dial fails as one that waits for
+    /// the person and is never retried, so the link is lost once, just after
+    /// a start, and changes only when a test says so.
+    struct NoNetwork;
+
+    impl tauminus_app::ports::SshConnector for NoNetwork {
+        fn connection<'a>(
+            &'a self,
+            _target: &'a tauminus_domain::SshTarget,
+            _prompter: Arc<dyn tauminus_app::ports::Prompter>,
+            _credentials: Arc<tauminus_app::ports::Credentials>,
+            _forward_agent: bool,
+        ) -> BoxFuture<
+            'a,
+            Result<Arc<dyn tauminus_app::ports::SshConnection>, tauminus_app::ports::ConnectError>,
+        > {
+            Box::pin(async { Err(tauminus_app::ports::ConnectError::Cancelled) })
+        }
+
+        fn run_script<'a>(
+            &'a self,
+            _target: &'a tauminus_domain::SshTarget,
+            _prompter: Arc<dyn tauminus_app::ports::Prompter>,
+            _credentials: Arc<tauminus_app::ports::Credentials>,
+            _script: &'a str,
+        ) -> BoxFuture<
+            'a,
+            Result<tauminus_app::ports::ScriptOutcome, tauminus_app::ports::ConnectError>,
+        > {
+            Box::pin(async { Err(tauminus_app::ports::ConnectError::Cancelled) })
+        }
+    }
+
     type Events = Arc<Mutex<Vec<Value>>>;
 
     fn app(
@@ -682,7 +719,8 @@ pub(super) mod runtime {
         let builder = more(
             mock_builder()
                 .manage(Arc::clone(&tmux) as Arc<dyn AgentTmux>)
-                .manage(Arc::new(Inventory) as Arc<dyn AgentInventory>),
+                .manage(Arc::new(Inventory) as Arc<dyn AgentInventory>)
+                .manage(Arc::new(NoNetwork) as Arc<dyn tauminus_app::ports::SshConnector>),
         )
         .channel_interceptor(move |_, CallbackFn(_), _, body| {
             let InvokeResponseBody::Json(text) = body else {
@@ -1063,11 +1101,11 @@ pub(super) mod runtime {
         fn terminate(&self) {}
     }
 
-    /// The test host has no real link, so the host monitor reports it
-    /// unreachable a moment after a start and stales its rows, and a report
-    /// from a stream is dropped while the link is down. These tests are about
-    /// what a stream's reports do with the link up: wait for that one loss to
-    /// be processed, then say the link is back.
+    /// The test host takes no connection ([`NoNetwork`]), so the host monitor
+    /// reports its link lost once, a moment after a start, and stales its
+    /// rows, and a report from a stream is dropped while the link is down.
+    /// These tests are about what a stream's reports do with the link up:
+    /// wait for that one loss to be processed, then say the link is back.
     fn link_is_up(app: &tauri::App<tauri::test::MockRuntime>) {
         let state = tauri::Manager::state::<AgentsState>(app);
         for _ in 0..200 {
@@ -2392,8 +2430,10 @@ pub(super) mod runtime {
             // Still the old stream the record shows.
             let shown = state.sessions.rows().remove(0);
             assert_eq!(shown.attached, Some(old), "{n}");
-            drop(feed);
+            // Closed before its feed ends: an ended feed ends the pump, which
+            // removes the session on its own and races the close.
             manager.close(stray).unwrap();
+            drop(feed);
         }
 
         // The pane the tag names: its stream joins the original record.
@@ -4151,6 +4191,7 @@ pub(super) mod runtime {
         assert!(row.tracking.describe().contains("view only"));
         let key_json =
             json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$62" });
+        link_is_up(&app);
         report_waiting(&app);
         let refused = call(&app, "agent_cancel", json!({ "key": key_json })).unwrap_err();
         assert_eq!(refused["code"], "unsupported");
@@ -5070,6 +5111,7 @@ pub(super) mod runtime {
         let unknown =
             json!({ "hostId": "web", "instance": "tmux:4242:1700000000", "runtimeId": "$42" });
 
+        link_is_up(&app);
         report_waiting(&app);
         call(&app, "agent_cancel", json!({ "key": claude })).unwrap();
         call(&app, "agent_cancel", json!({ "key": codex })).unwrap();
@@ -5115,6 +5157,7 @@ pub(super) mod runtime {
         let launch = tmux.starts.lock().unwrap()[0].1.agent.clone();
         *tmux.tagged.lock().unwrap() = Some(launch_pane(33));
 
+        link_is_up(&app);
         report_waiting(&app);
         call(&app, "agent_cancel", json!({ "key": started })).unwrap();
         {
@@ -5153,6 +5196,7 @@ pub(super) mod runtime {
             SessionKey::try_from(serde_json::from_value::<AgentKeyView>(key.clone()).unwrap())
                 .unwrap()
         };
+        link_is_up(&app);
         report_waiting(&app);
         let refused = pending_notice(&app, session(&custom));
         assert_eq!(
@@ -5185,6 +5229,7 @@ pub(super) mod runtime {
         let agents = app.state::<AgentsState>();
         let sessions = &agents.sessions;
         let original = sessions.row(&key).unwrap().agent.unwrap();
+        link_is_up(&app);
         report_waiting(&app);
         let (ack, wait) = tokio::sync::oneshot::channel();
         *tmux.key_reply.lock().unwrap() = Some(wait);
@@ -5211,6 +5256,7 @@ pub(super) mod runtime {
         let mut request = start_request("custom", "web-app");
         request["request"]["executable"] = json!("/opt/agent/run");
         let custom = call(&app, "agent_start", request).unwrap();
+        link_is_up(&app);
         report_waiting(&app);
         let error = call(&app, "agent_cancel", json!({ "key": custom })).unwrap_err();
         assert_eq!(error["code"], "unsupported");

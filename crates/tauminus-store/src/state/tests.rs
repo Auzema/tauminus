@@ -1162,6 +1162,61 @@ fn a_link_at_a_store_name_is_refused() {
     }
 }
 
+/// SQLite's no-follow flag refuses a link anywhere in the path. A config
+/// folder below a linked one (macOS's `/var`, a linked `/home`) still opens,
+/// keeps its notice in the folder as given, and refuses a link at its own
+/// names.
+#[cfg(unix)]
+#[test]
+fn a_folder_below_a_link_opens_and_still_refuses_a_link_at_its_names() {
+    use std::os::unix::fs::symlink;
+
+    let real = Dir::new("below-link-real");
+    let alias = Dir::new("below-link-alias");
+    fs::create_dir_all(&real.0).unwrap();
+    symlink(&real.0, &alias.0).unwrap();
+    let given = alias.0.join("config");
+    drop(SqliteStateStore::open_at(&given, NOW).unwrap());
+    assert!(real.0.join("config/state.db").is_file());
+    let reopened = SqliteStateStore::open_at(&given, NOW).unwrap();
+    assert!(reopened.notice.is_none());
+    drop(reopened);
+
+    // A damaged file is set aside and a fresh one made through the same path.
+    fs::write(given.join("state.db"), garbage()).unwrap();
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(given.join(format!("state.db{suffix}")));
+    }
+    let notice = SqliteStateStore::open_at(&given, NOW)
+        .unwrap()
+        .notice
+        .unwrap();
+    assert_eq!(notice.folder, given.display().to_string());
+    assert!(
+        real.0
+            .join(format!("config/state.db.broken-{STAMP}"))
+            .is_file()
+    );
+
+    let victim = real.0.join("victim");
+    fs::write(&victim, b"precious").unwrap();
+    let linked = alias.0.join("linked");
+    fs::create_dir(&linked).unwrap();
+    symlink(&victim, linked.join("state.db")).unwrap();
+    assert!(matches!(
+        SqliteStateStore::open_at(&linked, NOW),
+        Err(StateError::Unavailable(_))
+    ));
+    // The open itself refuses it too, past the earlier name checks.
+    assert!(super::connect(&linked.join("state.db")).is_err());
+    assert_eq!(fs::read(&victim).unwrap(), b"precious");
+
+    // A config folder that is itself a link is the user's choice and opens.
+    let folder = Dir::new("linked-folder");
+    symlink(real.0.join("config"), &folder.0).unwrap();
+    drop(SqliteStateStore::open_at(&folder.0, NOW).unwrap());
+}
+
 #[test]
 fn a_second_open_of_one_folder_is_refused_as_in_use() {
     let dir = Dir::new("lock");

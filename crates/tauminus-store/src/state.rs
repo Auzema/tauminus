@@ -591,6 +591,26 @@ fn create_fresh(dir: &Path) -> Result<bool, StateError> {
     Ok(true)
 }
 
+/// `path` with every link in its folder's path resolved and its own name
+/// kept. On Unix, SQLite's `SQLITE_OPEN_NOFOLLOW` refuses a link anywhere in
+/// the path, not only at the file, so a config folder reached through a link
+/// would never open: macOS's `/var` links to `/private/var`, and some Linux
+/// systems link `/home`. The store's folder and the folders above it are the
+/// user's own, so a link there is followed; a link at the file's own name is
+/// still refused by the flag, and at the other names by
+/// [`files::check_regular`].
+#[cfg(unix)]
+fn resolve_folder(path: &Path) -> std::io::Result<PathBuf> {
+    let Some(name) = path.file_name() else {
+        return Ok(path.to_path_buf());
+    };
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(std::fs::canonicalize(folder)?.join(name))
+}
+
 /// Opens the file, hardens the connection, inspects it, migrates, and then
 /// sets WAL. A failed migration is judged by [`judge_migration`].
 fn connect(path: &Path) -> Result<Connection, Failure> {
@@ -625,6 +645,13 @@ fn connect_with(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
             )));
         }
     }
+    #[cfg(unix)]
+    let path = &resolve_folder(path).map_err(|e| {
+        tracing::warn!(path = %path.display(), error = %e, "cannot resolve the database folder");
+        Failure::Error(StateError::Unavailable(
+            "the folder of state.db could not be resolved".into(),
+        ))
+    })?;
     let flags = OpenFlags::default() | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut conn = Connection::open_with_flags(path, flags).map_err(|e| setup_failure(&e))?;
     harden(&conn).map_err(|e| setup_failure(&e))?;

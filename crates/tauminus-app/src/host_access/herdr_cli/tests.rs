@@ -389,9 +389,12 @@ mod wire {
         }
     }
 
+    /// A fresh folder under `/tmp`, not the temporary directory: a socket path
+    /// must fit `sun_path` (104 bytes on macOS), and macOS's per-user
+    /// temporary directory (`/var/folders/…/T/`) takes half of that.
     fn folder(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tauminus-herdr-{name}-{}", std::process::id()));
+        let dir = std::path::Path::new("/tmp")
+            .join(format!("tauminus-herdr-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

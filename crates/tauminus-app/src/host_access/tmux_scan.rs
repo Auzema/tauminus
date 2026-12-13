@@ -4439,15 +4439,31 @@ mod tests {
         let locked = dir.join("locked");
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let run = |program: String, folder: Option<String>| async move {
-            let command = launch_precheck_command(&program, folder.as_deref(), &[]).unwrap();
-            tokio::process::Command::new("sh")
-                .args(["-c", &command])
-                .output()
-                .await
-                .unwrap()
-                .status
-                .code()
+        // The check ends by finding tmux, which this machine may not have (macOS
+        // runners do not): a stand-in on `PATH` keeps the test about the program
+        // and the folder.
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("tmux"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join("tmux"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let search = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let run = |program: String, folder: Option<String>| {
+            let search = search.clone();
+            async move {
+                let command = launch_precheck_command(&program, folder.as_deref(), &[]).unwrap();
+                tokio::process::Command::new("sh")
+                    .args(["-c", &command])
+                    .env("PATH", search)
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .code()
+            }
         };
         let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
         let folder = Some(path(&dir.join("folder")));

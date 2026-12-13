@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Loopback DigitalOcean receiver for the paid-create restart regression."""
 import json
+import socketserver
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -39,7 +40,16 @@ class Receiver(BaseHTTPRequestHandler):
         self.reply(429, {"message": "lookup failed\nPOST https://api.digitalocean.com/v2/droplets: 429 private-fixture-diagnostic"})
 
 
-with HTTPServer(("127.0.0.1", 0), Receiver) as server:
+class Server(HTTPServer):
+    def server_bind(self):
+        # HTTPServer also looks up a name for the address, which can stall
+        # for many seconds where reverse lookups are slow (macOS runners).
+        # The test needs only the port.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+with Server(("127.0.0.1", 0), Receiver) as server:
     server.next_id = 8000
     print(server.server_port, flush=True)
     server.serve_forever()

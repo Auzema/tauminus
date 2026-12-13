@@ -100,6 +100,9 @@ fn a_local_file_copies_between_paths_returned_by_native_listings() {
 
     let (app, _scratch) = crate::ipc_tests::app("listing-transfer");
     let root = std::env::temp_dir().join(format!("pane-copy-listing-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    // As the native dialog spells it, which is how listings spell it too.
+    let root = crate::ipc_tests::physical(&root);
     let from = root.join("Work");
     let into = root.join("Backup");
     std::fs::create_dir_all(&from).unwrap();
@@ -465,16 +468,18 @@ fn listing_refuses_unrepresentable_names_before_exposing_an_action() {
     std::fs::create_dir(&dir).unwrap();
     let invalid = dir.join(std::ffi::OsStr::from_bytes(b"notes-\xff"));
     let literal = dir.join("notes-\u{fffd}");
-    std::fs::write(&invalid, b"first").unwrap();
+    let kept = crate::ipc_tests::write_non_utf8(&invalid, b"first");
     std::fs::write(&literal, b"second").unwrap();
-    assert!(read_local(&dir, 100).is_err());
+    assert_eq!(read_local(&dir, 100).is_err(), kept);
     let selected =
         tauri::async_runtime::block_on(local_entry(literal.to_str().unwrap().into())).unwrap();
     assert_eq!(selected.name, "notes-\u{fffd}");
     assert!(matches!(selected.kind, EntryKindSpec::File));
     assert_eq!(std::fs::read(&literal).unwrap(), b"second");
-    assert_eq!(std::fs::read(&invalid).unwrap(), b"first");
-    std::fs::remove_file(invalid).unwrap();
+    if kept {
+        assert_eq!(std::fs::read(&invalid).unwrap(), b"first");
+        std::fs::remove_file(invalid).unwrap();
+    }
     assert_eq!(
         read_local(&dir, 100).unwrap().entries[0].name,
         "notes-\u{fffd}"

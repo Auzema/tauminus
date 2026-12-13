@@ -91,7 +91,10 @@ pub(crate) fn pinned_config(
         .to_str()
         .ok_or_else(|| failed("The SSH pin path is not UTF-8."))?
         .replace('\\', "/");
-    if !known.is_absolute() || known_path.contains(['"', '\'', '$', '%', '\n', '\r', '~']) {
+    // OpenSSH expands `%` tokens and `${VAR}` anywhere in the value, and `~`
+    // only as its first character, which an absolute path never has: a `~`
+    // inside, as in a Windows short name like `RUNNER~1`, reaches it as is.
+    if !known.is_absolute() || known_path.contains(['"', '\'', '$', '%', '\n', '\r']) {
         return Err(failed(
             "OpenSSH cannot safely represent the local pin path.",
         ));
@@ -136,5 +139,29 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), b"complete");
         }
         assert_eq!(fs::read(other).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    fn a_pin_path_with_a_tilde_inside_is_written_as_is_and_token_signs_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9";
+        let short = dir.path().join("RUNNER~1").join("pins");
+        let path = pinned_config(&short, "alias", "192.0.2.1", key, None).unwrap();
+        let known = short
+            .join("known_hosts")
+            .to_str()
+            .unwrap()
+            .replace('\\', "/");
+        let config = fs::read_to_string(path).unwrap();
+        assert!(config.contains(&format!("    UserKnownHostsFile \"{known}\"\n")));
+        for refused in ["100%", "$HOME", "it's"] {
+            let err = pinned_config(&dir.path().join(refused), "alias", "192.0.2.1", key, None)
+                .unwrap_err();
+            assert_eq!(
+                err.message,
+                "OpenSSH cannot safely represent the local pin path."
+            );
+        }
     }
 }

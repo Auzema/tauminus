@@ -3130,6 +3130,28 @@ mod cancellation_tests {
             ] {
                 repo.git(args).await;
             }
+            // The machine's filter drivers, such as the one git-lfs puts in
+            // CI's system config, are off here as in a repository that
+            // turns them off: an active one changes what Git changes check.
+            let machine = Command::new("git")
+                .arg("-C")
+                .arg(&repo.0)
+                .args(["config", "--name-only", "--get-regexp", r"^filter\."])
+                .output()
+                .await
+                .unwrap();
+            let names = String::from_utf8(machine.stdout).unwrap();
+            let drivers = names
+                .lines()
+                .filter_map(|key| key.strip_prefix("filter.")?.rsplit_once('.'))
+                .map(|(driver, _)| driver.to_owned())
+                .collect::<std::collections::BTreeSet<_>>();
+            for driver in drivers {
+                for (key, value) in [("clean", ""), ("process", ""), ("required", "false")] {
+                    let key = format!("filter.{driver}.{key}");
+                    repo.git(&["config", &key, value]).await;
+                }
+            }
             repo
         }
 
@@ -4514,7 +4536,10 @@ mod cancellation_tests {
                 format!("[filter \"missing\"]\n required = {required}\n"),
             )
             .unwrap();
-            std::fs::File::open(&file)
+            // Windows sets a time only through a handle that may write attributes.
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
                 .unwrap()
                 .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
                 .unwrap();
@@ -4571,7 +4596,10 @@ mod cancellation_tests {
         repo.git(&["add", "norm.txt"]).await;
         repo.git(&["commit", "-qm", "base"]).await;
         assert_eq!(repo.git(&["show", "HEAD:norm.txt"]).await, b"before\n");
-        std::fs::File::open(&file)
+        // Windows sets a time only through a handle that may write attributes.
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
             .unwrap()
             .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
             .unwrap();
@@ -8000,6 +8028,44 @@ exec git "$@"
                 entry.path
             );
         }
+    }
+
+    /// Git for Windows installs with `core.autocrlf=true`, which makes every
+    /// diff of an LF file in the working tree warn that Git would convert it.
+    #[tokio::test]
+    async fn local_git_counts_survive_a_line_ending_conversion_warning() {
+        use tauminus_domain::git_status::RefreshTrigger;
+        let repo = GitTestRepo::new("counts-autocrlf").await;
+        repo.git(&["config", "core.autocrlf", "true"]).await;
+        std::fs::write(repo.0.join("tracked.txt"), "one\n").unwrap();
+        // Only here: a global `core.safecrlf=true` would refuse this add, and in
+        // the repository's own config it would hide what the counts must handle.
+        repo.git(&["-c", "core.safecrlf=false", "add", "tracked.txt"])
+            .await;
+        repo.git(&["commit", "-qm", "baseline"]).await;
+        std::fs::write(repo.0.join("tracked.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.0.join("new.txt"), "alpha\nbeta\n").unwrap();
+        let git = tauminus_app::GitChanges::new(Arc::new(LocalHost::new()));
+        let snapshot = git
+            .status_with_counts(
+                &tauminus_domain::ProjectId::home(),
+                &repo.scope(),
+                RefreshTrigger::Manual,
+                true,
+            )
+            .await
+            .unwrap();
+        let counts = |path: &str| {
+            snapshot
+                .status
+                .entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .and_then(|entry| entry.stats)
+                .map(|stats| (stats.additions, stats.deletions))
+        };
+        assert_eq!(counts("tracked.txt"), Some((1, 0)));
+        assert_eq!(counts("new.txt"), Some((2, 0)));
     }
 
     #[tokio::test]

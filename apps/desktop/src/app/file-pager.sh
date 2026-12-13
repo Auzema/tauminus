@@ -12,9 +12,26 @@ check_name() {
     esac
 }
 
+# Base64 is decoded in awk, never by a base64 program: a BusyBox host may
+# have no base64 applet, and its awk may have no math library (no ^). Each
+# byte comes out as an octal escape that printf %b replays, NUL included.
+# The typed command decodes this program with the same awk text
+# (file-pager.ts reads it from here), so it holds no quote or backslash,
+# which an interactive shell could change.
+b64='BEGIN { a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; for (i = 0; i < 64; i++) v[substr(a, i + 1, 1)] = i; p[0] = 1; for (i = 1; i < 16; i++) p[i] = p[i - 1] * 2; s = sprintf("%c", 92) } { for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); if (c in v) { b = b * 64 + v[c]; n += 6; if (n >= 8) { n -= 8; x = int(b / p[n]); b -= x * p[n]; printf "%s0%03o", s, x } } } }'
+# Only whole, padded base64 is decoded: the program skips anything else, so
+# anything else is refused here.
+decode() {
+    case "$1" in *[!A-Za-z0-9+/=]*|*=[!=]*|*===) return 1 ;; esac
+    [ "$((${#1} % 4))" -eq 0 ] || return 1
+    escapes=$(printf '%s' "$1" | LC_ALL=C awk "$b64") || return 1
+    printf '%b' "$escapes"
+}
 # A sentinel preserves trailing newlines during command substitution.
-root=$(printf '%s' "$1" | base64 -d && printf .); root=${root%.}
-path=$(printf '%s' "$2" | base64 -d && printf .); path=${path%.}
+root=$(decode "$1" && printf .) || fail 'Invalid project root'
+root=${root%.}
+path=$(decode "$2" && printf .) || fail 'Invalid project path'
+path=${path%.}
 case "$root" in /*) ;; *) fail 'Invalid project root' ;; esac
 case "/$path/" in *//*|*/./*|*/../*) fail 'Invalid project path' ;; esac
 check_name "$path"
@@ -120,7 +137,8 @@ escaped=$(printf '%s\n' "$prefix" | LC_ALL=C awk '
                 # Decode whitespace the same way as the editor. Invalid UTF-8
                 # is non-whitespace and cannot swallow an ASCII line boundary.
                 width=c>=240 && c<=244 ? 3 : (c>=224 && c<=239 ? 2 : (c>=194 && c<=223 ? 1 : 0))
-                c=width ? c%(2^(6-width)) : 65533
+                # No ^: an awk without its math library (BusyBox) has none.
+                c=width ? c%(width==1 ? 32 : (width==2 ? 16 : 8)) : 65533
                 for (j=0; j<width; j++) {
                     if (i>n || b[i]<128 || b[i]>191) { c=65533; break }
                     c=c*64+b[i++]-128
@@ -128,7 +146,9 @@ escaped=$(printf '%s\n' "$prefix" | LC_ALL=C awk '
             }
             if (c==13 || c==10) c=10
             else if ((c>=9 && c<=12) || c==32 || c==133 || c==160 || c==5760 || (c>=8192 && c<=8202) || c==8232 || c==8233 || c==8239 || c==8287 || c==12288) c=32
-            header=header (c>=1 && c<128 ? sprintf("%c",c) : "?")
+            # A name before a parenthesis is a function call to BusyBox awk.
+            ch=c>=1 && c<128 ? sprintf("%c",c) : "?"
+            header=header ch
         }
         count=split(header, lines, "\n")
         for (i=1; i<=count; i++) {

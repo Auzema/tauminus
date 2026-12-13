@@ -5,6 +5,11 @@ import locations from "./pager-location.sh?raw";
 import posix from "./file-pager.sh?raw";
 import windows from "./file-pager.ps1?raw";
 
+// The host decodes base64 in awk with the program file-pager.sh keeps: no base64
+// program is needed, which a BusyBox host may not have.
+const decoder = /^b64='([^'\\]+)'$/mu.exec(posix)?.[1];
+if (!decoder) throw new Error("file-pager.sh has no base64 decoder");
+
 const base64 = (bytes: Uint8Array) =>
   btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(""));
 const encode = (value: string) => base64(new TextEncoder().encode(value));
@@ -33,7 +38,8 @@ export async function filePagerCommand(
       ((reader ? locations + "\n" : "") + posix).replace(/^[ \t]*#[^\n]*$/gmu, ""),
     );
     // Only the fixed program uses the pipe. Its pager receives the checked file descriptor.
-    return `printf %s ${shellData(source)} | base64 -d | gzip -dc | sh -s -- ${shellData(folder)} ${shellData(file)} '${reader ?? ""}'`;
+    // awk turns the base64 into octal escapes and printf %b into the gzip bytes.
+    return `printf %s ${shellData(source)} | awk '${decoder}' | sh -c 'printf %b "$(cat)"' | gzip -dc | sh -s -- ${shellData(folder)} ${shellData(file)} '${reader ?? ""}'`;
   }
   const source = await compressed(
     windows.replace("__ROOT_DATA__", folder).replace("__FILE_DATA__", file),

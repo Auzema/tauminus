@@ -1051,16 +1051,28 @@ mod integrated {
         let mut spec = shell(program, args);
         spec.integration = true;
         spec.cwd = Some(home.to_owned());
-        spec.env = [("HOME", home.to_str().unwrap())]
-            .iter()
-            .chain(extra)
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
+        spec.env = user_env(home, extra);
         let mut handle = launcher(home)
             .launch(&spec, TerminalSize::default())
             .unwrap();
         read_to(&mut handle, PROMPT_END, &mut Vec::new()).await;
         handle
+    }
+
+    /// The environment of a user whose files are in `home`, and `extra`.
+    /// Ubuntu's /etc/zsh/zshrc runs compinit, which stops at a question
+    /// when it finds a completion folder insecure, as on CI's runner; a
+    /// user there sees it in any terminal. The switch Ubuntu gives for it
+    /// keeps the machine's completion folders out of these tests.
+    fn user_env(home: &Path, extra: &[(&str, &str)]) -> Vec<(String, String)> {
+        [
+            ("HOME", home.to_str().unwrap()),
+            ("skip_global_compinit", "1"),
+        ]
+        .iter()
+        .chain(extra)
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
     }
 
     /// Starts `program` with `args` in `home` and checks that the user's
@@ -1077,11 +1089,7 @@ mod integrated {
         let mut spec = shell(program, args);
         spec.integration = true;
         spec.cwd = Some(home.to_owned());
-        spec.env = [("HOME", home.to_str().unwrap())]
-            .iter()
-            .chain(extra)
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
+        spec.env = user_env(home, extra);
         let mut handle = launcher(home)
             .launch(&spec, TerminalSize::default())
             .unwrap();

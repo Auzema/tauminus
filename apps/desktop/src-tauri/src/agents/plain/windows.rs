@@ -179,15 +179,34 @@ const NO_DRIVE: &str = "The agent launcher is a .cmd or .bat file, and no drive 
 // has at least as many bytes as UTF-16 units.
 const _: () = assert!(2 * MAX_ARG_BYTES + 3 * MAX_ARGS + PLAN_ROOM <= PROCESS_LINE);
 
+/// Moves `PowerShell` into the folder `$here` names, or, without one, into
+/// the process's own folder when `PowerShell` did not start there. A script
+/// it runs reads its folder from the location, and a program the script
+/// runs starts in it.
+///
+/// `PowerShell` 5.1 spells a network or `\\?\` location by listing the
+/// folder above it, so it refuses a project whose folder above, such as
+/// the root of its share, the user may traverse but not list: at start it
+/// stays where it was, and `Set-Location` fails. Only then the location
+/// is a drive rooted at the folder, which needs the traverse right alone;
+/// its `ProviderPath` is still the folder.
+const LOCATION: &str = r"if ($null -eq $here -and (Get-Location).ProviderPath -ne [Environment]::CurrentDirectory) { $here = [Environment]::CurrentDirectory }
+if ($null -ne $here) {
+    try { Set-Location -LiteralPath $here }
+    catch [UnauthorizedAccessException] {
+        $null = New-PSDrive -Name TauminusFolder -PSProvider FileSystem -Root $here
+        Set-Location -LiteralPath 'TauminusFolder:\'
+    }
+    [Environment]::CurrentDirectory = (Get-Location).ProviderPath
+}";
+
 /// The `PowerShell` that starts the launch fields in `$p`. Errors print a
 /// fixed sentence and the exception's message, never the fields. It
 /// travels with the fields, so no command line carries its size.
 const SCRIPT: &str = r#"try {
     $receipt = $null
-    if ($null -ne $p.folder) {
-        Set-Location -LiteralPath $p.folder
-        [Environment]::CurrentDirectory = (Get-Location).ProviderPath
-    }
+    $here = $p.folder
+    LOCATION
     foreach ($pair in $p.env) { [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'Process') }
     $scriptFile = if ($p.mode -eq 'script') { $p.program }
     $program = $p.program
@@ -668,8 +687,13 @@ try {{
 /// [`SCRIPT`] with its limits, the drive API, the stop pipe's rights and
 /// the refusal filled in.
 fn script() -> String {
+    // The location step goes in first: no encoded text holds the placeholder.
     SCRIPT
-        .replace("TASK_SCRIPT", &encode(TASK_SCRIPT))
+        .replace("LOCATION", LOCATION)
+        .replace(
+            "TASK_SCRIPT",
+            &encode(&TASK_SCRIPT.replace("LOCATION", LOCATION)),
+        )
         .replace("SHIM_BYTES", &SHIM_BYTES.to_string())
         .replace("DRIVE_API", DRIVE_API)
         .replace("STOP_ACCESS", &STOP_ACCESS.to_string())
@@ -677,6 +701,8 @@ fn script() -> String {
 }
 
 const TASK_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$here = $null
+LOCATION
 $file = $env:TAUMINUS_TASK_FILE
 $count = [int]$env:TAUMINUS_TASK_COUNT
 $pipeName = $env:TAUMINUS_TASK_RECEIPT
@@ -2535,11 +2561,13 @@ mod tests {
         assert!(!path.join("received-head").exists());
     }
 
+    /// A folder with a `work` folder in it, spelled as `PowerShell` and node
+    /// report the folder a launch runs in.
     #[cfg(windows)]
     fn scratch(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("tauminus-plain-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("work")).unwrap();
-        dir
+        crate::ipc_tests::physical(&dir)
     }
 
     #[cfg(windows)]
@@ -3339,6 +3367,101 @@ exit 0"
         assert_eq!(first, free[0]);
         assert_eq!(between, before);
         assert_eq!(second, first);
+        assert_eq!(after, before);
+    }
+
+    /// A network folder below a folder the user may traverse but not list,
+    /// reached through the drive's administrative share: a program starts in
+    /// it and a batch launcher runs from the letter mapped for it, over both
+    /// transports, which leave no letter behind; and a program a script
+    /// launcher runs, where scripts may run, starts in it too.
+    #[cfg(windows)]
+    #[test]
+    fn a_network_folder_below_one_the_user_may_not_list_runs_its_launches_there() {
+        let _launches = one_launcher();
+        let before = mapped();
+        let dir = scratch("unlisted-parent");
+        let parent = dir.join("parent");
+        std::fs::create_dir_all(parent.join("work")).unwrap();
+        let work = unc(&parent.join("work"));
+        assert!(work.is_dir(), "{}", work.display());
+        let user = ps("[Security.Principal.WindowsIdentity]::GetCurrent().Name").remove(0);
+        // The ACE does not inherit: the project folder keeps its access.
+        let icacls = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("icacls.exe")
+                    .arg(&parent)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        icacls(&["/deny", format!("{user}:(RD)").as_str()]);
+        let listed = ps(&format!(
+            "try {{ $null = [IO.Directory]::GetFileSystemEntries('{}'); 'listed' }} catch {{ 'refused' }}",
+            unc(&parent).display()
+        ));
+        let cwd = dir.join("cwd.txt");
+        let program = plan(
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "[IO.File]::WriteAllText('{}', [Environment]::CurrentDirectory)",
+                    cwd.display()
+                ),
+            ],
+        );
+        let ran_in = [false, true].map(|remote| {
+            let _ = std::fs::remove_file(&cwd);
+            let status = if remote {
+                run_remote(&program, &work)
+            } else {
+                run_local(&program, &work)
+            };
+            (status.success(), std::fs::read_to_string(&cwd).ok())
+        });
+        // PowerShell runs a script launcher itself, from its own location.
+        let script = dir.join("where.ps1");
+        std::fs::write(
+            &script,
+            format!(
+                "& \"$PSHOME\\powershell.exe\" -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText('{}', [Environment]::CurrentDirectory)\"\r\n",
+                cwd.display()
+            ),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&cwd);
+        let scripted = std::process::Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-EncodedCommand", &local_command()])
+            .envs(local_env(&plan(script.to_str().unwrap(), &[]), work.to_str()).unwrap())
+            .env(NO_SCRIPTS.0, "Bypass")
+            .current_dir(&work)
+            .status()
+            .unwrap()
+            .success();
+        let scripted_in = std::fs::read_to_string(&cwd).ok();
+        let letters = [
+            letter_of_run(&dir, &work, false),
+            letter_of_run(&dir, &work, true),
+        ];
+        let after = mapped();
+        icacls(&["/remove:d", user.as_str()]);
+        let _ = std::fs::remove_dir_all(&dir);
+        // The premise: the folder above refuses a listing.
+        assert_eq!(listed, ["refused"]);
+        for (started, folder) in ran_in.into_iter().chain([(scripted, scripted_in)]) {
+            assert!(started);
+            let folder = folder.unwrap_or_default();
+            assert!(
+                folder.eq_ignore_ascii_case(work.to_str().unwrap()),
+                "{folder}"
+            );
+        }
+        assert_eq!(letters[1], letters[0]);
         assert_eq!(after, before);
     }
 

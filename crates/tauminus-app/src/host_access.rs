@@ -3054,7 +3054,7 @@ fn append_remote_index_transaction(
                 r#"review_tree() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@" write-tree; }}; "#,
                 r#"stage_selected() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@" update-index --add {remove} -z --stdin <"$ti/stage"; }}; "#,
                 r#"initial=$(review_tree "$@") || exit $?; test "$initial" = {before} || exit 123; "#,
-                r#"cat <&3 >"$ti/selection" && head -c {length} "$ti/selection" >"$ti/unstage" && tail -c {stage} "$ti/selection" >"$ti/stage" || exit 125; "#,
+                r#"cat <&3 >"$ti/selection" && {unstage} && tail -c {stage} "$ti/selection" >"$ti/stage" || exit 125; "#,
                 r#"exec 3<"$ti/unstage" 4<"$ti/unstage" || exit 125; "#
             ),
             pins = pins,
@@ -3064,7 +3064,11 @@ fn append_remote_index_transaction(
                 ""
             },
             before = selection.before,
-            length = request.stdin.as_ref().map_or(0, Vec::len),
+            unstage = head_bytes(
+                request.stdin.as_ref().map_or(0, Vec::len),
+                r#""$ti/selection""#,
+                r#""$ti/unstage""#
+            ),
             stage = selection.stage_paths.len()
         );
     }
@@ -3127,19 +3131,29 @@ fn append_atomic_input(script: &mut String, stdin_len: usize, replay_index: bool
             r#"input_dir=$(cd -P -- "${{TMPDIR:-/tmp}}" && pwd -P) || exit 125; "#,
             r#"tmpsrc=$(mktemp "$input_dir/tm-in.XXXXXX") || exit 125; cat >"$tmpsrc" || exit 125; "#,
             r#"bytes=$(wc -c <"$tmpsrc") && test "$((bytes))" = "{}" && test "$(tail -c 1 "$tmpsrc")" = 1 || exit 125; "#,
-            r#"payload=$(mktemp "$input_dir/tm-in.XXXXXX") && head -c {} <"$tmpsrc" >"$payload" || exit 125; "#,
+            r#"payload=$(mktemp "$input_dir/tm-in.XXXXXX") && {} || exit 125; "#,
             r#"bytes=$(wc -c <"$payload") && test "$((bytes))" = "{}" || exit 125; "#,
             r#"rm -f -- "$tmpsrc" || exit 125; tmpsrc=; "#,
             r#"exec 3<"$payload" || exit 125; "#,
         ),
         stdin_len + 1,
-        stdin_len,
+        head_bytes(stdin_len, r#"<"$tmpsrc""#, r#""$payload""#),
         stdin_len,
     );
     if replay_index {
         script.push_str(r#"exec 4<"$payload" || exit 125; "#);
     }
     script.push_str(r#"rm -f -- "$payload" || exit 125; payload=; "#);
+}
+
+/// `head -c COUNT INPUT >OUTPUT`, or an empty OUTPUT when COUNT is 0: BSD
+/// `head` (macOS, FreeBSD) refuses a count of 0.
+fn head_bytes(count: usize, input: &str, output: &str) -> String {
+    if count == 0 {
+        format!(": >{output}")
+    } else {
+        format!("head -c {count} {input} >{output}")
+    }
 }
 
 fn append_remote_pins<'a>(
@@ -3177,7 +3191,8 @@ fn append_remote_pins<'a>(
                 (
                     path,
                     format!(
-                        r#"test "$({REMOTE_FILE_ID})" = "{device}:{inode}" && head -c 0 </dev/null 2>/dev/null && (exec 3<"$p" && test "$({REMOTE_FILE_ID})" = "{device}:{inode}" && digest=$(head -c {read_limit} <&3 | {{ if command -v sha256sum >/dev/null; then sha256sum; elif command -v shasum >/dev/null; then shasum -a 256; else sha256 -q; fi; }} 2>/dev/null) && test "${{digest%% *}}" = "{sha256}") && test "$({REMOTE_FILE_ID})" = "{device}:{inode}""#,
+                        // The probe asks for one byte: BSD `head` refuses `-c 0`.
+                        r#"test "$({REMOTE_FILE_ID})" = "{device}:{inode}" && head -c 1 </dev/null 2>/dev/null && (exec 3<"$p" && test "$({REMOTE_FILE_ID})" = "{device}:{inode}" && digest=$(head -c {read_limit} <&3 | {{ if command -v sha256sum >/dev/null; then sha256sum; elif command -v shasum >/dev/null; then shasum -a 256; else sha256 -q; fi; }} 2>/dev/null) && test "${{digest%% *}}" = "{sha256}") && test "$({REMOTE_FILE_ID})" = "{device}:{inode}""#,
                         device = id.device,
                         inode = id.inode,
                         read_limit = MAX_PINNED_FILE_BYTES + 1,
