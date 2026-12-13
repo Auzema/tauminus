@@ -97,7 +97,10 @@ pub(super) fn run(scenario: &str) {
     }
     if matches!(
         scenario,
-        "notes-pending-stop" | "wrapped-ctrl-u-overlap" | "wrapped-ctrl-e-overlap"
+        "notes-pending-stop"
+            | "wrapped-ctrl-u-overlap"
+            | "wrapped-ctrl-e-overlap"
+            | "wrapped-ctrl-e-utf8-overlap"
     ) {
         fixture.check_pending_note(old, first);
         return;
@@ -298,7 +301,11 @@ impl<'a> Handoff<'a> {
         if self.scenario.starts_with("idle-ctrl-u")
             || matches!(
                 self.scenario,
-                "wrapped-ctrl-u-overlap" | "wrapped-ctrl-e-overlap" | "escaped-enter-wrapped-ctrl-e"
+                "wrapped-ctrl-u-overlap"
+                    | "wrapped-ctrl-e-overlap"
+                    | "wrapped-ctrl-e-utf8-overlap"
+                    | "escaped-enter-wrapped-ctrl-e"
+                    | "escaped-enter-wrapped-ctrl-e-utf8"
             )
         {
             let cols = if self.scenario == "idle-ctrl-u-wide" {

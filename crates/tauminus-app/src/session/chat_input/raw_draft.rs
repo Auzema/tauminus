@@ -171,6 +171,17 @@ impl RawDraft {
     }
 
     fn edit_target(&self, end: bool) -> Option<usize> {
+        let limit = match self.symbols[self.cursor..].find('\n') {
+            Some(offset) => self.cursor + offset,
+            None if self.right_nonblank.is_some() => return None,
+            None => self.symbols.len(),
+        };
+        // Ctrl+E crosses soft wraps. A known line end needs no estimate of
+        // glyph widths or of the columns clipped off the left edge.
+        if end {
+            return Some(limit);
+        }
+        // Ctrl+A and Ctrl+U depend on the current visual row.
         let width = usize::from(self.size.cols().checked_sub(PROMPT_COLUMNS)?);
         if width == 0 {
             return None;
@@ -184,20 +195,10 @@ impl RawDraft {
                 .map_or(Some(0), |edge| edge.line_columns)?;
             (0, columns)
         };
-        let limit = match self.symbols[self.cursor..].find('\n') {
-            Some(offset) => self.cursor + offset,
-            None if self.right_nonblank.is_some() => return None,
-            None => self.symbols.len(),
-        };
         let line = &self.symbols[start..limit];
         if !line.is_ascii() {
             let upper: usize = line.chars().map(|ch| 1 + usize::from(!ch.is_ascii())).sum();
-            return (clipped == 0 && upper <= width).then_some(if end { limit } else { start });
-        }
-        // In Claude 2.1.286 Ctrl+E crosses a soft wrap to the line end.
-        // Ctrl+U and Ctrl+A still depend on the current visual row.
-        if end {
-            return Some(limit);
+            return (clipped == 0 && upper <= width).then_some(start);
         }
         let offset = clipped.checked_add(self.cursor - start)?;
         let column = if self.cursor == limit && offset != 0 {
@@ -209,14 +210,7 @@ impl RawDraft {
     }
 
     fn edit_row(&mut self, byte: u8) {
-        let end = byte == 0x05;
-        if end
-            && (self.symbols[self.cursor..].starts_with('\n')
-                || (self.cursor == self.symbols.len() && self.right_nonblank.is_none()))
-        {
-            return;
-        }
-        let Some(target) = self.edit_target(end) else {
+        let Some(target) = self.edit_target(byte == 0x05) else {
             self.lose_position(self.nonblank());
             return;
         };
@@ -409,6 +403,9 @@ mod tests {
             ("x".repeat(115), "\\q\x01\r", 0),
             ("x".repeat(115), "\\q\x1b[D\x1b[D\x05\r", 1),
             ("x".repeat(115), "q\\\x1b[D\x1b[D\x05\r", 0),
+            ("x".repeat(115), "\\é\x1b[D\x1b[D\x05\r", 1),
+            ("x".repeat(115), "é\\\x1b[D\x1b[D\x05\r", 0),
+            ("é".repeat(DRAFT_WINDOW / 2 + 1), "\\\x1b[D\x05\r", 0),
             (" ".repeat(116), "x\x15\r", 0),
             (" ".repeat(116), "xy\x1b[D\x15\r", 1),
             ("x".repeat(DRAFT_WINDOW + 1), "\x15\x01\r", 1),
@@ -429,6 +426,25 @@ mod tests {
                 "{} {keys:?}",
                 prefix.len()
             );
+            assert_eq!(draft.keys(&mut parser, b"next\r"), 1);
+        }
+    }
+
+    #[test]
+    fn ctrl_e_does_not_treat_a_clipped_backslash_as_the_line_end() {
+        for tail in ["\\q", "\\ "] {
+            let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
+            let mut parser = vte::Parser::default();
+            let line = format!("{}{tail}", "x".repeat(DRAFT_WINDOW - 2));
+            assert_eq!(draft.keys(&mut parser, line.as_bytes()), 0);
+            // Inserting here leaves the backslash at the right edge of the
+            // retained window. Even a clipped space is still part of the line.
+            for _ in 0..=DRAFT_WINDOW / 4 {
+                assert_eq!(draft.keys(&mut parser, b"\x1b[D"), 0);
+            }
+            assert_eq!(draft.keys(&mut parser, "é".as_bytes()), 0);
+            assert!(draft.symbols.ends_with('\\'));
+            assert_eq!(draft.keys(&mut parser, b"\x05\r"), 1);
             assert_eq!(draft.keys(&mut parser, b"next\r"), 1);
         }
     }

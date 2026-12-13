@@ -393,7 +393,12 @@ def hold_stop():
     while not pathlib.Path("release-note-stop").exists():
         if time.monotonic()>=deadline: raise TimeoutError("waiting for note check")
         time.sleep(.01)
-if case in ("wrapped-ctrl-u-overlap","wrapped-ctrl-e-overlap") and body=="wait for note check":
+wrapped_prompt={
+    "wrapped-ctrl-u-overlap":"x"*116,
+    "wrapped-ctrl-e-overlap":"x"*115+"\\q",
+    "wrapped-ctrl-e-utf8-overlap":"x"*115+"\\é",
+}.get(case)
+if wrapped_prompt is not None and body=="wait for note check":
     held=json.loads(pathlib.Path("held-stop.json").read_text())
     notify(held)
     notify(held)
@@ -404,8 +409,7 @@ with transcript.open("a") as f:
 pathlib.Path("fixture-index").write_text(json.dumps(dict(record=record,key=key)))
 if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Path("missing-stop").exists():
     event=dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)
-    if (body=="hold first Stop" or (case=="wrapped-ctrl-u-overlap" and body=="x"*116)
-            or (case=="wrapped-ctrl-e-overlap" and body=="x"*115+"\\q")):
+    if body=="hold first Stop" or body==wrapped_prompt:
         pathlib.Path("held-stop.json").write_text(json.dumps(event))
     elif body=="release overlapping Stops":
         held=json.loads(pathlib.Path("held-stop.json").read_text())
@@ -558,6 +562,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "escaped-enter-grapheme-left",
         "escaped-enter-ctrl-e",
         "escaped-enter-wrapped-ctrl-e",
+        "escaped-enter-wrapped-ctrl-e-utf8",
         "idle-empty-enter",
         "idle-feff-enter",
         "idle-ctrl-u",
@@ -565,6 +570,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-ctrl-u-wide",
         "wrapped-ctrl-u-overlap",
         "wrapped-ctrl-e-overlap",
+        "wrapped-ctrl-e-utf8-overlap",
         "idle-ctrl-u-at-limit",
         "idle-ctrl-u-clipped",
         "idle-ctrl-u-second-line",

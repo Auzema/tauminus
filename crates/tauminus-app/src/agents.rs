@@ -3419,10 +3419,14 @@ impl AgentSessions {
                     Err(refused(None, Refusal::Failed))
                 });
             });
-            match self
-                .sessions
-                .admit_guarded_text(id, permit, text, nonblocking, (check, report), complete)
-            {
+            match self.sessions.admit_guarded_text(
+                id,
+                permit,
+                text,
+                nonblocking,
+                (check, report),
+                complete,
+            ) {
                 Ok(true) => {}
                 Ok(false) => return Ok(Err(refused(None, Refusal::Busy))),
                 Err(crate::session::SessionError::Transferring) => {

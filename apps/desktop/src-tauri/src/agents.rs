@@ -2373,9 +2373,8 @@ pub(crate) fn agent_gate_user_send(
 /// Writes an explicit send only while the target and pane guards still hold.
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn agent_write_user_send(
-    paths: State<'_, crate::Paths>,
-    sessions: State<'_, Arc<tauminus_app::SessionManager>>,
+pub(crate) async fn agent_write_user_send<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     agents: State<'_, AgentsState>,
     session: SessionHandle,
     data: String,
@@ -2383,6 +2382,8 @@ pub(crate) async fn agent_write_user_send(
     confirmed: Option<AgentInputConfirmationView>,
     offer_confirmation: Option<bool>,
 ) -> Result<AgentInputGateView, CommandError> {
+    let paths = app.state::<crate::Paths>();
+    let sessions = app.state::<Arc<tauminus_app::SessionManager>>();
     let confirmed = input_confirmation(confirmed)?;
     let guards = guards
         .into_iter()

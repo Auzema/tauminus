@@ -527,7 +527,14 @@ mod tests {
 
     #[test]
     fn wrapped_ctrl_e_only_continues_after_a_backslash_at_the_line_end() {
-        for (tail, continues) in [("\\q", false), ("q\\", true)] {
+        for (tail, continues) in [
+            ("\\q", false),
+            ("q\\", true),
+            ("\\é", false),
+            ("é\\", true),
+            ("\\e\u{301}", false),
+            ("e\u{301}\\", true),
+        ] {
             let input = ChatInput::new(TerminalSize::new(120, 38).unwrap());
             let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
             record("verified\r");
@@ -537,7 +544,7 @@ mod tests {
             record(tail);
             record("\x1b[D\x1b[D");
             record("\x05\r");
-            assert_eq!(input.raw_turn(), continues.then_some(prior));
+            assert_eq!(input.raw_turn(), continues.then_some(prior), "{tail:?}");
             assert_eq!(input.with_raw_turn(prior, || ()), continues.then_some(()));
             if continues {
                 record("\x1b[200~row-end note\x1b[201~");
@@ -715,9 +722,7 @@ mod tests {
             let idle = input.raw_turn().unwrap();
             record(draft);
             let (paste, complete) = queue_paste(&input);
-            assert!(input.record(&TerminalInput::Resize(
-                TerminalSize::new(120, 38).unwrap()
-            )));
+            assert!(input.record(&TerminalInput::Resize(TerminalSize::new(120, 38).unwrap())));
             paste.refused();
             // The caller can type immediately, before the delivery drops.
             record(keys);

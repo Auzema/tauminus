@@ -303,8 +303,10 @@ impl Handoff<'_> {
                 )
                 .unwrap();
             };
+            let wrapped_ctrl_e = self.scenario.starts_with("escaped-enter-wrapped-ctrl-e");
             let mut first_line = match self.scenario {
                 "escaped-enter-wrapped-ctrl-e" => format!("{}q", "x".repeat(115)),
+                "escaped-enter-wrapped-ctrl-e-utf8" => format!("{}é", "x".repeat(115)),
                 "escaped-enter-cap-below" => "x".repeat(8190),
                 "escaped-enter-cap-above" => "x".repeat(8191),
                 _ => String::from("first line"),
@@ -326,7 +328,7 @@ impl Handoff<'_> {
                 write_keys("\\");
                 match self.scenario {
                     "escaped-enter-ctrl-e" => write_keys("\x05"),
-                    "escaped-enter-wrapped-ctrl-e" => write_keys("\x1b[D\x1b[D\x05"),
+                    _ if wrapped_ctrl_e => write_keys("\x1b[D\x1b[D\x05"),
                     "escaped-enter-backspace"
                     | "escaped-enter-utf8-backspace"
                     | "escaped-enter-cap-below"
@@ -369,7 +371,7 @@ impl Handoff<'_> {
                 );
                 std::thread::yield_now();
             }
-            let (note, extra) = if self.scenario == "escaped-enter-wrapped-ctrl-e" {
+            let (note, extra) = if wrapped_ctrl_e {
                 ("row-end note", "")
             } else {
                 ("note pasted into unfinished prompt", "second line")
@@ -388,6 +390,7 @@ impl Handoff<'_> {
             self.verify_guarded_paste(&raw, &draft_note, &mut wire, &Value::Null);
             assert_eq!(fs::read_to_string(&stops).unwrap(), before);
             assert_eq!(self.consume_notes(&draft_note["notes"]), 1);
+            assert_eq!(self.consume_notes(&draft_note["notes"]), 0);
             assert!(self.prepare_notes().is_null());
 
             let body = draft_note["payload"]
@@ -412,7 +415,7 @@ impl Handoff<'_> {
                     .collect::<Result<_, _>>()
                     .unwrap();
             assert_eq!(stopped, [prompt]);
-            if self.scenario == "escaped-enter-wrapped-ctrl-e" {
+            if wrapped_ctrl_e {
                 let ordinary = "ordinary after wrapped edit";
                 self.acknowledge(session, ordinary);
                 let final_stops = fs::read_to_string(stops).unwrap();
@@ -594,6 +597,19 @@ impl Handoff<'_> {
         call(&self.app, "session_close", json!({"id":session})).unwrap();
     }
 
+    fn wrapped_submission(&self) -> Option<(String, String)> {
+        let last = match self.scenario {
+            "wrapped-ctrl-u-overlap" => {
+                return Some((format!("{}\x15\r", "x".repeat(117)), "x".repeat(116)));
+            }
+            "wrapped-ctrl-e-overlap" => 'q',
+            "wrapped-ctrl-e-utf8-overlap" => 'é',
+            _ => return None,
+        };
+        let prompt = format!("{}\\{last}", "x".repeat(115));
+        Some((format!("{prompt}\x1b[D\x1b[D\x05\r"), prompt))
+    }
+
     pub(super) fn check_pending_note(&self, key: &Value, generation: &Value) {
         let raw = self.resume_raw(key, generation).unwrap();
         self.acknowledge(&raw["session"], "enable multiline input");
@@ -608,16 +624,7 @@ impl Handoff<'_> {
                 .unwrap()
                 .trim_end_matches(['\r', '\n'])
         );
-        if matches!(
-            self.scenario,
-            "wrapped-ctrl-u-overlap" | "wrapped-ctrl-e-overlap"
-        ) {
-            let (keys, submitted) = if self.scenario == "wrapped-ctrl-e-overlap" {
-                let prompt = format!("{}\\q", "x".repeat(115));
-                (format!("{prompt}\x1b[D\x1b[D\x05\r"), prompt)
-            } else {
-                (format!("{}\x15\r", "x".repeat(117)), "x".repeat(116))
-            };
+        if let Some((keys, submitted)) = self.wrapped_submission() {
             call(
                 &self.app,
                 "session_write",
