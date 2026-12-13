@@ -684,11 +684,12 @@ impl SessionManager {
         {
             return Err(Refusal::SecretPrompt);
         }
-        let started = if let Some(epoch) = guards.iter().find_map(|guard| guard.raw_turn) {
+        let raw = guards.iter().find_map(|guard| guard.raw_turn.as_deref());
+        let started = if let Some(turn) = raw {
             sessions
                 .get(&target)
                 .and_then(|entry| entry.control.chat_input.as_ref())
-                .and_then(|input| input.with_raw_turn(epoch, start))
+                .and_then(|input| input.with_raw_turn(turn.epoch, start))
                 .ok_or(Refusal::Retargeted)?
         } else {
             start()

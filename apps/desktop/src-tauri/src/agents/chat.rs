@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use specta::Type;
-use tauminus_app::agents::{AgentError, StartRequest};
+use tauminus_app::agents::{AgentError, RawTurnGuard, StartRequest};
 use tauminus_app::ports::BoxFuture;
 use tauminus_app::{LocalShells, SessionManager};
 use tauminus_domain::agent_launch::AgentMode;
@@ -313,6 +313,8 @@ enum View {
 }
 
 struct Slot {
+    #[cfg(test)]
+    before_raw_recheck: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     proof: Arc<RawProof>,
     child: Arc<dyn tauminus_app::ports::HandoffChild>,
     context: Arc<Prepared>,
@@ -321,6 +323,26 @@ struct Slot {
     view: AsyncMutex<View>,
     raw_return: AsyncMutex<()>,
     live: watch::Receiver<()>,
+}
+
+impl Slot {
+    fn raw_live(&self) -> bool {
+        !*self
+            .raw_exit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .borrow()
+            && self.live.has_changed().is_ok()
+    }
+
+    fn registered_turn(&self, conversation: &str) -> Option<u64> {
+        let mut epoch = None;
+        let verified = self.child.inspect(&mut |pid| {
+            epoch = evidence::registered_turn(pid, &self.context, &self.proof, conversation);
+            epoch.is_some()
+        });
+        verified.then_some(epoch).flatten()
+    }
 }
 
 type Entries = HashMap<SessionKey, (Arc<Slot>, watch::Sender<()>)>;
@@ -354,6 +376,8 @@ impl Registry {
         let (owner, live) = watch::channel(());
         let raw_exit = raw.exit;
         let slot = Arc::new(Slot {
+            #[cfg(test)]
+            before_raw_recheck: Mutex::new(None),
             proof: raw.proof,
             child: raw.child,
             context: raw.context,
@@ -455,12 +479,7 @@ impl ChatEvent {
 }
 
 fn raw_is_current(agents: &AgentsState, key: &SessionKey, slot: &Slot) -> bool {
-    !*slot
-        .raw_exit
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .borrow()
-        && slot.live.has_changed().is_ok()
+    slot.raw_live()
         && agents.sessions.row(key).is_some_and(|row| {
             row.attached == Some(slot.session)
                 && row.launch_mode == Some(AgentMode::Supervised)
@@ -722,7 +741,7 @@ pub(super) fn raw_write_turn(
     paths: &crate::Paths,
     session: SessionId,
     conversation: &str,
-) -> Result<Option<u64>, CommandError> {
+) -> Result<Option<Arc<RawTurnGuard>>, CommandError> {
     let changed = || refused("The selected raw conversation changed. Reopen Send notes.");
     let row = agents.sessions.attached_row(session).ok_or_else(changed)?;
     if row.attached != Some(session)
@@ -736,18 +755,28 @@ pub(super) fn raw_write_turn(
     let Some(slot) = raw_note_slot(agents, sessions, paths, &row, session, conversation)? else {
         return Ok(None);
     };
-    let mut epoch = None;
-    if slot.session == session
-        && raw_is_current(agents, &row.key, &slot)
-        && slot.child.inspect(&mut |pid| {
-            epoch = evidence::registered_turn(pid, &slot.context, &slot.proof, conversation);
-            epoch.is_some()
-        })
-    {
-        Ok(epoch)
-    } else {
-        Err(changed())
+    if slot.session != session || !raw_is_current(agents, &row.key, &slot) {
+        return Err(changed());
     }
+    let epoch = slot.registered_turn(conversation).ok_or_else(changed)?;
+    let weak = Arc::downgrade(&slot);
+    Ok(Some(Arc::new(RawTurnGuard {
+        key: row.key,
+        project: slot.context.project.clone(),
+        conversation: row.conversation.ok_or_else(changed)?,
+        epoch,
+        registered_turn: Box::new(move |id| {
+            let slot = weak.upgrade()?;
+            #[cfg(test)]
+            if let Some(change) = slot.before_raw_recheck.lock().unwrap().take() {
+                change();
+            }
+            if !matches!(*slot.view.try_lock().ok()?, View::Raw) {
+                return None;
+            }
+            slot.registered_turn(id).filter(|_| slot.raw_live())
+        }),
+    })))
 }
 
 /// A renderer can restart in Raw without ever having opened the preceding Chat.
@@ -805,10 +834,7 @@ pub(crate) async fn agent_chat_raw_note_receipt(
         slot.context.check(&projects)?;
         if !matches!(*view, View::Raw)
             || !raw_is_current(&agents, &key, &slot)
-            || !slot.child.inspect(&mut |pid| {
-                evidence::registered_turn(pid, &slot.context, &slot.proof, &target.conversation)
-                    .is_some()
-            })
+            || slot.registered_turn(&target.conversation).is_none()
         {
             return Err(changed());
         }

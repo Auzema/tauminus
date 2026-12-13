@@ -98,10 +98,7 @@ pub(super) fn run(scenario: &str) {
         fixture.check_pending_note(old, first);
         return;
     }
-    if matches!(
-        scenario,
-        "stale-preview" | "missing-stop" | "first-stale" | "first-current" | "first-changed"
-    ) {
+    if matches!(scenario, "stale-preview" | "missing-stop") || scenario.starts_with("first-") {
         fixture.check_old_preview(old, first);
         return;
     }
@@ -294,7 +291,12 @@ impl<'a> Handoff<'a> {
 
     fn resume_raw(&self, key: &Value, generation: &Value) -> Result<Value, Value> {
         let mut back = Self::channels();
-        if self.scenario.starts_with("idle-ctrl-u") || self.scenario == "wrapped-ctrl-u-overlap" {
+        if self.scenario.starts_with("idle-ctrl-u")
+            || matches!(
+                self.scenario,
+                "wrapped-ctrl-u-overlap" | "escaped-enter-wrapped-ctrl-e"
+            )
+        {
             let cols = if self.scenario == "idle-ctrl-u-wide" {
                 160
             } else {

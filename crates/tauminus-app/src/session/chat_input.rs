@@ -463,6 +463,34 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_ctrl_e_only_continues_after_a_backslash_at_the_row_end() {
+        for (tail, continues) in [("\\q", true), ("q\\", false)] {
+            let input = ChatInput::new(TerminalSize::new(120, 38).unwrap());
+            let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
+            record("verified\r");
+            input.acknowledge();
+            let prior = input.raw_turn().unwrap();
+            record(&"x".repeat(115));
+            record(tail);
+            record("\x1b[D\x1b[D");
+            record("\x05\r");
+            assert_eq!(input.raw_turn(), continues.then_some(prior));
+            if continues {
+                record("\x1b[200~fresh note\x1b[201~");
+                assert_eq!(input.raw_turn(), Some(prior));
+                record("second line\r");
+            }
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some_and(|turn| turn != prior));
+            record("ordinary\r");
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some());
+        }
+    }
+
+    #[test]
     fn row_edits_reflow_inline_pastes_at_the_current_pane_width() {
         for (before, after, submits) in [(160, 120, true), (120, 160, false)] {
             let input = ChatInput::new(TerminalSize::new(before, 38).unwrap());

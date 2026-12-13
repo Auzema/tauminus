@@ -201,7 +201,9 @@ impl RawDraft {
             offset % width
         };
         if end {
-            (limit - self.cursor <= width - column).then_some(limit)
+            // Ctrl+E stops at the visual row boundary even when the next
+            // character continues the same logical line on another row.
+            Some(limit.min(self.cursor + (width - column)))
         } else {
             self.cursor.checked_sub(column)
         }
@@ -406,6 +408,7 @@ mod tests {
             ("x".repeat(116), "\\\x01\x05\r", 0),
             ("x".repeat(115), "\\q\x15\r", 0),
             ("x".repeat(115), "\\q\x01\r", 0),
+            ("x".repeat(115), "\\q\x1b[D\x1b[D\x05\r", 0),
             ("x".repeat(115), "q\\\x1b[D\x1b[D\x05\r", 1),
             (" ".repeat(116), "x\x15\r", 0),
             (" ".repeat(116), "xy\x1b[D\x15\r", 1),

@@ -587,13 +587,41 @@ pub struct InputConfirmation {
 /// joins a broadcast, or its sign-in state changes, and tells
 /// [`AgentSessions::input_changed`]; `seen` is the output the view had
 /// parsed, when the write belongs to the line it showed then.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct InputGuard {
-    /// Verified pane-owned completion epoch for an explicit Raw note paste.
-    pub raw_turn: Option<u64>,
+    /// Only an explicit Raw note paste needs a live registration check.
+    pub raw_turn: Option<Arc<RawTurnGuard>>,
     pub session: SessionId,
     pub epoch: u64,
     pub seen: Option<u64>,
+}
+
+/// Bind a queued paste to the verified launch, conversation and completed turn.
+pub struct RawTurnGuard {
+    pub key: SessionKey,
+    pub project: ProjectId,
+    pub conversation: AgentRef,
+    pub epoch: u64,
+    /// Reads the native registration on the writer thread, outside the input locks.
+    pub registered_turn: Box<dyn Fn(&str) -> Option<u64> + Send + Sync>,
+}
+
+impl std::fmt::Debug for RawTurnGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RawTurnGuard(..)")
+    }
+}
+
+impl RawTurnGuard {
+    fn still_attached(&self, book: &Book, session: SessionId) -> bool {
+        book.current_stream_key(session).as_ref() == Some(&self.key)
+            && book.records.get(&self.key).is_some_and(|record| {
+                record.launch_cli == Some(AgentCli::ClaudeCode)
+                    && record.launch_mode == Some(AgentMode::Supervised)
+                    && record.project.as_ref() == Some(&self.project)
+                    && record.conversation.as_ref() == Some(&self.conversation)
+            })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -679,6 +707,18 @@ impl PendingInput {
             admitted,
         } = self;
         let refused = move |key, refusal| InputRefused::new(id, key, refusal, None);
+        // A branch or busy registration can change without any input or hook.
+        // Read it before taking the book, then fence the original epoch again
+        // through the first nonblocking write in start_guarded_input.
+        for guard in &guards {
+            if let Some(turn) = &guard.raw_turn
+                && (guard.session != id
+                    || (turn.registered_turn)(turn.conversation.as_str()) != Some(turn.epoch))
+            {
+                decide(Err(refused(None, Refusal::Retargeted)));
+                return false;
+            }
+        }
         let mut book = agents.book();
         let result = if let Some(ticket) = &ticket {
             agents
@@ -3190,11 +3230,16 @@ impl AgentSessions {
         *kept = (*kept).max(epoch);
     }
 
-    /// Adopt a write's epoch for each live pane unless it already knows a
-    /// newer one. Under the record lock.
+    /// Under the record lock, check the attachment and adopt a write's
+    /// epoch for each live pane unless it already knows a newer one.
     fn accept_epochs(&self, book: &mut Book, guards: &[InputGuard]) -> Result<(), Refusal> {
         for guard in guards {
-            if self.sessions.meta(guard.session).is_err() {
+            if self.sessions.meta(guard.session).is_err()
+                || guard
+                    .raw_turn
+                    .as_ref()
+                    .is_some_and(|turn| !turn.still_attached(book, guard.session))
+            {
                 return Err(Refusal::Retargeted);
             }
             let kept = book.input_epochs.entry(guard.session).or_default();

@@ -5,6 +5,8 @@ use super::*;
 use std::io::Write as _;
 use tauminus_domain::agent_status::HookReport;
 
+const BRANCH_B: &str = "bcdbefbf-4144-497f-9104-7e31fc769e8f";
+
 fn snapshot_path() -> PathBuf {
     PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap()).join("restart-fixture.json")
 }
@@ -72,7 +74,32 @@ impl Handoff<'_> {
         }
     }
 
+    fn change_registration_at_writer(&self, raw: &Value, registration: &Path) -> Value {
+        let bytes = fs::read(registration).unwrap();
+        let mut changed: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(changed["status"], "idle");
+        assert_eq!(changed["sessionId"], raw["conversation"]);
+        match self.scenario {
+            "first-queued-busy" => changed["status"] = json!("busy"),
+            "first-queued-changed" => changed["sessionId"] = json!(BRANCH_B),
+            _ => unreachable!(),
+        }
+        // Switch only the registration, after admission and immediately
+        // before the writer reads it. No intervening key or hook.
+        let agents = self.app.state::<AgentsState>();
+        let key: AgentKeyView = serde_json::from_value(raw["key"].clone()).unwrap();
+        let slot = agents.chats.slot(&key.try_into().unwrap()).unwrap();
+        let target = registration.to_owned();
+        let replacement = serde_json::to_vec(&changed).unwrap();
+        *slot.before_raw_recheck.lock().unwrap() = Some(Box::new(move || {
+            assert_eq!(std::thread::current().name(), Some("pty-writer"));
+            fs::write(target, replacement).unwrap();
+        }));
+        changed
+    }
+
     pub(super) fn check_old_preview(&self, key: &Value, generation: &Value) {
+        let queued = self.scenario.starts_with("first-queued-");
         let recorded = if self.scenario.starts_with("first-") {
             self.send(key, generation, "ordinary Chat text").unwrap();
             self.assistant_for(generation);
@@ -110,22 +137,21 @@ impl Handoff<'_> {
         let original = fs::read(&registration).unwrap();
         fs::write(self.folder.join("capture-pastes"), []).unwrap();
         if self.scenario == "first-changed" {
-            const B: &str = "bcdbefbf-4144-497f-9104-7e31fc769e8f";
-            fs::write(self.folder.join("select-conversation"), B).unwrap();
+            fs::write(self.folder.join("select-conversation"), BRANCH_B).unwrap();
             self.acknowledge(&raw["session"], "finish in A");
             let mut selected: Value = serde_json::from_slice(&original).unwrap();
             assert_eq!(selected["sessionId"], raw["conversation"]);
-            selected["sessionId"] = json!(B);
+            selected["sessionId"] = json!(BRANCH_B);
             let bytes = fs::read(&registration).unwrap();
             let current: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(current, selected);
             let transcript = config
                 .join("projects")
                 .join(index["key"].as_str().unwrap())
-                .join(format!("{B}.jsonl"));
+                .join(format!("{BRANCH_B}.jsonl"));
             assert_eq!(fs::metadata(transcript).unwrap().len(), 0);
         } else {
-            if self.scenario != "first-current" {
+            if self.scenario != "first-current" && !queued {
                 fs::write(self.folder.join("keep-registration"), []).unwrap();
             }
             if self.scenario == "missing-stop" {
@@ -158,16 +184,35 @@ impl Handoff<'_> {
                 .trim_end_matches(['\r', '\n'])
         );
         let receipt = self.raw_receipt(&raw, &preview);
+        let change = queued.then(|| self.change_registration_at_writer(&raw, &registration));
         let write = self.write_note(&raw, &paste, &Value::Null);
         let mut wire = String::new();
         self.assert_no_note_bytes(&raw, &mut wire);
-        assert_eq!(receipt.unwrap_err()["code"], "not_allowed");
-        assert_eq!(write.unwrap_err()["code"], "not_allowed");
+        if let Some(changed) = change {
+            assert!(receipt.unwrap().is_null());
+            let verdict = write.unwrap();
+            assert_eq!(verdict["kind"], "skipped", "{verdict}");
+            assert_eq!(verdict["busy"], false, "handoff timeout: {verdict}");
+            assert_eq!(
+                verdict["reason"],
+                tauminus_domain::agent_gate::Refusal::Retargeted.reason()
+            );
+            let bytes = fs::read(&registration).unwrap();
+            let observed: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(observed, changed);
+            assert_eq!(
+                self.raw_receipt(&raw, &preview).unwrap_err()["code"],
+                "not_allowed"
+            );
+        } else {
+            assert_eq!(receipt.unwrap_err()["code"], "not_allowed");
+            assert_eq!(write.unwrap_err()["code"], "not_allowed");
+        }
         if let Some(recorded) = &recorded {
             assert!(self.raw_receipt(&raw, recorded).is_err());
         }
         assert_eq!(self.prepare_notes(), preview);
-        if self.scenario == "first-current" {
+        if self.scenario == "first-current" || queued {
             fs::write(&registration, original).unwrap();
             assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
             self.verify_guarded_paste(&raw, &preview, &mut wire, &Value::Null);
@@ -197,6 +242,7 @@ impl Handoff<'_> {
                 .unwrap();
             };
             let mut first_line = match self.scenario {
+                "escaped-enter-wrapped-ctrl-e" => "x".repeat(115),
                 "escaped-enter-cap-below" => "x".repeat(8190),
                 "escaped-enter-cap-above" => "x".repeat(8191),
                 _ => String::from("first line"),
@@ -218,6 +264,7 @@ impl Handoff<'_> {
                 write_keys("\\");
                 match self.scenario {
                     "escaped-enter-ctrl-e" => write_keys("\x05"),
+                    "escaped-enter-wrapped-ctrl-e" => write_keys("q\x1b[D\x1b[D\x05"),
                     "escaped-enter-backspace"
                     | "escaped-enter-utf8-backspace"
                     | "escaped-enter-cap-below"
@@ -242,7 +289,7 @@ impl Handoff<'_> {
             }
             write_keys("\r");
             let suffix = match self.scenario {
-                "escaped-enter-left" => "q",
+                "escaped-enter-left" | "escaped-enter-wrapped-ctrl-e" => "q",
                 "escaped-enter-grapheme-left" => "e\u{301}q",
                 _ => "",
             };
@@ -292,7 +339,7 @@ impl Handoff<'_> {
                 fs::read(self.folder.join("raw-pastes")).unwrap(),
                 wire.as_bytes()
             );
-            let after = fs::read_to_string(stops).unwrap();
+            let after = fs::read_to_string(&stops).unwrap();
             eprintln!(
                 "Raw Stop witness {}",
                 json!({"case":self.scenario,"stops":after.strip_prefix(&before),"wire":wire,"consumed":draft_note["notes"]})
@@ -303,6 +350,26 @@ impl Handoff<'_> {
                     .collect::<Result<_, _>>()
                     .unwrap();
             assert_eq!(stopped, [prompt]);
+            if self.scenario == "escaped-enter-wrapped-ctrl-e" {
+                // Swap the last two characters. Ctrl+E now lands after q and
+                // Enter submits the complete line, including the backslash.
+                let control = format!("{first_line}q\\");
+                write_keys(&format!("{control}\x1b[D\x1b[D\x05\r"));
+                self.wait_for_ack(&control);
+                let ordinary = "ordinary after wrapped edit";
+                self.acknowledge(session, ordinary);
+                let final_stops = fs::read_to_string(stops).unwrap();
+                let prompts: Vec<String> =
+                    serde_json::Deserializer::from_str(final_stops.strip_prefix(&after).unwrap())
+                        .into_iter()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                assert_eq!(prompts, [control.as_str(), ordinary]);
+                assert_eq!(
+                    fs::read(self.folder.join("raw-pastes")).unwrap(),
+                    wire.as_bytes()
+                );
+            }
         } else if self.scenario.starts_with("idle-") {
             let stops = self.folder.join("stopped-prompts");
             let before = fs::read_to_string(&stops).unwrap();
