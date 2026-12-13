@@ -2098,7 +2098,7 @@ pub(crate) fn agent_orchestration_spawn_worker(
 
 /// Capture the link under the host book lock. Watching the host and starting
 /// its feeds still follows only a start that made a session or may have done so.
-async fn launch_link(
+pub(crate) async fn launch_link(
     hosts: &crate::hosts::Hosts,
     links: &crate::host_links::SavedLinks,
     host: &HostRef,

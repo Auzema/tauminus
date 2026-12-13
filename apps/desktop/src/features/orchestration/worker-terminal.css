@@ -1,0 +1,44 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+@layer components {
+  /* Leave room for the worker grid without shifting the tree on every selection. */
+  @container dialog-viewport (width >= 740px) and (height >= 560px) {
+    .orchestra.tm-size-lg:has(.orchestra-layout[data-terminals]) {
+      --tm-dlg-w: 1140px;
+      height: min(800px, calc(100cqh - 40px));
+    }
+  }
+
+  .worker-terminal {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--tm-space-2);
+  }
+
+  .worker-terminal-screen {
+    min-width: 0;
+    overflow-x: auto;
+    padding: 6px;
+    border: 1px solid var(--tm-line);
+    border-radius: var(--tm-radius);
+    background: var(--terminal-background);
+    overflow-wrap: normal;
+  }
+
+  .worker-terminal-screen:focus-within {
+    border-color: var(--tm-focus-border);
+  }
+
+  /* Below the smallest readable font size, scroll the grid inside the card. */
+  .worker-terminal-screen .xterm {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .worker-terminal-screen .xterm-scrollable-element {
+    padding-inline-end: 14px;
+  }
+}

@@ -13,7 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
 const HERE: &str = "here";
-const TIP: &str = "For worker delegation inside Tauminus Studio, read the built-in docs first. Run & $env:TAUMINUS_WORKER docs in PowerShell or \"$TAUMINUS_WORKER\" docs in Bash. Use this helper exclusively for Studio delegation, including SSH hosts. Gemini workers use agy. Discover models before choosing. Call run, then wait and review results with the user. Keep TAUMINUS_PARENT private.";
+const TIP: &str = "For worker delegation inside Tauminus Studio, read the built-in docs first. Run & $env:TAUMINUS_WORKER docs in PowerShell or \"$TAUMINUS_WORKER\" docs in Bash. Use this helper exclusively for Studio delegation, including SSH hosts. Gemini workers use agy. Discover models before choosing. Use run --notify in a background tool (run_in_background=true) so the task can notify you automatically. Do other work while it runs. Check the returned worker IDs and replies. Keep TAUMINUS_PARENT private.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -61,6 +61,8 @@ impl Policy {
 }
 
 pub(crate) struct Bridge {
+    owner: Option<crate::agents::AgentKeyView>,
+    next_task: AtomicU64,
     listener: TcpListener,
     grant: String,
     cli: AgentCli,
@@ -102,6 +104,14 @@ enum Action {
     Run {
         plan: Batch,
     },
+    Check {
+        run: String,
+    },
+    Watch {
+        run: String,
+        #[serde(default)]
+        batch: bool,
+    },
     Read {
         run: String,
         worker: Option<String>,
@@ -134,10 +144,17 @@ fn summarize(job: &Job, which: Option<usize>) -> Value {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let workers:Vec<_>=view.workers.iter().enumerate().filter(|(i,_)|which.is_none_or(|w|w==*i+1)).map(|(_,n)|{
         json!({"id":n.id,"cli":n.target.cli,"model":n.target.model,"hostId":n.target.host_id,
-               "path":n.path,"branch":n.branch,"phase":n.phase,"events":n.events,"error":n.error,"reply":n.output})
+               "path":n.path,"branch":n.branch,"phase":n.phase,"events":n.events,"error":n.error,"reply":n.output,"needsInput":job.terminals.attention(&n.id)})
     }).collect();
     let active = which.map_or_else(|| view.active(), |w| view.workers[w - 1].phase.live());
     json!({"run":view.id,"active":active,"workers":workers})
+}
+
+fn collect(job: &Job) -> Value {
+    let notices = job.terminals.take();
+    let mut result = summarize(job, None);
+    result["messages"] = Value::Array(notices);
+    result
 }
 
 fn worker_index(job: &Job, worker: Option<&str>) -> Result<Option<usize>, CommandError> {
@@ -192,6 +209,8 @@ impl Bridge {
             );
         }
         Some(Self {
+            owner: None,
+            next_task: AtomicU64::new(1),
             listener,
             grant,
             cli,
@@ -201,10 +220,12 @@ impl Bridge {
     }
 
     pub(crate) fn serve<R: tauri::Runtime>(
-        self,
+        mut self,
         app: tauri::AppHandle<R>,
         handle: Arc<StreamHandle>,
+        owner: crate::agents::AgentKeyView,
     ) {
+        self.owner = Some(owner);
         let bridge = Arc::new(self);
         tauri::async_runtime::spawn(async move {
             let capacity = Arc::new(tokio::sync::Semaphore::new(6));
@@ -317,6 +338,16 @@ impl Bridge {
                 Ok(json!({"cli":cli,"models":models}))
             }
             Action::Run { plan } => self.dispatch(app, handle, plan).await,
+            Action::Check { run } => {
+                let job = self.job(&run)?;
+                Ok(collect(&job))
+            }
+            Action::Watch { run, batch } => {
+                let job = self.job(&run)?;
+                job.terminals.wait(&job, batch).await;
+                self.authorize(app, handle)?;
+                Ok(collect(&job))
+            }
             Action::Read { run, worker } => {
                 let job = self.job(&run)?;
                 Ok(summarize(&job, worker_index(&job, worker.as_deref())?))
@@ -525,6 +556,7 @@ impl Bridge {
         );
         let mut nodes = Vec::new();
         let mut destinations = Vec::new();
+        let mut reviewed = Vec::<(String, Vec<(String, String)>)>::new();
         for (i, target) in std::iter::once(plan.parent).chain(plan.workers).enumerate() {
             let mut dest = resolve(app, &projects, &target, i == 0).await?;
             if dest.project.is_home()
@@ -541,15 +573,26 @@ impl Bridge {
             let id = if i == 0 {
                 "parent".to_owned()
             } else {
-                format!("worker-{i}")
+                format!("worker-{}", self.next_task.fetch_add(1, Ordering::Relaxed))
             };
             if i > 0 {
-                review_line(&mut review, &id, &dest, &target);
+                let mut shared = target.clone();
+                shared.task.clear();
+                let mut line = String::new();
+                review_line(&mut line, "Worker", &dest, &shared);
+                // Keep distinct worktree paths and destinations visible. Group
+                // only byte-for-byte equal, fully reviewed launch descriptions.
+                if let Some((_, tasks)) = reviewed.iter_mut().find(|(label, _)| label == &line) {
+                    tasks.push((id.clone(), target.task.clone()));
+                } else {
+                    reviewed.push((line, vec![(id.clone(), target.task.clone())]));
+                }
             }
             nodes.push(Node {
                 target,
                 id,
                 phase: Phase::Queued,
+                terminal: false,
                 output: String::new(),
                 error: String::new(),
                 events: vec![],
@@ -560,6 +603,12 @@ impl Bridge {
                 ended_ms: None,
             });
             destinations.push(dest);
+        }
+        for (group, tasks) in reviewed {
+            review.push_str(&group);
+            for (id, task) in tasks {
+                let _ = writeln!(review, "{id} · {task:?}");
+            }
         }
         approve(app, review, false).await?;
         self.authorize(app, handle)?;
@@ -580,8 +629,10 @@ impl Bridge {
         parent.event("Interactive parent. Replies are available to this tab.");
         let id = format!("{:016x}", rand::random::<u64>());
         let job = Arc::new(Job {
+            terminals: terminal::Group::default(),
             revision: 1.into(),
             view: Mutex::new(View {
+                parent_key: self.owner.clone(),
                 id: id.clone(),
                 prompt: plan.prompt,
                 parent,
@@ -605,8 +656,14 @@ impl Bridge {
         if handle.has_ended() {
             job.stop(0);
         }
+        let tasks = job.edit(|view| {
+            view.workers
+                .iter()
+                .map(|n| n.id.clone())
+                .collect::<Vec<_>>()
+        });
         tauri::async_runtime::spawn(engine::finish_run(job, projects, destinations, true));
-        Ok(json!({"run":id,"next":"wait","workers":count}))
+        Ok(json!({"run":id,"next":"watch","workers":count,"tasks":tasks}))
     }
 }
 

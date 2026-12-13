@@ -273,6 +273,13 @@ async fn run(
         let parent = parent.clone();
         let projects = projects.clone();
         tasks.spawn(async move {
+            let _slot = match super::terminal::admit(&job, index, &dest.host).await {
+                Ok(slot) => slot,
+                Err(reason) => {
+                    job.node(index, |n| n.finish(Err(reason)));
+                    return;
+                }
+            };
             job.node(index, |n| {
                 if n.phase.live() {
                     n.started_ms = now();
@@ -369,6 +376,7 @@ pub(super) async fn finish_run(
         v.parent.finish(result);
     });
     job.working.store(false, Ordering::Release);
+    job.terminals.wake();
 }
 
 pub(super) async fn follow_up<R: tauri::Runtime>(
@@ -413,10 +421,15 @@ pub(super) async fn follow_up<R: tauri::Runtime>(
         return Err(refused("Another turn has begun."));
     }
     job.stop[index].send_replace(false);
+    // A previous turn may still have unread completion notices.
+    job.terminals.take();
     job.node(index, |n| {
         n.error.clear();
+        n.output.clear();
+        n.diff.clear();
+        n.terminal = false;
         n.started_ms = now();
-        n.phase = Phase::Running;
+        n.phase = Phase::Queued;
         n.ended_ms = None;
         n.event("Follow-up sent.");
     });
@@ -425,12 +438,23 @@ pub(super) async fn follow_up<R: tauri::Runtime>(
             "Previous task: {}\nPrevious answer as context: {}\nFollow-up: {message}",
             node.target.task, node.output
         );
-        let result = ask(&job, index, &dest, &input)
-            .await
-            .map_err(Failure::message);
+        let result = match super::terminal::admit(&job, index, &dest.host).await {
+            Ok(_slot) => {
+                job.node(index, |n| {
+                    if n.phase.live() {
+                        n.phase = Phase::Running;
+                    }
+                });
+                ask(&job, index, &dest, &input)
+                    .await
+                    .map_err(Failure::message)
+            }
+            Err(reason) => Err(reason),
+        };
         changes(&job, index, &dest).await;
         job.node(index, |n| n.finish(result));
         job.working.store(false, Ordering::Release);
+        job.terminals.wake();
     });
     Ok(())
 }

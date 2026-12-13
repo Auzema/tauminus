@@ -304,6 +304,23 @@ pub(super) async fn ask_turn(
         return Err(Failure::Other("Stopped.".into()));
     }
     let (path, settings) = job.node(index, |n| (n.path.clone(), n.target.clone()));
+    // Only structured OpenCode events can prove whether an interrupted task
+    // already used tools. Never replay work based on untrusted TUI output.
+    let requires_receipts = dest.cli == AgentCli::OpenCode
+        && (!settings.fallback_models.is_empty() || resume.is_some());
+    if index > 0
+        && !requires_receipts
+        && let Some(launch) = &dest.pty
+        && job
+            .view
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .parent_key
+            .is_some()
+    {
+        return super::terminal::run(job, index, dest, launch, &path, &settings, input, resume)
+            .await;
+    }
     let request = command(dest, &path, &settings, input, resume)?;
     let runner = LocalHost::new();
     let exec = dest.remote.as_deref().unwrap_or(&runner);

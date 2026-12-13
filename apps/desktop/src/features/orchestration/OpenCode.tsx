@@ -25,7 +25,7 @@ export function OpenCodeModels({ models, selected, update }: ModelChoice & { mod
     if (group) group.push(model);
     else groups.set(provider, [model]);
   }
-  // Browsing another provider must not change a team member's launch model.
+  // Keep the selected model while browsing providers.
   const [prefix, name] = splitModel(selected);
   const [filter, setFilter] = useState(groups.has(prefix) ? prefix : "");
   const providers = [...groups.keys()];
@@ -138,7 +138,7 @@ export function ProviderEndpoints({
   function save(next: Endpoint[]) {
     try {
       // Persist only the two public fields. Keys and test results belong to
-      // the mounted endpoint card and never enter the team plan.
+      // the mounted endpoint card and are never saved.
       storage?.setItem(key, JSON.stringify(next.map(({ id, baseUrl }) => ({ id, baseUrl }))));
       setError(storage ? "" : "Storage is unavailable. Changes last until you close Details.");
     } catch {

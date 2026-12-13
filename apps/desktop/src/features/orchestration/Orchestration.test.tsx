@@ -30,7 +30,6 @@ import {
   type CliInfo,
 } from "@/ipc/cli-catalog.ts";
 import Orchestration from "./Orchestration.tsx";
-import { RunTree } from "./RunTree.tsx";
 import { guideKey, rolesKey } from "./plan.ts";
 
 vi.mock("@/ipc/orchestra.ts", () => ({
@@ -48,7 +47,6 @@ vi.mock("@/ipc/cli-catalog.ts", () => ({
 const button = (name: string | RegExp) =>
   page.getByRole("button", { name, exact: typeof name === "string" });
 const field = (name: string) => page.getByRole("textbox", { name, exact: true });
-const check = (name: string | RegExp) => page.getByRole("checkbox", { name });
 const region = (name: string) => page.getByRole("region", { name, exact: true });
 const click = async (name: string | RegExp) => userEvent.click(button(name));
 async function pick(name: string, value: string) {
@@ -129,42 +127,54 @@ async function setup(options: { guide?: boolean; scan?: boolean } = {}) {
     path: "/srv/site",
     name: "site",
   });
-  let current: OrchestraRun | undefined;
-  vi.mocked(listOrchestras).mockImplementation(async () => (current ? [current] : []));
-  vi.mocked(startOrchestra).mockImplementation(async (plan) => {
-    current = runFor(plan);
-    return current;
-  });
+  vi.mocked(listOrchestras).mockResolvedValue([]);
   const close = vi.fn<() => void>();
   const view = await render(<Orchestration shell={shell} project={project} onClose={close} />);
   return { agents, scan, close, view, project, site, remote };
 }
 
-it("guides a first visit, preserves a draft on replay and never scans or launches during the tour", async () => {
+it("opens Runs and teaches delegation from a tab without a manual setup screen", async () => {
   const { scan, view, project, close } = await setup({ guide: true });
   const guide = region("Orchestration guide");
-  await expect.poll(() => guide.element().textContent).toContain("connected SSH host");
+  const expectNoSetup = () => {
+    expect(
+      button(/^(Team|Set up team|Add worker|Review team|Start run)$/u).elements(),
+    ).toHaveLength(0);
+    expect(field("Team task").elements()).toHaveLength(0);
+    expect(region("Worker 1 setup").elements()).toHaveLength(0);
+  };
+  await expect.element(page.getByText("No runs yet")).toBeVisible();
+  expect(guide.element().textContent).toContain("New tab");
+  expectNoSetup();
   await click("Skip");
-  await userEvent.fill(field("Team task"), "Check the release notes");
   await click("Guide");
   await click("Next");
   await expect.element(region("CLIs and accounts")).toBeVisible();
+  expectNoSetup();
   await click("Next");
-  await expect.element(field("Team task")).toHaveValue("Check the release notes");
-  await click("Next");
-  await expect.element(region("Worker 1 setup")).toBeVisible();
-  await click("Next");
+  expect(guide.element().textContent).toContain("three Gemini workers");
   await expect.element(page.getByText("No runs yet")).toBeVisible();
   await click("Finish");
-  await expect.element(field("Team task")).toHaveValue("Check the release notes");
+  expectNoSetup();
   await click("Close");
-  await click("Keep editing");
-  expect(close).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledOnce();
   await view.unmount();
   await render(<Orchestration shell={shell} project={project} onClose={close} />);
   expect(guide.elements()).toHaveLength(0);
+  await expect.element(button("Runs")).toHaveAttribute("aria-pressed", "true");
   expect(scan).not.toHaveBeenCalled();
   expect(inspectCli).not.toHaveBeenCalled();
+  expect(startOrchestra).not.toHaveBeenCalled();
+});
+
+it("returns to the workspace after finishing the automatic welcome guide", async () => {
+  const { view, project, close } = await setup();
+  await view.unmount();
+  await render(<Orchestration shell={shell} project={project} openGuide onClose={close} />);
+  await click("Next");
+  await click("Next");
+  await click("Finish");
+  expect(close).toHaveBeenCalledOnce();
   expect(startOrchestra).not.toHaveBeenCalled();
 });
 
@@ -246,7 +256,7 @@ async function addProvider(id: string, baseUrl: string) {
   await click("Save provider");
 }
 
-it("uses the same details in Team, drops stale inspections and omits absent Antigravity account fields", async () => {
+it("drops stale inspections and omits absent Antigravity account fields", async () => {
   await setup({ scan: true });
   let resolveStale!: (info: CliInfo) => void;
   const stale = new Promise<CliInfo>((resolve) => {
@@ -263,7 +273,7 @@ it("uses the same details in Team, drops stale inspections and omits absent Anti
       models: ["gemini-pro"],
       note: "The CLI reports quota for the active login.",
     });
-  await pick("CLI", "Antigravity");
+  await click("CLIs & accounts");
   expect(inspectCli).not.toHaveBeenCalled();
   await click("Details for Antigravity");
   expect(inspectCli).toHaveBeenCalledExactlyOnceWith(null, "agy");
@@ -275,19 +285,18 @@ it("uses the same details in Team, drops stale inspections and omits absent Anti
   await expect.element(page.getByText("Gemini 80% remaining")).toBeVisible();
   resolveStale({ ...openCodeInfo, account: "stale@example.com" });
   await pick("Reported models", "gemini-pro");
-  await expect.element(field("Model")).toHaveValue("gemini-pro");
+  await expect.element(field("Model to check")).toHaveValue("gemini-pro");
   expect(panel.element().textContent).toContain("Signed in");
   expect(panel.element().textContent).not.toMatch(/Account|Balance|Plan|stale@example.com/u);
   expect(checkCliModel).not.toHaveBeenCalled();
   expect(checkOpenCodeProvider).not.toHaveBeenCalled();
 });
 
-it("groups installed OpenCode models by the first slash and chooses the full model for Team", async () => {
+it("groups installed OpenCode models by the first slash and keeps the full ID for the model check", async () => {
   await setup({ scan: true });
   vi.mocked(inspectCli).mockResolvedValue(openCodeInfo);
   vi.mocked(checkCliModel).mockResolvedValue({ status: "available", note: "Listed only." });
-  await click(/^Worker 1 /u);
-  await pick("CLI", "OpenCode");
+  await click("CLIs & accounts");
   expect(inspectCli).not.toHaveBeenCalled();
   await click("Details for OpenCode");
   expect(inspectCli).toHaveBeenCalledExactlyOnceWith(null, "opencode");
@@ -304,11 +313,11 @@ it("groups installed OpenCode models by the first slash and chooses the full mod
       .map((item) => item.textContent),
   ).toEqual(["vendor/code", "chat"]);
   await userEvent.click(page.getByRole("option", { name: "vendor/code" }));
-  await expect.element(field("Provider/model")).toHaveValue("router/vendor/code");
+  await expect.element(field("Model to check")).toHaveValue("router/vendor/code");
   await pick("Provider", "second");
-  await expect.element(field("Provider/model")).toHaveValue("router/vendor/code");
+  await expect.element(field("Model to check")).toHaveValue("router/vendor/code");
   await pick("Reported models", "alpha");
-  await expect.element(field("Provider/model")).toHaveValue("second/alpha");
+  await expect.element(field("Model to check")).toHaveValue("second/alpha");
   await click("Check catalog");
   expect(checkCliModel).toHaveBeenCalledExactlyOnceWith(null, "opencode", "second/alpha", false);
   expect(checkOpenCodeProvider).not.toHaveBeenCalled();
@@ -327,8 +336,6 @@ it("saves endpoint metadata per host and keeps test requests and keys out of Ope
     .mockResolvedValueOnce({ status: "limited", models: [], note: "Quota reached." });
   const baseUrl = "https://router.example.test/api/v1";
   const apiKey = "test-only";
-  await pick("CLI", "Codex");
-  await userEvent.fill(field("Team task"), "Review changes");
   await click("CLIs & accounts");
   await click("Details for OpenCode");
   await addProvider("router", baseUrl);
@@ -358,9 +365,8 @@ it("saves endpoint metadata per host and keeps test requests and keys out of Ope
   });
   await click("Use model");
   await expect.element(field("Model to check")).toHaveValue("router/vendor/model");
-  await click("Team");
-  await click(/^Worker 1 /u);
-  await pick("CLI", "OpenCode");
+  await click("Runs");
+  await click("CLIs & accounts");
   await click("Details for OpenCode");
   await expect.element(key).toHaveValue("");
   expect(button("API models").elements()).toHaveLength(0);
@@ -370,15 +376,10 @@ it("saves endpoint metadata per host and keeps test requests and keys out of Ope
   expect(JSON.stringify(sessionStorage)).not.toContain(apiKey);
   await userEvent.fill(field("Model ID"), "vendor/model");
   await click("Use model");
-  await expect.element(field("Provider/model")).toHaveValue("router/vendor/model");
+  await expect.element(field("Model to check")).toHaveValue("router/vendor/model");
   expect(checkOpenCodeProvider).toHaveBeenCalledTimes(2);
   expect(checkCliModel).not.toHaveBeenCalled();
-  await click("Review team");
-  await click("Start run");
-  const plan = vi.mocked(startOrchestra).mock.calls[0]![0];
-  expect(plan.workers[0]?.model).toBe("router/vendor/model");
-  expect(JSON.stringify(plan)).not.toContain(baseUrl);
-  expect(JSON.stringify(plan)).not.toContain(apiKey);
+  expect(startOrchestra).not.toHaveBeenCalled();
 });
 
 it("rejects credential-bearing URLs, checks endpoint IDs and keeps local cards independent on narrow screens", async () => {
@@ -467,7 +468,7 @@ it("does not infer Codex sign-in from models or notify other views of a failed r
   }
 });
 
-it("keeps local permissions opt-in and removes worker access when the parent drops it", async () => {
+it("keeps local permissions opt-in without starting a run", async () => {
   const { agents } = await setup({ scan: true });
   agents.confirmFullAccess = vi
     .fn<(host: string | null) => Promise<boolean>>()
@@ -480,29 +481,14 @@ it("keeps local permissions opt-in and removes worker access when the parent dro
     .toContain("Supervised");
   await click(/Request Full access/u);
   await expect.element(button("Use Supervised by default")).toBeVisible();
-  await click("Team");
-  await pick("CLI", "Codex");
-  const access = check("Request full local access");
-  await expect.element(access).not.toBeChecked();
-  await userEvent.click(access);
-  await click(/^Worker 1 /u);
-  await userEvent.click(access);
-  await expect.element(access).toBeChecked();
-  await click(/^Parent Codex/u);
-  await userEvent.click(access);
-  await click(/^Worker 1 /u);
-  await expect.element(access).not.toBeChecked();
-  await expect.element(access).toHaveAttribute("aria-disabled", "true");
   expect(startOrchestra).not.toHaveBeenCalled();
 });
 
-it("reviews a remote worktree and requires fresh approval for an ordered OpenCode quota fallback", async () => {
-  const { scan, site, remote } = await setup({ scan: true });
-  await pick("CLI", "Antigravity");
-  await userEvent.fill(field("Team task"), "Review fixes");
-  await click(/^Worker 1 /u);
+it("scans a connected SSH host without setting up workers or sending API requests", async () => {
+  const { scan, remote } = await setup({ scan: true });
+  await click("CLIs & accounts");
   await pick("Host", "Build (offline)");
-  await expect.element(button("Review team")).toHaveAttribute("aria-disabled", "true");
+  await expect.element(button("Scan CLIs")).toHaveAttribute("aria-disabled", "true");
   shell.setState({
     ...shell.getState(),
     hostLinks: new Map([
@@ -520,11 +506,9 @@ it("reviews a remote worktree and requires fresh approval for an ordered OpenCod
       ],
     ]),
   });
-  await pick("Project", "site");
   await click("Scan CLIs");
   expect(scan).toHaveBeenCalledExactlyOnceWith(remote);
-  await pick("CLI", "OpenCode");
-  expect(check("Request full local access").elements()).toHaveLength(0);
+  expect(region("Local agent launch default").elements()).toHaveLength(0);
   vi.mocked(inspectCli).mockResolvedValue(openCodeInfo);
   await click("Details for OpenCode");
   expect(inspectCli).toHaveBeenCalledExactlyOnceWith(remote, "opencode");
@@ -535,66 +519,34 @@ it("reviews a remote worktree and requires fresh approval for an ordered OpenCod
   expect(button("Test model").elements()).toHaveLength(0);
   expect(page.getByLabelText("API key (optional)").elements()).toHaveLength(0);
   expect(checkOpenCodeProvider).not.toHaveBeenCalled();
-  await click("Details for OpenCode");
-  await userEvent.fill(field("Worker task"), "Check tests");
-  await userEvent.fill(field("OpenCode agent"), "reviewer");
-  await userEvent.fill(field("Provider/model"), "a/one");
-  await userEvent.click(check("Use a separate Git worktree"));
-  await click("Add fallback");
-  await userEvent.fill(field("Fallback 1"), "A/two");
-  await expect.element(button("Review team")).toHaveAttribute("aria-disabled", "true");
-  await expect
-    .poll(() => region("Worker 1 setup").element().textContent)
-    .toContain("different provider");
-  await userEvent.fill(field("Fallback 1"), "b/two");
-  await click("Add fallback");
-  await userEvent.fill(field("Fallback 2"), "c/three");
-  await click("Move fallback 2 up");
-  await click("Review team");
-  const review = region("Review team");
-  await expect.poll(() => review.element().textContent).toContain("a/one → c/three → b/two");
-  await expect.poll(() => review.element().textContent).toContain("/srv/site (new worktree)");
-  await expect.element(button("Start run")).toHaveAttribute("aria-disabled", "true");
-  const consent = check(/Allow the parent/u);
-  await userEvent.click(consent);
-  await click("Edit team");
-  await click("Review team");
-  await expect.element(consent).not.toBeChecked();
-  await userEvent.click(consent);
-  await click("Start run");
-  await expect.poll(() => region("Agent results").element().textContent).toContain("Review fixes");
-  expect(startOrchestra).toHaveBeenCalledExactlyOnceWith({
-    prompt: "Review fixes",
-    parent: expect.objectContaining({ cli: "antigravity", hostId: null }),
-    workers: [
-      {
-        cli: "opencode",
-        hostId: remote,
-        projectId: site.id,
-        worktree: true,
-        model: "a/one",
-        profile: "reviewer",
-        fallbackModels: ["c/three", "b/two"],
-        task: "Check tests",
-      },
-    ],
-  });
+  expect(startOrchestra).not.toHaveBeenCalled();
 });
 
-it("shows each worker's result and diff, stops only its target, then sends a reviewed follow-up after completion", async () => {
-  await setup({ scan: true });
-  await pick("CLI", "Codex");
-  await userEvent.fill(field("Team task"), "Split the work");
-  await click("Add worker");
-  await userEvent.fill(field("Worker task"), "Review CSS");
-  await userEvent.click(check("Use a separate Git worktree"));
-  await click("Review team");
-  await click("Start run");
+it("follows a tab's worker results, stops only its target and sends a follow-up", async () => {
+  const { project, site, remote } = await setup({ scan: true });
+  const member = {
+    cli: "codex",
+    hostId: null,
+    projectId: project.id,
+    model: "",
+    fallbackModels: [],
+  };
+  const run = runFor({
+    prompt: "Split the work",
+    parent: { ...member, cli: "claude-code" },
+    workers: [
+      member,
+      { ...member, hostId: remote, projectId: site.id, task: "Review CSS", worktree: true },
+    ],
+  });
+  vi.mocked(listOrchestras).mockResolvedValue([run]);
+  await click("Refresh");
   await click(/^Worker 2 /u);
+  expect(startOrchestra).not.toHaveBeenCalled();
+  expect(region("Agent results").element().textContent).toContain("Build");
   await expect.poll(() => region("Agent results").element().textContent).toContain("Review CSS");
   await userEvent.fill(field("Message to Worker 2"), "Explain this");
   await expect.element(button("Send")).toHaveAttribute("aria-disabled", "true");
-  const run = runFor(vi.mocked(startOrchestra).mock.calls[0]![0]);
   const stopped = { ...run.workers[1]!, phase: "stopped" as const };
   vi.mocked(listOrchestras).mockResolvedValue([{ ...run, workers: [run.workers[0]!, stopped] }]);
   await click("Stop worker");
@@ -634,7 +586,7 @@ it("shows each worker's result and diff, stops only its target, then sends a rev
   await expect.element(field("Message to Worker 2")).toHaveValue("");
 });
 
-it("opens the selected worker's results from a collapsed sidebar without starting a new job", async () => {
+it("opens the selected worker's results by run and node without starting a new job", async () => {
   const { view, project, close } = await setup({ scan: true });
   await view.unmount();
   const member = {
@@ -650,13 +602,7 @@ it("opens the selected worker's results from a collapsed sidebar without startin
     workers: [{ ...member, cli: "opencode", model: "sample/coder", worktree: true }],
   });
   vi.mocked(listOrchestras).mockResolvedValue([batch]);
-  const tree = await render(<RunTree shell={shell} />);
-  await userEvent.click(page.getByText(/Codex · 1 worker · running/u));
-  await userEvent.click(button(/OpenCode · running/u));
-  const selected = shell.getState().orchestrationOpen;
-  expect(selected).toEqual({ runId: batch.id, node: 1 });
-  if (!selected || typeof selected !== "object") throw new Error("No selected run");
-  await tree.unmount();
+  const selected = { runId: batch.id, node: 1 };
   await render(
     <Orchestration shell={shell} project={project} selection={selected} onClose={close} />,
   );

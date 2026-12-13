@@ -169,9 +169,9 @@ export function registerCommands(shell: Workbench): void {
 
   add(
     "agents.orchestrate",
-    "Open Orchestration Studio",
+    "Agent runs and CLIs",
     "Terminal & agents",
-    ["parent", "workers", "agent team", "CLI", "scan", "profiles", "quota", "model"],
+    ["orchestration", "parent", "workers", "runs", "CLI", "scan", "profiles", "quota", "model"],
     () => shell.setState({ ...shell.getState(), orchestrationOpen: true, navSheet: false }),
   );
   add(

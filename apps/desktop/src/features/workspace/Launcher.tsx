@@ -546,7 +546,7 @@ export function Launcher({
   const worktreeReason = shell.tabs.launcherWorktreeReason(launcher);
   const actions = {
     orchestration: {
-      label: "Orchestration",
+      label: "Agent runs and CLIs",
       icon: <AgentMark />,
       run: () => shell.commands.run("agents.orchestrate"),
     },

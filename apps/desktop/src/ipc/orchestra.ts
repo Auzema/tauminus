@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { commands } from "./bindings.ts";
+import { commands, type AgentKeyView } from "./bindings.ts";
 import { hasNativeWindow } from "./lifecycle.ts";
 import { SessionCommandError } from "./sessions.ts";
 
@@ -29,6 +29,7 @@ export type OrchestraPhase = "queued" | "running" | "completed" | "failed" | "st
 export interface OrchestraNode extends OrchestraTarget {
   id: string;
   phase: OrchestraPhase;
+  terminal?: boolean;
   output: string;
   error: string;
   events: string[];
@@ -40,6 +41,7 @@ export interface OrchestraNode extends OrchestraTarget {
 }
 
 export interface OrchestraRun {
+  parentKey?: AgentKeyView;
   id: string;
   prompt: string;
   parent: OrchestraNode;
@@ -49,6 +51,8 @@ export interface OrchestraRun {
 type Request =
   | { action: "start"; plan: OrchestraPlan }
   | { action: "list"; known?: Record<string, number> }
+  | { action: "screen"; runId: string; nodeId: string; offset: number }
+  | { action: "keys"; runId: string; nodeId: string; generation: number; text: string }
   | { action: "stop"; runId: string; nodeId?: string }
   | { action: "send"; runId: string; nodeId: string; message: string };
 
@@ -67,6 +71,7 @@ function isNode(value: unknown): value is OrchestraNode {
       (key) => typeof value[key] === "string",
     ) &&
     (value["hostId"] === null || typeof value["hostId"] === "string") &&
+    (value["terminal"] === undefined || typeof value["terminal"] === "boolean") &&
     typeof value["phase"] === "string" &&
     ["queued", "running", "retrying", "completed", "failed", "stopped"].includes(value["phase"]) &&
     typeof value["startedMs"] === "number" &&
@@ -87,6 +92,12 @@ function isRun(value: unknown): value is OrchestraRun {
     isRecord(value) &&
     typeof value["id"] === "string" &&
     typeof value["prompt"] === "string" &&
+    (value["parentKey"] === undefined ||
+      (isRecord(value["parentKey"]) &&
+        (value["parentKey"]["hostId"] === null ||
+          typeof value["parentKey"]["hostId"] === "string") &&
+        typeof value["parentKey"]["instance"] === "string" &&
+        typeof value["parentKey"]["runtimeId"] === "string")) &&
     isNode(value["parent"]) &&
     Array.isArray(value["workers"]) &&
     value["workers"].every(isNode)
@@ -168,6 +179,57 @@ export async function stopOrchestra(runId: string, nodeId?: string): Promise<voi
 export async function sendOrchestra(runId: string, nodeId: string, message: string): Promise<void> {
   await dispatch({ action: "send", runId, nodeId, message });
   changed();
+}
+
+export interface WorkerTerminalPage {
+  generation: number;
+  offset: number;
+  reset: boolean;
+  data: string;
+  live: boolean;
+  cols: number;
+  rows: number;
+}
+
+export async function readWorkerTerminal(
+  runId: string,
+  nodeId: string,
+  offset: number,
+): Promise<WorkerTerminalPage> {
+  const value = await dispatch({ action: "screen", runId, nodeId, offset });
+  if (
+    !isRecord(value) ||
+    typeof value["generation"] !== "number" ||
+    !Number.isSafeInteger(value["generation"]) ||
+    typeof value["offset"] !== "number" ||
+    !Number.isSafeInteger(value["offset"]) ||
+    value["offset"] < 0 ||
+    typeof value["reset"] !== "boolean" ||
+    typeof value["data"] !== "string" ||
+    value["data"].length > 65536 ||
+    typeof value["live"] !== "boolean" ||
+    value["cols"] !== 100 ||
+    value["rows"] !== 28
+  )
+    throw new Error("Unexpected worker terminal response.");
+  return {
+    generation: value["generation"],
+    offset: value["offset"],
+    reset: value["reset"],
+    data: value["data"],
+    live: value["live"],
+    cols: value["cols"],
+    rows: value["rows"],
+  };
+}
+
+export async function sendWorkerKeys(
+  runId: string,
+  nodeId: string,
+  terminalGeneration: number,
+  text: string,
+): Promise<void> {
+  await dispatch({ action: "keys", runId, nodeId, generation: terminalGeneration, text });
 }
 
 export type OrchestraRequest = Request;

@@ -14,8 +14,6 @@ type DetailsProps = {
   state: CatalogState;
   agent: Agent;
   online: boolean;
-  model?: string;
-  onModel?: (model: string) => void;
 };
 
 export function CliDetails(props: DetailsProps) {
@@ -33,13 +31,11 @@ export function CliDetails(props: DetailsProps) {
 
 type Inspection = { busy: true } | { info: CliInfo } | { error: string };
 
-function Disclosure({ state, agent, reason, model, onModel }: DetailsProps & { reason: string }) {
+function Disclosure({ state, agent, reason }: DetailsProps & { reason: string }) {
   const id = useId();
   const [inspection, setInspection] = useState<Inspection>();
   const request = useRef<Promise<CliInfo> | undefined>(undefined);
-  const [manual, setManual] = useState("");
-  const selected = model ?? manual;
-  const update = onModel ?? setManual;
+  const [selected, update] = useState("");
 
   // Inspect only on an explicit open or refresh. A late response must not
   // reopen the panel or overwrite a newer inspection.
@@ -64,7 +60,7 @@ function Disclosure({ state, agent, reason, model, onModel }: DetailsProps & { r
     }
     request.current = undefined;
     setInspection(undefined);
-    setManual("");
+    update("");
   }
 
   return (
@@ -112,7 +108,6 @@ function Disclosure({ state, agent, reason, model, onModel }: DetailsProps & { r
                 info={inspection.info}
                 selected={selected}
                 update={update}
-                manual={!onModel}
               />
             </>
           )}
@@ -175,12 +170,10 @@ function CliModels({
   info,
   selected,
   update,
-  manual,
 }: Pick<DetailsProps, "state" | "agent"> & {
   info: CliInfo;
   selected: string;
   update: (model: string) => void;
-  manual: boolean;
 }) {
   const isOpenCode = agent.cli === "opencode";
   const model = selected.trim();
@@ -229,20 +222,18 @@ function CliModels({
           </Field>
         )
       )}
-      {manual && (
-        <Field label="Model to check">
-          {(p) => (
-            <TextInput
-              {...p}
-              value={selected}
-              onChange={(e) => update(e.currentTarget.value)}
-              placeholder={isOpenCode ? "provider/model" : "Model ID"}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          )}
-        </Field>
-      )}
+      <Field label="Model to check">
+        {(p) => (
+          <TextInput
+            {...p}
+            value={selected}
+            onChange={(e) => update(e.currentTarget.value)}
+            placeholder={isOpenCode ? "provider/model" : "Model ID"}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        )}
+      </Field>
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"

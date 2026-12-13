@@ -29,6 +29,10 @@ fn command(args: &[String]) -> Result<Value, String> {
         [op, cli, rest @ ..] if op == "models" && rest.len() <= 1 => {
             Ok(json!({"action":op,"cli":cli,"project":rest.first()}))
         }
+        [op, run] if matches!(op.as_str(), "check" | "watch") => Ok(json!({"action":op,"run":run})),
+        [op, flag] if op == "run" && flag == "--notify" => {
+            Ok(json!({"action":"run","plan":input()?}))
+        }
         [op] if op == "run" => Ok(json!({"action":op,"plan":input()?})),
         [op, run, rest @ ..]
             if matches!(op.as_str(), "wait" | "read" | "stop") && rest.len() <= 1 =>
@@ -67,15 +71,39 @@ fn exchange(request: Value) -> Result<Value, String> {
         .map_err(|_| "Studio did not return a complete reply. Check Runs before retrying.".into())
 }
 
+// A background tool can sleep on a tab-bound notification. Returning from
+// that tool wakes the parent CLI without typing into its terminal.
+fn invoke(args: &[String]) -> Result<Value, String> {
+    let mut response = exchange(command(args)?)?;
+    let batch = args.first().is_some_and(|arg| arg == "run")
+        && args.get(1).is_some_and(|flag| flag == "--notify");
+    if batch {
+        let Some(id) = response["run"].as_str().map(str::to_owned) else {
+            return Ok(response);
+        };
+        eprintln!("Tauminus started run {id}");
+        response = exchange(json!({"action":"watch","run":id,"batch":true}))?;
+    }
+    if batch || args.first().is_some_and(|arg| arg == "watch") {
+        while response["active"] == true
+            && response["messages"].as_array().is_some_and(|messages| {
+                messages.is_empty() || (batch && messages.iter().all(|m| m["event"] == "completed"))
+            })
+        {
+            let id = response["run"].as_str().ok_or("Missing run ID")?;
+            response = exchange(json!({"action":"watch","run":id,"batch":batch}))?;
+        }
+    }
+    Ok(response)
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "docs" | "--help" | "help" | "-h") {
         println!("{GUIDE}");
         return;
     }
-    let result = command(&args)
-        .and_then(exchange)
-        .unwrap_or_else(|error| json!({"error":error}));
+    let result = invoke(&args).unwrap_or_else(|error| json!({"error":error}));
     println!("{result}");
     if result.get("error").is_some() {
         std::process::exit(1);

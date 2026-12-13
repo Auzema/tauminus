@@ -3,7 +3,7 @@
 
 # Tauminus Studio for Windows
 
-Run the x64 setup and choose Launch Tauminus Studio on the final page. The welcome guide opens automatically on a fresh profile. Use the Guide button in Orchestration to replay it. Keep `tauminus-worker.exe` and the
+Run the x64 setup and choose Launch Tauminus Studio on the final page. The welcome guide opens automatically on a fresh profile. To replay it, open **Agent runs and CLIs** from the command palette and choose **Guide**. Keep `tauminus-worker.exe` and the
 `guard-helper` folder next to `Tauminus-Studio.exe`. The preview uses its own
 application identifier for local settings and saved projects. It does not
 subscribe to the upstream stable release feed. It requires WebView2.
@@ -27,35 +27,30 @@ POSIX SSH connections are eligible. Keep Studio and the parent tab open.
 The helper is scoped to the tab and its child processes. Closing the parent
 requests cancellation. A lost connection cannot prove that a remote task
 stopped. Check its state before repeating work. The portable guide is in
-[studio-workers.md](studio-workers.md). Manual Team setup is optional.
+[studio-workers.md](studio-workers.md).
 
-## Set up a manual team
+## Follow a run
 
-1. Add a project on this computer. For a remote worker, add and connect a
-   Linux SSH host, verify its identity and register its project separately.
-   The two project folders may contain different checkouts.
-2. In Agents, open Orchestration. Use the guide or open the CLI settings.
-   Scan once per host. Sign in through the selected CLI on that machine.
-   Only enable CLIs you trust. Check your provider's usage and billing terms.
-3. Choose which CLIs may coordinate work and which may receive it. Review the
-   local launch mode. Full access can change files and run tools without asking
-   again. Only approve it on a machine and in a project where this is intended.
-4. Select a parent and one worker. Start with a small read-only task such as
-   finding the project's test command. Review the CLI, folder and model in the
-   native confirmation before starting the run.
-5. Expand the parent under Agents to see worker branches and hosts. Select a
-   row to open that worker's results. Open the run to compare replies and changes. For parallel edits use a
-   separate task checkout for each worker. Git worktrees isolate files, but
-   share the Git repository and other resources. A checkout remains on disk for
-   review. Nothing is automatically merged, committed or pushed.
+Click the parent session in **Agents** to expand or collapse its workers.
+Each row shows the CLI icon and a task ID such as `worker-3`. The same
+agent in a different tab has its own list. A new batch opens the tree and
+the last worker finishing folds it. Open the parent again to review replies.
+Use the session menu to focus the parent terminal.
+
+Select a child to see its terminal, destination, branch, events or result.
+You can answer prompts directly in a running terminal. Paste is disabled.
+Closing the viewer leaves work running. When a report arrives, Studio
+closes that worker's terminal and retains the last 128 KiB for replay.
+Open **Agent runs and CLIs → Runs** to compare results, cancel work or
+send a follow-up after the batch finishes.
+
+The agent in your tab proposes workers for each request. Use **CLIs & accounts**
+to limit what each CLI can do on each host. The native approval dialog shows
+the proposed workers, destinations and permissions. Review them before
+starting. For parallel edits, ask for separate Git worktrees. Review the
+changes before merging.
 
 ## What travels where
-
-The desktop sends the request to the selected parent CLI. It asks for a plan,
-starts the approved worker processes, then passes their text replies and status
-to the parent for review. A worker with an explicit assignment keeps it. Other
-workers receive a task from the plan. An interactive parent can propose a different set of workers each time.
-The native review fixes the roster, destinations and permission flags for that batch.
 
 The desktop uses each machine's existing CLI account. A model ID selects a model,
 not an account. A Codex profile or OpenCode agent name refers to an existing CLI
@@ -73,8 +68,8 @@ access. Configure a matching provider ID in OpenCode before launching it.
 
 ## OpenCode credit fallback
 
-Select an OpenCode model as `provider/model`. Optionally select an ordered list of
-other providers and approve those destinations with the run. A credit or quota
+Ask the agent for an OpenCode model as `provider/model`. You can name fallback
+providers in order of preference. Review the proposed destinations before approval. A credit or quota
 error from OpenCode can trigger a decision by the parent. The parent may decline.
 An unapproved model is refused. Each approved provider can be used once for
 that assignment. A generic rate limit or authentication error does not switch
@@ -85,15 +80,29 @@ of repeating edits.
 
 ## Preview limits
 
-- Orchestration uses a bounded series of headless turns. A follow-up after a
-  batch starts a new CLI turn with prior context. It does not attach to an
-  arbitrary terminal or resume a provider's interactive session.
-- Custom launchers must accept a prompt on standard input and print their
-  answer on standard output. Their own configuration controls tool permissions.
+- The helper runs inside a local parent tab launched from Coding agents.
+  Claude Code receives a hint to use it. Other supported parents may need
+  an explicit request to read `TAUMINUS_WORKER docs`. A background tool
+  can notify its parent when it returns. Studio never types into the
+  parent prompt. A CLI without background notifications can wait directly.
+- A batch contains one to six tasks. Up to two workers run concurrently
+  across batches. Windows can refuse a local launch under memory pressure.
+  Interactive turns have a 30-minute limit. A CLI that omits its requested
+  report may stay open. Check its terminal before stopping or retrying it.
+- OpenCode with explicit fallback models uses structured events to check
+  prior tool use, so it shows events and results without a live terminal.
+  Follow-ups start a fresh turn with the previous task and answer.
 - The recent run list is in memory. Keep Studio open while a run is active.
   If an SSH connection is lost, check the host before retrying an edit.
 - Usage and sign-in information depend on what the selected CLI exposes.
   The browser test fixtures are simulations. This Windows build uses native IPC.
+
+## Design references
+
+We studied how Herdr links [child terminals](https://github.com/herdrdev/herdr-core/blob/2df14d7dde7cbe1160e536e544d3c96f52bd3225/crates/herdr-core/src/terminals.rs)
+to parents, [groups agent rows](https://github.com/herdrdev/herdr-app/blob/3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885/defaults/mods/agents/main.js#L173-L287)
+and [accepts agent requests](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/src/app/api/agents.rs#L140-L250).
+Studio uses its own session keys, launcher, SSH connections and helper.
 
 ## Source and licensing
 

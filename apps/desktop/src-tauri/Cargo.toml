@@ -102,7 +102,7 @@ zeroize.workspace = true
 tauminus-guard = { path = "../../../crates/tauminus-guard" }
 # Already locked through the native adapters. GetProcessTimes binds a
 # credential-free emulator selection to the owner process's creation time.
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemInformation"] }
 
 [target.'cfg(unix)'.dependencies]
 # Already in the tree; the open flags of files sent to `rz` (through its

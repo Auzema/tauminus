@@ -945,8 +945,8 @@ export function SettingsDialog({
             )}
             <div className="tm-set-block space-y-2">
               <p className="tm-set-desc">
-                Use New tab for a single agent. In Orchestration Studio, choose which CLIs can plan
-                or run tasks, inspect accounts and review the team before starting.
+                Open a coding agent in a new tab and ask it to delegate work. In Agent runs and
+                CLIs, check CLI permissions and accounts or follow active runs.
               </p>
               {historyShell && (
                 <Button
@@ -958,7 +958,7 @@ export function SettingsDialog({
                     })
                   }
                 >
-                  Open Orchestration Studio
+                  Agent runs and CLIs
                 </Button>
               )}
             </div>

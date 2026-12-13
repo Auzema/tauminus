@@ -51,6 +51,8 @@ export function simulate(request: OrchestraRequest) {
   }
   const run = runs.find((item) => item.id === request.runId);
   if (!run) throw new Error("Run not found.");
+  if (request.action === "screen" || request.action === "keys")
+    throw new Error("A worker terminal requires the desktop app.");
   for (const item of [run.parent, ...run.workers]) {
     if (
       request.nodeId &&

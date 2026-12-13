@@ -791,7 +791,7 @@ it("reads the host agent inventory and rescans only when requested", async () =>
     />,
   );
   await expect
-    .element(screen.getByText(/^Use New tab for a single agent\. In Orchestration Studio/u))
+    .element(screen.getByText(/^Open a coding agent in a new tab and ask it to delegate work/u))
     .toBeVisible();
   await expect.element(screen.getByText(/^Not checked yet\./u)).toBeVisible();
   // A custom command has no check, so its status source shows before any.

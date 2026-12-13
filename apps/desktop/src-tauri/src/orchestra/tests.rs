@@ -45,6 +45,7 @@ fn test_node(id: &str, target: Target, root: &str) -> Node {
         target,
         id: id.to_owned(),
         phase: Phase::Queued,
+        terminal: false,
         output: String::new(),
         error: String::new(),
         events: Vec::new(),
@@ -56,13 +57,15 @@ fn test_node(id: &str, target: Target, root: &str) -> Node {
     }
 }
 
-fn job(root: &str) -> Arc<Job> {
+pub(super) fn job(root: &str) -> Arc<Job> {
     let mut worker = sample("opencode");
     worker.model = "first/coder".into();
     worker.fallback_models = vec!["second/coder".into()];
     Arc::new(Job {
+        terminals: Default::default(),
         revision: 1.into(),
         view: std::sync::Mutex::new(View {
+            parent_key: None,
             id: "test".into(),
             prompt: "Fix the test".into(),
             parent: test_node("parent", sample("claude-code"), root),
@@ -119,6 +122,7 @@ fn destination(node: &Node, program: &std::path::Path) -> Destination {
         project: ProjectId::parse("one").unwrap(),
         origin: None,
         remote: None,
+        pty: None,
     }
 }
 

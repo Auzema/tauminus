@@ -7,6 +7,7 @@
 pub(crate) mod bridge;
 mod engine;
 mod process;
+mod terminal;
 #[cfg(test)]
 mod tests;
 
@@ -197,6 +198,17 @@ enum Request {
         #[serde(default)]
         known: std::collections::BTreeMap<String, u64>,
     },
+    Screen {
+        run_id: String,
+        node_id: String,
+        offset: u64,
+    },
+    Keys {
+        run_id: String,
+        node_id: String,
+        generation: u64,
+        text: String,
+    },
     Stop {
         run_id: String,
         node_id: Option<String>,
@@ -232,6 +244,7 @@ struct Node {
     target: Target,
     id: String,
     phase: Phase,
+    terminal: bool,
     output: String,
     error: String,
     events: Vec<String>,
@@ -269,6 +282,8 @@ impl Node {
 
 #[derive(Clone, Serialize)]
 struct View {
+    #[serde(rename = "parentKey", skip_serializing_if = "Option::is_none")]
+    parent_key: Option<crate::agents::AgentKeyView>,
     id: String,
     prompt: String,
     parent: Node,
@@ -303,9 +318,11 @@ struct Destination {
     project: ProjectId,
     origin: Option<String>,
     remote: Option<Arc<dyn HostExec>>,
+    pty: Option<terminal::Launch>,
 }
 
 struct Job {
+    terminals: terminal::Group,
     revision: AtomicU64,
     view: Mutex<View>,
     stop: Vec<watch::Sender<bool>>,
@@ -323,7 +340,25 @@ impl Job {
         f(&mut view)
     }
     fn node<T>(&self, index: usize, f: impl FnOnce(&mut Node) -> T) -> T {
-        self.edit(|v| f(v.node_mut(index)))
+        let (result, notice) = self.edit(|v| {
+            let node = v.node_mut(index);
+            let was_live = node.phase.live();
+            let result = f(node);
+            let notice = (index > 0 && was_live && !node.phase.live())
+                .then(|| (node.id.clone(), node.phase));
+            (result, notice)
+        });
+        if let Some((id, phase)) = notice {
+            self.terminals.notice(
+                &id,
+                match phase {
+                    Phase::Completed => "completed",
+                    Phase::Stopped => "stopped",
+                    _ => "failed",
+                },
+            );
+        }
+        result
     }
     fn stopped(&self, index: usize) -> bool {
         *self.stop[index].borrow()
@@ -356,7 +391,13 @@ impl Runs {
     fn find(&self, id: &str) -> Result<Arc<Job>, CommandError> {
         self.history()
             .iter()
-            .find(|job| job.edit(|v| v.id == id))
+            .find(|job| {
+                job.view
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .id
+                    == id
+            })
             .cloned()
             .ok_or_else(|| invalid("This run is no longer in memory."))
     }
@@ -506,7 +547,24 @@ async fn resolve<R: tauri::Runtime>(
     } else {
         None
     };
+    let pty = if !parent && cli != AgentCli::Custom && !target.full_access {
+        let link = crate::agents::launch_link(
+            &app.state::<crate::hosts::Hosts>(),
+            &app.state::<Arc<crate::host_links::SavedLinks>>(),
+            &host,
+        )
+        .await?;
+        Some(terminal::Launch {
+            shells: app.state::<tauminus_app::LocalShells>().inner().clone(),
+            ssh: app.state::<crate::preflight::PreflightState>().1.clone(),
+            link,
+            binding: inventory.host_binding.clone(),
+        })
+    } else {
+        None
+    };
     Ok(Destination {
+        pty,
         host,
         label,
         path: info.path,
@@ -613,6 +671,7 @@ async fn start<R: tauri::Runtime>(
             target,
             id,
             phase: Phase::Queued,
+            terminal: false,
             output: String::new(),
             error: String::new(),
             events: Vec::new(),
@@ -626,12 +685,14 @@ async fn start<R: tauri::Runtime>(
     }
     approve(app, review, nodes[0].target.full_access).await?;
     let view = View {
+        parent_key: None,
         id: format!("{:016x}", rand::random::<u64>()),
         prompt: plan.prompt,
         parent: nodes.remove(0),
         workers: nodes,
     };
     let job = Arc::new(Job {
+        terminals: terminal::Group::default(),
         revision: AtomicU64::new(1),
         view: Mutex::new(view.clone()),
         stop: destinations
@@ -682,6 +743,24 @@ pub(crate) async fn orchestra<R: tauri::Runtime>(
         }
         Request::Start { plan } => {
             serde_json::to_string(&start(&app, *plan).await?).map_err(|e| invalid(e.to_string()))
+        }
+        Request::Screen {
+            run_id,
+            node_id,
+            offset,
+        } => {
+            let job = runs.find(&run_id)?;
+            job.terminals.screen(&node_id, offset)
+        }
+        Request::Keys {
+            run_id,
+            node_id,
+            generation,
+            text,
+        } => {
+            let job = runs.find(&run_id)?;
+            job.terminals.keys(&node_id, generation, text)?;
+            Ok("null".to_owned())
         }
         Request::Stop { run_id, node_id } => {
             let job = runs.find(&run_id)?;

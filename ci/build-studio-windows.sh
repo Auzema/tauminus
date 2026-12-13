@@ -15,7 +15,9 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++ AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 export RC=x86_64-w64-mingw32-windres
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C target-feature=+crt-static"
-export TAURI_CONFIG="$(cat apps/desktop/src-tauri/studio.conf.json)"
+# Let set -e stop the build if the Studio identity cannot be read.
+TAURI_CONFIG="$(cat apps/desktop/src-tauri/studio.conf.json)"
+export TAURI_CONFIG
 t=x86_64-pc-windows-gnu
 guard=apps/desktop/src-tauri/guard-helper
 target_dir=${CARGO_TARGET_DIR:-target}

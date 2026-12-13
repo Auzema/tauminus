@@ -1289,6 +1289,15 @@ pub(crate) fn restore_main_window<R: Runtime>(app: &AppHandle<R>) {
 /// The file whose lock says a Tauminus holds its data folder.
 const INSTANCE_LOCK: &str = "instance.lock";
 
+const STUDIO_ID: &str = "io.github.auzema.tauminus.studio";
+const STUDIO_PREVIEW_2_ID: &str = "io.github.auzema.tauminus.studio.preview2";
+
+/// Preview 2 only checks its own config folder. Reserve its lock even on a
+/// fresh install, so launching that version second also stops before startup.
+fn studio_preview_2_dir(identifier: &str, dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    (identifier == STUDIO_ID).then(|| dir.with_file_name(STUDIO_PREVIEW_2_ID))
+}
+
 /// Whether this process may open the data folder.
 #[derive(Debug)]
 pub(crate) enum DataFolder {
@@ -1316,52 +1325,68 @@ pub(crate) fn hold_data_folder<R: Runtime>(app: &AppHandle<R>, lock: DataFolderL
     app.resources_table().add(lock);
 }
 
-/// Claims the data folder for this launch before anything in it is opened.
+/// Claims the data folders for this launch before anything in them is opened.
 /// `false` when the launch is refused, because another Tauminus holds the
 /// folder or the lock cannot be taken at all: it then says why in a native
 /// message and exits once that is read.
-pub(crate) fn take_data_folder<R: Runtime>(app: &AppHandle<R>, dir: &std::path::Path) -> bool {
+pub(crate) fn take_data_folders<R: Runtime>(app: &AppHandle<R>, dir: &std::path::Path) -> bool {
+    let preview_2 = if cfg!(windows) {
+        studio_preview_2_dir(&app.config().identifier, dir)
+    } else {
+        None
+    };
     let dialogs = app.clone();
-    claim_or_refuse(app, dir, move |text, exit| {
+    claim_or_refuse(app, dir, preview_2.as_deref(), move |text, exit| {
         use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
         dialogs
             .dialog()
             .message(text)
-            .title("Tauminus")
+            .title(dialogs.config().product_name.as_deref().unwrap_or("Tauminus"))
             .kind(MessageDialogKind::Info)
             .show(move |_| exit());
     })
 }
 
-/// `take_data_folder` with the message shown by `tell`. Only a lock this
-/// process holds lets it go on: without one, it cannot know that no other
-/// Tauminus writes the same files.
+/// Publish the locks to Tauri only after every claim succeeds. A refused
+/// launch must release any earlier claim before it asks the user to exit.
 fn claim_or_refuse<R: Runtime>(
     app: &AppHandle<R>,
     dir: &std::path::Path,
+    preview_2: Option<&std::path::Path>,
     tell: impl FnOnce(String, Box<dyn FnOnce() + Send>),
 ) -> bool {
-    match claim_data_folder(dir) {
-        DataFolder::Held(lock) => {
-            hold_data_folder(app, lock);
-            true
-        }
-        DataFolder::Taken => {
-            tracing::info!("another Tauminus holds the data folder; this launch exits");
-            refuse_launch(app, FOLDER_TAKEN.to_owned(), tell);
-            false
-        }
-        DataFolder::Unlockable(error) => {
-            let lock = dir.join(INSTANCE_LOCK);
-            tracing::error!(%error, path = %lock.display(), "the data folder cannot be locked; this launch exits");
-            let text = format!(
-                "Tauminus could not lock its data folder, so it cannot open safely. {}: {error}",
-                lock.display()
-            );
-            refuse_launch(app, text, tell);
-            false
-        }
+    let mut held = Vec::new();
+    for folder in std::iter::once(dir).chain(preview_2) {
+        let text = match claim_data_folder(folder) {
+            DataFolder::Held(lock) => {
+                held.push(lock);
+                continue;
+            }
+            DataFolder::Taken => {
+                tracing::info!("another Tauminus holds the data folder; this launch exits");
+                if preview_2.is_some() {
+                    STUDIO_TAKEN.to_owned()
+                } else {
+                    FOLDER_TAKEN.to_owned()
+                }
+            }
+            DataFolder::Unlockable(error) => {
+                let lock = folder.join(INSTANCE_LOCK);
+                tracing::error!(%error, path = %lock.display(), "the data folder cannot be locked; this launch exits");
+                format!(
+                    "Tauminus could not lock its data folder, so it cannot open safely. {}: {error}",
+                    lock.display()
+                )
+            }
+        };
+        drop(held);
+        refuse_launch(app, text, tell);
+        return false;
     }
+    for lock in held {
+        hold_data_folder(app, lock);
+    }
+    true
 }
 
 /// Builds the main window from its configuration, which is marked not to be
@@ -1380,6 +1405,8 @@ pub(crate) fn open_main_window<R: Runtime>(app: &App<R>) -> tauri::Result<()> {
 /// What a launch refused for the data folder tells the person.
 pub(crate) const FOLDER_TAKEN: &str =
     "Tauminus is already open in another session of this account. Close it there to open it here.";
+const STUDIO_TAKEN: &str = "Tauminus Studio is already running. To switch versions, choose Quit \
+                            from the Studio tray menu, then try again.";
 
 /// Ends a launch refused the data folder, without opening anything in it:
 /// it has no window yet (see `open_main_window`), so `tell` shows `text` on
@@ -2170,6 +2197,118 @@ plugin=org.kde.plasma.digitalclock
     }
 
     #[test]
+    fn studio_reserves_both_profiles_until_cleanup_and_leaves_the_official_app_alone() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let root = tempfile::tempdir().unwrap();
+        let studio: serde_json::Value =
+            serde_json::from_str(include_str!("../studio.conf.json")).unwrap();
+        let id = studio["identifier"].as_str().unwrap();
+        assert_eq!(id, "io.github.auzema.tauminus.studio");
+        let dir = root.path().join(id);
+        let old = studio_preview_2_dir(id, &dir).unwrap();
+        let preview = root.path().join("io.github.auzema.tauminus.studio.preview2");
+        assert_eq!(old, preview);
+        assert!(!old.exists());
+
+        let mut context = mock_context(noop_assets());
+        context.config_mut().identifier = id.to_owned();
+        let app = mock_builder().build(context).unwrap();
+        if cfg!(windows) {
+            assert!(take_data_folders(app.handle(), &dir));
+        } else {
+            // Exercise the same lock protocol on non-Windows test hosts.
+            assert!(claim_or_refuse(app.handle(), &dir, Some(&old), |text, _| {
+                panic!("{text}");
+            }));
+        }
+        // The portable build and Preview 2 each check just their own lock.
+        assert!(matches!(claim_data_folder(&dir), DataFolder::Taken));
+        assert!(matches!(claim_data_folder(&old), DataFolder::Taken));
+        let official = "io.github.kkloudtarus.tauminus";
+        let separate = root.path().join(official);
+        assert!(studio_preview_2_dir(official, &separate).is_none());
+        assert!(matches!(claim_data_folder(&separate), DataFolder::Held(_)));
+
+        app.cleanup_before_exit();
+        assert!(matches!(claim_data_folder(&dir), DataFolder::Held(_)));
+        assert!(matches!(claim_data_folder(&old), DataFolder::Held(_)));
+    }
+
+    #[test]
+    fn either_older_studio_blocks_startup_without_keeping_a_partial_claim() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(STUDIO_ID);
+        let old = root.path().join(STUDIO_PREVIEW_2_ID);
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        for (running, free) in [(&dir, &old), (&old, &dir)] {
+            let other = claim_data_folder(running);
+            assert!(matches!(other, DataFolder::Held(_)));
+            let mut told = None;
+            assert!(!claim_or_refuse(app.handle(), &dir, Some(&old), |text, _| {
+                assert!(matches!(claim_data_folder(free), DataFolder::Held(_)));
+                told = Some(text);
+            }));
+            assert_eq!(told.as_deref(), Some(STUDIO_TAKEN));
+            assert!(matches!(claim_data_folder(running), DataFolder::Taken));
+            assert!(app.get_webview_window("main").is_none());
+        }
+    }
+
+    #[test]
+    fn an_unusable_preview_2_lock_fails_closed_and_preserves_existing_files() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(STUDIO_ID);
+        let old = root.path().join(STUDIO_PREVIEW_2_ID);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(INSTANCE_LOCK), "existing").unwrap();
+        std::fs::create_dir_all(old.join(INSTANCE_LOCK)).unwrap();
+        std::fs::write(old.join("state.db"), "unchanged").unwrap();
+
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        let mut told = None;
+        assert!(!claim_or_refuse(app.handle(), &dir, Some(&old), |text, _| {
+            told = Some(text);
+        }));
+        let lock = old.join(INSTANCE_LOCK);
+        assert!(told.unwrap().contains(&lock.display().to_string()));
+        assert!(lock.is_dir());
+        assert!(matches!(claim_data_folder(&dir), DataFolder::Held(_)));
+        assert_eq!(std::fs::read(dir.join(INSTANCE_LOCK)).unwrap(), b"existing");
+        assert_eq!(std::fs::read(old.join("state.db")).unwrap(), b"unchanged");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_and_studio_exclude_each_other_until_their_handles_close() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        // Same sharing and creation modes as LockProfile in studio-setup.nsi.
+        let setup = || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(dir.path().join(INSTANCE_LOCK))
+        };
+        let running = claim_data_folder(dir.path());
+        assert!(matches!(running, DataFolder::Held(_)));
+        assert_eq!(setup().unwrap_err().raw_os_error(), Some(32));
+        drop(running);
+        let installing = setup().unwrap();
+        let blocked = claim_data_folder(dir.path());
+        assert!(matches!(blocked, DataFolder::Unlockable(_)));
+        drop(installing);
+        assert!(matches!(claim_data_folder(dir.path()), DataFolder::Held(_)));
+    }
+
+    #[test]
     fn a_lock_that_cannot_be_taken_refuses_the_launch_and_says_why() {
         use tauri::test::{mock_builder, mock_context, noop_assets};
 
@@ -2182,7 +2321,9 @@ plugin=org.kde.plasma.digitalclock
         assert!(matches!(claim_data_folder(&dir), DataFolder::Unlockable(_)));
         let app = mock_builder().build(mock_context(noop_assets())).unwrap();
         let mut told = None;
-        assert!(!claim_or_refuse(app.handle(), &dir, |text, _exit| told = Some(text)));
+        assert!(!claim_or_refuse(app.handle(), &dir, None, |text, _exit| {
+            told = Some(text);
+        }));
         let told = told.expect("no message");
         assert!(
             told.starts_with("Tauminus could not lock its data folder"),
@@ -2217,7 +2358,9 @@ plugin=org.kde.plasma.digitalclock
             panic!("the folder was not free");
         };
         let mut told = None;
-        assert!(!claim_or_refuse(app.handle(), &dir, |text, _exit| told = Some(text)));
+        assert!(!claim_or_refuse(app.handle(), &dir, None, |text, _exit| {
+            told = Some(text);
+        }));
         assert_eq!(told.as_deref(), Some(FOLDER_TAKEN));
         assert!(app.get_webview_window("main").is_none());
         drop(other);

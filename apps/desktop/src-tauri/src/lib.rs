@@ -1532,10 +1532,9 @@ pub fn run() -> anyhow::Result<()> {
         .setup(|app| {
             ipc_bounds::attach(app.handle());
             let paths = resolve_paths(app)?;
-            // Before anything in the data folder is opened: another desktop
-            // session of this account can run a Tauminus the single-instance
-            // plugin cannot reach.
-            if !lifecycle::take_data_folder(app.handle(), &paths.config_dir) {
+            // Lock before opening any state. The single-instance plugin cannot
+            // reach another desktop session or Studio Preview 2's separate ID.
+            if !lifecycle::take_data_folders(app.handle(), &paths.config_dir) {
                 return Ok(());
             }
             // Only now: a page is what reaches the app's state, so a launch

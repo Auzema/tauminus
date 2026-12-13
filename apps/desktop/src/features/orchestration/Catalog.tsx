@@ -94,7 +94,6 @@ export function useCatalog(
   return {
     host,
     prefs,
-    scans,
     scan,
     rescan,
     configure,
@@ -106,7 +105,7 @@ export function useCatalog(
 }
 export type CatalogState = ReturnType<typeof useCatalog>;
 
-export function HostSelect({
+function HostSelect({
   hosts,
   host,
   change,
@@ -176,8 +175,8 @@ export function CliSettings({
         </Button>
       </div>
       <p className="orchestra-hint">
-        Choose which CLIs can plan or run tasks on this host. Roles are saved on this device. Open
-        Details to check the CLI’s account and models.
+        Roles set permissions on this host. Your agent chooses workers for each task. Open Details
+        to check accounts and models.
       </p>
       {children}
       {reason && <p className="orchestra-note">{reason}</p>}
@@ -234,10 +233,7 @@ export function CliSettings({
           );
         })}
       </ul>
-      <p className="orchestra-hint">
-        Sign in or switch accounts in the CLI on this host. In Team, enter the name of a saved Codex
-        profile or OpenCode agent.
-      </p>
+      <p className="orchestra-hint">Sign in or switch accounts in the CLI on this host.</p>
     </section>
   );
 }
