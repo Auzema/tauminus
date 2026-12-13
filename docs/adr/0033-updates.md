@@ -32,10 +32,11 @@ checks the key against the public key in `tauri.conf.json`, writes
 attaches them to the draft release. No package install and no app build
 runs in that job.
 
-- Only a `v*` tag may use the `release` environment, the maintainer
-  approves each run of it, and a ruleset lets only repository admins
-  create, move or delete `v*` tags. A manual run signs with a key made
-  for that run, to check the files, and attaches nothing.
+- Only a push of a `v*` tag may use the `release` environment. The
+  maintainer approves each run and only repository admins can create,
+  move or delete these tags. A manual run on a branch or a tag uses
+  `updates-dry-run` and a temporary update key. It keeps workflow
+  artifacts without creating a draft, uploading to R2 or attaching files.
 - The release notes in `latest.json` are the tag's message
   (`git tag -a`).
 
@@ -125,9 +126,18 @@ and `latest.json` names the bundles there.
   only the `/tauminus/` folder.
 - The bucket's S3 keys (`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
   `R2_ENDPOINT`) live in the `release` environment beside the signing
-  key, scoped to that one bucket. A tag's folder is never overwritten;
-  the job fails if it holds files, and checks each file is served
-  before it attaches `latest.json` to the release.
+  key, scoped to that one bucket. The upload must first list the tag's
+  folder successfully and find it empty. Each write uses `If-None-Match: *`
+  so a concurrent upload cannot replace a file. The job checks each
+  stored length against the local file before checking the public URLs.
+- Before attaching `latest.json`, the job downloads every file at its
+  public URL, follows only HTTPS redirects and requires a final HTTP 200
+  with exactly the local bytes. If the host blocks the runner or serves
+  different bytes, the manifest stays off the draft.
+- A retry starts with the same empty-folder check. Once any file has
+  been uploaded, use a new version and tag, even for a partial upload.
+  A cache can keep the old bytes for a year after a bucket object is
+  removed. Never empty a folder to reuse its URLs.
 - Whoever controls the Cloudflare account can replace a bundle, but not
   make the app install it; the worst they can do is make an update
   fail its signature check.
