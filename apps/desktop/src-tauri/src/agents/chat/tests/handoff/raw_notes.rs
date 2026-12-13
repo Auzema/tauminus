@@ -44,8 +44,8 @@ impl Handoff<'_> {
         note
     }
 
-    fn assert_no_note_bytes(&self, raw: &Value) {
-        // A subsequent ordinary write proves the fixture read through the refused paste.
+    fn assert_no_note_bytes(&self, raw: &Value, expected: &mut String) {
+        // Read through a marker so a queued second paste cannot escape the comparison.
         const MARKER: &str = "RAW-READ-BARRIER";
         call(
             &self.app,
@@ -53,11 +53,15 @@ impl Handoff<'_> {
             json!({"id":raw["session"],"data":MARKER}),
         )
         .unwrap();
+        expected.push_str(MARKER);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let bytes = fs::read(self.folder.join("raw-pastes")).unwrap_or_default();
-            if bytes.ends_with(MARKER.as_bytes()) {
-                assert_eq!(bytes, MARKER.as_bytes(), "a refused write reached the PTY");
+            assert!(
+                expected.as_bytes().starts_with(&bytes),
+                "unexpected PTY bytes: {bytes:?}"
+            );
+            if bytes == expected.as_bytes() {
                 return;
             }
             assert!(
@@ -99,41 +103,79 @@ impl Handoff<'_> {
 
         let index: Value =
             serde_json::from_slice(&fs::read(self.folder.join("fixture-index")).unwrap()).unwrap();
-        let registration = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+        let config = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap());
+        let registration = config
             .join("sessions")
             .join(index["record"].as_str().unwrap());
         let original = fs::read(&registration).unwrap();
-        if self.scenario != "first-current" {
-            fs::write(self.folder.join("keep-registration"), []).unwrap();
-        }
-        if self.scenario == "missing-stop" {
-            fs::write(self.folder.join("missing-stop"), []).unwrap();
-        }
         fs::write(self.folder.join("capture-pastes"), []).unwrap();
-        self.acknowledge(&raw["session"], "turn B");
-        assert_eq!(fs::read(&registration).unwrap(), original);
+        if self.scenario == "first-changed" {
+            const B: &str = "bcdbefbf-4144-497f-9104-7e31fc769e8f";
+            fs::write(self.folder.join("select-conversation"), B).unwrap();
+            self.acknowledge(&raw["session"], "finish in A");
+            let mut selected: Value = serde_json::from_slice(&original).unwrap();
+            assert_eq!(selected["sessionId"], raw["conversation"]);
+            selected["sessionId"] = json!(B);
+            let bytes = fs::read(&registration).unwrap();
+            let current: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(current, selected);
+            let transcript = config
+                .join("projects")
+                .join(index["key"].as_str().unwrap())
+                .join(format!("{B}.jsonl"));
+            assert_eq!(fs::metadata(transcript).unwrap().len(), 0);
+        } else {
+            if self.scenario != "first-current" {
+                fs::write(self.folder.join("keep-registration"), []).unwrap();
+            }
+            if self.scenario == "missing-stop" {
+                fs::write(self.folder.join("missing-stop"), []).unwrap();
+            }
+            self.acknowledge(&raw["session"], "turn B");
+            assert_eq!(fs::read(&registration).unwrap(), original);
+        }
         self.report_prompt(&raw, 2, HookReport::Idle);
+        if self.scenario == "first-changed" {
+            let agents = self.app.state::<AgentsState>();
+            let key: AgentKeyView = serde_json::from_value(raw["key"].clone()).unwrap();
+            let row = agents.sessions.row(&key.try_into().unwrap()).unwrap();
+            assert_eq!(raw["conversation"], row.conversation.unwrap().as_str());
+        }
         if self.scenario == "first-current" {
+            // Only the live registration changes after the verified Stop and idle report.
+            assert_eq!(self.prepare_notes(), preview);
             assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
-            self.verify_guarded_paste(&raw, &preview, &mut String::new(), &Value::Null);
-            assert_eq!(self.consume_notes(&preview["notes"]), 1);
-            assert!(self.prepare_notes().is_null());
-            call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
-            return;
+            let mut busy: Value = serde_json::from_slice(&original).unwrap();
+            assert_eq!(busy["status"], "idle");
+            busy["status"] = json!("busy");
+            fs::write(&registration, serde_json::to_vec(&busy).unwrap()).unwrap();
         }
         let paste = format!(
             "\x1b[200~{}\x1b[201~",
-            preview["payload"].as_str().unwrap().trim_end()
+            preview["payload"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches(['\r', '\n'])
         );
-        let write = self.write_note(&raw, &paste, &Value::Null);
         let receipt = self.raw_receipt(&raw, &preview);
-        self.assert_no_note_bytes(&raw);
-        assert!(write.is_err(), "stale preview was accepted: {write:?}");
-        assert!(receipt.is_err(), "stale receipt was accepted: {receipt:?}");
+        let write = self.write_note(&raw, &paste, &Value::Null);
+        let mut wire = String::new();
+        self.assert_no_note_bytes(&raw, &mut wire);
+        assert_eq!(receipt.unwrap_err()["code"], "not_allowed");
+        assert_eq!(write.unwrap_err()["code"], "not_allowed");
         if let Some(recorded) = &recorded {
             assert!(self.raw_receipt(&raw, recorded).is_err());
         }
         assert_eq!(self.prepare_notes(), preview);
+        if self.scenario == "first-current" {
+            fs::write(&registration, original).unwrap();
+            assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
+            self.verify_guarded_paste(&raw, &preview, &mut wire, &Value::Null);
+            self.assert_no_note_bytes(&raw, &mut wire);
+            assert_eq!(self.consume_notes(&preview["notes"]), 1);
+            assert_eq!(self.consume_notes(&preview["notes"]), 0);
+            assert!(self.prepare_notes().is_null());
+        }
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
     }
 
@@ -537,7 +579,7 @@ impl Handoff<'_> {
         } else {
             assert!(self.raw_receipt(&raw, &preview).is_err());
             let write = self.write_note(&raw, "unexpected", &Value::Null);
-            self.assert_no_note_bytes(&raw);
+            self.assert_no_note_bytes(&raw, &mut String::new());
             assert!(write.is_err());
             assert_eq!(self.prepare_notes(), preview);
         }

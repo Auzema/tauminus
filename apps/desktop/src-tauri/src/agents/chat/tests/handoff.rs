@@ -100,7 +100,7 @@ pub(super) fn run(scenario: &str) {
     }
     if matches!(
         scenario,
-        "stale-preview" | "missing-stop" | "first-stale" | "first-current"
+        "stale-preview" | "missing-stop" | "first-stale" | "first-current" | "first-changed"
     ) {
         fixture.check_old_preview(old, first);
         return;

@@ -807,7 +807,8 @@ mod linux {
         id: &str,
     ) -> Option<u64> {
         let (record, _, ticks) = registration(pid, context)?;
-        if record.session_id != id {
+        // A verified Stop can predate new activity in the same conversation.
+        if record.session_id != id || record.status != "idle" {
             return None;
         }
         let transcript = context
@@ -816,7 +817,7 @@ mod linux {
             .join("projects")
             .join(project_key(&record.cwd)?)
             .join(format!("{id}.jsonl"));
-        let epoch = proof.stop.raw_turn(&proof.input, |receipt| {
+        proof.stop.raw_turn(&proof.input, |receipt| {
             receipt.conversation == id
                 && receipt.cwd == record.cwd
                 && receipt.transcript == transcript
@@ -824,8 +825,7 @@ mod linux {
                     .ancestors
                     .iter()
                     .any(|(owner, born)| *owner == pid && *born == ticks)
-        })?;
-        (epoch != 0 || record.status == "idle").then_some(epoch)
+        })
     }
 
     pub(super) fn conversation(

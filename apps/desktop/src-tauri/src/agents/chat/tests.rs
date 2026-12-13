@@ -416,6 +416,16 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
         if body=="wait for note check" and case=="notes-pending-stop":
             hold_stop()
         notify(event)
+        # Switch the same receiver after A's Stop, before the PTY acknowledges it.
+        # B has no submitted prompt or Stop of its own.
+        if case=="first-changed" and body=="finish in A":
+            selected=pathlib.Path("select-conversation").read_text()
+            registration=cfg/"sessions"/record
+            current=json.loads(registration.read_text())
+            assert current["pid"]==pid and current["sessionId"]==sid!=selected
+            (path/(selected+".jsonl")).touch()
+            current["sessionId"]=selected
+            registration.write_text(json.dumps(current))
         if case and (case.startswith(("escaped-enter","idle-ctrl-")) or case in ("idle-empty-enter","idle-feff-enter")):
             with open("stopped-prompts","a") as f: print(json.dumps(body),file=f)
         if body=="ready" and case in ("replay-stop","conflicting-replay"):
@@ -533,6 +543,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "stale-preview",
         "first-stale",
         "first-current",
+        "first-changed",
         "multiline-raw",
         "escaped-enter",
         "escaped-enter-backspace",
