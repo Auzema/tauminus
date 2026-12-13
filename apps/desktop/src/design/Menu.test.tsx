@@ -54,6 +54,11 @@ const menu = () => document.body.querySelector<HTMLElement>('[role="menu"]');
 const focused = () =>
   document.activeElement?.textContent?.replace(/dev-box is disconnected/, "").trim();
 
+/** Waits out the opening animation, which moves and scales the box. */
+const settled = async (el: Element | null | undefined) => {
+  await Promise.all((el?.getAnimations() ?? []).map((a) => a.finished));
+};
+
 describe("Menu", () => {
   it("opens at the pointer on right-click", async () => {
     const screen = await render(<Row log={[]} />);
@@ -62,10 +67,10 @@ describe("Menu", () => {
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 90 }),
     );
     await expect.poll(menu).not.toBeNull();
+    await settled(menu());
     const r = menu()?.getBoundingClientRect();
-    // The opening animation moves the box a few px, so allow for it.
-    expect(Math.abs((r?.left ?? 0) - 120)).toBeLessThan(5);
-    expect(Math.abs((r?.top ?? 0) - 90)).toBeLessThan(5);
+    expect(Math.abs((r?.left ?? 0) - 120)).toBeLessThan(1);
+    expect(Math.abs((r?.top ?? 0) - 90)).toBeLessThan(1);
   });
 
   it("opens under the row from Shift+F10", async () => {
@@ -74,9 +79,10 @@ describe("Menu", () => {
     row.focus();
     await userEvent.keyboard("{Shift>}{F10}{/Shift}");
     await expect.poll(menu).not.toBeNull();
+    await settled(menu());
     const rowBox = row.getBoundingClientRect();
     const box = menu()?.getBoundingClientRect();
-    expect(Math.abs((box?.top ?? 0) - (rowBox.bottom + 2))).toBeLessThan(5);
+    expect(Math.abs((box?.top ?? 0) - (rowBox.bottom + 2))).toBeLessThan(1);
   });
 
   it("opens under the row from the Menu key", async () => {
@@ -112,6 +118,34 @@ describe("Menu", () => {
     expect(focused()).toBe("Add project");
     await userEvent.keyboard("{End}");
     expect(focused()).toBe("Delete");
+  });
+
+  it("offers a set of choices as radio items, the current one checked with a mark", async () => {
+    const log: string[] = [];
+    const items: MenuEntry[] = [
+      { label: "Single", checked: true, run: () => log.push("single") },
+      { label: "Grid", checked: false, reason: "Needs 3 or more panes" },
+      { label: "Stacked", checked: false, run: () => log.push("rows") },
+      "sep",
+      { label: "Equalize Sizes", run: () => log.push("even") },
+    ];
+    const screen = await render(
+      <Menu x={10} y={10} label="Pane layout" items={items} onClose={() => {}} />,
+    );
+    const radios = screen.getByRole("menuitemradio").elements();
+    expect(radios.map((r) => [r.textContent, r.getAttribute("aria-checked")])).toEqual([
+      ["Single", "true"],
+      ["GridNeeds 3 or more panes", "false"],
+      ["Stacked", "false"],
+    ]);
+    expect(radios[0]!.querySelector("svg")).not.toBeNull();
+    expect(radios[2]!.querySelector("svg")).toBeNull();
+    // The arrows move over radio and plain items alike, past the one that does not fit.
+    await expect.poll(() => document.activeElement?.textContent).toBe("Single");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement?.textContent).toBe("Stacked");
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(log).toEqual(["even"]);
   });
 
   it("shows a disabled item's reason and does not run it", async () => {
@@ -282,15 +316,20 @@ describe("Menu keyboard and reasons", () => {
     expect(document.activeElement).toBe(anchor.element());
   });
 
-  it("shows both the hint and the reason of an item", async () => {
+  it("shows the reason and shortcut when a menu opens from the keyboard", async () => {
     const screen = await render(
       <Custom items={[{ label: "Paste", hint: "Ctrl+V", reason: "Clipboard is empty" }]} />,
     );
-    await screen.getByRole("button", { name: "Actions" }).click();
+    screen.getByRole("button", { name: "Actions" }).element().focus();
+    await userEvent.keyboard("{Enter}");
     await expect.poll(menu).not.toBeNull();
     const item = screen.getByRole("menuitem", { name: "Paste", exact: true }).element();
-    expect(item.textContent).toContain("Clipboard is empty");
-    expect(item.textContent).toContain("Ctrl+V");
+    const notes = [...item.querySelectorAll("small")];
+    expect(notes.map((note) => note.textContent)).toEqual(["Clipboard is empty", "Ctrl+V"]);
+    for (const note of notes) {
+      expect(note.getBoundingClientRect().height).toBeGreaterThan(10);
+      expect(note.scrollWidth).toBeLessThanOrEqual(note.clientWidth + 1);
+    }
     expect(item.getAttribute("aria-disabled")).toBe("true");
     await expect
       .element(screen.getByRole("menuitem", { name: "Paste", exact: true }))

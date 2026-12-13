@@ -21,6 +21,7 @@ import type {
   TriggersClient,
 } from "@/ipc/index.ts";
 
+import { Select } from "@/design/Select.tsx";
 import { HighlightFields } from "@/features/hosts/HostEditForm.tsx";
 import { inheritedHighlightSets } from "@/features/hosts/host-edit.ts";
 import { type HostsStore, messageOf } from "@/features/hosts/hosts-store.ts";
@@ -121,14 +122,18 @@ export function HighlightSettings({
   );
 
   return (
-    <section aria-label="Highlights and triggers" className="tm-set-rows">
-      <h3>Highlights and triggers</h3>
+    <section aria-label="Highlights and triggers" className="tm-hl">
       {hostId === undefined ? (
         <>
-          <div>
+          {/* As the reference's action rows: what it is in one line, its button at the right. */}
+          <div className="tm-hl-head">
+            <div>
+              <h3 className="tm-set-label">Highlights and triggers</h3>
+              <p className="tm-set-desc">Colour or act on what a pattern matches in a terminal.</p>
+            </div>
             <button
               type="button"
-              className={BUTTON}
+              className="tm-btn tm-btn-secondary"
               onClick={() => leaveEditor(() => setDraft(draftFor()))}
             >
               New set
@@ -152,26 +157,22 @@ export function HighlightSettings({
               onCancel={() => leaveEditor(() => setDraft(undefined))}
             />
           )}
-          {state.loaded && state.sets.length === 0 && !draft && (
-            <p className="opacity-70">
-              No highlight sets yet. A set colours what its patterns match in a terminal; attach it
-              to hosts and groups in their settings, or apply it to every session here.
-            </p>
+          {state.sets.length > 0 && (
+            <ul aria-label="Highlight sets" className="tm-hl-sets">
+              {state.sets.map((set) => (
+                <SetRow
+                  key={set.id}
+                  id={set.id}
+                  name={set.name}
+                  rules={set.rules.length}
+                  isDefault={set.rank !== null && set.rank !== undefined}
+                  onEdit={edit}
+                  onDelete={remove}
+                  onDefault={setDefault}
+                />
+              ))}
+            </ul>
           )}
-          <ul aria-label="Highlight sets" className="flex flex-col gap-1">
-            {state.sets.map((set) => (
-              <SetRow
-                key={set.id}
-                id={set.id}
-                name={set.name}
-                rules={set.rules.length}
-                isDefault={set.rank !== null && set.rank !== undefined}
-                onEdit={edit}
-                onDelete={remove}
-                onDefault={setDefault}
-              />
-            ))}
-          </ul>
         </>
       ) : host && state.loaded ? (
         <fieldset disabled={saving}>
@@ -211,12 +212,12 @@ const SetRow = memo(function SetRow({
   onDefault: (id: string, on: boolean) => void;
 }) {
   return (
-    <li className="flex items-center gap-2">
+    <li>
       <span className="min-w-0 flex-1 truncate">{name}</span>
-      <span className="text-xs opacity-60">
+      <span className="tm-set-desc">
         {rules} {rules === 1 ? "rule" : "rules"}
       </span>
-      <label className="flex items-center gap-1 text-xs">
+      <label className="tm-hl-every">
         <input
           type="checkbox"
           checked={isDefault}
@@ -326,8 +327,7 @@ function SetEditor({
         <p className="text-xs opacity-70">
           Patterns are regular expressions; <code>(?i)</code> ignores case. An earlier rule wins
           where two colour the same text. Other actions run once for each finished line of output,
-          not in full-screen programs; sent text goes through the prod guard, and is not sent at a
-          password prompt.
+          not in full-screen programs; sent text is not sent at a password prompt.
         </p>
         <ol aria-label="Rules" className="flex flex-col gap-2">
           {rules.map((rule, at) => (
@@ -437,11 +437,13 @@ function RuleEditor({
         </p>
       )}
       <div className="flex flex-wrap items-center gap-3 text-xs">
-        <select
+        <Select
           aria-label={`${label} action`}
+          className="h-7 w-auto min-w-0 text-xs"
           value={action.kind}
-          onChange={(e) => {
-            const kind = ACTIONS.find((a) => a.kind === e.target.value)?.kind;
+          options={ACTIONS.map((a) => ({ value: a.kind, label: a.label }))}
+          onChange={(value) => {
+            const kind = ACTIONS.find((a) => a.kind === value)?.kind;
             if (kind)
               onChange({
                 ...rule,
@@ -449,14 +451,7 @@ function RuleEditor({
                 action: actionOf(kind, action),
               });
           }}
-          className="tm-input w-auto min-h-7 py-0.5 text-xs"
-        >
-          {ACTIONS.map((a) => (
-            <option key={a.kind} value={a.kind}>
-              {a.label}
-            </option>
-          ))}
-        </select>
+        />
         {action.kind === "highlight" && (
           <>
             <ColourPicker
@@ -535,23 +530,19 @@ function ColourPicker({
   return (
     <span className="flex items-center gap-1">
       {children}
-      <select
+      <Select
         aria-label={label}
+        className="h-7 w-auto min-w-0 text-xs"
         value={custom ? "custom" : (value ?? "")}
-        onChange={(e) => {
-          const chosen = e.target.value;
+        options={[
+          { value: "", label: "None" },
+          ...PALETTE_NAMES.map((name, index) => ({ value: String(index), label: name })),
+          { value: "custom", label: "Exact…" },
+        ]}
+        onChange={(chosen) => {
           onChange(chosen === "" ? null : chosen === "custom" ? "#ff8800" : chosen);
         }}
-        className="tm-input w-auto min-h-7 py-0.5 text-xs"
-      >
-        <option value="">None</option>
-        {PALETTE_NAMES.map((name, index) => (
-          <option key={name} value={String(index)}>
-            {name}
-          </option>
-        ))}
-        <option value="custom">Exact…</option>
-      </select>
+      />
       {custom && (
         <input
           type="color"

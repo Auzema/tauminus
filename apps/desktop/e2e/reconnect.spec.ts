@@ -13,7 +13,8 @@ test("a dropped Telnet connection waits for an explicit retry", async ({ page })
   await expect(screen(page)).toContainText("$");
   await frame(page).addHost({ name: "router", address: "10.0.0.1" });
   const editor = await frame(page).editHost("router");
-  await editor.getByLabel("Protocol").selectOption("telnet");
+  await editor.getByRole("button", { name: "Protocol", exact: true }).click();
+  await page.locator('[role=option][data-value="telnet"]').click();
   await editor.getByRole("button", { name: "Save" }).click();
   await frame(page).closeHostTools();
   await frame(page).connectHost("router");

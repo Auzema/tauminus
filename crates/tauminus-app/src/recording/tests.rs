@@ -234,7 +234,7 @@ async fn personal_import_requires_at_least_two_columns_in_headers_and_resizes() 
             recordings.import_cast(cast.as_bytes()).await,
             Err(RecordingError::InvalidCast(message)) if message == reason
         ));
-        assert!(store.list().unwrap().is_empty());
+        assert_eq!(store.list().unwrap(), []);
         assert!(lock(&store.written).is_empty());
     }
     let supported = "{\"version\":2,\"width\":2,\"height\":3}\n[1,\"r\",\"2x4\"]";
@@ -245,6 +245,8 @@ async fn personal_import_requires_at_least_two_columns_in_headers_and_resizes() 
 
 #[tokio::test]
 async fn a_recording_is_the_output_as_asciicast_until_stopped() {
+    const LOGIN: &str = "fixture-228-recording-input";
+
     let (_, vault) = vault();
     vault.create(secret("correct horse")).await.unwrap();
     let store = Arc::new(MemoryStore::default());
@@ -266,7 +268,6 @@ async fn a_recording_is_the_output_as_asciicast_until_stopped() {
         .await
         .unwrap();
     // The real fill path sends this input to the writer while the output tap is active.
-    const LOGIN: &str = "fixture-228-recording-input";
     sessions.write_secret(id, secret(LOGIN)).await.unwrap();
     let (input, _delivered) = input_rx.recv().await.unwrap().at_writer().unwrap();
     assert!(matches!(input, TerminalInput::Secret(value) if value.as_str() == LOGIN));
@@ -488,6 +489,7 @@ async fn a_disk_that_fails_stops_the_recording_and_says_it_was_cut_short() {
         },
         size(),
         None,
+        None,
     )
     .unwrap();
     recorder.output(b"lost");
@@ -529,4 +531,75 @@ async fn a_recording_whose_session_ended_can_be_deleted() {
     recordings.delete(meta.id.clone()).await.unwrap();
     // And a tap put on a session that ended is refused, not left unended.
     assert!(sessions.set_tap(id, TapKind::Recording, None).is_err());
+}
+
+#[tokio::test]
+async fn only_the_recorded_launch_receives_observed_tools() {
+    use crate::recording::timeline::{RecordingAgent, RecordingOrigin};
+    use tauminus_domain::{HostId, HostRef, agent_launch::LaunchToken};
+
+    let (_, vault) = vault();
+    vault.create(secret("fixture passphrase")).await.unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let recordings = Arc::new(Recordings::new(
+        Arc::clone(&store) as Arc<dyn RecordingStore>,
+        Arc::clone(&vault),
+        Arc::clone(&sessions),
+    ));
+    let (id, _events) = session(&sessions);
+    let (other_id, _other_events) = session(&sessions);
+    let host = HostRef::Saved(HostId::parse("web").unwrap());
+    let launch = LaunchToken::parse("ab12ab12ab12ab12ab12ab12ab12ab12").unwrap();
+    let other_launch = LaunchToken::parse("ab34ab34ab34ab34ab34ab34ab34ab34").unwrap();
+    // Both renderer-provided labels identify the same project and session.
+    let origin = |token: Option<LaunchToken>| RecordingOrigin {
+        project: Some("project".into()),
+        session: Some("web/one".into()),
+        agent: token.map(|launch| RecordingAgent {
+            host: host.clone(),
+            launch,
+        }),
+    };
+    let earlier = Instant::now();
+    let one = recordings
+        .start_with_origin(
+            id,
+            size(),
+            "one".into(),
+            None,
+            None,
+            origin(Some(launch.clone())),
+        )
+        .await
+        .unwrap();
+    let other = recordings
+        .start_with_origin(other_id, size(), "other".into(), None, None, origin(None))
+        .await
+        .unwrap();
+    let observed = Instant::now();
+    recordings.tool_observed(id, &host, &other_launch, observed, "WrongLaunch");
+    recordings.tool_observed(id, &HostRef::Local, &launch, observed, "WrongHost");
+    recordings.tool_observed(id, &host, &launch, earlier, "EarlierCall");
+    recordings.tool_observed(id, &host, &launch, observed, "Read");
+    recordings.tool_observed(other_id, &host, &launch, observed, "WrongStream");
+    recordings.stop(id).unwrap();
+    recordings.stop(other_id).unwrap();
+    wait_for(|| {
+        lock(&store.finished).contains_key(&one.id) && lock(&store.finished).contains_key(&other.id)
+    })
+    .await;
+    let cast = store.text(&one.id);
+    let markers: Vec<_> = cast
+        .lines()
+        .skip(1)
+        .map(|row| {
+            let (_, kind, text): (f64, String, String) = serde_json::from_str(row).unwrap();
+            assert_eq!(kind, "m");
+            text
+        })
+        .collect();
+    assert_eq!(markers, ["tauminus:tool:Read"]);
+    assert!(!cast.contains("fixture-private-command"));
+    assert!(!store.text(&other.id).contains("tauminus:"));
 }

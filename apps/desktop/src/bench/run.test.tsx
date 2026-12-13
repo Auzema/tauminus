@@ -7,7 +7,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Workbench } from "@/app/workbench.ts";
 import { openSettingsStorage } from "@/app/settings-storage.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
-import { prepareMixedProfile } from "./mixed.ts";
+import {
+  consumeCursorQueries,
+  isWindowsHome,
+  joinLocalPath,
+  mixedAgentCommand,
+  prepareMixedProfile,
+  remotePayloadPath,
+} from "./mixed.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
@@ -160,6 +167,7 @@ it.each(["echo", "wrong", "silent", "overwritten"] as const)(
     expect(stages).toEqual(stages.toSorted((a, b) => a - b));
     expect(timing.latencyMs).toBeCloseTo(timing.finishedAt - timing.inputAt, 2);
     expect(timing.latencyMs).toBeGreaterThanOrEqual(timing.rendered ? 0 : 1990);
+    expect("timeoutDebug" in timing).toBe(!timing.rendered);
     expect(pane.benchmarkOutput).toBeUndefined();
   },
 );
@@ -212,6 +220,17 @@ it("ignores a title containing the key when that letter was already in the cell"
   expect(sample.echoOutputAt).toBeNull();
   expect(sample.echoParsedAt).toBeNull();
   expect(sample.rendered).toBe(false);
+  expect(sample.timeoutDebug).toMatchObject({
+    cols: 40,
+    rows: 8,
+    x: 7,
+    y: 0,
+    cell: "X",
+    cursorX: 8,
+    cursorY: 0,
+    chunksHex: toHex(`\x1b]0;${sample.key}\x07\x1b[C`),
+  });
+  expect(sample.timeoutDebug?.tail).toContain("ready> X");
 });
 
 it("recognises the new echo when the preceding backspace arrives in the same output", async () => {
@@ -229,6 +248,115 @@ it("recognises the new echo when the preceding backspace arrives in the same out
   expect(pane.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
     "ready> " + next.key,
   );
+});
+
+it("completes cleanly when ConPTY wraps immediately from the right edge", async () => {
+  const pane = await readyPane();
+  const buffer = pane.terminal.buffer.active;
+  const pad = "a".repeat(pane.terminal.cols - 1 - buffer.cursorX);
+  await new Promise<void>((done) => pane.terminal.write(pad, done));
+  expect(buffer.cursorX).toBe(pane.terminal.cols - 1);
+
+  let pendingReposition = "";
+  pane.terminal.onData((input) => {
+    if (input === "\u007f") {
+      pendingReposition = `\x1b[1;${pane.terminal.cols}H`;
+      return;
+    }
+    output(pane, `${pendingReposition}${input}\r\n`);
+    pendingReposition = "";
+  });
+
+  const first = await probe(pane);
+  expect(first.rendered).toBe(true);
+  expect(first.echoOutputAt).not.toBeNull();
+  expect(first.timeoutDebug).toBeUndefined();
+  expect(buffer.cursorX).toBe(0);
+  expect(buffer.baseY + buffer.cursorY).toBe(1);
+
+  const second = await probe(pane);
+  expect(second.rendered).toBe(true);
+  expect(second.echoOutputAt).not.toBeNull();
+  expect(
+    buffer
+      .getLine(0)
+      ?.getCell(pane.terminal.cols - 1)
+      ?.getChars(),
+  ).toBe(second.key);
+  expect(buffer.cursorX).toBe(0);
+  expect(buffer.baseY + buffer.cursorY).toBe(1);
+});
+
+it("completes cleanly when ConPTY repositions from deferred wrap back to the right edge", async () => {
+  const pane = await readyPane();
+  const buffer = pane.terminal.buffer.active;
+  const pad = "a".repeat(pane.terminal.cols - 1 - buffer.cursorX) + " ";
+  await new Promise<void>((done) => pane.terminal.write(pad, done));
+  expect(buffer.cursorX).toBe(pane.terminal.cols);
+  expect(buffer.baseY + buffer.cursorY).toBe(0);
+  expect(
+    buffer
+      .getLine(0)
+      ?.getCell(pane.terminal.cols - 1)
+      ?.getChars(),
+  ).toBe(" ");
+
+  let keys = 0;
+  pane.terminal.onData((input) => {
+    if (input === "\u007f") {
+      // ConPTY erases the last column by overwriting space, leaving deferred wrap.
+      if (keys === 1) output(pane, `\x1b[1;${pane.terminal.cols}H `);
+      return;
+    }
+    keys += 1;
+    output(pane, `\x1b[1;${pane.terminal.cols}H${input}`);
+  });
+
+  const first = await probe(pane);
+  expect(first.rendered).toBe(true);
+  expect(first.echoOutputAt).not.toBeNull();
+  expect(first.timeoutDebug).toBeUndefined();
+  await new Promise<void>((done) => pane.terminal.write("", done));
+  expect(
+    buffer
+      .getLine(0)
+      ?.getCell(pane.terminal.cols - 1)
+      ?.getChars(),
+  ).toBe(" ");
+  expect(buffer.cursorX).toBe(pane.terminal.cols);
+  expect(buffer.baseY + buffer.cursorY).toBe(0);
+
+  const second = await probe(pane);
+  expect(second.rendered).toBe(true);
+  expect(second.echoOutputAt).not.toBeNull();
+  expect(second.timeoutDebug).toBeUndefined();
+  expect(
+    buffer
+      .getLine(0)
+      ?.getCell(pane.terminal.cols - 1)
+      ?.getChars(),
+  ).toBe(second.key);
+  expect(buffer.cursorX).toBe(pane.terminal.cols);
+  expect(buffer.baseY + buffer.cursorY).toBe(0);
+});
+
+it("ignores a title containing the key when the right-edge cell already held it at deferred wrap", async () => {
+  const pane = await readyPane();
+  const buffer = pane.terminal.buffer.active;
+  const pad = "a".repeat(pane.terminal.cols - 1 - buffer.cursorX) + "X";
+  await new Promise<void>((done) => pane.terminal.write(pad, done));
+  expect(buffer.cursorX).toBe(pane.terminal.cols);
+  expect(buffer.baseY + buffer.cursorY).toBe(0);
+
+  pane.terminal.onData((key) => {
+    if (key !== "\u007f") output(pane, `\x1b]0;${key}\x07`);
+  });
+
+  const sample = await probe(pane);
+  expect(sample.firstOutputAt).not.toBeNull();
+  expect(sample.echoOutputAt).toBeNull();
+  expect(sample.echoParsedAt).toBeNull();
+  expect(sample.rendered).toBe(false);
 });
 
 it("does not count a timed-out input's late echo as the next probe", async () => {
@@ -325,6 +453,94 @@ it("reads automatic updates as disabled when constructing the mixed shell's sett
   await prepareMixedProfile({ localHome: async () => "/tmp/tauminus-mixed-test/home" }, settings);
   const loaded = await openSettingsStorage(undefined, settings);
   expect(loaded?.getItem("tauminus.updates.auto")).toBe("0");
+});
+
+it("accepts the runner's Windows scratch home", async () => {
+  const settings = fakeSettings();
+  await prepareMixedProfile(
+    { localHome: async () => "C:\\Temp Folder\\tauminus-mixed-win_1\\home" },
+    settings,
+  );
+  const loaded = await openSettingsStorage(undefined, settings);
+  expect(loaded?.getItem("tauminus.updates.auto")).toBe("0");
+});
+
+it.each([
+  "C:\\Users\\ordinary",
+  "tauminus-mixed-win\\home",
+  "C:tauminus-mixed-win\\home",
+  "C:\\Temp/Other\\tauminus-mixed-win\\home",
+  "C:\\Temp\\tauminus-mixed-win/home",
+])("rejects %s as a benchmark home", async (home) => {
+  await expect(
+    prepareMixedProfile({ localHome: async () => home }, fakeSettings()),
+  ).rejects.toThrow("private HOME");
+});
+
+it("uses native separators and executable names in local fixture paths", () => {
+  const windows = "D:\\Temp\\tauminus-mixed-win\\home\\";
+  const posix = "/tmp/tauminus-mixed-test/home/";
+  expect(isWindowsHome(windows)).toBe(true);
+  expect(isWindowsHome(posix)).toBe(false);
+  expect(isWindowsHome("D:/Temp")).toBe(false);
+  expect(joinLocalPath(windows, "received", "payload.bin")).toBe(
+    "D:\\Temp\\tauminus-mixed-win\\home\\received\\payload.bin",
+  );
+  expect(joinLocalPath(posix, "received", "payload.bin")).toBe(
+    "/tmp/tauminus-mixed-test/home/received/payload.bin",
+  );
+  expect(mixedAgentCommand(windows)).toEqual({
+    executable: "D:\\Temp\\tauminus-mixed-win\\home\\mixed-agent.exe",
+    args: ["flood", "agent", "240"],
+  });
+  expect(mixedAgentCommand(posix)).toEqual({
+    executable: "/tmp/tauminus-mixed-test/home/mixed-agent",
+    args: ["flood", "agent", "240"],
+  });
+});
+
+it.each([
+  ["/", "/source/payload.bin"],
+  ["/fixture/home///", "/fixture/home/source/payload.bin"],
+  ["/fixture/home", "/fixture/home/source/payload.bin"],
+])("joins the SFTP payload to remote home %s", (home, expected) => {
+  expect(remotePayloadPath(home)).toBe(expected);
+});
+
+it("counts coalesced cursor queries even when followed by >16 trailing characters", () => {
+  expect(consumeCursorQueries("", "\x1b[6n0123456789abcdefghij")).toEqual({
+    queries: 1,
+    tail: "hij",
+  });
+});
+
+it("counts multiple cursor queries in a single chunk", () => {
+  expect(consumeCursorQueries("", "pre\x1b[6nmid\x1b[6npost\x1b[6")).toEqual({
+    queries: 2,
+    tail: "\x1b[6",
+  });
+});
+
+it("counts cursor queries split across chunks without double-counting", () => {
+  const twoPart1 = consumeCursorQueries("", "abc\x1b[");
+  expect(twoPart1).toEqual({ queries: 0, tail: "c\x1b[" });
+  const twoPart2 = consumeCursorQueries(twoPart1.tail, "6n trailing");
+  expect(twoPart2).toEqual({ queries: 1, tail: "ing" });
+  expect(consumeCursorQueries(twoPart2.tail, " more text")).toEqual({
+    queries: 0,
+    tail: "ext",
+  });
+
+  const threePart1 = consumeCursorQueries("", "\x1b");
+  expect(threePart1).toEqual({ queries: 0, tail: "\x1b" });
+  const threePart2 = consumeCursorQueries(threePart1.tail, "[6");
+  expect(threePart2).toEqual({ queries: 0, tail: "\x1b[6" });
+  const threePart3 = consumeCursorQueries(threePart2.tail, "n-done");
+  expect(threePart3).toEqual({ queries: 1, tail: "one" });
+  expect(consumeCursorQueries(threePart3.tail, " after")).toEqual({
+    queries: 0,
+    tail: "ter",
+  });
 });
 
 it("excludes a finished flood pane even while its old y lines remain on screen", async () => {

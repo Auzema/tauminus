@@ -9,15 +9,12 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tauminus_domain::{PANE_LAUNCH_FORMAT, PANE_TAG_FORMAT, SshTarget};
+use tauminus_domain::{PANE_LAUNCH_FORMAT, PANE_TAG_FORMAT};
 
 use super::*;
-use crate::fakes::{login, prompter};
-use crate::ports::{
-    BoxFuture, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection, SshConnector,
-    TunnelError,
-};
-use crate::{Connections, SessionConfig};
+use crate::SessionConfig;
+use crate::fakes::login;
+use crate::ports::BoxFuture;
 
 /// The window the host has `pane` in: a split window holds all its panes.
 fn window_of_pane(state: &State, pane: u32) -> String {
@@ -3272,11 +3269,15 @@ mod real {
     use tokio::process::{Child, Command};
 
     use super::*;
+    use crate::fakes::prompter;
     use crate::host_access::SshHosts;
     use crate::host_links::TmuxSessionIdentity;
-    use crate::ports::ControlChannel;
-    use crate::{AttachRequest, Attached, AttachedHow, LiveKey, LoginSource};
-    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
+    use crate::ports::{
+        ControlChannel, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection,
+        SshConnector, TunnelError,
+    };
+    use crate::{AttachRequest, Attached, AttachedHow, Connections, LoginSource, SavedLiveKey};
+    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey, SshTarget};
 
     struct Local {
         tmp: std::path::PathBuf,
@@ -3521,7 +3522,7 @@ mod real {
             Box::pin(async { Err("no background login".into()) })
         }
 
-        fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+        fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
             Box::pin(async { Err("no background login".into()) })
         }
     }
@@ -3687,7 +3688,7 @@ mod real {
         check_cold_agent_paste("path", b"\x1b[200~docs/example.txt\x1b[201~").await;
     }
 
-    async fn check_cold_agent_paste(kind: &str, payload: &[u8]) {
+    async fn start_paste_receiver(server: &Server, enabled: bool, during: bool) {
         const RECEIVER: &str = r#"import os, pathlib, select, sys, time, tty
 root = pathlib.Path(sys.argv[1])
 tty.setraw(0)
@@ -3714,46 +3715,49 @@ while True:
         break
 time.sleep(10)
 "#;
+        let dir = &server.0;
+        if during {
+            std::fs::write(dir.join("hold-note-snapshot"), []).unwrap();
+        }
+        server
+            .tmux(&[
+                "new-session",
+                "-d",
+                "-s",
+                "notes",
+                "python3",
+                "-c",
+                RECEIVER,
+                dir.to_str().unwrap(),
+                if enabled { "h" } else { "l" },
+                if during { "during" } else { "before" },
+            ])
+            .await;
+        let (receipt, initial_mode) = if during {
+            ("initial-mode", !enabled)
+        } else {
+            ("mode", enabled)
+        };
+        wait_for_receiver_mode(dir, receipt, initial_mode).await;
+    }
+
+    async fn wait_for_receiver_mode(dir: &std::path::Path, receipt: &str, enabled: bool) {
+        let expected = if enabled {
+            b"\x1b[?2004;1$y"
+        } else {
+            b"\x1b[?2004;2$y"
+        };
+        until(&format!("receiver confirmed {receipt}"), || {
+            std::fs::read(dir.join(receipt)).is_ok_and(|reply| reply == expected)
+        })
+        .await;
+    }
+
+    async fn check_cold_agent_paste(kind: &str, payload: &[u8]) {
         for (enabled, during) in [(false, false), (true, false), (false, true), (true, true)] {
             let rig = rig("tauminus-cold-note");
             let dir = &rig.server.0;
-            if during {
-                std::fs::write(dir.join("hold-note-snapshot"), []).unwrap();
-            }
-            rig.server
-                .tmux(&[
-                    "new-session",
-                    "-d",
-                    "-s",
-                    "notes",
-                    "python3",
-                    "-c",
-                    RECEIVER,
-                    dir.to_str().unwrap(),
-                    if enabled { "h" } else { "l" },
-                    if during { "during" } else { "before" },
-                ])
-                .await;
-            let mode = if enabled {
-                b"\x1b[?2004;1$y"
-            } else {
-                b"\x1b[?2004;2$y"
-            };
-            let receiver_confirmed =
-                || std::fs::read(dir.join("mode")).is_ok_and(|reply| reply == mode);
-            if during {
-                let initial = if enabled {
-                    b"\x1b[?2004;2$y"
-                } else {
-                    b"\x1b[?2004;1$y"
-                };
-                until("receiver confirmed its initial mode", || {
-                    std::fs::read(dir.join("initial-mode")).is_ok_and(|reply| reply == initial)
-                })
-                .await;
-            } else {
-                until("receiver confirmed its own mode", receiver_confirmed).await;
-            }
+            start_paste_receiver(&rig.server, enabled, during).await;
             let version = rig
                 .server
                 .tmux(&["display-message", "-p", "#{version}"])
@@ -3793,7 +3797,7 @@ time.sleep(10)
                 })
                 .await;
                 std::fs::write(dir.join("set-mode"), []).unwrap();
-                until("receiver confirmed its own mode", receiver_confirmed).await;
+                wait_for_receiver_mode(dir, "mode", enabled).await;
                 until("pane output reached the pending capture", || {
                     lock(&pane.state)
                         .capture_paste
@@ -3831,11 +3835,10 @@ time.sleep(10)
             } else {
                 &[]
             };
-            assert_eq!(std::fs::read(dir.join("final")).unwrap(), wanted);
-            let receipt = if verified { "acknowledged" } else { "withheld" };
-            eprintln!(
-                "tmux {version}, {kind}, enabled={enabled}, during capture={during}: {receipt}, receiver got {} bytes",
-                wanted.len()
+            assert_eq!(
+                std::fs::read(dir.join("final")).unwrap(),
+                wanted,
+                "tmux {version}, {kind}, enabled={enabled}, during capture={during}"
             );
         }
     }
@@ -5001,13 +5004,21 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
         let at = window as usize - 1;
         let host = host_pane_of(world, window);
         let label = format!("{moves:?}: window {window}");
+        // A session on a pane the host moved is ended by the step that moved
+        // the map, or by tmux's refusal of its capture; the end reaches the
+        // view through the session's pump, a moment later.
+        if let Some((_, sink, pane)) = sessions[at].as_ref()
+            && *pane != host
+        {
+            until(
+                &format!("{label}: the session on a pane the host moved ends"),
+                || !lock(&sink.exits).is_empty(),
+            )
+            .await;
+        }
         let live = sessions[at]
             .as_ref()
             .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane == host);
-        let stale_live = sessions[at]
-            .as_ref()
-            .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane != host);
-        assert!(!stale_live, "{label}: still live on a pane the host moved");
         if !live {
             if let Some((old, _, _)) = sessions[at].take() {
                 let _ = world.sessions.close(old);

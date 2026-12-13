@@ -29,7 +29,7 @@ const BARE: &str = "TAUMINUS_TEST_BARE_SYNC_REPOSITORY";
 fn transport(command: &mut Command) -> Scratch {
     let dir = std::env::temp_dir().join(format!("tauminus-git-receiver-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let scratch = Scratch(dir);
+    let scratch = Scratch(dir, None);
     let bare = scratch.0.join("release.git");
     run_test_git(
         &scratch.0,

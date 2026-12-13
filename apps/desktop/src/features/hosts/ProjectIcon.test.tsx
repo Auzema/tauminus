@@ -142,6 +142,24 @@ describe("ProjectIcon", () => {
     expect(client.avatarRequests()).toEqual([]);
   });
 
+  it("shows each forge's vendor mark in its brand token, Bitbucket included", async () => {
+    const client = fakeProjects({
+      folders: [{ host: null, path: "/w/bb" }],
+      repos: [{ host: null, root: "/w/bb", branch: "main", forge: "bitbucket" }],
+    });
+    const { added } = await client.add({ host: null, path: "/w/bb", name: "bb" });
+    const store = new AvatarStore(client);
+    store.setEnabled(false);
+    const screen = await show(store, [{ id: added.id, path: "/w/bb" }]);
+    await expect.poll(() => icons(screen, added.id).marks).toEqual(["bitbucket"]);
+    const mark = screen.container.querySelector<HTMLElement>('[data-icon="bitbucket"]');
+    if (!mark) throw new Error("no Bitbucket mark");
+    expect(mark?.getAttribute("data-mark")).toBe("Bitbucket");
+    expect(mark?.getAttribute("aria-hidden")).toBe("true");
+    expect(mark?.style.getPropertyValue("--tm-mark-tone")).toBe("var(--tm-mark-bitbucket)");
+    expect(getComputedStyle(mark).maskImage).toContain("/logos/bitbucket.svg");
+  });
+
   it("a failed fetch shows the folder icon and no image", async () => {
     const { client, ids } = await projects({ avatars: { octo: null } });
     const store = onStore(client);

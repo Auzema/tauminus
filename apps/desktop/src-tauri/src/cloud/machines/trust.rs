@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{CloudMachineSshView, CommandError, Ec2Machine, failed, safe_word, state};
+use super::{CloudMachineSshView, CommandError, Receipt, failed, safe_word, state};
 use std::fs;
 use std::io::{self, Write as _};
 use std::net::IpAddr;
@@ -32,35 +32,55 @@ fn immutable(path: &Path, expected: &[u8], mismatch: &str) -> Result<(), Command
 
 pub(super) fn config(
     dir: &Path,
-    m: &Ec2Machine,
+    m: &Receipt,
     address: &str,
     key: &str,
 ) -> Result<CloudMachineSshView, CommandError> {
     let address = address.parse::<IpAddr>().map_err(failed)?.to_string();
+    let (account, location) = m.scope.location();
     if ![
-        &m.scope.account,
-        &m.scope.region,
-        &m.instance_id,
-        &m.client_token,
+        account,
+        location,
+        m.instance_id.as_str(),
+        m.client_token.as_str(),
     ]
     .iter()
-    .all(|part| safe_word(part, 128) && part.as_str() != "." && part.as_str() != "..")
+    .all(|part| safe_word(part, 128) && *part != "." && *part != "..")
     {
-        return Err(failed("Invalid EC2 identity"));
+        return Err(failed("Invalid instance identity"));
     }
     let _book = state::Book::open(dir)?;
     let identity = dir
         .join("pins")
-        .join(&m.scope.account)
-        .join(&m.scope.region)
+        .join(account)
+        .join(location)
         .join(&m.instance_id)
         .join(&m.client_token);
-    state::private_dir(&identity).map_err(failed)?;
+    let alias = format!("{}.{}.{}.tauminus", m.instance_id, location, account);
+    let path = pinned_config(&identity, &alias, &address, key, None)?;
+    Ok(CloudMachineSshView {
+        address,
+        host_key: key.into(),
+        config_path: path,
+    })
+}
+
+pub(crate) fn pinned_config(
+    identity: &Path,
+    alias: &str,
+    address: &str,
+    key: &str,
+    generation: Option<&str>,
+) -> Result<String, CommandError> {
+    state::private_dir(identity).map_err(failed)?;
     let known = identity.join("known_hosts");
-    let alias = format!(
-        "{}.{}.{}.tauminus",
-        &m.instance_id, &m.scope.region, &m.scope.account
-    );
+    if let Some(id) = generation {
+        immutable(
+            &identity.join("compute-id"),
+            id.as_bytes(),
+            "The backing VM identity changed",
+        )?;
+    }
     let line = format!("{alias} {key}\n");
     immutable(
         &known,
@@ -71,7 +91,10 @@ pub(super) fn config(
         .to_str()
         .ok_or_else(|| failed("The SSH pin path is not UTF-8."))?
         .replace('\\', "/");
-    if !known.is_absolute() || known_path.contains(['"', '\'', '$', '%', '\n', '\r', '~']) {
+    // OpenSSH expands `%` tokens and `${VAR}` anywhere in the value, and `~`
+    // only as its first character, which an absolute path never has: a `~`
+    // inside, as in a Windows short name like `RUNNER~1`, reaches it as is.
+    if !known.is_absolute() || known_path.contains(['"', '\'', '$', '%', '\n', '\r']) {
         return Err(failed(
             "OpenSSH cannot safely represent the local pin path.",
         ));
@@ -85,12 +108,8 @@ pub(super) fn config(
         config.as_bytes(),
         "The saved SSH configuration changed.",
     )?;
-    tauminus_pty::transfer_recovery::sync_directory(&identity).map_err(failed)?;
-    Ok(CloudMachineSshView {
-        address,
-        host_key: key.into(),
-        config_path: path.to_string_lossy().into_owned(),
-    })
+    tauminus_pty::transfer_recovery::sync_directory(identity).map_err(failed)?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -120,5 +139,29 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), b"complete");
         }
         assert_eq!(fs::read(other).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    fn a_pin_path_with_a_tilde_inside_is_written_as_is_and_token_signs_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF/+r8x67ZzAUv8IZLLT72pEjQB+3gWVHhYNz4Cwkcb9";
+        let short = dir.path().join("RUNNER~1").join("pins");
+        let path = pinned_config(&short, "alias", "192.0.2.1", key, None).unwrap();
+        let known = short
+            .join("known_hosts")
+            .to_str()
+            .unwrap()
+            .replace('\\', "/");
+        let config = fs::read_to_string(path).unwrap();
+        assert!(config.contains(&format!("    UserKnownHostsFile \"{known}\"\n")));
+        for refused in ["100%", "$HOME", "it's"] {
+            let err = pinned_config(&dir.path().join(refused), "alias", "192.0.2.1", key, None)
+                .unwrap_err();
+            assert_eq!(
+                err.message,
+                "OpenSSH cannot safely represent the local pin path."
+            );
+        }
     }
 }

@@ -17,6 +17,28 @@ test.beforeEach(async ({ page }) => {
   await dest.getByRole("button", { name: "Connect to browse" }).click();
   await expect(row(page, "Destination", "app.log")).toBeVisible();
 });
+test("keeps file dates and both metadata sort controls visible in a narrow pane", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const grid = pane(page, "Destination").getByRole("grid");
+  const date = grid.getByRole("row").filter({ hasText: "app.log" }).locator(".c-modified");
+  await expect(date).toBeVisible();
+  await expect(date).not.toHaveText("");
+  expect(await date.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const checkSort = async (name: string) => {
+    const header = grid.getByRole("columnheader", { name, exact: true });
+    const button = header.getByRole("button", { name, exact: true });
+    await button.focus();
+    await page.keyboard.press("Enter");
+    await expect(header).toHaveAttribute("aria-sort", "ascending");
+    await page.keyboard.press("Enter");
+    await expect(header).toHaveAttribute("aria-sort", "descending");
+  };
+  await checkSort("Modified");
+  await checkSort("Permissions");
+});
+
 test("sorts with folders first and supports extended keyboard selection", async ({ page }) => {
   const dest = pane(page, "Destination");
   const rows = dest.locator("tr[data-row]");
@@ -105,7 +127,7 @@ test("an OS drop goes to the folder under the pointer", async ({ page }) => {
 test("changes explicit permissions and confirms deletion scope", async ({ page }) => {
   const dest = pane(page, "Destination");
   await row(page, "Destination", "app.log").click();
-  await dest.getByText("Row actions").click();
+  await dest.getByRole("button", { name: "Row actions", exact: true }).click();
   await dest.getByRole("button", { name: "Permissions", exact: true }).last().click();
   await dest.getByLabel("Octal permissions").fill("600");
   await dest.getByRole("button", { name: "Apply" }).click();

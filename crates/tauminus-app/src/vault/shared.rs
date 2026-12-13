@@ -19,12 +19,13 @@ use super::{
 use crate::ports::{KeyDeriver, Secret, SyncedIdentity};
 use crate::trust::{IdentityPrint, Prints, keyed_digest};
 
-/// The identities `vault` shares, in id order.
+/// The identities `vault` shares, in id order. One kept on this device is never among
+/// them, even with a sharing flag from older data.
 fn shared(vault: &dyn OpenVault) -> Result<Vec<SyncedIdentity>, VaultError> {
     let mut out: Vec<SyncedIdentity> = vault
         .identities()?
         .into_iter()
-        .filter(|identity| identity.sync)
+        .filter(|identity| identity.sync && !identity.device_only)
         .map(|identity| SyncedIdentity {
             certificate: identity.certificate,
             id: identity.id,
@@ -133,7 +134,7 @@ fn synced(identity: Identity) -> (SyncedIdentity, Option<String>, bool, SecretRe
             passphrase: identity.passphrase,
         },
         identity.public_key,
-        identity.sync,
+        identity.sync && !identity.device_only,
         identity.references,
     )
 }
@@ -458,7 +459,10 @@ fn take(
         "one"
     };
     let saved = vault.identity(&identity.id)?;
-    if saved.as_ref().is_some_and(|local| !local.sync) {
+    if saved
+        .as_ref()
+        .is_some_and(|local| !local.sync || local.device_only)
+    {
         notices.push(format!(
             "another device wrote an identity, {name}, under the id of one this device keeps to itself; it was not taken"
         ));
@@ -505,6 +509,7 @@ fn take(
         passphrase: identity.passphrase.clone(),
         public_key,
         sync: true,
+        device_only: false,
         references: SecretRefs::default(),
     }))
 }

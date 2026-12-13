@@ -1,1 +1,19 @@
-{"n":["unzip"],"d":"Extract compressed files in a ZIP archive","o":[{"n":["-l"],"d":"List the contents of a zip file without extracting","a":[{"n":"file","t":"f"}]},{"n":["-c"],"a":[{"n":"file","t":"f"}]},{"n":["-0"],"d":"Extract a zip file created in windows, containing files with non-ascii (chinese) filenames","a":[{"n":"gbk"},{"n":"file","t":"f"}]},{"n":["-d"],"a":[{"n":"destination","t":"d"}]}],"a":[{"n":"file","t":"f"}]}
+{
+  "n": ["unzip"],
+  "d": "Extract compressed files in a ZIP archive",
+  "o": [
+    {
+      "n": ["-l"],
+      "d": "List the contents of a zip file without extracting",
+      "a": [{ "n": "file", "t": "f" }]
+    },
+    { "n": ["-c"], "a": [{ "n": "file", "t": "f" }] },
+    {
+      "n": ["-0"],
+      "d": "Extract a zip file created in windows, containing files with non-ascii (chinese) filenames",
+      "a": [{ "n": "gbk" }, { "n": "file", "t": "f" }]
+    },
+    { "n": ["-d"], "a": [{ "n": "destination", "t": "d" }] }
+  ],
+  "a": [{ "n": "file", "t": "f" }]
+}

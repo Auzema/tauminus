@@ -53,7 +53,7 @@ use tauminus_domain::{
     to_sftp_path,
 };
 
-use crate::connections::{Connections, LiveKey, Login};
+use crate::connections::{Connections, LiveKey, Login, SavedLiveKey};
 use crate::host_links::{HerdrScan, JournalCursor};
 use crate::hosts::HostBook;
 use crate::ports::{
@@ -85,6 +85,7 @@ struct OpenSlots {
 
 #[derive(Clone)]
 struct ExecChannels {
+    generation: u64,
     opens: OpenSlots,
     active: Arc<Semaphore>,
     passive: Arc<Semaphore>,
@@ -92,7 +93,10 @@ struct ExecChannels {
 
 impl ExecChannels {
     fn new(mode: watch::Receiver<u64>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
         Self {
+            generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
             opens: OpenSlots {
                 permits: Arc::new(Semaphore::new(OPENS_PER_HOST)),
                 mode,
@@ -103,8 +107,7 @@ impl ExecChannels {
     }
 
     fn admit(&self, class: OpenClass) -> Result<Arc<ExecPermits>, ExecError> {
-        let busy =
-            |_| ExecError::Unreachable("too many active exec channels on this connection".into());
+        let busy = |_| ExecError::Unreachable(crate::ports::EXEC_CHANNELS_BUSY.into());
         let passive = if matches!(class, OpenClass::Passive) {
             Some(
                 Arc::clone(&self.passive)
@@ -169,7 +172,7 @@ pub trait LoginSource: Send + Sync + 'static {
 
     /// Finds the host's live connection without reading login credentials
     /// or resetting vault idle time.
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>>;
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>>;
 }
 
 /// The logins of the host book, with the vault's identities.
@@ -192,23 +195,17 @@ impl std::fmt::Debug for BookLogins {
 impl LoginSource for BookLogins {
     fn login<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
         Box::pin(async move {
-            let user = self
-                .local_user
-                .as_ref()
-                .ok_or_else(|| "the local user name is unknown".to_owned())?;
+            let user = self.local_user.as_ref();
             Login::resolve_gated(&self.book, &self.vault, host, user, self.gate.as_deref())
                 .await
                 .map_err(|e| e.to_string())
         })
     }
 
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async move {
-            let user = self
-                .local_user
-                .as_ref()
-                .ok_or_else(|| "the local user name is unknown".to_owned())?;
-            LiveKey::resolve(&self.book, host, user)
+            let user = self.local_user.as_ref();
+            LiveKey::saved(&self.book, host, user)
                 .await
                 .map_err(|e| e.to_string())
         })
@@ -269,7 +266,7 @@ impl PreflightLease {
     async fn run_lease(
         &self,
         host: &HostRef,
-        request: ExecRequest,
+        mut request: ExecRequest,
         sink: Option<crate::ports::ExecSink<'_>>,
         stop: Option<crate::ports::StopSignal>,
         dispatch: Option<crate::ports::Dispatch>,
@@ -286,14 +283,14 @@ impl PreflightLease {
             if sink.is_none()
                 && stop.is_none()
                 && dispatch.is_none()
-                && request == crate::listeners::request(OsFamily::Windows)
+                && request == crate::listeners::request(host, OsFamily::Windows)
             {
                 return run_exec_command(
                     &self.channels,
                     OpenClass::Passive,
                     &self.connection,
                     &request.argv.join(" "),
-                    &request,
+                    &mut request,
                     None,
                     None,
                 )
@@ -305,7 +302,6 @@ impl PreflightLease {
             ));
         }
         // The fixed scripts hold newlines; the channel carries them as one plain word.
-        let mut request = request;
         request.argv = crate::preflight::wire_argv(&request.argv);
         let Some(sink) = sink else {
             return self
@@ -442,6 +438,8 @@ impl crate::inventory::HerdrSource for PreflightLease {
 impl PreflightLease {
     fn bound(&self, admission: Option<Arc<dyn QueueFence>>) -> SshBoundExec {
         SshBoundExec {
+            project: None,
+            binding: Some(self.binding.clone()),
             pending: Mutex::default(),
             connection: Arc::clone(&self.connection),
             channels: self.channels.clone(),
@@ -885,12 +883,10 @@ impl SshHosts {
             return Err("This computer is not a saved host".to_owned());
         };
         let connection = if live_only {
-            let admitted = *self.connections.gate(id).mode.borrow();
-            let key = self.logins.live_key(id).await?;
-            self.connections
-                .authorized_live_by(&key, admitted)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| "not connected".to_owned())?
+            self.live_link(host)
+                .await
+                .map_err(LiveLinkMiss::into_reason)?
+                .connection
         } else {
             let login = self.logins.login(id).await?;
             self.connections
@@ -1313,7 +1309,7 @@ enum OpenFailure {
 impl OpenFailure {
     fn text(self) -> String {
         match self {
-            Self::Busy => "too many channel opens are waiting on this host".to_owned(),
+            Self::Busy => crate::ports::EXEC_OPENS_BUSY.to_owned(),
             Self::Failed(why) => why,
         }
     }
@@ -1425,7 +1421,7 @@ async fn login_env(
     channels: &ExecChannels,
     connection: &Arc<dyn SshConnection>,
 ) -> Result<SnapshotEnv, ExecError> {
-    let request = ExecRequest::new(vec![
+    let mut request = ExecRequest::new(vec![
         "sh".into(),
         "-c".into(),
         r#"printf '%s\000' "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"; id -ru"#.into(),
@@ -1435,7 +1431,7 @@ async fn login_env(
         OpenClass::Regular,
         connection,
         &remote_command(&request)?,
-        &request,
+        &mut request,
         None,
         None,
     )
@@ -1478,7 +1474,7 @@ async fn run_command(
         class,
         connection,
         command,
-        &ExecRequest::new(Vec::new()).limited(cap, timeout),
+        &mut ExecRequest::new(Vec::new()).limited(cap, timeout),
         None,
         None,
     )
@@ -1773,7 +1769,7 @@ async fn run_exec_command(
     class: OpenClass,
     connection: &Arc<dyn SshConnection>,
     command: &str,
-    request: &ExecRequest,
+    request: &mut ExecRequest,
     cancel: Option<watch::Receiver<bool>>,
     pending: Option<&Mutex<Option<watch::Receiver<bool>>>>,
 ) -> Result<ExecOutput, ExecError> {
@@ -1786,9 +1782,9 @@ async fn run_exec_command(
         request,
         cancel,
         ExecReceipt {
+            setup: None,
             pending,
-            sent: None,
-            admission: None,
+            ..ExecReceipt::default()
         },
     )
     .await
@@ -1796,14 +1792,15 @@ async fn run_exec_command(
 
 #[derive(Default)]
 struct ExecReceipt<'a> {
+    setup: Option<crate::ports::LocalSetupDispatch>,
     pending: Option<&'a Mutex<Option<watch::Receiver<bool>>>>,
     sent: Option<&'a AtomicBool>,
     /// The decision the command was admitted under: the command is queued
     /// only if it still holds, in the one step the fence makes of the two.
     admission: Option<&'a dyn QueueFence>,
+    project: Option<&'a crate::projects::SavedProjectBinding>,
 }
 
-#[expect(clippy::too_many_arguments, reason = "one exec and what it reports")]
 async fn run_command_noting(
     channels: &ExecChannels,
     class: OpenClass,
@@ -1811,8 +1808,7 @@ async fn run_command_noting(
     command: &str,
     cap: usize,
     timeout: Duration,
-    sent: &AtomicBool,
-    admission: Option<&dyn QueueFence>,
+    receipt: ExecReceipt<'_>,
 ) -> Result<ExecOutput, ExecError> {
     let permits = channels.admit(class)?;
     run_admitted_exec(
@@ -1820,13 +1816,9 @@ async fn run_command_noting(
         permits,
         connection,
         command,
-        &ExecRequest::new(Vec::new()).limited(cap, timeout),
+        &mut ExecRequest::new(Vec::new()).limited(cap, timeout),
         None,
-        ExecReceipt {
-            sent: Some(sent),
-            pending: None,
-            admission,
-        },
+        receipt,
     )
     .await
 }
@@ -1880,7 +1872,7 @@ async fn run_admitted_exec(
     permits: Arc<ExecPermits>,
     connection: &Arc<dyn SshConnection>,
     command: &str,
-    request: &ExecRequest,
+    request: &mut ExecRequest,
     cancel: Option<watch::Receiver<bool>>,
     receipt: ExecReceipt<'_>,
 ) -> Result<ExecOutput, ExecError> {
@@ -1895,9 +1887,29 @@ async fn run_admitted_exec(
     };
     // The caller owns the opened channel before queueing exec. A timed-out
     // open can therefore never start a command in its detached cleanup task.
+    let setup_guard = if let Some(acquire) = receipt.setup {
+        Some(tokio::select! {
+            biased;
+            () = &mut cancelled => return Err(ExecError::Cancelled),
+            guard = tokio::time::timeout_at(deadline, acquire()) => guard.map_err(|_| ExecError::TimedOut)??,
+        })
+    } else {
+        None
+    };
     let dispatched = if let Some(fence) = receipt.admission {
-        // The decision and the queueing are one step (the fence), with
-        // nothing awaited in it, so a cancel is read just before.
+        // The SSH channel is open. Order the committed project read and the
+        // single nonblocking enqueue against writers in every window. The
+        // guard drops before any acknowledgement or output is awaited.
+        let _writers = if let Some(project) = receipt.project {
+            Some(
+                tokio::time::timeout_at(deadline, project.hold())
+                    .await
+                    .map_err(|_| ExecError::TimedOut)?
+                    .map_err(|error| ExecError::ScopeChanged(error.to_string()))?,
+            )
+        } else {
+            None
+        };
         let channel = unsent.channel.as_ref().expect("confirmed SSH channel");
         if ready_now(cancelled.as_mut()) {
             Err(ExecError::Cancelled)
@@ -1916,6 +1928,10 @@ async fn run_admitted_exec(
                 )),
             }
         }
+    } else if receipt.project.is_some() {
+        Err(ExecError::ScopeChanged(
+            "The project launch needs host admission.".into(),
+        ))
     } else {
         let channel = unsent.channel.as_ref().expect("confirmed SSH channel");
         tokio::select! {
@@ -1930,6 +1946,7 @@ async fn run_admitted_exec(
                 },
         }
     };
+    drop(setup_guard);
     if let Err(error) = dispatched {
         if request.stdout_limit == OutputLimit::Drain
             && matches!(error, ExecError::Cancelled | ExecError::TimedOut)
@@ -1947,7 +1964,9 @@ async fn run_admitted_exec(
     if let Some(sent) = receipt.sent {
         sent.store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    let mut stream = unsent.start(request.stdin.clone(), request.atomic_stdin);
+    // The input moves to the channel, never copied: a token in it has one
+    // owner at a time.
+    let mut stream = unsent.start(remote_stdin(request), request.atomic_stdin);
     let read = read_exec(&mut stream.stream.events, &stream.stream.closed, request);
     let result = tokio::select! {
         biased;
@@ -2057,6 +2076,8 @@ async fn read_exec(
 }
 
 struct SshBoundExec {
+    project: Option<Arc<crate::projects::SavedProjectBinding>>,
+    binding: Option<String>,
     connection: Arc<dyn SshConnection>,
     channels: ExecChannels,
     pending: Mutex<Option<watch::Receiver<bool>>>,
@@ -2065,6 +2086,18 @@ struct SshBoundExec {
 }
 
 impl BoundHostExec for SshBoundExec {
+    fn ssh_connection_generation(&self) -> Option<u64> {
+        Some(self.channels.generation)
+    }
+
+    fn ssh_binding(&self) -> Option<&str> {
+        self.binding.as_deref()
+    }
+
+    fn ssh_connection(&self) -> Option<Arc<dyn SshConnection>> {
+        Some(Arc::clone(&self.connection))
+    }
+
     fn default_git_ignore(&self) -> BoxFuture<'_, Result<Option<String>, ExecError>> {
         Box::pin(async {
             let script = concat!(
@@ -2120,6 +2153,31 @@ impl BoundHostExec for SshBoundExec {
         })
     }
 
+    fn git_config_pin<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<PathPin, ExecError>> {
+        Box::pin(async move {
+            let script =
+                format!(r#"p=$1; {REMOTE_CONFIG_FINGERPRINT} && printf '%s:%s' "$id" "$sum""#);
+            let output = self.run(path_probe(script, path)).await?;
+            if output.code != Some(0) || output.truncated || !output.stderr.is_empty() {
+                return Err(pin_changed());
+            }
+            let fields = std::str::from_utf8(&output.stdout).map_err(|_| pin_changed())?;
+            let (device, rest) = fields.split_once(':').ok_or_else(pin_changed)?;
+            let (inode, sha256) = rest.split_once(':').ok_or_else(pin_changed)?;
+            if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(pin_changed());
+            }
+            Ok(PathPin::RemoteGitConfig {
+                path: path.to_owned(),
+                id: DirIdentity {
+                    device: device.parse().map_err(|_| pin_changed())?,
+                    inode: inode.parse().map_err(|_| pin_changed())?,
+                },
+                sha256: sha256.to_owned(),
+            })
+        })
+    }
+
     fn inspect_file<'a>(
         &'a self,
         path: &'a str,
@@ -2148,10 +2206,112 @@ impl BoundHostExec for SshBoundExec {
         })
     }
 
+    fn run_worktree_setup(
+        &self,
+        request: ExecRequest,
+        directory: String,
+        identity: DirIdentity,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        if self.project.is_none() || self.admission.is_none() {
+            return Box::pin(async { Err(pin_changed()) });
+        }
+        self.run_bound(request, None, Some((directory, identity)), None)
+    }
+
+    fn run_worktree_setup_guarded(
+        &self,
+        request: ExecRequest,
+        directory: String,
+        identity: DirIdentity,
+        dispatch: crate::ports::LocalSetupDispatch,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        self.run_bound(request, None, Some((directory, identity)), Some(dispatch))
+    }
+
+    fn fingerprint_git_index<'a>(
+        &'a self,
+        path: &'a str,
+    ) -> BoxFuture<'a, Result<crate::ports::GitIndexFingerprint, ExecError>> {
+        Box::pin(async move {
+            match self.git_config_pin(path).await? {
+                PathPin::RemoteGitConfig { id, sha256, .. } => {
+                    Ok(crate::ports::GitIndexFingerprint { id, sha256 })
+                }
+                _ => Err(pin_changed()),
+            }
+        })
+    }
+
+    fn run_git_branch_merge(
+        &self,
+        request: ExecRequest,
+        common: String,
+        destination: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        self.git_branch_merge(request, common, destination, None)
+    }
+
+    fn run_git_branch_merge_guarded(
+        &self,
+        request: ExecRequest,
+        common: String,
+        destination: String,
+        dispatch: crate::ports::LocalSetupDispatch,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        self.git_branch_merge(request, common, destination, Some(dispatch))
+    }
+
+    fn run_git_transport(
+        &self,
+        request: ExecRequest,
+        common: String,
+        sha256: bool,
+        dispatch: Option<crate::ports::LocalSetupDispatch>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        self.git_transport(request, common, sha256, dispatch)
+    }
+
     fn run_cancellable(
         &self,
         request: ExecRequest,
         cancel: Option<watch::Receiver<bool>>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        self.run_bound(request, cancel, None, None)
+    }
+
+    fn run_cancellable_guarded(
+        &self,
+        request: ExecRequest,
+        cancel: Option<watch::Receiver<bool>>,
+        dispatch: crate::ports::LocalSetupDispatch,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        self.run_bound(request, cancel, None, Some(dispatch))
+    }
+}
+
+impl SshBoundExec {
+    fn run_bound(
+        &self,
+        request: ExecRequest,
+        cancel: Option<watch::Receiver<bool>>,
+        cwd: Option<(String, DirIdentity)>,
+        setup: Option<crate::ports::LocalSetupDispatch>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async move {
+            let command =
+                remote_command_at(&request, cwd.as_ref().map(|(p, id)| (p.as_str(), *id)))?;
+            self.run_command(request, command, cancel, setup, cwd).await
+        })
+    }
+
+    /// Run an encoded command for `request` with its pins, input and dispatch guard.
+    fn run_command(
+        &self,
+        mut request: ExecRequest,
+        command: String,
+        cancel: Option<watch::Receiver<bool>>,
+        setup: Option<crate::ports::LocalSetupDispatch>,
+        cwd: Option<(String, DirIdentity)>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         Box::pin(async move {
             if !self.connection.is_open() {
@@ -2165,38 +2325,53 @@ impl BoundHostExec for SshBoundExec {
             // Keep admission through the post-exit check, including the gap
             // between closing the command's channel and opening the probe.
             let permits = self.channels.admit(class)?;
+            let cwd = cwd.as_ref().map(|(path, id)| (path.as_str(), *id));
             let mut output = run_admitted_exec(
                 &self.channels.opens,
                 Arc::clone(&permits),
                 &self.connection,
-                &remote_command(&request)?,
-                &request,
+                &command,
+                &mut request,
                 cancel,
                 ExecReceipt {
+                    setup,
                     pending: Some(&self.pending),
-                    sent: None,
                     admission: self.admission.as_deref(),
+                    project: self.project.as_deref(),
+                    ..ExecReceipt::default()
                 },
             )
             .await?;
-            if (!request.pins.is_empty() || !request.dispatch_pins.is_empty())
+            let reviewed_index = request.contained_file.is_some()
+                || request
+                    .git_index_transaction
+                    .as_ref()
+                    .is_some_and(|transaction| transaction.reviewed_index.is_some());
+            if (cwd.is_some()
+                || !request.pins.is_empty()
+                || !request.dispatch_pins.is_empty()
+                || reviewed_index)
                 && output.code == Some(124)
                 && output.stdout == PIN_FAILURE.as_bytes()
             {
                 return Err(pin_changed());
             }
-            if !request.pins.is_empty() {
-                let mut verify =
-                    ExecRequest::new(vec!["true".into()]).limited(128, request.timeout);
+            if cwd.is_some() || !request.pins.is_empty() {
+                let check = if cwd.is_some() {
+                    vec![SH_LAUNCHER.into(), "-c".into(), ":".into()]
+                } else {
+                    vec!["true".into()]
+                };
+                let mut verify = ExecRequest::new(check).limited(128, request.timeout);
                 verify.live_only = request.live_only;
-                verify.dispatch_pins = request.pins;
+                verify.dispatch_pins = std::mem::take(&mut request.pins);
                 let rechecked = async {
                     let checked = run_admitted_exec(
                         &self.channels.opens,
                         permits,
                         &self.connection,
-                        &remote_command(&verify)?,
-                        &verify,
+                        &remote_command_at(&verify, cwd)?,
+                        &mut verify,
                         None,
                         ExecReceipt::default(),
                     )
@@ -2217,6 +2392,53 @@ impl BoundHostExec for SshBoundExec {
 const REMOTE_DIRECTORY_ID: &str = r#"test -d "$p" && { stat -L -c "%d:%i" -- "$p" 2>/dev/null || stat -L -f "%d:%i" -- "$p" 2>/dev/null; }"#;
 const REMOTE_PATH_ABSENT: &str = r#"! test -e "$p" && ! test -L "$p""#;
 const REMOTE_FILE_ID: &str = r#"test -f "$p" && ! test -L "$p" && { stat -c "%d:%i" -- "$p" 2>/dev/null || stat -f "%d:%i" -- "$p" 2>/dev/null; }"#;
+
+// Keep the file open while hashing and verify its identity against the pathname on
+// both sides of the read. Only metadata crosses the connection, under the request deadline.
+const REMOTE_CONFIG_FINGERPRINT: &str = concat!(
+    r#"fileid() { test -f "$p" && ! test -L "$p" && { stat -c '%d:%i' -- "$p" 2>/dev/null || stat -f '%d:%i' "$p"; }; }; "#,
+    r#"id=$(fileid) && exec 3<"$p" && "#,
+    r#"opened=$({ stat -Lc '%d:%i' /dev/stdin 2>/dev/null || stat -f '%d:%i'; } <&3) && test "$opened" = "$id" && "#,
+    r#"digest=$(if command -v sha256sum >/dev/null; then sha256sum; elif command -v shasum >/dev/null; then shasum -a 256; else sha256 -q; fi <&3) && "#,
+    r#"exec 3<&- && sum=${digest%% *} && test "$(fileid)" = "$id""#,
+);
+
+/// Name the transaction's leading words and open `check_pins`, which first checks
+/// the contained worktree file when there is one.
+fn append_index_transaction_head(
+    script: &mut String,
+    contained: Option<&(String, String)>,
+) -> Result<(), ExecError> {
+    let Some((_, relative)) = contained else {
+        script.push_str("gd=$1; cdpath=$2; ref=$3; shift 3; gi=$gd/index; check_pins() { ");
+        return Ok(());
+    };
+    if relative.is_empty()
+        || relative.starts_with('/')
+        || relative.chars().any(char::is_control)
+        || relative
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(pin_changed());
+    }
+    script.push_str("gd=$1; cdpath=$2; ref=$3; cr=$4; cp=$5; shift 5; gi=$gd/index; ");
+    script.push_str(REMOTE_CONTAINED_FILE);
+    script.push_str(r#"check_pins() { contained "$cr" "$cp" || scope_changed; "#);
+    Ok(())
+}
+
+/// `contained ROOT PATH`: each parent of PATH below ROOT is a real directory whose
+/// physical path is the logical one, and PATH names a regular file that is not a link.
+/// A symbolic link anywhere below ROOT, or a path that leaves it, fails.
+const REMOTE_CONTAINED_FILE: &str = concat!(
+    r#"contained() { cur=$(cd -P -- "$1" && pwd -P) || return 1; rest=$2; "#,
+    r#"while case $rest in */*) true ;; *) false ;; esac; do part=${rest%%/*}; rest=${rest#*/}; "#,
+    r#"case $part in ''|.|..) return 1 ;; esac; "#,
+    r#"test -d "$cur/$part" && ! test -L "$cur/$part" || return 1; "#,
+    r#"next=$(cd -P -- "$cur/$part" && pwd -P) || return 1; test "$next" = "$cur/$part" || return 1; cur=$next; done; "#,
+    r#"case $rest in ''|.|..) return 1 ;; esac; test -f "$cur/$rest" && ! test -L "$cur/$rest"; }; "#,
+);
 
 fn pin_changed() -> ExecError {
     ExecError::ScopeChanged(
@@ -2239,6 +2461,7 @@ fn parse_pinned_file(output: &ExecOutput) -> Result<PinnedFile, ExecError> {
         return Err(pin_changed());
     }
     Ok(PinnedFile {
+        generation: None,
         id: DirIdentity {
             device: device.parse().map_err(|_| pin_changed())?,
             inode: inode.parse().map_err(|_| pin_changed())?,
@@ -2286,10 +2509,20 @@ impl HostExec for SshHosts {
         live_only: bool,
     ) -> BoxFuture<'a, Result<Arc<dyn BoundHostExec>, ExecError>> {
         Box::pin(async move {
-            let (id, connection) = self
-                .connection_with(host, live_only)
-                .await
-                .map_err(ExecError::Unreachable)?;
+            let (id, connection, binding) = if live_only {
+                let link = self
+                    .live_link(host)
+                    .await
+                    .map_err(|miss| ExecError::Unreachable(miss.into_reason()))?;
+                let binding = link.binding();
+                (link.host, link.connection, binding)
+            } else {
+                let (id, connection) = self
+                    .connection_with(host, false)
+                    .await
+                    .map_err(ExecError::Unreachable)?;
+                (id, connection, None)
+            };
             let class = if live_only {
                 OpenClass::Passive
             } else {
@@ -2308,10 +2541,59 @@ impl HostExec for SshHosts {
             }
             let channels = self.exec_channels(&id, &connection);
             let bound: Arc<dyn BoundHostExec> = Arc::new(SshBoundExec {
+                project: None,
+                binding,
                 connection,
                 channels,
                 pending: Mutex::default(),
                 admission: None,
+            });
+            Ok(bound)
+        })
+    }
+
+    fn bind_orchestrated<'a>(
+        &'a self,
+        host: &'a HostRef,
+        checkout: &'a crate::ports::CheckedAgentCheckout,
+        permit: crate::agents::OrchestrationPermit,
+    ) -> BoxFuture<'a, Result<Arc<dyn BoundHostExec>, ExecError>> {
+        Box::pin(async move {
+            let HostRef::Saved(id) = host else {
+                return Err(pin_changed());
+            };
+            let admission = self.agent_admission.get().ok_or_else(|| {
+                ExecError::ScopeChanged("The SSH host policy is unavailable.".into())
+            })?;
+            let mut fence = admission
+                .admit(id)
+                .await
+                .map_err(|e| ExecError::ScopeChanged(e.to_string()))?;
+            let link = self
+                .agent_link(host)
+                .await
+                .map_err(|e| ExecError::Unreachable(e.to_string()))?;
+            let binding = link.binding();
+            if binding.is_none()
+                || binding.as_deref() != checkout.host_binding()
+                || !checkout.uses_connection(&link.connection)
+                || !permit
+                    .ssh_connection()
+                    .is_some_and(|original| Arc::ptr_eq(original, &link.connection))
+            {
+                return Err(ExecError::ScopeChanged(
+                    "The parent belongs to another SSH connection.".into(),
+                ));
+            }
+            fence.orchestration = Some(permit);
+            let project = checkout.project.clone().ok_or_else(pin_changed)?;
+            let bound: Arc<dyn BoundHostExec> = Arc::new(SshBoundExec {
+                channels: self.exec_channels(id, &link.connection),
+                connection: link.connection,
+                binding,
+                admission: Some(Arc::new(fence)),
+                project: Some(project),
+                pending: Mutex::default(),
             });
             Ok(bound)
         })
@@ -2339,8 +2621,7 @@ fn check_marker(stdout: &str) -> Option<&'static str> {
     })
 }
 
-/// The launchers of the install path, absolute: the system's own `sh` and `env`, never names that
-/// an account's `PATH` resolves.
+/// System launchers for helper installation and reviewed worktree setup.
 pub(crate) const SH_LAUNCHER: &str = "/bin/sh";
 pub(crate) const ENV_LAUNCHER: &str = "/usr/bin/env";
 
@@ -2356,49 +2637,27 @@ pub(crate) const ENV_LAUNCHER: &str = "/usr/bin/env";
 ///
 /// A word with a control character is refused: csh cannot quote a newline.
 pub(crate) fn remote_command(request: &ExecRequest) -> Result<String, ExecError> {
-    // Only the install path (the facts read, the steps and the stop check) asks for the absolute
-    // launchers. Every other command keeps the names, as it always had.
-    let (sh, env) = if request.trusted_launch {
-        (SH_LAUNCHER, ENV_LAUNCHER)
-    } else {
-        ("sh", "env")
-    };
-    let mut words: Vec<String> = vec![env.to_owned()];
-    let extended = request.max_stderr > 0
-        || request.stdin.is_some()
-        || request.git_snapshot.is_some()
-        || request.git_index_transaction.is_some()
-        || !request.pins.is_empty()
-        || !request.dispatch_pins.is_empty();
-    let scrub_git_config = extended && request.env_remove.iter().any(|name| name == "GIT_CONFIG*");
-    let comparison = request
-        .git_snapshot
-        .as_ref()
-        .is_some_and(|policy| policy.blob_comparison.is_some());
-    let untracked = request
-        .git_snapshot
-        .as_ref()
-        .is_some_and(|policy| policy.untracked_comparison);
-    for name in &request.env_remove {
-        if (untracked && matches!(name.as_str(), "GIT_INDEX_FILE" | "GIT_OBJECT_DIRECTORY"))
-            || (scrub_git_config && name == "GIT_CONFIG*")
-            || ((request.git_index_transaction.is_some() || comparison) && name == "GIT_INDEX_FILE")
-        {
-            continue;
-        }
-        words.push("-u".to_owned());
-        words.push(name.trim_end_matches('*').to_owned());
+    remote_command_at(request, None)
+}
+
+fn remote_command_at(
+    request: &ExecRequest,
+    cwd: Option<(&str, DirIdentity)>,
+) -> Result<String, ExecError> {
+    if cwd.is_some()
+        && request
+            .argv
+            .first()
+            .is_none_or(|program| !program.starts_with('/'))
+    {
+        return Err(ExecError::Spawn(
+            "A reviewed setup command needs an absolute executable.".into(),
+        ));
     }
-    for (name, value) in &request.env {
-        if !(comparison && name == "GIT_INDEX_FILE"
-            || untracked && matches!(name.as_str(), "GIT_INDEX_FILE" | "GIT_OBJECT_DIRECTORY"))
-        {
-            words.push(format!("{name}={value}"));
-        }
-    }
-    words.extend(request.argv.iter().cloned());
+    let sh = remote_shell(request, cwd.is_some());
+    let (words, scrub_git_config, extended) = remote_words(request, cwd.is_some(), cwd.is_some())?;
     if extended {
-        return extended_remote_command(words, scrub_git_config, request);
+        return extended_remote_command(sh, words, scrub_git_config, request, cwd);
     }
     let forwarded = |w: &String| request.forward_path && w == crate::ports::FORWARD_PATH_WORD;
     if !words.iter().all(|w| forwarded(w) || shell_safe(w)) {
@@ -2424,32 +2683,128 @@ pub(crate) fn remote_command(request: &ExecRequest) -> Result<String, ExecError>
     ))
 }
 
+/// The install path and reviewed setup use the system's own shell, never one an account's
+/// `PATH` resolves. Every other command keeps the name, as it always had.
+fn remote_shell(request: &ExecRequest, reviewed_setup: bool) -> &'static str {
+    if request.trusted_launch || reviewed_setup {
+        SH_LAUNCHER
+    } else {
+        "sh"
+    }
+}
+
+/// The POSIX script and argument words that run `request` in a nested shell.
+/// The caller encodes them with [`encode_remote_command`].
+fn extended_remote_parts(request: &ExecRequest) -> Result<(String, Vec<String>), ExecError> {
+    let (words, scrub_git_config, _) = remote_words(request, true, false)?;
+    extended_parts(words, scrub_git_config, request, None)
+}
+
+/// The `env` words of `request`, whether Git configuration variables are scrubbed,
+/// and whether it needs the extended form.
+fn remote_words(
+    request: &ExecRequest,
+    force_extended: bool,
+    reviewed_setup: bool,
+) -> Result<(Vec<String>, bool, bool), ExecError> {
+    // The containment check runs only inside an index transaction's shell.
+    if request.contained_file.is_some() && request.git_index_transaction.is_none() {
+        return Err(pin_changed());
+    }
+    // Only the install path (the facts read, the steps and the stop check) and reviewed setup
+    // ask for the absolute launchers. Every other command keeps the names, as it always had.
+    let env = if request.trusted_launch || reviewed_setup {
+        ENV_LAUNCHER
+    } else {
+        "env"
+    };
+    let mut words: Vec<String> = vec![env.to_owned()];
+    let extended = force_extended
+        || request.max_stderr > 0
+        || request.stdin.is_some()
+        || request.git_snapshot.is_some()
+        || request.git_index_transaction.is_some()
+        || !request.pins.is_empty()
+        || !request.dispatch_pins.is_empty();
+    let scrub_git_config = extended && request.env_remove.iter().any(|name| name == "GIT_CONFIG*");
+    let comparison = request
+        .git_snapshot
+        .as_ref()
+        .is_some_and(|policy| policy.blob_comparison.is_some());
+    let untracked = request
+        .git_snapshot
+        .as_ref()
+        .is_some_and(|policy| policy.untracked_comparison);
+    for name in &request.env_remove {
+        if (untracked && matches!(name.as_str(), "GIT_INDEX_FILE" | "GIT_OBJECT_DIRECTORY"))
+            || (scrub_git_config && name == "GIT_CONFIG*")
+            || ((request.git_index_transaction.is_some() || comparison) && name == "GIT_INDEX_FILE")
+        {
+            continue;
+        }
+        words.push("-u".to_owned());
+        words.push(name.trim_end_matches('*').to_owned());
+    }
+    // A remote command line can be read by other accounts on the host, in
+    // its process list. A secret goes on standard input or not to a host.
+    if let Some((name, _)) = request.env.iter().find(|(name, _)| secret_variable(name)) {
+        return Err(ExecError::Spawn(format!(
+            "{name} holds a secret and is never put on a remote command line"
+        )));
+    }
+    for (name, value) in &request.env {
+        if !(comparison && name == "GIT_INDEX_FILE"
+            || untracked && matches!(name.as_str(), "GIT_INDEX_FILE" | "GIT_OBJECT_DIRECTORY"))
+        {
+            words.push(format!("{name}={value}"));
+        }
+    }
+    words.extend(request.argv.iter().cloned());
+    Ok((words, scrub_git_config, extended))
+}
+
+/// Whether a variable named `name` holds a secret by its name: any `*_TOKEN`,
+/// `*_API_KEY` or `*_SECRET`. O(1).
+fn secret_variable(name: &str) -> bool {
+    ["_TOKEN", "_API_KEY", "_SECRET"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+/// Moves the input out of `request`, followed by the reviewed paths to stage.
+fn remote_stdin(request: &mut ExecRequest) -> Option<Vec<u8>> {
+    let mut input = request.stdin.take()?;
+    if let Some(selection) = request
+        .git_index_transaction
+        .as_ref()
+        .and_then(|tx| tx.selection.as_ref())
+    {
+        input.extend_from_slice(&selection.stage_paths);
+    }
+    Some(input)
+}
+
 /// Use control-free argv words for the login shell. The inner POSIX shell
 /// decodes each word in place, retaining trailing newlines before exec.
 fn extended_remote_command(
+    sh: &str,
+    words: Vec<String>,
+    scrub_git_config: bool,
+    request: &ExecRequest,
+    cwd: Option<(&str, DirIdentity)>,
+) -> Result<String, ExecError> {
+    let (script, words) = extended_parts(words, scrub_git_config, request, cwd)?;
+    encode_remote_command(sh, &script, words, request)
+}
+
+fn extended_parts(
     mut words: Vec<String>,
     scrub_git_config: bool,
     request: &ExecRequest,
-) -> Result<String, ExecError> {
+    cwd: Option<(&str, DirIdentity)>,
+) -> Result<(String, Vec<String>), ExecError> {
     use std::fmt::Write as _;
-    let mut script = String::new();
-    if request.max_stderr == 0 {
-        script.push_str("exec 2>/dev/null; ");
-    }
-    if scrub_git_config {
-        // Only shell identifiers can be unset. Git's configuration override
-        // variables use this alphabet, including numbered key/value pairs.
-        script.push_str(r#"names=$(awk "BEGIN { for (name in ENVIRON) if (name ~ /^GIT_CONFIG[A-Za-z0-9_]*$/) print name }") || exit 125; for name in $names; do unset "$name" || exit 125; done; "#);
-    }
-    script.push_str("for word do ");
-    if request.forward_path {
-        script.push_str(r#"case "$word" in TAUMINUS_OLDPATH=*) decoded=${word}_ ;; *) "#);
-    }
-    script.push_str(r#"decoded=$(printf "%b_" "$word") || exit 125; "#);
-    if request.forward_path {
-        script.push_str(";; esac; ");
-    }
-    script.push_str(r#"shift; set -- "$@" "${decoded%_}"; done; "#);
+    let mut script = remote_command_prelude(request, scrub_git_config, cwd.is_some());
     let buffered = request.atomic_stdin && request.stdin.is_some();
     let snapshot = request.git_snapshot.as_ref();
     let transaction = request.git_index_transaction.as_ref();
@@ -2469,11 +2824,15 @@ fn extended_remote_command(
     if buffered {
         append_atomic_input(
             &mut script,
-            request.stdin.as_ref().map_or(0, Vec::len),
+            request.stdin.as_ref().map_or(0, Vec::len)
+                + transaction
+                    .and_then(|tx| tx.selection.as_ref())
+                    .map_or(0, |plan| plan.stage_paths.len()),
             transaction.is_some(),
         );
     }
-    if !request.pins.is_empty()
+    if cwd.is_some()
+        || !request.pins.is_empty()
         || !request.dispatch_pins.is_empty()
         || snapshot.is_some()
         || transaction.is_some()
@@ -2481,6 +2840,15 @@ fn extended_remote_command(
         let _ = write!(
             script,
             "scope_changed() {{ printf '%s' '{PIN_FAILURE}'; exit 124; }}; "
+        );
+    }
+    if let Some((_, id)) = cwd {
+        // Enter the reviewed directory before checking its link, registration, HEAD
+        // and declaration. Relative work then stays attached to this directory.
+        let _ = write!(
+            script,
+            r#"CDPATH= cd -P -- "$1" && p=. && test "$({REMOTE_DIRECTORY_ID})" = '{}:{}' || scope_changed; shift; "#,
+            id.device, id.inode
         );
     }
     let replacement_index = snapshot
@@ -2514,6 +2882,9 @@ fn extended_remote_command(
                 replacement_attributes,
             )?;
         }
+        if cwd.is_some() {
+            script.push_str(r#"PATH="$tauminus_setup_path" "#);
+        }
         match (snapshot.is_some(), buffered) {
             (true, true) => script.push_str(r#""$@" <&3 3<&-; exit $?"#),
             (true, false) => script.push_str(r#""$@"; exit $?"#),
@@ -2521,10 +2892,44 @@ fn extended_remote_command(
             (false, false) => script.push_str(r#"exec "$@""#),
         }
     }
-    encode_remote_command(&script, words, request)
+    if let Some((path, _)) = cwd {
+        words.insert(0, path.to_owned());
+    }
+    Ok((script, words))
+}
+
+fn remote_command_prelude(
+    request: &ExecRequest,
+    scrub_git_config: bool,
+    reviewed_setup: bool,
+) -> String {
+    let mut script = String::new();
+    if reviewed_setup {
+        // Pin checks run even after cd, where a relative PATH entry would resolve in the checkout.
+        script.push_str("tauminus_setup_path=$PATH; PATH=/usr/bin:/bin; export PATH; ");
+    }
+    if request.max_stderr == 0 {
+        script.push_str("exec 2>/dev/null; ");
+    }
+    if scrub_git_config {
+        // Only shell identifiers can be unset. Git's configuration override
+        // variables use this alphabet, including numbered key/value pairs.
+        script.push_str(r#"names=$(awk "BEGIN { for (name in ENVIRON) if (name ~ /^GIT_CONFIG[A-Za-z0-9_]*$/) print name }") || exit 125; for name in $names; do unset "$name" || exit 125; done; "#);
+    }
+    script.push_str("for word do ");
+    if request.forward_path {
+        script.push_str(r#"case "$word" in TAUMINUS_OLDPATH=*) decoded=${word}_ ;; *) "#);
+    }
+    script.push_str(r#"decoded=$(printf "%b_" "$word") || exit 125; "#);
+    if request.forward_path {
+        script.push_str(";; esac; ");
+    }
+    script.push_str(r#"shift; set -- "$@" "${decoded%_}"; done; "#);
+    script
 }
 
 fn encode_remote_command(
+    sh: &str,
     script: &str,
     words: Vec<String>,
     request: &ExecRequest,
@@ -2533,11 +2938,6 @@ fn encode_remote_command(
     if words.iter().any(|word| word.contains('\0')) {
         return Err(ExecError::Spawn("an argument contains NUL".to_owned()));
     }
-    let sh = if request.trusted_launch {
-        SH_LAUNCHER
-    } else {
-        "sh"
-    };
     let mut command = format!("{sh} -c {} sh", sh_quote(script));
     for word in words {
         if request.forward_path && word == crate::ports::FORWARD_PATH_WORD {
@@ -2553,6 +2953,10 @@ fn encode_remote_command(
     Ok(command)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one locked index transaction, built in the order the host runs it"
+)]
 fn append_remote_index_transaction(
     script: &mut String,
     words: &mut Vec<String>,
@@ -2570,22 +2974,42 @@ fn append_remote_index_transaction(
     {
         return Err(pin_changed());
     }
-    script.push_str("gd=$1; cdpath=$2; ref=$3; shift 3; gi=$gd/index; check_pins() { ");
+    let contained = request.contained_file.as_ref();
+    append_index_transaction_head(script, contained)?;
     let env_words = words.len() - request.argv.len();
-    let pins = request.pins.len() + request.dispatch_pins.len();
+    if transaction.selection.is_some() {
+        let prefix = crate::ports::GitIndexSelection::git_prefix_len(&request.argv)
+            .ok_or_else(pin_changed)?;
+        words.truncate(env_words + prefix);
+    }
+    // Check the reviewed index each time the pins are checked, including under its lock.
+    let reviewed = transaction
+        .reviewed_index
+        .as_ref()
+        .map(|index| PathPin::RemoteGitConfig {
+            path: format!("{}/index", transaction.git_dir),
+            id: index.id,
+            sha256: index.sha256.clone(),
+        });
+    let pins = request.pins.len() + request.dispatch_pins.len() + usize::from(reviewed.is_some());
     append_remote_pins(
         script,
         words,
-        request.pins.iter().chain(&request.dispatch_pins),
+        request
+            .pins
+            .iter()
+            .chain(&request.dispatch_pins)
+            .chain(reviewed.as_ref()),
     )?;
-    words.splice(
-        0..0,
-        [
-            transaction.git_dir.clone(),
-            transaction.common_dir.clone(),
-            reference.to_owned(),
-        ],
-    );
+    let mut leading = vec![
+        transaction.git_dir.clone(),
+        transaction.common_dir.clone(),
+        reference.to_owned(),
+    ];
+    if let Some((root, relative)) = contained {
+        leading.extend([root.clone(), relative.clone()]);
+    }
+    words.splice(0..0, leading);
     // Keep lock cleanup in the shell that acquired the lock. Git only takes
     // the temporary index lock, even when it is killed mid-update.
     script.push_str(concat!(
@@ -2604,11 +3028,50 @@ fn append_remote_index_transaction(
         r#"trap 'exit 125' HUP INT TERM; check_pins "$@"; ti=$(mktemp -d "$gd/tm-index.XXXXXX") || exit 125; "#,
     ));
     append_git_file_copy(script);
+    let index_info = if transaction.selection.is_some() {
+        " update-index -z --index-info"
+    } else {
+        ""
+    };
     let _ = write!(
         script,
-        r#"run_index() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@" 3<&-; }}; "#
+        r#"run_index() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@"{index_info} 3<&-; }}; "#
     );
     script.push_str(r#"copy_git_file "$gi" "$ti/index"; had_index=; if test -f "$ti/index"; then had_index=1; fi; "#);
+    if let Some(selection) = &transaction.selection {
+        if !matches!(selection.before.len(), 40 | 64)
+            || !selection.before.bytes().all(|b| b.is_ascii_hexdigit())
+            || selection.after.as_ref().is_some_and(|s| {
+                s.len() != selection.before.len() || !s.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            return Err(pin_changed());
+        }
+        // All Git commands use the same locked index and repository arguments.
+        let _ = write!(
+            script,
+            concat!(
+                r#"review_tree() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@" write-tree; }}; "#,
+                r#"stage_selected() {{ shift {pins}; GIT_INDEX_FILE=$ti/index "$@" update-index --add {remove} -z --stdin <"$ti/stage"; }}; "#,
+                r#"initial=$(review_tree "$@") || exit $?; test "$initial" = {before} || exit 123; "#,
+                r#"cat <&3 >"$ti/selection" && {unstage} && tail -c {stage} "$ti/selection" >"$ti/stage" || exit 125; "#,
+                r#"exec 3<"$ti/unstage" 4<"$ti/unstage" || exit 125; "#
+            ),
+            pins = pins,
+            remove = if selection.stage_removals {
+                "--remove"
+            } else {
+                ""
+            },
+            before = selection.before,
+            unstage = head_bytes(
+                request.stdin.as_ref().map_or(0, Vec::len),
+                r#""$ti/selection""#,
+                r#""$ti/unstage""#
+            ),
+            stage = selection.stage_paths.len()
+        );
+    }
     if let Some(removed) = request.mixed_index_removal_bytes() {
         let size = request.stdin.as_ref().expect("mixed index input").len() - removed;
         let _ = write!(
@@ -2635,13 +3098,28 @@ fn append_remote_index_transaction(
             r#"while test "$count" -gt 0; do record=$1; shift; count=$((count-1)); case "$record" in "0 "*) continue;; esac; header=${{record%%"$tab"*}}; path=${{record#*"$tab"}}; mode=${{header%% *}}; oid=${{header#* }}; set -- "$@" --cacheinfo "$mode,$oid,$path"; changed=1; done; test -z "$changed" || "$@"' sh "$gd" <&4; }}; "#,
             r#"GIT_INDEX_FILE=$ti/index guard_index "$@" || exit 125; exec 4<&-; "#,
             r#"run_index "$@" <&3 || exit $?; check_pins "$@"; "#,
-            r#"if test -f "$ti/index" && ! test -L "$ti/index"; then "#,
-            r#"! test -L "$gi" && {{ ! test -e "$gi" || test -f "$gi"; }} && mv -f -- "$ti/index" "$gi" || exit 125; "#,
-            r#"else test -z "$had_index" && ! test -e "$gi" && ! test -L "$gi" || exit 125; fi; exit 0"#,
         ),
         pins = pins,
         env_words = env_words
     );
+    if let Some(selection) = &transaction.selection {
+        script.push_str(r#"if test -s "$ti/stage"; then stage_selected "$@" || exit $?; fi; tree=$(review_tree "$@") || exit $?; check_pins "$@"; "#);
+        if let Some(expected) = &selection.after {
+            let _ = write!(script, r#"test "$tree" = {expected} || exit 123; "#);
+        } else {
+            script.push_str(r#"printf '%s\n' "$tree"; exit 0"#);
+            return Ok(());
+        }
+    }
+    script.push_str(concat!(
+            r#"if test -f "$ti/index" && ! test -L "$ti/index"; then "#,
+            r#"! test -L "$gi" && { ! test -e "$gi" || test -f "$gi"; } && mv -f -- "$ti/index" "$gi" || exit 125; "#,
+            r#"else test -z "$had_index" && ! test -e "$gi" && ! test -L "$gi" || exit 125; fi; "#,
+    ));
+    if transaction.selection.is_some() {
+        script.push_str(r#"printf '%s\n' "$tree"; "#);
+    }
+    script.push_str("exit 0");
     Ok(())
 }
 
@@ -2653,19 +3131,29 @@ fn append_atomic_input(script: &mut String, stdin_len: usize, replay_index: bool
             r#"input_dir=$(cd -P -- "${{TMPDIR:-/tmp}}" && pwd -P) || exit 125; "#,
             r#"tmpsrc=$(mktemp "$input_dir/tm-in.XXXXXX") || exit 125; cat >"$tmpsrc" || exit 125; "#,
             r#"bytes=$(wc -c <"$tmpsrc") && test "$((bytes))" = "{}" && test "$(tail -c 1 "$tmpsrc")" = 1 || exit 125; "#,
-            r#"payload=$(mktemp "$input_dir/tm-in.XXXXXX") && head -c {} <"$tmpsrc" >"$payload" || exit 125; "#,
+            r#"payload=$(mktemp "$input_dir/tm-in.XXXXXX") && {} || exit 125; "#,
             r#"bytes=$(wc -c <"$payload") && test "$((bytes))" = "{}" || exit 125; "#,
             r#"rm -f -- "$tmpsrc" || exit 125; tmpsrc=; "#,
             r#"exec 3<"$payload" || exit 125; "#,
         ),
         stdin_len + 1,
-        stdin_len,
+        head_bytes(stdin_len, r#"<"$tmpsrc""#, r#""$payload""#),
         stdin_len,
     );
     if replay_index {
         script.push_str(r#"exec 4<"$payload" || exit 125; "#);
     }
     script.push_str(r#"rm -f -- "$payload" || exit 125; payload=; "#);
+}
+
+/// `head -c COUNT INPUT >OUTPUT`, or an empty OUTPUT when COUNT is 0: BSD
+/// `head` (macOS, FreeBSD) refuses a count of 0.
+fn head_bytes(count: usize, input: &str, output: &str) -> String {
+    if count == 0 {
+        format!(": >{output}")
+    } else {
+        format!("head -c {count} {input} >{output}")
+    }
 }
 
 fn append_remote_pins<'a>(
@@ -2684,6 +3172,18 @@ fn append_remote_pins<'a>(
                 ),
             ),
             PathPin::Absent { path } => (path, REMOTE_PATH_ABSENT.to_owned()),
+            PathPin::RemoteGitConfig { path, id, sha256 } => {
+                if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    return Err(pin_changed());
+                }
+                (
+                    path,
+                    format!(
+                        r#"( {REMOTE_CONFIG_FINGERPRINT} && test "$id" = "{}:{}" && test "$sum" = "{sha256}" )"#,
+                        id.device, id.inode
+                    ),
+                )
+            }
             PathPin::FileSnapshot { path, id, sha256 } => {
                 if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                     return Err(pin_changed());
@@ -2691,7 +3191,8 @@ fn append_remote_pins<'a>(
                 (
                     path,
                     format!(
-                        r#"test "$({REMOTE_FILE_ID})" = "{device}:{inode}" && head -c 0 </dev/null 2>/dev/null && (exec 3<"$p" && test "$({REMOTE_FILE_ID})" = "{device}:{inode}" && digest=$(head -c {read_limit} <&3 | {{ if command -v sha256sum >/dev/null; then sha256sum; elif command -v shasum >/dev/null; then shasum -a 256; else sha256 -q; fi; }} 2>/dev/null) && test "${{digest%% *}}" = "{sha256}") && test "$({REMOTE_FILE_ID})" = "{device}:{inode}""#,
+                        // The probe asks for one byte: BSD `head` refuses `-c 0`.
+                        r#"test "$({REMOTE_FILE_ID})" = "{device}:{inode}" && head -c 1 </dev/null 2>/dev/null && (exec 3<"$p" && test "$({REMOTE_FILE_ID})" = "{device}:{inode}" && digest=$(head -c {read_limit} <&3 | {{ if command -v sha256sum >/dev/null; then sha256sum; elif command -v shasum >/dev/null; then shasum -a 256; else sha256 -q; fi; }} 2>/dev/null) && test "${{digest%% *}}" = "{sha256}") && test "$({REMOTE_FILE_ID})" = "{device}:{inode}""#,
                         device = id.device,
                         inode = id.inode,
                         read_limit = MAX_PINNED_FILE_BYTES + 1,
@@ -2778,7 +3279,7 @@ fn append_remote_snapshot(
         r#"for name in packed-refs shallow info/exclude; do snapshot_file "$cdpath/$name" "$sc/$name"; done; "#,
         r#"for name in gitdir MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD BISECT_LOG; do snapshot_file "$gd/$name" "$sg/$name"; done; "#,
     ));
-    if policy.blob_comparison.is_none() && !policy.untracked_comparison {
+    if policy.copies_source_index(&request.argv) {
         script.push_str(concat!(
             r#"snapshot_file "$gd/index" "$sg/index"; "#,
             r#"for entry in "$gd"/sharedindex.*; do snapshot_file "$entry" "$sg/${entry##*/}"; done; "#,
@@ -3015,6 +3516,15 @@ impl<L: HostExec, S: HostExec> HostExec for Routed<L, S> {
         }
     }
 
+    fn bind_orchestrated<'a>(
+        &'a self,
+        host: &'a HostRef,
+        checkout: &'a crate::ports::CheckedAgentCheckout,
+        permit: crate::agents::OrchestrationPermit,
+    ) -> BoxFuture<'a, Result<Arc<dyn BoundHostExec>, ExecError>> {
+        self.saved.bind_orchestrated(host, checkout, permit)
+    }
+
     fn is_live<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Result<bool, ExecError>> {
         match host {
             HostRef::Local => self.local.is_live(host),
@@ -3104,18 +3614,20 @@ impl<L: HostFolders, S: HostFolders> HostFolders for Routed<L, S> {
 #[cfg(test)]
 mod tests;
 
+mod git_actions;
 mod helper;
 pub(crate) mod herdr_cli;
 mod herdr_scan;
 mod journal_scan;
+mod run_channel;
 mod tmux_scan;
-pub use helper::SshBroker;
+
 pub(crate) use herdr_cli::{
     GATE_GO, HerdrAction, HerdrReply, HerdrRescan, HerdrStatus, SCREEN_WAITS, ScreenRead,
     herdr_attach_command, read_gate,
 };
 pub use tmux_scan::PlainStaging;
-pub(crate) use tmux_scan::{AgentLink, AgentMarks};
+pub(crate) use tmux_scan::{AgentLink, AgentMarks, LiveLinkMiss};
 pub(crate) use tmux_scan::{
     Attach, Guarded, attach_acknowledgement, attach_refusal, attach_start, check_create_request,
     client_tty_ok, verified_tmux_attach,

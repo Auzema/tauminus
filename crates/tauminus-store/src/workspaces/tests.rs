@@ -10,28 +10,30 @@ fn every_kind() -> PaneTree {
     port.flow = SerialFlow::Hardware;
     port.encoding = Encoding::Koi8R;
     PaneTree::Split {
+        focused_child: 1,
         direction: Direction::Row,
         sizes: vec![30.0, 70.0],
         children: vec![
-            PaneTree::Pane(PaneLaunch::Local {
+            PaneTree::pane(PaneLaunch::Local {
                 folder: Some("/srv/api".into()),
             }),
             PaneTree::Split {
+                focused_child: 2,
                 direction: Direction::Column,
                 sizes: vec![1.0, 1.0, 1.0, 1.0],
                 children: vec![
-                    PaneTree::Pane(PaneLaunch::Host {
+                    PaneTree::pane(PaneLaunch::Host {
                         folder: None,
                         host: "web".into(),
                         transport: Transport::Mosh,
                     }),
-                    PaneTree::Pane(PaneLaunch::Serial(port)),
-                    PaneTree::Pane(PaneLaunch::Unavailable {
+                    PaneTree::pane(PaneLaunch::Serial(port)),
+                    PaneTree::pane(PaneLaunch::Unavailable {
                         label: "SSH connection typed in by hand".into(),
                         reason: UnavailableReason::ConnectionNotSaved,
                         conversation: None,
                     }),
-                    PaneTree::Pane(PaneLaunch::Local { folder: None }),
+                    PaneTree::pane(PaneLaunch::Local { folder: None }),
                 ],
             },
         ],
@@ -46,8 +48,16 @@ fn every_kind_of_pane_round_trips() {
 }
 
 #[test]
+fn unnamed_panes_keep_the_original_version_one_format() {
+    let old = r#"{"version":1,"tree":{"pane":{"kind":"local"}}}"#;
+    let pane = JsonPaneTrees.decode(old).unwrap();
+    assert_eq!(pane, PaneTree::pane(PaneLaunch::Local { folder: None }));
+    assert_eq!(JsonPaneTrees.encode(&pane), old);
+}
+
+#[test]
 fn preview_round_trips_only_its_saved_rule() {
-    let tree = PaneTree::Pane(PaneLaunch::Preview {
+    let tree = PaneTree::pane(PaneLaunch::Preview {
         rule: Some("service".into()),
     });
     let text = JsonPaneTrees.encode(&tree);
@@ -60,7 +70,7 @@ fn preview_round_trips_only_its_saved_rule() {
 
 #[test]
 fn the_text_is_versioned_and_tagged() {
-    let text = JsonPaneTrees.encode(&PaneTree::Pane(PaneLaunch::Host {
+    let text = JsonPaneTrees.encode(&PaneTree::pane(PaneLaunch::Host {
         folder: None,
         host: "web".into(),
         transport: Transport::Ssh,
@@ -73,7 +83,7 @@ fn the_text_is_versioned_and_tagged() {
 
 #[test]
 fn an_explicit_plain_ssh_pane_round_trips_without_a_tmux_join() {
-    let plain = PaneTree::Pane(PaneLaunch::Host {
+    let plain = PaneTree::pane(PaneLaunch::Host {
         folder: Some("/work/project".into()),
         host: "web".into(),
         transport: Transport::PlainSsh,
@@ -173,7 +183,7 @@ fn legacy_nesting_is_bounded() {
 }
 
 fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Session {
+    PaneTree::pane(PaneLaunch::Session {
         host: "web".into(),
         instance: instance.into(),
         runtime_id: id.into(),
@@ -203,7 +213,7 @@ fn a_session_pane_round_trips_and_keeps_every_part_of_its_key() {
 
 #[test]
 fn a_detached_session_pane_keeps_the_bit_and_an_older_text_reads_as_attached() {
-    let detached = PaneTree::Pane(PaneLaunch::Session {
+    let detached = PaneTree::pane(PaneLaunch::Session {
         host: "web".into(),
         instance: "tmux:1:1".into(),
         runtime_id: "$0".into(),
@@ -227,7 +237,7 @@ fn plain_conversation_exit_evidence_survives_the_workspace_codec() {
         (UnavailableReason::PlainAgent, "plainAgent"),
         (UnavailableReason::PlainAgentExited, "plainAgentExited"),
     ] {
-        let pane = PaneTree::Pane(PaneLaunch::Unavailable {
+        let pane = PaneTree::pane(PaneLaunch::Unavailable {
             label: "Codex".into(),
             reason,
             conversation: Some(Conversation {
@@ -297,7 +307,7 @@ fn a_split_saved_with_the_removed_tmux_transport_keeps_its_siblings_and_ratios()
             {"pane":{"kind":"host","host":"db","transport":"ssh"}},
             {"pane":{"kind":"host","host":"web","transport":"tmux"}}]}}]}}}"#;
     let tree = JsonPaneTrees.decode(old).unwrap();
-    let unavailable = PaneTree::Pane(PaneLaunch::Unavailable {
+    let unavailable = PaneTree::pane(PaneLaunch::Unavailable {
         label: "tmux session from an earlier version".into(),
         reason: UnavailableReason::NotRestorable,
         conversation: None,
@@ -305,18 +315,20 @@ fn a_split_saved_with_the_removed_tmux_transport_keeps_its_siblings_and_ratios()
     assert_eq!(
         tree,
         PaneTree::Split {
+            focused_child: 0,
             direction: Direction::Row,
             sizes: vec![25.0, 50.0, 25.0],
             children: vec![
-                PaneTree::Pane(PaneLaunch::Local {
+                PaneTree::pane(PaneLaunch::Local {
                     folder: Some("/srv/api".into())
                 }),
                 unavailable.clone(),
                 PaneTree::Split {
+                    focused_child: 0,
                     direction: Direction::Column,
                     sizes: vec![1.0, 3.0],
                     children: vec![
-                        PaneTree::Pane(PaneLaunch::Host {
+                        PaneTree::pane(PaneLaunch::Host {
                             folder: None,
                             host: "db".into(),
                             transport: Transport::Ssh

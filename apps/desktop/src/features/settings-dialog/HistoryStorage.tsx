@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { Workbench } from "@/app/workbench.ts";
+import { Button, Select } from "@/design/index.ts";
+import { Download } from "@/design/icons.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 
 type Scope = "tab" | "host" | "all";
@@ -37,6 +39,7 @@ export function HistoryStorage({
   const [confirmation, setConfirmation] = useState<Scope>();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const locationId = useId();
   useEffect(() => {
     let current = true;
     void history?.storage().then(
@@ -117,62 +120,93 @@ export function HistoryStorage({
   };
 
   return (
-    <section aria-label="History storage" className="tm-set-section">
-      <h3>Storage</h3>
+    <section aria-label="History storage" className="tm-set-rows">
       {location && (
-        <p>
-          Storage location <code>{location}</code>
-        </p>
+        <div className="tm-set-row">
+          <div className="tm-set-text">
+            <label htmlFor={locationId} className="tm-set-label">
+              Location
+            </label>
+            <p className="tm-set-desc">Folder on this computer.</p>
+            <p className="tm-set-meta">
+              <span>This device only</span>
+            </p>
+          </div>
+          <input
+            id={locationId}
+            className="tm-input tm-set-path"
+            readOnly
+            value={location}
+            data-tip={location}
+            onFocus={(event) => event.currentTarget.select()}
+          />
+        </div>
       )}
       {recordings && (
-        <button
-          className="tm-btn"
-          onClick={() => shell.hostActions.openTerminalTools("Session logs", origin.host)}
-        >
-          Export one log...
-        </button>
+        <div className="tm-set-row">
+          <div className="tm-set-text">
+            <span className="tm-set-label">Export</span>
+            <p className="tm-set-desc">
+              One session log at a time. Secrets typed at sign-in prompts are never recorded.
+            </p>
+          </div>
+          <Button
+            icon={<Download />}
+            aria-label="Export one log..."
+            onClick={() => shell.hostActions.openTerminalTools("Session logs", origin.host)}
+          >
+            Export…
+          </Button>
+        </div>
       )}
-      <label>
-        Delete scope{" "}
-        <select
-          className="tm-input"
-          value={scope}
-          disabled={busy || !!confirmation}
-          onChange={(event) => {
-            const next = event.target.value;
-            if (next === "tab" || next === "host" || next === "all") setScope(next);
-          }}
-        >
-          {(["tab", "host", "all"] as const).map((item) => (
-            <option key={item} value={item}>
-              {labels[item]}
-            </option>
-          ))}
-        </select>
-      </label>
-      {confirmation ? (
-        <fieldset aria-label="Confirm deletion">
-          <p>
+      <div className="tm-set-row tm-set-row-center">
+        <div className="tm-set-inline">
+          <span className="tm-set-label">Delete history</span>
+          <span className="tm-set-desc">Scope</span>
+          <Select
+            aria-label="Delete scope"
+            className="tm-set-delete-scope"
+            value={scope}
+            disabled={busy || !!confirmation}
+            options={(["tab", "host", "all"] as const).map((item) => ({
+              value: item,
+              label: labels[item],
+            }))}
+            onChange={(next) => {
+              if (next === "tab" || next === "host" || next === "all") setScope(next);
+            }}
+          />
+        </div>
+        {!confirmation && (
+          <Button
+            variant="danger"
+            aria-label="Delete history and recordings..."
+            disabled={busy || !history || (scope === "tab" && !sessionIds.length)}
+            onClick={prepare}
+          >
+            Delete…
+          </Button>
+        )}
+      </div>
+      {confirmation && (
+        <fieldset aria-label="Confirm deletion" className="tm-set-confirm">
+          <p className="tm-set-desc">
             Delete command history and saved recordings for {target}? Active recordings will be
             kept.
           </p>
-          <button className="tm-btn tm-btn-danger" disabled={busy} onClick={() => void remove()}>
-            Delete for {target}
-          </button>
-          <button className="tm-btn" disabled={busy} onClick={() => setConfirmation(undefined)}>
-            Cancel
-          </button>
+          <div className="tm-set-actions">
+            <Button disabled={busy} onClick={() => setConfirmation(undefined)}>
+              Cancel
+            </Button>
+            <Button variant="danger" disabled={busy} onClick={() => void remove()}>
+              Delete for {target}
+            </Button>
+          </div>
         </fieldset>
-      ) : (
-        <button
-          className="tm-btn tm-btn-danger"
-          disabled={busy || !history || (scope === "tab" && !sessionIds.length)}
-          onClick={prepare}
-        >
-          Delete history and recordings...
-        </button>
       )}
-      <output aria-live="polite">{message}</output>
+      <output aria-live="polite" className="tm-set-desc">
+        {message}
+      </output>
     </section>
   );
 }

@@ -37,11 +37,16 @@ fn bookmarks_read_with_their_folders_jump_hosts_and_keys() {
     );
     assert_eq!(web.folder, Vec::<String>::new());
     assert_eq!(web.problem, None);
+    assert!(!web.key_omitted);
 
     assert_eq!(hosts[1].problem.as_deref(), Some("a RDP session, not SSH"));
+    assert_eq!(hosts[1].hostname, "");
+    assert!(hosts[1].user.is_none());
 
     let db = &hosts[2];
+    assert!(db.key_omitted);
     assert_eq!(db.folder, ["Prod", "EU"]);
+    assert!(!db.folder_truncated);
     assert_eq!(db.user, None, "<default> is no user");
     assert_eq!(
         db.proxy_jump.as_deref(),
@@ -85,8 +90,70 @@ fn a_deep_folder_is_cut_and_a_bad_port_reported() {
     );
     let hosts = bookmarks(&deep, Path::new("/h"));
     assert_eq!(hosts[0].folder.len(), 15);
+    assert!(hosts[0].folder_truncated);
     assert_eq!(
         hosts[1].problem.as_deref(),
         Some("the port 99999 is not a number")
     );
+}
+
+#[test]
+fn moba_jump_ports_preserve_defaults_and_reject_invalid_values() {
+    let read = |ports: &str| {
+        let text = format!(
+            "[Bookmarks]\napp=#109#0%app.example%22%operator%%%%%edge.example__PIPE__relay.example%{ports}\n"
+        );
+        bookmarks(&text, Path::new(".")).remove(0)
+    };
+    for (ports, route) in [
+        ("", "edge.example,relay.example"),
+        ("22", "edge.example,relay.example"),
+        ("1__PIPE__65535", "edge.example:1,relay.example:65535"),
+    ] {
+        let row = read(ports);
+        assert_eq!(row.problem, None, "{ports}");
+        assert_eq!(row.proxy_jump.as_deref(), Some(route), "{ports}");
+    }
+    for port in ["0", "65536", "-1", "ssh"] {
+        let row = read(&format!("22__PIPE__{port}"));
+        assert_eq!(
+            row.problem.as_deref(),
+            Some("the port for jump host 2 must be between 1 and 65535"),
+            "{port}"
+        );
+    }
+}
+
+#[test]
+fn moba_invalid_types_preserve_bookmarks_without_reading_their_connection_fields() {
+    let text = "[Bookmarks]\nSubRep=Lab\nImgNum=42\n\
+        Extra=not a bookmark#here#either\ncolour=#fallback#value\n\
+        ;retired=#109#bad\n  ;old=#109#0%retired.example\nunknown=;  logout#fallback#bad\n\
+        invalid__PTVIRG__type=;  logout#109#bad%private-address%22%private-user\n\
+        empty=#109#%private-address\nvalid=#109#0%ok.example%22\n";
+    let (rows, beyond_limit) = bookmarks_with_omissions(text, Path::new("."));
+    let names: Vec<_> = rows.iter().map(|row| row.alias.as_str()).collect();
+    assert_eq!(names, ["invalid;type", "empty", "valid"]);
+    assert_eq!(beyond_limit, 0);
+    for row in &rows[..2] {
+        assert_eq!(
+            row.problem.as_deref(),
+            Some("the bookmark has an invalid session type")
+        );
+        assert!(row.hostname.is_empty() && row.user.is_none());
+        assert_eq!(row.folder, ["Lab"]);
+    }
+    assert_eq!(rows[2].hostname, "ok.example");
+}
+
+#[test]
+fn counts_only_sessions_beyond_the_preview_limit() {
+    let mut text = String::from("[Bookmarks]\n");
+    text.push_str(&"web=#109#0%host.test%22%user\n".repeat(MAX_SESSIONS));
+    text.push_str(
+        "not-a-session=ignored\ninvalid=#109#?%ignored\nextra=#109#0%extra.test%22%user\n",
+    );
+    let (entries, omitted) = bookmarks_with_omissions(&text, Path::new("/h"));
+    assert_eq!(entries.len(), MAX_SESSIONS);
+    assert_eq!(omitted, 2);
 }

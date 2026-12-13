@@ -6,6 +6,7 @@ import { createPortal, flushSync } from "react-dom";
 
 import type { Workbench } from "@/app/workbench.ts";
 import { AgentMark, AsksInput } from "@/design/icons.tsx";
+import { AgentIcon } from "@/design/BrandMark.tsx";
 import { connectionDetail, connectionOf } from "@/features/hosts/host-status.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { useFlyout } from "@/features/sidebar/HostFlyout.tsx";
@@ -15,7 +16,7 @@ import { agentKeyId, type FilesClient, type TransferView } from "@/ipc/index.ts"
 import type { Tab } from "@/features/workspace/workspace.ts";
 import { useTabActivity, TAB_ACTIVITY_LABEL } from "@/features/workspace/tab-activity.ts";
 import { reportedInputLabel } from "./agents-store.ts";
-import { labelsOf, useOpenRow } from "./AgentsRegion.tsx";
+import { agentSessionName, labelsOf, useOpenRow } from "./AgentsRegion.tsx";
 import {
   cliName,
   inputRows,
@@ -27,7 +28,7 @@ import {
 
 const noSubscribe = () => () => {};
 
-export function NeedsInputButton({ shell }: { shell: Workbench }) {
+export function NeedsInputButton({ shell, phone = false }: { shell: Workbench; phone?: boolean }) {
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
   const target = useSyncExternalStore(shell.subscribe, () => shell.getState().notificationTarget);
   const loaded = useSyncExternalStore(
@@ -59,20 +60,22 @@ export function NeedsInputButton({ shell }: { shell: Workbench }) {
   );
   return (
     <>
-      <button
-        type="button"
-        ref={setButton}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        className="inline-flex items-center gap-1 whitespace-nowrap hover:text-foreground"
-        onClick={() => shell.agentActivity.setNeedsInputOpen(!open)}
-      >
-        <AsksInput
-          aria-hidden
-          className={snapshot?.needsInput ? "size-3 text-status-attention" : "size-3"}
-        />
-        {reportedInputLabel(snapshot)}
-      </button>
+      {(!phone || !snapshot?.loaded || snapshot.error || open) && (
+        <button
+          type="button"
+          ref={setButton}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          className="inline-flex items-center gap-1 whitespace-nowrap hover:text-foreground"
+          onClick={() => shell.agentActivity.setNeedsInputOpen(!open)}
+        >
+          <AsksInput
+            aria-hidden
+            className={snapshot?.needsInput ? "size-3 text-status-attention" : "size-3"}
+          />
+          {reportedInputLabel(snapshot)}
+        </button>
+      )}
       {notice.dialog}
       {open && button && <NeedsInputPopover shell={shell} opener={button} />}
     </>
@@ -92,22 +95,19 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
       shell.windowLayout.showTree();
     });
   };
-  const { open, opening, dialog } = useOpenRow(
-    shell,
-    () => {
-      const tab = shell.workspace.activeTab;
-      showHosts();
-      if (tab) shell.tabs.revealTab(tab.id);
-      if (!shell.getState().navSheet) shell.focusShownPane();
-    },
-    () => close(false),
-  );
+  const { open, opening, dialog } = useOpenRow(shell, () => {
+    const tab = shell.workspace.activeTab;
+    showHosts();
+    if (tab) shell.tabs.revealTab(tab.id);
+    if (!shell.getState().navSheet) shell.focusShownPane();
+  });
   const snapshot = useSyncExternalStore(shell.agentSessions?.subscribe ?? noSubscribe, () =>
     shell.agentSessions?.getSnapshot(),
   );
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
+  const plainNames = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getAgentNames);
   const inventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
     shell.inventory?.getSnapshot(),
   );
@@ -121,8 +121,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
   const running = (snapshot?.rows ?? []).filter((row) => !row.cancelling && isInProgress(row));
   const describe = (row: ListedAgent) => {
     const listed = labels.session(row);
-    const plain = shell.agentActivity.plainAgentPane(row.key);
-    const session = listed?.name ?? (plain && names.get(plain.tab.id)) ?? row.key.runtimeId;
+    const session = agentSessionName(shell, row, listed, plainNames);
     const host = labels.host(row.key.hostId);
     const project = labels.project(row, listed);
     return { row, session, place: project ? `${project} on ${host}` : host };
@@ -171,7 +170,11 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
                   className="tm-flyout-row gap-2 py-1.5 text-left"
                   onClick={() => void open({ row, session, place })}
                 >
-                  <AgentMark aria-hidden className="size-4 shrink-0" />
+                  <AgentIcon
+                    agent={cliName(row.cli)}
+                    className="shrink-0"
+                    fallback={<AgentMark aria-hidden className="size-4 shrink-0" />}
+                  />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate" title={question}>
                       {question ?? cliName(row.cli)} · {visibleText(session)}

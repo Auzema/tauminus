@@ -12,7 +12,6 @@ on:
       - .github/workflows/fuzz.yml
       - fuzz/**
       - crates/tauminus-app/**
-      - crates/tauminus-guard/**
       - crates/tauminus-agents/**
       - crates/tauminus-domain/**
       - crates/tauminus-runtime/**
@@ -38,7 +37,6 @@ jobs:
       fail-fast: false
       matrix:
         target:
-          - broker_wire
           - hook_journal
           - osc_status
           - screen_rules

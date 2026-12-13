@@ -389,9 +389,12 @@ mod wire {
         }
     }
 
+    /// A fresh folder under `/tmp`, not the temporary directory: a socket path
+    /// must fit `sun_path` (104 bytes on macOS), and macOS's per-user
+    /// temporary directory (`/var/folders/…/T/`) takes half of that.
     fn folder(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tauminus-herdr-{name}-{}", std::process::id()));
+        let dir = std::path::Path::new("/tmp")
+            .join(format!("tauminus-herdr-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -521,7 +524,13 @@ esac"#,
         }
         let mut child = command.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(line).await.unwrap();
+        // The script refuses a socket that is missing or a link before it
+        // reads its line, and may have exited already: a closed pipe is that
+        // refusal, which its output shows.
+        match stdin.write_all(line).await {
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            written => written.unwrap(),
+        }
         drop(stdin);
         child.wait_with_output().await.unwrap().stdout
     }

@@ -8,7 +8,7 @@ import {
   SUBMIT,
   afterPrompts,
   readLine,
-} from "./command-guard.ts";
+} from "./screen-line.ts";
 
 /** One command as it ran, for the history. */
 export interface RecordedCommand {
@@ -99,8 +99,7 @@ interface Running {
  * session ends. With shell integration (OSC 133) the shell marks the
  * prompt, the command, and the output, and only its marks start a command.
  *
- * Feed it what reaches the shell: behind the prod guard, only what the
- * guard let through, so a refused command is never recorded.
+ * Feed it what reaches the shell.
  *
  * A line is a command only after a shell's prompt. Anything typed into a
  * running program (an answer, a password, stdin) is not, and is cut from

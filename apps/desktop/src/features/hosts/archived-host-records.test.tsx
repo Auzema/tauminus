@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { Workbench } from "@/app/workbench.ts";
+import { choose, picker } from "@/design/select-testing.ts";
 import { fakeOutputTaps, fakeSessions } from "@/ipc/fake.ts";
 import { fakeHistory } from "@/ipc/fake-history.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -78,9 +79,7 @@ it("retrieves saved commands and exports or deletes a single recording after its
       .toBe(0);
     await all.click();
     await expect.element(commands.getByText("inspect retired", { exact: true })).toBeVisible();
-    await page
-      .getByRole("combobox", { name: "Saved history from removed hosts" })
-      .selectOptions(retired.id);
+    await choose(picker(page, "Saved history from removed hosts"), retired.id);
     await expect
       .poll(() => commands.getByText("inspect local", { exact: true }).all().length)
       .toBe(0);

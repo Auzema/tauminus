@@ -15,7 +15,6 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::forward::{ForwardError, ForwardRule, check_rules};
-use crate::guard::{GuardSettings, PatternError, Policy, PolicyRevision};
 use crate::ssh::{
     AuthMethod, AuthOptions, Encoding, Endpoint, HostName, IdentityAgent, NameError, Route,
     SshTarget, UserName,
@@ -25,7 +24,6 @@ use crate::telnet::{TELNET_PORT, TelnetTarget};
 use crate::trigger::MAX_LEVEL_SETS;
 
 mod exposure;
-mod policy;
 pub use exposure::Exposed;
 
 /// Deepest group nesting. Deeper trees are hard to read in a sidebar and
@@ -36,8 +34,30 @@ pub const MAX_GROUP_DEPTH: usize = 16;
 pub const MAX_HOSTS: usize = 10_000;
 pub const MAX_GROUPS: usize = 1_000;
 pub const MAX_TAGS: usize = 32;
-/// The tag that marks a production host: a red frame, and the guard on
-/// unless a setting turns it off.
+
+/// The saved destination before the selected vault identity supplies its username.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedEndpoint {
+    pub user: Option<UserName>,
+    pub host: HostName,
+    pub port: u16,
+}
+
+impl SshTarget<SavedEndpoint> {
+    /// Completes the destination after the caller is allowed to read its identity.
+    pub fn with_identity_user(self, user: Option<UserName>) -> Result<SshTarget, HostsError> {
+        let user = user
+            .or_else(|| self.destination.user.clone())
+            .ok_or(HostsError::MissingLocalUser)?;
+        Ok(self.map_destination(|d| Endpoint {
+            user,
+            host: d.host,
+            port: d.port,
+        }))
+    }
+}
+/// The tag that marks a production host. The app shows it as a red frame;
+/// no rule acts on it.
 pub const PROD_TAG: &str = "prod";
 const MAX_ID: usize = 64;
 pub const MAX_LABEL: usize = 128;
@@ -67,10 +87,10 @@ pub enum HostsError {
     TooDeep,
     #[error("at most {MAX_HOSTS} hosts and {MAX_GROUPS} groups")]
     TooMany,
+    #[error("no user name given and the local one is unknown")]
+    MissingLocalUser,
     #[error("invalid connection settings: {0}")]
     Target(String),
-    #[error("prod guard: {0}")]
-    Guard(#[from] PatternError),
     #[error("environment: {0}")]
     Env(#[from] EnvError),
     #[error("port forwarding: {0}")]
@@ -81,8 +101,6 @@ pub enum HostsError {
     HighlightSetsChanged,
     #[error("at most {MAX_LEVEL_SETS} highlight sets per host or group, each once")]
     Triggers,
-    #[error("the guard policy of host {0} has used every revision")]
-    PolicyRevisions(HostId),
 }
 
 /// Most startup snippets one host runs.
@@ -340,9 +358,6 @@ pub struct Settings {
     pub identities_only: Option<bool>,
     /// `IdentityAgent`; `None` inherits, and the root default is the app's.
     pub identity_agent: Option<IdentityAgent>,
-    /// Patterns add up from the host through every group; `enabled` is
-    /// the nearest one set.
-    pub guard: GuardSettings,
     /// `ssh -A` for this host; `None` inherits.
     pub forward_agent: Option<bool>,
     /// Variables sent before the shell starts, sorted by name, one per name.
@@ -466,13 +481,6 @@ pub struct Inventory {
     groups: BTreeMap<GroupId, Group>,
     hosts: BTreeMap<HostId, Host>,
     host_order: Vec<HostId>,
-    /// Each host's policy revision past the first; see `policy.rs`.
-    revisions: BTreeMap<HostId, PolicyRevision>,
-    /// The highest revision handed out to a host that may no longer be
-    /// here: a carry raises it for each host the change dropped. With the
-    /// revisions of the hosts here it makes the high water, above which a
-    /// new host starts. See `policy.rs`.
-    high_water: Option<PolicyRevision>,
 }
 
 fn sort_hosts(hosts: &mut [&Host]) {
@@ -781,7 +789,6 @@ impl Inventory {
     }
 
     pub fn remove_host(&mut self, id: &HostId) -> Result<Host, HostsError> {
-        self.revisions.remove(id);
         let host = self
             .hosts
             .remove(id)
@@ -953,7 +960,38 @@ impl Inventory {
         })
     }
 
-    pub fn resolve(&self, id: &HostId, local_user: &UserName) -> Result<SshTarget, HostsError> {
+    /// The nearest user and port saved on the host or its ancestors. If no user
+    /// is saved, the caller can still resolve an identity or local account.
+    pub fn login_for(&self, host: &Host) -> (Option<UserName>, u16) {
+        let mut user = host.settings.user.clone();
+        let mut port = host.settings.port;
+        for group in self.ancestry(host.group.as_ref()) {
+            if user.is_some() && port.is_some() {
+                break;
+            }
+            if user.is_none() {
+                user.clone_from(&group.settings.user);
+            }
+            port = port.or(group.settings.port);
+        }
+        (user, port.unwrap_or(22))
+    }
+
+    /// The nearest host or group that sets an SSH path, including an explicit direct route.
+    pub fn path_settings_for<'a>(&'a self, host: &'a Host) -> Option<&'a Settings> {
+        std::iter::once(&host.settings)
+            .chain(
+                self.ancestry(host.group.as_ref())
+                    .map(|group| &group.settings),
+            )
+            .find(|settings| settings.jumps.is_some() || settings.route.is_some())
+    }
+
+    pub fn resolve<'a>(
+        &self,
+        id: &HostId,
+        local_user: impl Into<Option<&'a UserName>>,
+    ) -> Result<SshTarget, HostsError> {
         let mut target = self.resolve_route(id, local_user)?;
         target.session = self.session(id)?;
         Ok(target)
@@ -961,11 +999,21 @@ impl Inventory {
 
     /// [`Inventory::resolve`] without the session options: what the host
     /// list shows. O(d).
-    pub fn resolve_route(
+    pub fn resolve_route<'a>(
         &self,
         id: &HostId,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
     ) -> Result<SshTarget, HostsError> {
+        self.saved_route(id, local_user)?.with_identity_user(None)
+    }
+
+    /// Resolves jump accounts independently of the destination's vault identity.
+    pub fn saved_route<'a>(
+        &self,
+        id: &HostId,
+        local_user: impl Into<Option<&'a UserName>>,
+    ) -> Result<SshTarget<SavedEndpoint>, HostsError> {
+        let local_user = local_user.into();
         let host = self
             .hosts
             .get(id)
@@ -988,19 +1036,27 @@ impl Inventory {
             };
         }
         let invalid = |e: &dyn fmt::Display| HostsError::Target(e.to_string());
-        let user = nearest!(user).unwrap_or(local_user).clone();
-        let port = nearest!(port).copied().unwrap_or(22);
-        let destination =
-            Endpoint::new(user, host.address.clone(), port).map_err(|e| invalid(&e))?;
-        let path = chain
-            .iter()
-            .find(|s| s.jumps.is_some() || s.route.is_some());
+        let (user, port) = self.login_for(host);
+        if port == 0 {
+            return Err(invalid(&NameError::Port));
+        }
+        let destination = SavedEndpoint {
+            user: user.or_else(|| local_user.cloned()),
+            host: host.address.clone(),
+            port,
+        };
+        let path = self.path_settings_for(host);
         let jumps = path
             .and_then(|s| s.jumps.as_deref())
             .unwrap_or_default()
             .iter()
             .map(|hop| {
-                let user = hop.user.clone().unwrap_or_else(|| local_user.clone());
+                let user = hop
+                    .user
+                    .as_ref()
+                    .or(local_user)
+                    .ok_or(HostsError::MissingLocalUser)?
+                    .clone();
                 Endpoint::new(user, hop.host.clone(), hop.port.unwrap_or(22))
                     .map_err(|e| invalid(&e))
             })
@@ -1060,16 +1116,16 @@ impl Inventory {
     /// by jump hosts or a route. When none does, the Connections default
     /// jump host applies. O(d).
     pub fn sets_path(&self, id: &HostId) -> Result<bool, HostsError> {
-        Ok(self
-            .chain(id)?
-            .iter()
-            .any(|s| s.jumps.is_some() || s.route.is_some()))
+        let host = self
+            .host(id)
+            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
+        Ok(self.path_settings_for(host).is_some())
     }
 
     /// The vault identity a host logs in with: its own, or the nearest
     /// group's. O(d).
     pub fn identity(&self, id: &HostId) -> Result<Option<IdentityId>, HostsError> {
-        Ok(self.chain(id)?.iter().find_map(|s| s.identity.clone()))
+        self.effective_identity(id, None)
     }
 
     /// The identity a connect to `id` logs in with, in the one order every
@@ -1085,7 +1141,28 @@ impl Inventory {
         id: &HostId,
         fallback: Option<&IdentityId>,
     ) -> Result<Option<IdentityId>, HostsError> {
-        Ok(self.identity(id)?.or_else(|| fallback.cloned()))
+        let host = self
+            .host(id)
+            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
+        Ok(self.effective_identity_for(host, fallback))
+    }
+
+    /// Resolves the identity for a host, including a draft that has not been inserted.
+    #[must_use]
+    pub fn effective_identity_for(
+        &self,
+        host: &Host,
+        fallback: Option<&IdentityId>,
+    ) -> Option<IdentityId> {
+        host.settings
+            .identity
+            .as_ref()
+            .or_else(|| {
+                self.ancestry(host.group.as_ref())
+                    .find_map(|g| g.settings.identity.as_ref())
+            })
+            .or(fallback)
+            .cloned()
     }
 
     /// Whether a host forwards the agent, by its own setting or the nearest
@@ -1131,52 +1208,6 @@ impl Inventory {
         Ok(std::iter::once(&host.settings)
             .chain(self.ancestry(host.group.as_ref()).map(|g| &g.settings))
             .collect())
-    }
-
-    /// The prod guard for a host. It is on when the nearest level that
-    /// says so turns it on, or, when none does, when the host is tagged
-    /// `prod`. Patterns from every level apply. The policy carries the
-    /// host's revision. O(d·p) for p patterns.
-    pub fn guard_policy(&self, id: &HostId) -> Result<Policy, HostsError> {
-        let host = self
-            .hosts
-            .get(id)
-            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
-        let levels: Vec<&GuardSettings> = std::iter::once(&host.settings.guard)
-            .chain(
-                self.ancestry(host.group.as_ref())
-                    .map(|g| &g.settings.guard),
-            )
-            .collect();
-        let mut allow: Vec<_> = levels.iter().flat_map(|g| g.allow()).cloned().collect();
-        let mut deny: Vec<_> = levels.iter().flat_map(|g| g.deny()).cloned().collect();
-        for list in [&mut allow, &mut deny] {
-            list.sort();
-            list.dedup();
-        }
-        Ok(Policy {
-            active: self.guarded(id)?,
-            allow,
-            deny,
-            prod: host.tags.iter().any(|t| t.as_str() == PROD_TAG),
-            revision: self.revision_of(id),
-        })
-    }
-
-    /// Whether the prod guard is on for a host, without collecting its
-    /// patterns. O(d).
-    pub fn guarded(&self, id: &HostId) -> Result<bool, HostsError> {
-        let host = self
-            .hosts
-            .get(id)
-            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
-        let enabled = std::iter::once(&host.settings.guard)
-            .chain(
-                self.ancestry(host.group.as_ref())
-                    .map(|g| &g.settings.guard),
-            )
-            .find_map(|g| g.enabled);
-        Ok(enabled.unwrap_or_else(|| host.tags.iter().any(|t| t.as_str() == PROD_TAG)))
     }
 
     /// Groups from `start` up to the root. Bounded by the depth invariant.
@@ -1272,7 +1303,7 @@ fn check_triggers(triggers: &[TriggerSetId]) -> Result<(), HostsError> {
 }
 
 /// Fills what `child` leaves unset from `parent`; jumps and route move as
-/// one, and guard patterns add up.
+/// one.
 fn inherit(child: &mut Settings, parent: &Settings) -> Result<(), HostsError> {
     macro_rules! fill {
         ($($field:ident),*) => {
@@ -1301,7 +1332,6 @@ fn inherit(child: &mut Settings, parent: &Settings) -> Result<(), HostsError> {
         child.jumps.clone_from(&parent.jumps);
         child.route.clone_from(&parent.route);
     }
-    child.guard.inherit(&parent.guard)?;
     // The child's sets first, then the parent's it does not already name.
     for id in &parent.triggers {
         if !child.triggers.contains(id) {

@@ -235,15 +235,35 @@ fn entering_the_alternate_screen_again_clears_it() {
 }
 
 #[test]
+fn quiet_rows_stay_blank_through_alternate_screen_and_resize() {
+    let mut s = Screen::new(size(86, 34));
+    s.feed(b"shell$\r\n\x1b[?1049hload-ready\r\n");
+    assert_eq!(s.row_text(1), "load-ready");
+    assert_eq!(s.row_text(33), "");
+    assert!(s.heap_bytes() < 4096, "{} bytes held", s.heap_bytes());
+
+    let before_blank_edits = s.heap_bytes();
+    s.feed(b"\x1b[34;10H\x1b[8X\x1b[4@\x1b[3P");
+    assert_eq!(s.heap_bytes(), before_blank_edits);
+    s.resize(size(90, 36));
+    assert_eq!(s.row_text(1), "load-ready");
+    assert_eq!(s.row_text(33), "");
+    assert!(s.heap_bytes() < 4096, "{} bytes held", s.heap_bytes());
+
+    s.feed(b"\x1b[?1049l");
+    assert_eq!(s.row_text(0), "shell$");
+    assert_eq!(s.row_text(1), "");
+}
+
+#[test]
 fn leaving_the_alternate_screen_frees_it() {
     let mut s = Screen::new(size(200, 50));
     let primary = s.heap_bytes();
     s.feed(b"\x1b[?1049h");
-    // The cells and one pointer per row.
-    assert_eq!(
-        s.heap_bytes(),
-        primary + 200 * 50 * 4 + 50 * size_of::<Box<[char]>>()
-    );
+    let blank_alternate = primary + 50 * size_of::<Row>();
+    assert_eq!(s.heap_bytes(), blank_alternate);
+    s.feed(b"ready");
+    assert_eq!(s.heap_bytes(), blank_alternate + 200 * size_of::<char>());
     s.feed(b"\x1b[?1049l");
     assert_eq!(s.heap_bytes(), primary);
 }
@@ -268,17 +288,18 @@ fn rep_repeats_the_last_character_at_most_one_row_of_times() {
 #[test]
 fn a_scroll_moves_rows_without_copying_their_cells() {
     let mut s = screen(200, 3, b"a\r\nb\r\nc");
-    let second = s.term.primary[1].as_ptr();
+    let second = s.term.primary[1].as_deref().unwrap().as_ptr();
     s.feed(b"\n");
     assert_eq!(rows(&s), ["b", "c", ""]);
-    assert_eq!(s.term.primary[0].as_ptr(), second);
+    assert_eq!(s.term.primary[0].as_deref().unwrap().as_ptr(), second);
 }
 
 /// 64 KiB of `bytes` repeated at 200 x 50, the worst output per byte:
 /// each REP or LF asks for the most grid work its few bytes can.
 fn flood(bytes: &[u8]) -> std::time::Duration {
     let output = bytes.repeat(64 * 1024 / bytes.len());
-    let mut s = screen(200, 50, b"");
+    // Scrolling must rotate and clear populated rows throughout the timed flood.
+    let mut s = screen(200, 50, b"\x1b#8\x1b[50;1H");
     let start = std::time::Instant::now();
     s.feed(&output);
     start.elapsed()
@@ -409,11 +430,16 @@ fn resize_applies_to_the_alternate_screen_and_resets_the_region() {
     let mut s = screen(10, 4, b"\x1b[?1049h\x1b[2;3rtui");
     s.resize(size(5, 2));
     assert!(s.is_alternate());
-    let shape = |grid: &Grid| (grid.len(), grid.iter().map(|row| row.len()).max());
-    assert_eq!(shape(s.term.alternate.as_ref().unwrap()), (2, Some(5)));
+    let alternate = s.term.alternate.as_ref().unwrap();
+    assert_eq!(alternate.len(), 2);
+    assert_eq!(alternate[0].as_deref().unwrap().len(), 5);
+    assert_eq!(s.row_text(0), "tui");
     assert_eq!((s.term.top, s.term.bottom), (0, 1));
     s.feed(b"\x1b[?1049l");
-    assert_eq!(shape(&s.term.primary), (2, Some(5)));
+    assert_eq!(s.term.primary.len(), 2);
+    assert!(s.term.primary.iter().all(Option::is_none));
+    s.feed(b"\x1b[1;5HX");
+    assert_eq!(s.row_text(0), "    X");
 }
 
 #[test]

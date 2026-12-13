@@ -5,7 +5,7 @@
 
 use crate::ports::ExecRequest;
 use base64::Engine as _;
-use tauminus_domain::OsFamily;
+use tauminus_domain::{HostRef, OsFamily};
 
 const POSIX: &str = r#"uid=$(id -u) || exit 1
 if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null; then
@@ -123,12 +123,16 @@ foreach ($group in ($listeners | Group-Object OwningProcess)) {
 }"#;
 
 /// The only command used by the inspector's explicit Scan ports action.
-pub fn request(family: OsFamily) -> ExecRequest {
+pub fn request(host: &HostRef, family: OsFamily) -> ExecRequest {
     let argv = match family {
         OsFamily::Posix => vec!["sh".into(), "-c".into(), POSIX.into()],
         OsFamily::Windows => {
             // No quoting depends on which shell the Windows OpenSSH account uses.
-            let bytes: Vec<u8> = WINDOWS.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let script = match host {
+                HostRef::Local => include_str!("listeners_local_windows.ps1"),
+                HostRef::Saved(_) => WINDOWS,
+            };
+            let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
             vec![
                 "powershell.exe".into(),
                 "-NoLogo".into(),

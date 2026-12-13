@@ -56,7 +56,6 @@ function makeHost(id: string, label: string): HostView {
     settings: {},
     target: null,
     problem: null,
-    guarded: false,
     forwardsAgent: false,
     forwards: [],
     startup: [],
@@ -925,6 +924,25 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     await expect
       .element(page.getByText("herdr-offline: last seen 16:45, state unknown until reconnect"))
       .toBeVisible();
+  });
+
+  it("keeps focus in Add host after Keep running dismisses Quit", async () => {
+    const { shell, settings } = makeShell();
+    await shell.settings.load();
+    shell.settings.take(await settings.set("workspace.closeButton", "quit"));
+    await shell.tabs.newLocalTerminal();
+    await render(<Root shell={shell} />);
+    await page.getByRole("button", { name: "Add host", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Add host" });
+    const address = dialog.getByRole("textbox", { name: "Host name or IP" });
+    await address.fill("draft.test");
+    await page.getByRole("button", { name: "Quit Tauminus", exact: true }).click();
+    const quit = page.getByRole("dialog", { name: "Quit tauminus?" });
+    await quit.getByRole("button", { name: "Keep running" }).click();
+    await expect.element(quit).not.toBeInTheDocument();
+    await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+    await expect.element(address).toHaveFocus();
+    await expect.element(address).toHaveValue("draft.test");
   });
 
   it("preserves live window maximize state across tray availability changes and Quit cancellation", async () => {

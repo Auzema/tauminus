@@ -1,1 +1,20 @@
-{"n":["top"],"d":"Display Linux tasks","o":[{"n":["-h","-v"],"d":"Show library version and usage prompt"},{"n":["-b"],"d":"Starts top in Batch mode","a":[{"n":"operation"}]},{"n":["-c"],"d":"Starts top with last remembered c state reversed","a":[{"n":"toggle"}]},{"n":["-i"],"d":"Starts top with the last remembered 'i' state reversed. When this toggle is Off, tasks that are idled or zombied will n…","a":[{"n":"toggle"}]},{"n":["-s"],"d":"Starts top with secure mode forced","a":[{"n":"delay"}]},{"n":["-pid"],"d":"Monitor pids","a":[{"n":"process ids","v":1}]}]}
+{
+  "n": ["top"],
+  "d": "Display Linux tasks",
+  "o": [
+    { "n": ["-h", "-v"], "d": "Show library version and usage prompt" },
+    { "n": ["-b"], "d": "Starts top in Batch mode", "a": [{ "n": "operation" }] },
+    {
+      "n": ["-c"],
+      "d": "Starts top with last remembered c state reversed",
+      "a": [{ "n": "toggle" }]
+    },
+    {
+      "n": ["-i"],
+      "d": "Starts top with the last remembered 'i' state reversed. When this toggle is Off, tasks that are idled or zombied will n…",
+      "a": [{ "n": "toggle" }]
+    },
+    { "n": ["-s"], "d": "Starts top with secure mode forced", "a": [{ "n": "delay" }] },
+    { "n": ["-pid"], "d": "Monitor pids", "a": [{ "n": "process ids", "v": 1 }] }
+  ]
+}

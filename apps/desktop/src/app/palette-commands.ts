@@ -101,11 +101,11 @@ export function paletteCommands(
             keywords: ["git", "branch", "checkout", "new worktree"],
             ...(selectedProject ? { target: selectedProject.name } : {}),
             available: () =>
-              selectedProject?.host === null &&
+              selectedProject &&
               !selectedProject.home &&
               shell.tabs.selectedProject() === selectedProject
                 ? undefined
-                : "Select a local project to create a task worktree.",
+                : "Select a saved project to create a task worktree.",
             run: () => {
               if (selectedProject) worktrees.open(selectedProject);
             },

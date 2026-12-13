@@ -44,11 +44,19 @@ if (!globalThis.armDesignInput) {
     const dialog = document.createElement("dialog");
     shadow.append(style, dialog);
     document.documentElement.append(host);
+    const pick = { select, cancel };
+    // A later modal can take focus while this dialog is still open. Let
+    // the browser finish moving focus before releasing the picker.
+    const checkFocus = () => {
+      if (active === pick && shadow.activeElement !== dialog) cancel();
+    };
+    dialog.addEventListener("blur", () => queueMicrotask(checkFocus));
     const close = () => {
       observer.disconnect();
+      const hadFocus = shadow.activeElement === dialog;
       if (dialog.open) dialog.close();
       host.remove();
-      if (frames.length && focused?.isConnected &&
+      if (hadFocus && frames.length && focused?.isConnected &&
           frames.every(([frame, child]) => frame.isConnected && frame.contentDocument === child)) {
         focused.focus?.({ preventScroll: true });
       }
@@ -64,8 +72,8 @@ if (!globalThis.armDesignInput) {
       close();
       throw error;
     }
-    const pick = { select, cancel };
     active = pick;
+    queueMicrotask(checkFocus);
     return () => {
       if (active === pick) active = undefined;
       close();

@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
+import { AgentIcon } from "@/design/BrandMark.tsx";
+import { AgentMark } from "@/design/icons.tsx";
+import { Button } from "@/design/index.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
+
+import { Chip, Item, Pill, SectionHead } from "./parts.tsx";
 
 export function HookEntries({
   agents,
@@ -19,6 +24,7 @@ export function HookEntries({
   const [error, setError] = useState("");
   const [asking, setAsking] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [removed, setRemoved] = useState(false);
   useEffect(() => {
     let current = true;
     if (agents)
@@ -42,6 +48,7 @@ export function HookEntries({
       const c = await agents();
       await c.removeHook(host, id);
       setRows((old) => old?.filter((r) => r.id !== id));
+      setRemoved(true);
       setAsking(undefined);
     } catch (e) {
       setError(String(e));
@@ -49,40 +56,67 @@ export function HookEntries({
       setBusy(false);
     }
   };
+  // Nothing added and nothing wrong: the page says nothing about hooks, unless
+  // the last entry was just removed here, which the section confirms.
+  if (rows?.length === 0 && !error && !removed) return null;
   return (
     <section aria-label="Hook entries">
-      <h3>Hook entries</h3>
-      {error && <p role="alert">{error}</p>}
+      <SectionHead
+        title="Hook entries"
+        tip={`Lines Tauminus added to an agent's own settings on ${label}. The supported agents use per-run settings instead.`}
+      />
+      {error && (
+        <p role="alert" className="tm-set-error">
+          {error}
+        </p>
+      )}
       {rows === undefined ? (
-        !error && <p>Loading hook entries...</p>
+        !error && <p className="tm-set-hint">Loading hook entries…</p>
       ) : rows.length === 0 ? (
-        <p>No entries added. The supported agents use per-run settings.</p>
+        <output className="tm-set-meta">Entry removed.</output>
       ) : (
-        <ul>
+        <ul className="tm-set-items">
           {rows.map((r) => (
-            <li key={r.id}>
-              <strong>{r.agent}</strong> <code>{r.file}</code>
-              <pre>{r.line}</pre>
-              {!r.confirmed ? (
-                <p>
-                  Ownership is unconfirmed. Check this file on {label} before changing the entry.
-                </p>
-              ) : asking === r.id ? (
-                <fieldset aria-label="Confirm hook removal">
-                  <legend>Remove this entry from {label}?</legend>
-                  <button type="button" disabled={busy} onClick={() => setAsking(undefined)}>
-                    Cancel
-                  </button>
-                  <button type="button" disabled={busy} onClick={() => void remove(r.id)}>
-                    Confirm removal
-                  </button>
-                </fieldset>
-              ) : (
-                <button type="button" disabled={busy} onClick={() => setAsking(r.id)}>
-                  Remove
-                </button>
-              )}
-            </li>
+            <Item
+              key={r.id}
+              icon={<AgentIcon agent={r.agent} fallback={<AgentMark />} />}
+              name={r.agent}
+              chips={<Chip tip={r.file}>{r.file.split(/[\\/]/u).at(-1)}</Chip>}
+              sub={r.line}
+              tip={r.line}
+              status={
+                r.confirmed ? undefined : (
+                  <Pill
+                    tone="warn"
+                    tip={`Ownership is unconfirmed. Check this file on ${label} before changing the entry.`}
+                  >
+                    Unconfirmed
+                  </Pill>
+                )
+              }
+              actions={
+                !r.confirmed ? undefined : asking === r.id ? (
+                  <fieldset aria-label="Confirm hook removal" className="tm-set-confirm-row">
+                    <legend className="tm-sr">Remove this entry from {label}?</legend>
+                    <Button size="sm" disabled={busy} onClick={() => setAsking(undefined)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={busy}
+                      onClick={() => void remove(r.id)}
+                    >
+                      Confirm removal
+                    </Button>
+                  </fieldset>
+                ) : (
+                  <Button size="sm" disabled={busy} onClick={() => setAsking(r.id)}>
+                    Remove
+                  </Button>
+                )
+              }
+            />
           ))}
         </ul>
       )}

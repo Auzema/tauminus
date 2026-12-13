@@ -6,6 +6,7 @@ import { type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore
 
 import { Sheet } from "@/design/Sheet.tsx";
 import { PhoneMore, type PhoneMoreContext } from "@/features/mobile/PhoneMore.tsx";
+import { hasNativeWindow } from "@/ipc/lifecycle.ts";
 import type { GitClient } from "@/ipc/git.ts";
 import { PhoneScreenHeader } from "@/features/mobile/PhoneScreen.tsx";
 import {
@@ -39,6 +40,7 @@ export function ResponsiveFrame({
 }: ResponsiveFrameProps) {
   const phone = useSyncExternalStore(watchPhoneLayout, phoneLayout);
   const [hostSlot] = useState(slotHost);
+  const [desktopTreeVisible, setDesktopTreeVisible] = useState(false);
   const hostView = (
     <Mount
       host={hostSlot}
@@ -51,6 +53,13 @@ export function ResponsiveFrame({
   };
   return (
     <>
+      {phone && hasNativeWindow() && desktop.windowControls && (
+        // The window has no native title bar (decorations off), so a phone-sized
+        // window still needs a way to move, minimise, maximise and close it.
+        <div data-tauri-drag-region className="tm-window-bar">
+          {desktop.windowControls}
+        </div>
+      )}
       {phone ? (
         <PhoneWorkspace
           tab={phoneTab}
@@ -65,13 +74,14 @@ export function ResponsiveFrame({
           frame={desktop}
         />
       ) : (
-        <Frame {...desktop} sidebar={hostView} />
+        <Frame {...desktop} sidebar={hostView} onSidebarVisibilityChange={setDesktopTreeVisible} />
       )}
       {createPortal(
         <FrameContext
           value={{
             mode: phone ? "narrow" : shell.getState().frameMode,
             phone,
+            hostMarksVisible: phone ? desktop.navSheet && !desktop.cover : desktopTreeVisible,
             dismiss: dismissHosts,
           }}
         >
@@ -197,7 +207,11 @@ function PhoneWorkspace({
         status={
           <>
             {screen === "Terminal" && (
-              <StatusLocation status={frame.status} project={frame.statusProject} />
+              <StatusLocation
+                status={frame.status}
+                project={frame.statusProject}
+                branch={frame.statusBranch}
+              />
             )}
             {frame.statusExtra}
           </>

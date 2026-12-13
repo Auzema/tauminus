@@ -74,6 +74,8 @@ struct Fact {
     name: String,
     path: String,
     version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    distro_id: Option<String>,
     signed_in: String,
     login: bool,
     args: Vec<String>,
@@ -113,6 +115,7 @@ fn encode(inventory: &HostInventory) -> Result<String, StateError> {
                         name: d.name.clone(),
                         path: d.path.clone(),
                         version: d.version.clone(),
+                        distro_id: d.distro_id.clone(),
                         signed_in: match d.signed_in {
                             SignIn::Unknown => "unknown",
                             SignIn::SignedIn => "yes",
@@ -148,6 +151,7 @@ fn decode(payload: &str) -> Result<HostInventory, StateError> {
             "failed" => CheckStatus::Failed,
             _ => return Err(invalid()),
         };
+        let shells = p.group == "shells";
         let mut data = Vec::new();
         for d in p.data {
             let signed_in = match d.signed_in.as_str() {
@@ -156,13 +160,20 @@ fn decode(payload: &str) -> Result<HostInventory, StateError> {
                 "no" => SignIn::SignedOut,
                 _ => return Err(invalid()),
             };
+            // How a shell starts follows this build, not the one that saved it.
+            let args = if shells {
+                tauminus_domain::preflight::shell_launch_args(&d.name, &d.path)
+            } else {
+                d.args
+            };
             data.push(Discovery {
                 name: d.name,
                 path: d.path,
                 version: d.version,
+                distro_id: d.distro_id,
                 signed_in,
                 login: d.login,
-                args: d.args,
+                args,
                 observed_ms: d.observed_ms,
             });
         }
@@ -254,6 +265,7 @@ mod tests {
                     name: "fish".into(),
                     path: "/bin/fish".into(),
                     version: Some("fish 4".into()),
+                    distro_id: None,
                     signed_in: SignIn::Unknown,
                     login: true,
                     args: vec!["-l".into()],
@@ -280,11 +292,42 @@ mod tests {
         assert!(store.get(&other).await.is_err());
     }
 
+    #[test]
+    fn linux_inventory_reads_old_facts_and_round_trips_the_distribution() {
+        let old = r#"{"version":1,"probes":[{"group":"os","status":"found","checked_ms":1,
+            "data":[{"name":"Linux","path":"x86_64","version":"6.12","signed_in":"unknown",
+            "login":false,"args":[]}]}]}"#;
+        let mut inventory = decode(old).unwrap();
+        let os = &mut inventory.probes[0].data[0];
+        assert_eq!(os.distro_id, None);
+        os.distro_id = Some("ubuntu".into());
+        assert_eq!(decode(&encode(&inventory).unwrap()).unwrap(), inventory);
+    }
+
+    #[test]
+    fn a_saved_shell_starts_as_this_build_starts_it() {
+        // Saved before Git Bash started as a login shell, and cmd as one it never is.
+        let old = r#"{"version":1,"probes":[{"group":"shells","status":"found","checked_ms":1,
+            "data":[{"name":"bash.exe","path":"C:\\Program Files\\Git\\bin\\bash.exe",
+            "version":"5.2.37","signed_in":"unknown","login":false,"args":[]},
+            {"name":"cmd.exe","path":"C:\\Windows\\System32\\cmd.exe","version":null,
+            "signed_in":"unknown","login":true,"args":["-l"]}]},
+            {"group":"claude","status":"found","checked_ms":1,"data":[{"name":"claude",
+            "path":"/usr/bin/claude","version":"2.1","signed_in":"unknown","login":false,
+            "args":["kept"]}]}]}"#;
+        let inventory = decode(old).unwrap();
+        let shells = &inventory.probe("shells").unwrap().data;
+        assert_eq!(shells[0].args, ["-l"]);
+        assert_eq!(shells[1].args, Vec::<String>::new());
+        assert_eq!(inventory.probe("claude").unwrap().data[0].args, ["kept"]);
+    }
+
     fn fact(path: String, name: String, version: Option<String>) -> Discovery {
         Discovery {
             name,
             path,
             version,
+            distro_id: None,
             signed_in: SignIn::Unknown,
             login: false,
             args: vec!["-l".into()],

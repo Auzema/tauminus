@@ -445,7 +445,7 @@ export class BroadcastInput {
             await this.automaticInput.send(
               controller,
               "Startup snippet",
-              () => controller.typeStartupSnippet(text),
+              () => controller.type(text),
               () => controller.sessionId === session,
               true,
             );

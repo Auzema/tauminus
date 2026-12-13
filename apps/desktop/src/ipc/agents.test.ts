@@ -17,7 +17,6 @@ const rows = vi.hoisted((): AgentCapabilitiesView[] => [
     id: "custom",
     name: "Custom command",
     launch: { state: "available" },
-    guardedLaunch: { state: "unavailable", reason: "Custom commands cannot be guarded." },
     status: "process",
     statusNote: "a custom command reports nothing but its process",
     structured: { state: "unavailable", reason: "a custom command is not a known agent" },
@@ -47,15 +46,6 @@ vi.mock("./bindings.ts", () => ({ commands }));
 const { agentKeyId, applyAgentEvent, tauriAgents } = await import("./agents.ts");
 
 describe("FakeAgents", () => {
-  it.each([
-    ["posix", { state: "available" }],
-    ["windows", { state: "unavailable", reason: expect.stringMatching(/Windows/) }],
-    [undefined, { state: "limited", reason: expect.stringMatching(/POSIX/) }],
-  ] as const)("reports Codex guarded support for %s hosts", async (family, support) => {
-    const caps = await new FakeAgents().capabilities(family);
-    expect(caps.find((entry) => entry.id === "codex")?.guardedLaunch).toEqual(support);
-  });
-
   it("allows a test to supply its own capability rows, including an empty matrix", async () => {
     const agents = new FakeAgents();
     agents.capabilityRows = [...rows];
@@ -73,7 +63,6 @@ function row(
 ): AgentRowView_Deserialize {
   return {
     agent: null,
-    guardHeld: null,
     key: { ...key, runtimeId },
     cli: "claude-code",
     projectId: null,

@@ -32,21 +32,14 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
       terminal?.getStatus().kind === "cached" ? terminal.lastAttachedTmuxPane : terminal?.tmuxPane;
     return boundPane !== undefined && candidate.pane === boundPane ? candidate : undefined;
   });
-  const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   if (!row) return null;
   const showCodexPolicy = row.cli === "codex" && row.launchMode === "supervised";
-  const hostId = row.key.hostId;
-  const host = hosts.view.hosts.find((entry) => entry.id === hostId);
   const supervised = row.launchMode === "supervised";
   const fullAccess = row.launchMode === "fullAccess";
-  const confirmed = supervised && row.guardRegistrationConfirmed && !row.stale;
-  const reason = host?.guarded
-    ? `${host.label} is guarded. Agents can only run supervised here.`
-    : hostId !== null && !host
-      ? "The host's guard setting is unknown."
-      : hostId !== null
-        ? "This host adapter cannot enforce guard changes on a running full-access agent."
-        : "Full access skips approval prompts. Codex also disables its sandbox.";
+  const reason =
+    row.key.hostId !== null
+      ? "Full access is available only for agents on this computer."
+      : "Full access skips approval prompts. Codex also disables its sandbox.";
   return (
     <fieldset
       aria-label="Agent mode"
@@ -94,15 +87,6 @@ export function AgentModeInfo({ shell, paneId }: { shell: Workbench; paneId: Pan
           </small>
         </span>
       </label>
-      {host?.guarded && confirmed && !row.guardedFullAccess && (
-        <p className="text-muted">The guard acknowledged this process at launch.</p>
-      )}
-      {(row.guardedFullAccess || (host?.guarded && !confirmed)) && (
-        <p role="alert" className="text-error">
-          The guard for this running process is unverified. End the process before continuing on
-          this guarded host.
-        </p>
-      )}
       {row.launchMode == null && (
         <p className="text-muted">Launch mode unknown for this session.</p>
       )}

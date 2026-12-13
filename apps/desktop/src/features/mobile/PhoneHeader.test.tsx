@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { groupRows, type ListedAgent } from "@/features/agents/agents-list.ts";
@@ -87,7 +88,12 @@ describe("Phone screen headers", () => {
     expect(view.getByText("1 running").query()).toBeNull();
   });
 
-  it("collapses on the frame main and preserves the scroll range of a short list", async () => {
+  it("collapses on the frame main and preserves the scroll range of a short list", async ({
+    onTestFinished,
+  }) => {
+    const { innerWidth, innerHeight } = window;
+    onTestFinished(() => page.viewport(innerWidth, innerHeight));
+    await page.viewport(390, 844);
     document.documentElement.setAttribute("data-motion", "reduced");
     const view = await render(
       <PhoneFrame

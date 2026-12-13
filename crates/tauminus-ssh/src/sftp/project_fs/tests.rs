@@ -2415,7 +2415,7 @@ async fn upload_pair(peer: Peer, outcome: UploadResult) -> (usize, usize) {
     let (_active, cancel) = tokio::sync::watch::channel(());
     for (owner, basename) in [(1, "first"), (2, "second")] {
         let job = Upload {
-            local: source.clone(),
+            local: source.clone().into(),
             remote: format!("/project/{basename}"),
             host: "dst".into(),
             destination_login: Some("dst-login".into()),
@@ -2500,7 +2500,7 @@ fn cleanup_upload_job() -> tauminus_app::ports::Upload {
     let local = state.join("source");
     std::fs::write(&local, b"note").unwrap();
     tauminus_app::ports::Upload {
-        local,
+        local: local.into(),
         remote: "/project/report".into(),
         host: "destination".into(),
         destination_login: None,

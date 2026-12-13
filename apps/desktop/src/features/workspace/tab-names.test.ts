@@ -40,14 +40,14 @@ class Titled implements TitledTerminal {
 
 const API: Placement = { host: null, project: "api", kind: "terminal" };
 
-function setup() {
+function setup(agentKey?: (terminal: Titled) => string | null | undefined) {
   const made: Titled[] = [];
   const workspace = new Workspace<Titled, string>((_, spec) => {
     const terminal = new Titled(spec ?? "Terminal");
     made.push(terminal);
     return terminal;
   });
-  const names = new TabNames(workspace);
+  const names = new TabNames(workspace, agentKey);
   const ids = () => workspace.getSnapshot().tabs.map((t) => t.id);
   const shown = () => ids().map((id) => names.nameOf(id));
   return { workspace, names, made, ids, shown };
@@ -79,6 +79,33 @@ describe("dedupeNames", () => {
 });
 
 describe("TabNames", () => {
+  it("numbers agent titles per strip and keeps each tab's explicit name when its panes move", () => {
+    const { workspace, names, made, ids } = setup((terminal) => terminal.defaultTitle);
+    const place = { ...HOME_TERMINAL, kind: "agent" } as const;
+    workspace.newTab(place, "agent-a");
+    workspace.newTab(place, "agent-b");
+    workspace.newTab({ ...place, project: "api" }, "agent-c");
+    made.forEach((terminal) => terminal.setTitle("claude"));
+    const agentNames = () => Object.fromEntries(names.getAgentNames());
+    expect(agentNames()).toEqual({
+      "agent-a": "claude",
+      "agent-b": "claude (2)",
+      "agent-c": "claude",
+    });
+
+    const [first, second] = ids();
+    workspace.renameTab(first!, "Release");
+    workspace.renameTab(second!, "Review");
+    expect(workspace.mergeTab(second!, first!, "row").ok).toBe(true);
+    expect(agentNames()).toEqual({
+      "agent-a": "Release",
+      "agent-b": "Review",
+      "agent-c": "claude",
+    });
+    workspace.renameTab(first!, "Ship");
+    expect(agentNames()).toEqual({ "agent-a": "Ship", "agent-b": "Review", "agent-c": "claude" });
+  });
+
   it("names tabs by the name given, else the title, else what runs, numbering repeats per strip", () => {
     const { workspace, made, ids, shown } = setup();
     workspace.newTab(HOME_TERMINAL, "pwsh");

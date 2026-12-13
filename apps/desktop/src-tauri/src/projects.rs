@@ -11,8 +11,8 @@ use specta::Type;
 use tauminus_app::avatars::Avatars;
 use tauminus_app::ports::{BoxFuture, FolderProblem};
 use tauminus_app::{
-    BookLogins, Browse, BrowsedFolder, ForgeLookup, GitInfo, LiveKey, Login, LoginSource,
-    PathRefusal, ProjectEntry, ProjectMark, Projects, ProjectsError,
+    BookLogins, Browse, BrowsedFolder, ForgeLookup, GitInfo, Login, LoginSource, PathRefusal,
+    ProjectEntry, ProjectMark, Projects, ProjectsError, SavedLiveKey,
 };
 use tauminus_domain::forge::{Forge, GithubOwner};
 use tauminus_domain::{
@@ -50,7 +50,7 @@ impl LoginSource for GatedLogins {
 
     /// The book's key, which reads no vault, checked as a login is: a live
     /// connection to a host changed since is not used until it is reviewed.
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async move {
             let key = self.logins.live_key(host).await?;
             let revisions = self.gate.sign_in_changes(host, key.identity.as_ref());
@@ -450,14 +450,34 @@ fn project_id(id: &str) -> Result<ProjectId, CommandError> {
     ProjectId::parse(id).map_err(invalid)
 }
 
+/// The checkout source a setup review read, and the commands it would run.
+type SetupReview = (String, Option<Vec<Vec<String>>>);
+
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn projects_list(
     state: State<'_, ProjectsState>,
+    refresh: Option<bool>,
 ) -> Result<Vec<ProjectView>, CommandError> {
     let projects = state.projects()?;
-    projects.refresh().await?;
+    if refresh == Some(true) {
+        projects.refresh().await?;
+    }
     Ok(views(projects).await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn local_terminal_project_ids(
+    state: State<'_, ProjectsState>,
+) -> Result<Vec<String>, CommandError> {
+    Ok(state
+        .projects()?
+        .local_terminal_project_ids()
+        .await?
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect())
 }
 
 /// Adds a project after checking that the folder exists and can be listed,
@@ -595,6 +615,53 @@ pub(crate) async fn project_move_relative(
     })
 }
 
+/// Opens the saved local project directory in the desktop file manager.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_open_folder(
+    state: State<'_, ProjectsState>,
+    id: String,
+) -> Result<(), CommandError> {
+    let folder = state.projects()?.shell_folder(&project_id(&id)?).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = std::path::Path::new(folder.as_str());
+        #[cfg(target_os = "macos")]
+        {
+            use std::process::Stdio;
+
+            let status = finder_folder_command(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()?;
+            if !status.success() {
+                return Err(std::io::Error::other(format!(
+                    "Finder request returned {status}"
+                )));
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        open::that_detached(path)
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::Internal, e.to_string()))?
+    .map_err(|e| {
+        CommandError::new(
+            ErrorCode::Unavailable,
+            format!("Could not open the folder: {e}"),
+        )
+    })
+}
+
+// Package directories have associated applications, so address Finder by bundle ID.
+#[cfg(any(target_os = "macos", test))]
+fn finder_folder_command(path: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/open");
+    command.args(["-b", "com.apple.finder", "--"]).arg(path);
+    command
+}
+
 /// Whether the project's folder works now, and its Git root and branch.
 #[tauri::command]
 #[specta::specta]
@@ -620,14 +687,42 @@ pub(crate) async fn project_check(
 pub(crate) struct TaskWorktreeView {
     branch: String,
     path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
 }
 
 impl From<tauminus_app::TaskWorktree> for TaskWorktreeView {
     fn from(tree: tauminus_app::TaskWorktree) -> Self {
         Self {
+            identity: tree.identity,
             branch: tree.branch,
             path: tree.path.as_str().to_owned(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OrchestratedTaskWorktreeView {
+    worktree: TaskWorktreeView,
+    authorized_setup_commands: Vec<String>,
+}
+
+impl From<tauminus_app::OrchestratedTaskWorktree> for OrchestratedTaskWorktreeView {
+    fn from(created: tauminus_app::OrchestratedTaskWorktree) -> Self {
+        Self {
+            worktree: created.worktree.into(),
+            authorized_setup_commands: created.authorized_setup_commands,
+        }
+    }
+}
+
+pub(crate) fn worktree_error(error: tauminus_app::TaskWorktreeError) -> CommandError {
+    match error {
+        tauminus_app::TaskWorktreeError::Orchestration(err) => {
+            tauminus_app::agents::AgentError::Orchestration(err).into()
+        }
+        other => invalid(other),
     }
 }
 
@@ -652,13 +747,102 @@ pub(crate) async fn project_create_worktree(
     id: String,
     expected_path: String,
     name: String,
+    reviewed_origin: Option<String>,
+    expected_host: Option<String>,
 ) -> Result<TaskWorktreeView, CommandError> {
+    let projects = state.projects()?;
+    let id = project_id(&id)?;
+    let tree = if let Some(host) = expected_host {
+        let host = HostRef::Saved(HostId::parse(&host).map_err(invalid)?);
+        let origin = reviewed_origin.as_deref().ok_or_else(|| {
+            invalid("Review the remote project again before creating a checkout.")
+        })?;
+        projects
+            .create_remote_task_worktree(&id, &expected_path, &host, &name, origin)
+            .await
+    } else if let Some(origin) = reviewed_origin {
+        projects
+            .create_reviewed_without_setup(&id, &expected_path, &name, &origin)
+            .await
+    } else {
+        projects
+            .create_task_worktree(&id, &expected_path, &name)
+            .await
+    };
+    tree.map(Into::into).map_err(invalid)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_worktree_setup(
+    state: State<'_, ProjectsState>,
+    id: String,
+    expected_path: String,
+    expected_host: Option<String>,
+) -> Result<SetupReview, CommandError> {
+    if let Some(host) = expected_host {
+        let host = HostRef::Saved(HostId::parse(&host).map_err(invalid)?);
+        return state
+            .projects()?
+            .remote_worktree_setup(&project_id(&id)?, &expected_path, &host)
+            .await
+            .map_err(invalid);
+    }
     state
         .projects()?
-        .create_task_worktree(&project_id(&id)?, &expected_path, &name)
+        .worktree_setup(&project_id(&id)?, &expected_path)
         .await
-        .map(Into::into)
         .map_err(invalid)
+}
+
+/// Only the authenticated run receiver may request a grant-backed checkout.
+#[tauri::command]
+#[specta::specta]
+pub(crate) fn project_orchestrated_create_worktree(
+    parent_session: crate::agents::AgentKeyView,
+    id: String,
+    expected_path: String,
+    name: String,
+    run_setup_commands: bool,
+) -> Result<OrchestratedTaskWorktreeView, CommandError> {
+    drop((parent_session, id, expected_path, name, run_setup_commands));
+    Err(tauminus_app::agents::AgentError::Orchestration(
+        tauminus_domain::OrchestrationError::NotAuthorized,
+    )
+    .into())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_create_worktree_with_setup(
+    state: State<'_, ProjectsState>,
+    id: String,
+    expected_path: String,
+    name: String,
+    reviewed: (String, Vec<Vec<String>>),
+    expected_host: Option<String>,
+) -> Result<(TaskWorktreeView, Option<String>), CommandError> {
+    let projects = state.projects()?;
+    let id = project_id(&id)?;
+    let (tree, outcome) = if let Some(host) = expected_host {
+        let host = HostRef::Saved(HostId::parse(&host).map_err(invalid)?);
+        projects
+            .create_remote_with_setup(
+                &id,
+                &expected_path,
+                &host,
+                &name,
+                &reviewed.0,
+                Some(&reviewed.1),
+            )
+            .await
+    } else {
+        projects
+            .create_with_setup(&id, &expected_path, &name, &reviewed)
+            .await
+    }
+    .map_err(invalid)?;
+    Ok((tree.into(), outcome.err()))
 }
 
 #[tauri::command]
@@ -683,6 +867,257 @@ pub(crate) async fn project_remove_worktree(
         .await
         .map(|path| path.to_string())
         .map_err(invalid)
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TaskCheckoutSelection {
+    project_id: String,
+    project_path: String,
+    branch: String,
+    path: String,
+    identity: String,
+}
+
+impl TaskCheckoutSelection {
+    pub(crate) async fn agent_target(
+        &self,
+        state: &ProjectsState,
+        request: &tauminus_app::agents::StartRequest,
+    ) -> Result<
+        (
+            tauminus_app::ports::StoreLock,
+            tauminus_app::ports::TaskAgentPin,
+        ),
+        CommandError,
+    > {
+        let id = project_id(&self.project_id)?;
+        if request.project.as_ref() != Some(&id)
+            || request.folder.as_deref() != Some(self.path.as_str())
+        {
+            return Err(invalid("The selected task checkout changed."));
+        }
+        state
+            .projects()?
+            .task_agent_target(
+                &id,
+                &request.host,
+                &self.project_path,
+                &self.branch,
+                &self.path,
+                &self.identity,
+            )
+            .await
+            .map_err(invalid)
+    }
+
+    async fn resolve(
+        &self,
+        state: &ProjectsState,
+    ) -> Result<tauminus_app::TaskCheckout, CommandError> {
+        state
+            .projects()?
+            .task_checkout(
+                &project_id(&self.project_id)?,
+                &self.project_path,
+                &self.branch,
+                &self.path,
+                &self.identity,
+            )
+            .await
+            .map_err(invalid)
+    }
+    async fn resolve_read(
+        &self,
+        state: &ProjectsState,
+    ) -> Result<tauminus_app::TaskCheckout, CommandError> {
+        state
+            .projects()?
+            .task_read_checkout(
+                &project_id(&self.project_id)?,
+                &self.project_path,
+                &self.branch,
+                &self.path,
+                &self.identity,
+            )
+            .await
+            .map_err(invalid)
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_status(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+) -> Result<crate::git::GitStatusView, CommandError> {
+    selection
+        .resolve_read(&state)
+        .await?
+        .status()
+        .await
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_diff(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    path: String,
+    scope: crate::git::GitDiffScopeSpec,
+) -> Result<crate::git::GitDiffView, CommandError> {
+    selection
+        .resolve_read(&state)
+        .await?
+        .diff(&path, scope.into())
+        .await
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_branch_action(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    destination: Option<String>,
+    approved: Option<String>,
+) -> Result<String, CommandError> {
+    let task = selection.resolve(&state).await?;
+    match destination {
+        Some(branch) => {
+            task.merge_to_branch(&selection.branch, &branch, approved.as_deref())
+                .await
+        }
+        None => {
+            task.push_branch(
+                state.projects()?,
+                &selection.project_path,
+                &selection.branch,
+                approved.as_deref(),
+            )
+            .await
+        }
+    }
+    .map_err(invalid)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_conflict_resolution<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    path: String,
+    approved: Option<String>,
+) -> Result<String, CommandError> {
+    let task = selection.resolve(&state).await?;
+    // Read the saved file through the host's file session, on the selected SSH host or here.
+    let filesystem: Arc<dyn tauminus_app::ports::ProjectFs> = match task.host() {
+        HostRef::Local => Arc::new(tauminus_pty::LocalProjectFs::new()),
+        host @ HostRef::Saved(_) => {
+            use tauminus_app::ports::HostFs as _;
+            use tauri::Manager as _;
+            let files = app
+                .try_state::<Arc<tauminus_ssh::SshHostFs>>()
+                .ok_or_else(|| invalid("The host's files are unavailable."))?;
+            files.open_live(host).await.map_err(|_| {
+                invalid("The host is not connected. Connect to it, then review the action again.")
+            })?
+        }
+    };
+    task.review_conflict(&path, approved.as_deref(), filesystem)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_pull_request_text(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    base: String,
+) -> Result<String, CommandError> {
+    selection
+        .resolve_read(&state)
+        .await?
+        .pull_request_text(&base)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_committed_diff(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    base: String,
+) -> Result<crate::git::GitCommittedComparisonView, CommandError> {
+    selection
+        .resolve_read(&state)
+        .await?
+        .committed_diff(&base)
+        .await
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+/// One committed file of the comparison, read on demand with the 2 MiB per-file limit.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_committed_file(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    base: String,
+    path: String,
+) -> Result<crate::git::GitCommittedFileView, CommandError> {
+    selection
+        .resolve_read(&state)
+        .await?
+        .committed_file(&base, &path)
+        .await
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+/// The service port check reads this computer's ports.
+fn local_only(
+    task: tauminus_app::TaskCheckout,
+) -> Result<tauminus_app::TaskCheckout, CommandError> {
+    if *task.host() == HostRef::Local {
+        Ok(task)
+    } else {
+        Err(invalid(
+            "This action is available for task checkouts on this computer.",
+        ))
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_task_port_in_use(
+    state: State<'_, ProjectsState>,
+    selection: TaskCheckoutSelection,
+    port: u16,
+) -> Result<bool, CommandError> {
+    let port = std::num::NonZeroU16::new(port)
+        .ok_or_else(|| invalid("Choose a TCP port between 1 and 65535."))?;
+    let checkout = local_only(selection.resolve(&state).await?)?;
+    let busy = tauminus_ssh::OsPorts::loopback_port_in_use(port)
+        .await
+        .map_err(|_| {
+            CommandError::new(
+                ErrorCode::Unavailable,
+                "Could not verify this local service port.",
+            )
+        })?;
+    checkout
+        .confirm_identity()
+        .await
+        .map_err(CommandError::from)?;
+    Ok(busy)
 }
 
 /// The forge of a project's `origin` remote. The remote itself stays in the
@@ -772,6 +1207,63 @@ pub(crate) async fn project_browse(
     let projects = state.projects()?;
     let browse = projects.browse(&host_ref(host)?, path.as_deref()).await?;
     Ok(browse_view(&browse))
+}
+
+/// Opens the system's own folder dialog on This computer (Explorer on Windows,
+/// Finder on macOS, the desktop portal on Linux). It opens at `start` only
+/// when the guarded folder check reads it, so a typed share is never
+/// touched; otherwise the system chooses. `None` when it is closed without
+/// a choice. A saved host's folders are not on this computer, so they are
+/// browsed with `project_browse`. The dialog belongs to the window that
+/// asked, so that window waits for it.
+///
+/// The dialog library answers a dialog that could not open as it answers
+/// one closed without a choice, so both come back as `None`.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn project_choose_local_folder<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    window: tauri::WebviewWindow<R>,
+    state: State<'_, ProjectsState>,
+    start: Option<String>,
+) -> Result<Option<String>, CommandError> {
+    // Without the projects store the start is unchecked, so the system
+    // chooses; the dialog itself still opens.
+    let start = match (start, state.projects()) {
+        (Some(path), Ok(projects)) => projects.local_start(&path).await,
+        _ => None,
+    };
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let dialog = app
+            .dialog()
+            .file()
+            .set_title("Project folder")
+            .set_parent(&window);
+        match start {
+            Some(directory) => dialog.set_directory(directory.as_str()),
+            None => dialog,
+        }
+        .blocking_pick_folder()
+    })
+    .await
+    .map_err(|error| CommandError::new(ErrorCode::Internal, error.to_string()))?;
+    picked
+        .and_then(|path| path.into_path().ok())
+        .map(chosen_folder_text)
+        .transpose()
+}
+
+/// The chosen folder as the text a project keeps. A name the system holds
+/// as something other than valid text is refused, as the folder browser
+/// refuses it: replacing its bad bytes could name another folder.
+fn chosen_folder_text(path: std::path::PathBuf) -> Result<String, CommandError> {
+    path.into_os_string().into_string().map_err(|_| {
+        CommandError::new(
+            ErrorCode::InvalidArgument,
+            "the chosen folder's name is not valid text, so it cannot be used as a project folder",
+        )
+    })
 }
 
 /// Logs in to a saved host for browsing, with any question on `on_prompt`,

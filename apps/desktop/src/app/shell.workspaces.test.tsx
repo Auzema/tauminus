@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { FakeGitClient } from "@/ipc/fake-git.ts";
@@ -10,6 +11,7 @@ import { tauriInspector } from "@/ipc/inspector.ts";
 import { InspectorStore } from "@/features/inspector/inspector-store.ts";
 import { Root } from "@/app/Root.tsx";
 import { HOME_TERMINAL, MAX_PANES } from "@/features/workspace/workspace.ts";
+import { paneIds } from "@/features/workspace/layout.ts";
 import { restoreNote, restoreUnavailable } from "@/features/start/start-store.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
@@ -113,7 +115,246 @@ function row(id: string, kind: string | null) {
 
 const attaches = () => fakeRuntimeControls.commands().filter((c) => c.startsWith("attach"));
 
+function expectSplit(app: Workbench, names: (string | undefined)[], focus: number) {
+  const tab = app.workspace.activeTab!;
+  const ids = paneIds(tab.root);
+  expect(tab.name).toBe("Release");
+  expect(ids.map((id) => app.workspace.paneName(id))).toEqual(names);
+  expect(tab.focused).toBe(ids[focus]);
+}
+
 describe("named workspaces", () => {
+  it("restores each split's own pane names and focus after a rename or clear (#913)", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.savedWorkspaces.restoreWorkspace(store);
+    const { workspace, savedWorkspaces } = app;
+    const left = workspace.activeTab!.focused;
+    workspace.renameTab(workspace.activeTab!.id, "Release");
+    workspace.split("row");
+    const right = workspace.activeTab!.focused;
+    workspace.renamePane(left, "  Build  ");
+    workspace.renamePane(right, "Review");
+    workspace.focusPane(left);
+    await savedWorkspaces.saveNamedWorkspace("Both");
+
+    workspace.focusPane(right);
+    workspace.renamePane(left, "   ");
+    workspace.renamePane(right, "Deploy");
+    workspace.terminal(left)!.terminal.write("\u001b]0;Runtime title\u0007");
+    await vi.waitFor(() => expect(workspace.terminal(left)!.title).toBe("Runtime title"));
+    await savedWorkspaces.saveNamedWorkspace("Cleared");
+    await store.close();
+    const saved = store.saved?.tabs[0]?.tree;
+    expect(saved?.kind === "split" && saved.children).toEqual([
+      { kind: "pane", launch: { kind: "local" } },
+      { kind: "pane", launch: { kind: "local" }, name: "Deploy" },
+    ]);
+    const [both, cleared] = await store.listNamed();
+    savedWorkspaces.setWorkspaceAction("open");
+    await savedWorkspaces.openNamedWorkspace(both!.id);
+    expectSplit(app, ["Build", "Review"], 0);
+    await store.close();
+    const fresh = shell();
+    await fresh.savedWorkspaces.restoreWorkspace(store);
+    expectSplit(fresh, ["Build", "Review"], 0);
+
+    fresh.savedWorkspaces.setWorkspaceAction("open");
+    await fresh.savedWorkspaces.openNamedWorkspace(cleared!.id);
+    expectSplit(fresh, [undefined, "Deploy"], 1);
+    await fresh.savedWorkspaces.openNamedWorkspace(both!.id);
+    expectSplit(fresh, ["Build", "Review"], 0);
+  });
+
+  it.each([
+    ["diff", "connected"],
+    ["diff", "retired"],
+    ["preview", "connected"],
+    ["preview", "retired"],
+  ] as const)(
+    "returns focus after opening a %s with a %s Search commands opener",
+    async (kind, openerState) => {
+      const app = shell(undefined, undefined, undefined, fakeProjects({ home: "/demo" }));
+      await app.projects.load();
+      await app.savedWorkspaces.restoreWorkspace(fakeWorkspace());
+      if (kind === "diff") {
+        app.workspace.openDiff({ id: "home", host: null, path: "/demo" }, "file.ts", "unstaged");
+      } else {
+        app.workspace.openPreview(HOME_TERMINAL, "service");
+      }
+      await app.savedWorkspaces.saveNamedWorkspace("Work");
+      const inspector = new InspectorStore(
+        { ...tauriInspector, context: async () => "test" },
+        new FakeGitClient(),
+      );
+      const view = await render(<Root shell={app} inspector={inspector} />);
+      const search = view.getByRole("button", { name: "Search commands", exact: true });
+      const opener = search.element();
+      opener.focus();
+      await userEvent.keyboard("{Enter}");
+      const query = view.getByRole("combobox", { name: "Search commands" });
+      await query.fill("Open workspace");
+      await userEvent.keyboard("{Enter}");
+      const dialog = view.getByRole("dialog", { name: "Open workspace" });
+      const open = dialog.getByRole("button", { name: "Open", exact: true });
+      await expect.element(open).toBeEnabled();
+      const retired = openerState === "retired";
+      if (retired) {
+        const { innerWidth, innerHeight } = window;
+        try {
+          await page.viewport(390, 844);
+          await vi.waitUntil(() => !opener.isConnected);
+        } finally {
+          await page.viewport(innerWidth, innerHeight);
+        }
+      }
+      await expect.element(search).toBeVisible();
+      expect(opener.isConnected).toBe(!retired);
+      open.element().focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(app.workspace.activeTab?.kind).toBe(kind);
+      expect(app.activeController()).toBeUndefined();
+      const target = retired ? view.getByRole("main").element() : opener;
+      expect(document.activeElement, `Focus landed on ${document.activeElement?.tagName}`).toBe(
+        target,
+      );
+      await userEvent.keyboard(retired ? "{Tab}" : "{Enter}");
+      const next = retired ? view.getByRole("main").getByRole("tab", { selected: true }) : query;
+      await expect.element(next).toHaveFocus();
+    },
+  );
+
+  it.each([0, 1])(
+    "restores keyboard writes to saved serial port %i across an open from its sibling",
+    async (saved) => {
+      const paths = ["COM41", "COM42"];
+      const received = new Map(paths.map((path) => [path, [] as string[]]));
+      const opens: string[] = [];
+      const app = shell(undefined, {
+        ...fakeSessions,
+        async open(spec, size, events) {
+          const session = await fakeSessions.open(spec, size, events);
+          if (spec.kind === "serial") {
+            opens.push(spec.port.path);
+            const device = received.get(spec.port.path)!;
+            vi.spyOn(session, "write").mockImplementation(async (data) => {
+              device.push(data);
+            });
+          }
+          return session;
+        },
+      });
+      const store = fakeWorkspace();
+      await store.save({
+        activeTab: "cables",
+        tabs: [
+          {
+            id: "cables",
+            projectId: "home",
+            hostId: null,
+            kind: "terminal",
+            title: "Cables",
+            tree: {
+              kind: "split",
+              direction: "row",
+              sizes: [1, 1],
+              children: paths.map((path) => ({
+                kind: "pane",
+                launch: {
+                  kind: "serial",
+                  port: {
+                    path,
+                    baud: 9600,
+                    dataBits: 8,
+                    parity: "none",
+                    stopBits: 1,
+                    flow: "none",
+                  },
+                },
+              })),
+            },
+          },
+        ],
+      });
+      await app.savedWorkspaces.restoreWorkspace(store);
+      const view = await render(<Root shell={app} />);
+      await vi.waitFor(() => expect(opens).toHaveLength(2));
+      const inputs = view.getByRole("textbox", { name: "Terminal input" });
+      const savedInput = inputs.nth(saved).element();
+      const opener = inputs.nth(1 - saved).element();
+      savedInput.focus();
+      await app.savedWorkspaces.saveNamedWorkspace("Cables");
+      opener.focus();
+      await userEvent.keyboard("c");
+      const sibling = received.get(paths[1 - saved]!)!;
+      const selected = received.get(paths[saved]!)!;
+      await vi.waitFor(() => expect(sibling).toEqual(["c"]));
+      app.setPaletteOpen(true);
+      await view
+        .getByRole("option", { name: /Open workspace/u })
+        .first()
+        .click();
+      await view.getByRole("button", { name: "Open", exact: true }).click();
+      await vi.waitFor(() => expect(app.getState().workspaceAction).toBeUndefined());
+      await userEvent.keyboard("a");
+      await userEvent.keyboard("b");
+      expect(opener.isConnected && savedInput.isConnected).toBe(true);
+      expect(opens).toHaveLength(2);
+      expect({ selected, sibling }).toEqual({ selected: ["a", "b"], sibling: ["c"] });
+    },
+  );
+
+  it("returns to the opener on cancel or failure and respects the next focus change after Open", async () => {
+    const store = fakeWorkspace();
+    const app = shell();
+    await app.savedWorkspaces.restoreWorkspace(store);
+    const view = await render(<Root shell={app} />);
+    await app.savedWorkspaces.saveNamedWorkspace("Desk");
+    const input = view.getByRole("textbox", { name: "Terminal input" });
+    const openDialog = async () => {
+      app.setPaletteOpen(true);
+      await view
+        .getByRole("option", { name: /Open workspace/u })
+        .first()
+        .click();
+      return view.getByRole("dialog", { name: "Open workspace" });
+    };
+    const opener = input.element();
+    opener.focus();
+    const cancel = await openDialog();
+    await cancel.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(input).toHaveFocus();
+
+    vi.spyOn(store, "loadNamed").mockRejectedValueOnce(new Error("Unavailable snapshot"));
+    const failed = await openDialog();
+    await failed.getByRole("button", { name: "Open", exact: true }).click();
+    await expect.element(failed.getByText("Unavailable snapshot")).toBeVisible();
+    await failed.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(input).toHaveFocus();
+
+    const dialog = await openDialog();
+    const modal = dialog.element();
+    const search = view.getByRole("button", { name: "Search commands", exact: true });
+    const next = search.element();
+    const observer = new MutationObserver(() => {
+      if (modal.isConnected) return;
+      observer.disconnect();
+      next.focus();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      await dialog.getByRole("button", { name: "Open", exact: true }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      expect(document.activeElement).toBe(next);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it("saves and deletes a named layout from the palette and reports an invalid name in its field", async () => {
     const store = fakeWorkspace();
     const app = shell();
@@ -418,9 +659,11 @@ describe("named workspaces", () => {
     const original = app.activeController()!;
     await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
     const id = (await store.listNamed())[0]!.id;
+    app.workspace.renamePane(app.workspace.activeTab!.focused, "Temporary name");
     app.savedWorkspaces.setWorkspaceAction("open");
     await app.savedWorkspaces.openNamedWorkspace(id);
     expect(app.activeController()).toBe(original);
+    expect(app.workspace.paneName(app.workspace.activeTab!.focused)).toBeUndefined();
     release();
     await vi.waitFor(() => expect(original.getStatus().kind).toBe("running"));
     await app.savedWorkspaces.openNamedWorkspace(id);
@@ -744,9 +987,13 @@ describe("Workbench restore outcome", () => {
           "running",
         ),
       );
-      await expect
-        .element(view.getByText("The previous local shell ended. A new shell is running."))
-        .toBeVisible();
+      // A restored local tab runs a new shell, and says nothing about it.
+      await vi.waitFor(() =>
+        expect(made.workspace.terminal(made.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+          "running",
+        ),
+      );
+      expect(view.getByText(/previous local shell/u).query()).toBeNull();
       expect(made.workspace.activeTab?.id).toBe("kept");
       await vi.waitFor(() =>
         expect(store.saved?.tabs[0]?.tree).toMatchObject({
@@ -759,9 +1006,13 @@ describe("Workbench restore outcome", () => {
       const again = shell(undefined, { ...fakeSessions, open });
       await again.savedWorkspaces.restoreWorkspace(store);
       const reopened = await render(<Root shell={again} />);
-      await expect
-        .element(reopened.getByText("The previous local shell ended. A new shell is running."))
-        .toBeVisible();
+      // A restored local tab runs a new shell, and says nothing about it.
+      await vi.waitFor(() =>
+        expect(again.workspace.terminal(again.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+          "running",
+        ),
+      );
+      expect(reopened.getByText(/previous local shell/u).query()).toBeNull();
       expect(open.mock.lastCall?.[0]).toEqual({
         kind: "local",
         project: "home",
@@ -837,9 +1088,13 @@ describe("Workbench restore outcome", () => {
       await second.projects.load();
       await second.savedWorkspaces.restoreWorkspace(store);
       const next = await render(<Root shell={second} />);
-      await expect
-        .element(next.getByText("The previous local shell ended. A new shell is running."))
-        .toBeVisible();
+      // A restored local tab runs a new shell, and says nothing about it.
+      await vi.waitFor(() =>
+        expect(
+          second.workspace.terminal(second.workspace.activeTab!.focused)?.getStatus().kind,
+        ).toBe("running"),
+      );
+      expect(next.getByText(/previous local shell/u).query()).toBeNull();
       expect(open.mock.lastCall?.[0]).toEqual({
         kind: "local",
         folder: "/fixed",
@@ -1132,18 +1387,26 @@ describe("Workbench restore outcome", () => {
     const first = shell(undefined, { ...fakeSessions, open });
     await first.savedWorkspaces.restoreWorkspace(store);
     const initial = await render(<Root shell={first} />);
-    await expect
-      .element(initial.getByText("The previous local shell ended. A new shell is running."))
-      .toBeVisible();
+    // A restored local tab runs a new shell, and says nothing about it.
+    await vi.waitFor(() =>
+      expect(first.workspace.terminal(first.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+        "running",
+      ),
+    );
+    expect(initial.getByText(/previous local shell/u).query()).toBeNull();
     const firstSession = await open.mock.results[0]!.value;
     first.dispose();
     await initial.unmount();
     const second = shell(undefined, { ...fakeSessions, open });
     await second.savedWorkspaces.restoreWorkspace(store);
     const reopened = await render(<Root shell={second} />);
-    await expect
-      .element(reopened.getByText("The previous local shell ended. A new shell is running."))
-      .toBeVisible();
+    // A restored local tab runs a new shell, and says nothing about it.
+    await vi.waitFor(() =>
+      expect(second.workspace.terminal(second.workspace.activeTab!.focused)?.getStatus().kind).toBe(
+        "running",
+      ),
+    );
+    expect(reopened.getByText(/previous local shell/u).query()).toBeNull();
     expect((await open.mock.results[1]!.value).id).not.toBe(firstSession.id);
   });
 
@@ -1497,6 +1760,38 @@ describe("Workbench restore outcome", () => {
 });
 
 describe("Workbench workspaces", () => {
+  it("warns when the current layout is too large to save and retries after a shorter name", async () => {
+    const app = shell();
+    const store = fakeWorkspace();
+    const save = store.save.bind(store);
+    store.save = async (workspace) => {
+      const tree = workspace.tabs[0]?.tree;
+      if (tree?.kind === "pane" && tree.name === "Long name") {
+        throw new SessionCommandError({
+          code: "limit_reached",
+          message: "pane tree is over its limit of 65536",
+        });
+      }
+      await save(workspace);
+    };
+    await app.savedWorkspaces.restoreWorkspace(store);
+    await render(<Root shell={app} />);
+    const { focused, id } = app.workspace.activeTab!;
+    app.workspace.renamePane(focused, "Old");
+    await store.close();
+    app.workspace.renamePane(focused, "Long name");
+    await store.close();
+    const warning = page.getByText(/workspace is too large to save.*Shorten a pane name/iu);
+    await expect.element(warning).toBeVisible();
+    expect(store.saved!.tabs[0]!.tree).toMatchObject({ name: "Old" });
+    app.workspace.renameTab(id, "Review");
+    await store.close();
+    expect(warning.elements()).toHaveLength(1);
+    app.workspace.renamePane(focused, "New");
+    await store.close();
+    expect(store.saved!.tabs[0]).toMatchObject({ title: "Review", tree: { name: "New" } });
+  });
+
   it("restores the tabs it saved", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "db", address: "prompt.test" });
@@ -1608,7 +1903,7 @@ describe("Workbench workspaces", () => {
     expect(fakeRuntimeControls.commands().filter((c) => c === "herdr attach t1")).toHaveLength(2);
   });
 
-  it("restores a session pane by attaching its key and never creates", async () => {
+  it("reattaches a session by key without moving a closed window's name to its sibling", async () => {
     fakeRuntimeControls.reset();
     const hosts = fakeHosts();
     await hosts.saveHost({ label: "work", address: "reconnect.test" });
@@ -1624,7 +1919,15 @@ describe("Workbench workspaces", () => {
       1_700_000_100,
     );
     await vi.waitFor(() => expect(first.workspace.paneCount).toBe(3));
-    await settle();
+    const attached = first.runtimeTabs.focused();
+    if (attached?.kind !== "control") throw new Error("Expected a tmux control client");
+    const [editor, shellPane] = paneIds(first.workspace.activeTab!.root);
+    first.workspace.renamePane(editor!, "Build");
+    first.workspace.renamePane(shellPane!, "Review");
+    await first.savedWorkspaces.saveNamedWorkspace("Work");
+    await store.close();
+    expect(first.workspace.paneName(editor!)).toBe("Build");
+    expect(first.workspace.paneName(shellPane!)).toBe("Review");
     // One pane per tab is kept: the session by its key, not one pane per window.
     const saved = store.saved!.tabs.at(-1)!;
     expect(saved.tree).toEqual({
@@ -1637,8 +1940,14 @@ describe("Workbench workspaces", () => {
         witness: 1_700_000_100,
       },
     });
+    const [named] = await store.listNamed();
+    expect((await store.loadNamed(named!.id)).workspace.tabs.at(-1)!.tree).toEqual(saved.tree);
+    // The editor closes on the host. The same session now starts with the shell.
+    fakeRuntimeControls.vanish(attached.control, 0);
     const before = fakeRuntimeControls.commands();
     first.dispose();
+    // A fresh process has no client left holding the fake host's session key.
+    await fakeRuntimeClient.detach(attached.control);
 
     const open = vi.fn<SessionClient["open"]>((...args) => fakeSessions.open(...args));
     const fresh = shell(hosts, { open });
@@ -1650,6 +1959,14 @@ describe("Workbench workspaces", () => {
     await vi.waitFor(() =>
       expect(fakeRuntimeControls.commands().slice(before.length)).toContain("attach $0"),
     );
+    await vi.waitFor(() => {
+      const restored = fresh.runtimeTabs.focused();
+      if (restored?.kind !== "control") throw new Error("Expected a restored tmux control client");
+      expect(fakeRuntimeControls.commands().slice(before.length)).toContain(
+        `pane ${restored.control} 1`,
+      );
+    });
+    expect(fresh.workspace.paneName(fresh.workspace.activeTab!.focused)).toBeUndefined();
     expect(fakeRuntimeControls.commands().join("\n")).not.toContain("create");
   });
 
@@ -1921,7 +2238,7 @@ describe("Workbench workspaces", () => {
       diff: { path: "file.ts", scope: "unstaged", root: "/demo", editorPath: "file.ts" },
     });
     await expect
-      .element(view.getByRole("button", { name: "Split pane", exact: true }))
+      .element(view.getByRole("button", { name: "Pane layout", exact: true }))
       .toBeDisabled();
     await expect.element(view.getByRole("button", { name: "New tab", exact: true })).toBeDisabled();
     const before = fresh.workspace.activeTab!.root;

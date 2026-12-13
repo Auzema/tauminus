@@ -28,6 +28,10 @@ impl TopologySink for Quiet {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one launch, reattach and input story against a real host"
+)]
 async fn an_agent_pane_receives_only_user_input_after_launch_and_reattach() {
     let Some(fixture) = private_host().await else {
         return;
@@ -78,11 +82,7 @@ async fn an_agent_pane_receives_only_user_input_after_launch_and_reattach() {
     let fill = Fill::new(Arc::clone(&sessions), hosts, vault);
     let tmux = TmuxSessions::new(Arc::clone(&sessions));
     let (access, link) = connect(&source, &connector).await;
-    let mut control = link
-        .open_stdout_control(r#"test "$SSH_AUTH_SOCK" = "$HOME/fixture-agent.sock""#)
-        .await
-        .unwrap();
-    assert_eq!(collect(&mut control).await.1, Some(0));
+    assert_fixture_socket(link.as_ref()).await;
     let pool = Connections::new(Arc::new(connector));
     let script = home.path("fill-receiver.sh");
     // The child writes only a verdict and times out if its test stops sending input.
@@ -108,10 +108,7 @@ done
         script.to_str().unwrap().into(),
         endpoint.user.to_string(),
     ];
-    let made = access
-        .start(&HostRef::Saved(login.host.clone()), None, &start)
-        .await
-        .unwrap();
+    let (made, _) = start_fixture_agent(&access, &login.host, &start).await;
     let size = TerminalSize::new(80, 24).unwrap();
 
     for phase in ["first", "second"] {
@@ -137,7 +134,7 @@ done
                     .await
                 {
                     Err(TmuxError::AlreadyOpen) => {
-                        tokio::time::sleep(Duration::from_millis(25)).await
+                        tokio::time::sleep(Duration::from_millis(25)).await;
                     }
                     result => break result.unwrap(),
                 }

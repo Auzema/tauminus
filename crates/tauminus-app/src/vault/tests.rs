@@ -10,7 +10,8 @@ use super::*;
 #[derive(Default)]
 pub(crate) struct Memory {
     password: StdMutex<Option<String>>,
-    identities: Arc<StdMutex<Vec<Identity>>>,
+    /// What the last save wrote.
+    pub(crate) identities: Arc<StdMutex<Vec<Identity>>>,
     keychain: StdMutex<bool>,
     /// The keychain slot asks for the presence check, as its kind does in
     /// the file: asked for the other kind, it opens nothing.
@@ -308,6 +309,7 @@ async fn secrets_are_write_only_and_kept_unless_replaced() {
             has_key: true,
             public_key: Some("ssh-ed25519 AAAA deploy".into()),
             sync: false,
+            device_only: false,
             references: SecretRefs::default(),
         }
     );

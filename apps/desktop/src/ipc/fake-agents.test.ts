@@ -190,7 +190,7 @@ it("resumes only a session with a conversation, in a new row", async () => {
   });
 });
 
-// The same row decisions as agent_gate/tests.rs and the broker case in agents/tests.rs.
+// The same row decisions as agent_gate/tests.rs.
 const waiting = "the agent is waiting for your input";
 const stale = "the agent's status may be out of date";
 const unknown = "the agent's status is unknown";
@@ -209,11 +209,6 @@ const sendCases: [string, Partial<AgentRowView>, string | null][] = [
   ["working from a process", { activity: "working", source: "process" }, inferred],
   ["idle without a source", { activity: "idle", source: null }, inferred],
   ["working without a source", { activity: "working", source: null }, inferred],
-  [
-    "a broker-held permission with stale evidence",
-    { activity: "idle", source: null, stale: true, guardHeld: true },
-    waiting,
-  ],
 ];
 
 it.each(sendCases)("matches the user-send gate for %s", async (_name, patch, reason) => {
@@ -225,21 +220,6 @@ it.each(sendCases)("matches the user-send gate for %s", async (_name, patch, rea
       ? { kind: "allowed" }
       : { kind: "skipped", reason, confirmation: null, busy: false },
   );
-});
-
-it("keeps the broker refusal when a new activity report arrives while the permission is held", async () => {
-  const key = await agents.start(request);
-  agents.bindSession(1, key);
-  agents.publishHeldPermission(key);
-  agents.report(key, { activity: "working", source: "hook" });
-  expect(agents.gateUserSend(1)).toEqual({
-    kind: "skipped",
-    reason: waiting,
-    confirmation: null,
-    busy: false,
-  });
-  agents.report(key, { guardHeld: false });
-  expect(agents.gateUserSend(1)).toEqual({ kind: "allowed" });
 });
 
 it("refuses an explicit send without a known agent row", async () => {

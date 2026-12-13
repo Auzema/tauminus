@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 Tauminus contributors
+  SPDX-License-Identifier: GPL-3.0-or-later
+
+  SignPath artifact configuration `windows-helper` (ADR 0033): the Windows
+  local approval helper, signed before the app is compiled, as the app pins
+  the helper's SHA-256. The release workflow uploads the helper alone as a
+  workflow artifact, which SignPath receives as a zip. The product name and
+  version restrictions are SignPath Foundation's metadata rule; `version` is
+  the workspace version, passed by .github/actions/signpath.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="tauminus-guard-x86_64-pc-windows.exe" product-name="Tauminus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

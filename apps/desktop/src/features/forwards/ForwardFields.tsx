@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useRef } from "react";
 
+import { Select } from "@/design/Select.tsx";
 import type { ForwardKindSpec } from "@/ipc/index.ts";
 
 import {
@@ -116,7 +117,7 @@ function RuleFields({
   /** The message, under the row that holds one of `fields`. */
   const message = (...fields: RuleField[]) =>
     error && fields.includes(error.field) ? (
-      <p id={errorId} role="alert" className="mb-2 text-error">
+      <p id={errorId} role="alert" className="mb-2 text-danger">
         {error.message}
       </p>
     ) : null;
@@ -131,21 +132,14 @@ function RuleFields({
           {...invalid("label")}
           className={FIELD}
         />
-        <select
+        <Select
           aria-label="Kind"
           value={row.kind}
-          onChange={(e) => {
-            const kind = e.target.value;
+          options={KINDS.map(({ kind, name }) => ({ value: kind, label: name }))}
+          onChange={(kind) => {
             if (isKind(kind)) onChange({ kind });
           }}
-          className={FIELD}
-        >
-          {KINDS.map(({ kind, name }) => (
-            <option key={kind} value={kind}>
-              {name}
-            </option>
-          ))}
-        </select>
+        />
         <button
           type="button"
           aria-label="Remove rule"
@@ -157,16 +151,16 @@ function RuleFields({
       </div>
       {message("label")}
       <div className="mb-2 grid grid-cols-[9rem_1fr_6rem] gap-2">
-        <select
+        <Select
           aria-label={`Listen on ${side}`}
           value={custom ? "custom" : row.bind}
-          onChange={(e) => onChange({ bind: e.target.value === "custom" ? "" : e.target.value })}
-          className={FIELD}
-        >
-          <option value="loopback">Only {side}</option>
-          <option value="any">Every interface</option>
-          <option value="custom">One address</option>
-        </select>
+          options={[
+            { value: "loopback", label: `Only ${side}` },
+            { value: "any", label: "Every interface" },
+            { value: "custom", label: "One address" },
+          ]}
+          onChange={(value) => onChange({ bind: value === "custom" ? "" : value })}
+        />
         <input
           aria-label="Listen address"
           disabled={!custom}
@@ -229,7 +223,7 @@ function RuleFields({
         <span>Start when the host connects</span>
       </label>
       {row.bind.trim() && opensToNetwork(row.bind) && (
-        <p className="mt-1 text-xs text-error">
+        <p className="mt-1 text-xs text-danger">
           Other machines on the network can use this tunnel.
         </p>
       )}

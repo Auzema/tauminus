@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test } from "@playwright/test";
+import { expectPhoneDialogBounds } from "./phone-controls.ts";
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -81,12 +82,7 @@ test("opens project screens and both Add host entry points from the phone frame"
     // oxlint-disable-next-line no-await-in-loop -- measure after the form opens
     await expect(dialog).toBeVisible();
     // oxlint-disable-next-line no-await-in-loop -- each opener must present the full-screen form
-    await expect
-      .poll(async () => {
-        const box = await dialog.boundingBox();
-        return box && [Math.round(box.width), Math.round(box.height)];
-      })
-      .toEqual([390, 844]);
+    await expectPhoneDialogBounds(dialog);
     // oxlint-disable-next-line no-await-in-loop -- close before testing another entry point
     await dialog.getByRole("button", { name: "Back to Hosts" }).click();
   }

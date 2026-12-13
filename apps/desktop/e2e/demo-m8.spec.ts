@@ -24,7 +24,7 @@ test("follow a batch from the status bar, preview the recovered service and leav
   await destination.getByRole("button", { name: "Connect to browse" }).click();
   // Give the existing 5 MB log the same name as the incoming 1.2 kB notes.
   await destination.getByRole("gridcell", { name: "app.log", exact: true }).click();
-  await destination.getByText("Row actions", { exact: true }).click();
+  await destination.getByRole("button", { name: "Row actions", exact: true }).click();
   await destination.getByRole("button", { name: "Rename", exact: true }).click();
   await destination.getByRole("textbox", { name: "New name" }).fill("notes.txt");
   await destination.getByRole("button", { name: "Apply", exact: true }).click();
@@ -32,7 +32,9 @@ test("follow a batch from the status bar, preview the recovered service and leav
     destination.getByRole("row").filter({ has: page.getByRole("gridcell", { name, exact: true }) });
   const existingNotes = destinationRow("notes.txt");
   await expect(existingNotes.getByRole("gridcell", { name: "5.0 MB", exact: true })).toBeVisible();
-  const host = await destination.getByRole("combobox").inputValue();
+  const host = await destination
+    .getByRole("button", { name: "Destination host", exact: true })
+    .getAttribute("data-value");
   expect(host).toBeTruthy();
   await page.clock.install();
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
@@ -58,7 +60,8 @@ test("follow a batch from the status bar, preview the recovered service and leav
   await page.clock.runFor(2500);
   await expect(work).toHaveCount(0);
   // Opening Transfers from the status bar starts a new browser on This computer.
-  await destination.getByRole("combobox", { name: "Destination host" }).selectOption(host);
+  await destination.getByRole("button", { name: "Destination host", exact: true }).click();
+  await page.locator(`[role="option"][data-value="${host}"]`).click();
   await destination.getByRole("button", { name: "Connect to browse" }).click();
   await expect(destination.getByRole("textbox", { name: "Destination path" })).toHaveValue(
     "/home/ops",
@@ -68,13 +71,13 @@ test("follow a batch from the status bar, preview the recovered service and leav
   await expect(existingNotes.getByRole("gridcell", { name: "5.0 MB", exact: true })).toBeVisible();
 
   await tools.getByRole("button", { name: "Tunnels", exact: true }).click();
-  await tools.getByLabel("Target host").selectOption({ label: "demo-host" });
+  await tools.getByRole("button", { name: "Target host", exact: true }).click();
+  await page.getByRole("option", { name: /^demo-host/u }).click();
   await tools.getByRole("button", { name: "New", exact: true }).click();
   const form = tools.getByRole("form", { name: "New tunnel" });
   await form.getByLabel(/^Name/).fill("down");
-  await form
-    .getByRole("combobox", { name: "Project", exact: true })
-    .selectOption({ label: "Demo site" });
+  await form.getByRole("button", { name: "Project", exact: true }).click();
+  await page.getByRole("option", { name: "Demo site", exact: true }).click();
   await form.getByLabel(/^Listen port/).fill("4310");
   await form.getByLabel(/^Target/).fill("localhost:3000");
   await form.getByRole("button", { name: "Save", exact: true }).click();
@@ -89,7 +92,7 @@ test("follow a batch from the status bar, preview the recovered service and leav
     start(id);
   }, host);
   await page.clock.runFor(2500);
-  await card.getByText("More", { exact: true }).click();
+  await card.getByRole("button", { name: "More actions for down" }).click();
   await card.getByRole("button", { name: "Check service" }).click();
   await expect(card.getByText("Service answering")).toBeVisible();
   await expect(card.getByText("No reply from the service")).toHaveCount(0);

@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { GuardSource } from "@/features/terminal/command-guard.ts";
+import type { ProdMark } from "@/features/terminal/controller.ts";
 import type {
+  CsvField,
+  CsvPreview,
   CloudAsk,
   CloudPreview,
   GroupInput,
@@ -14,6 +16,7 @@ import type {
   HostsClient,
   HostsView,
   ImportKind,
+  PreviewImportKind,
   ImportResult,
   KeyReplacementSpec,
   LinkLimitsSpec,
@@ -59,7 +62,7 @@ export interface HostsState {
 const EMPTY: HostsView = { groups: [], hosts: [], order: [], revision: 0 };
 
 /** The tag that marks a production host, as the domain's `PROD_TAG` names it. */
-export const PROD_TAG = "prod";
+const PROD_TAG = "prod";
 
 /** Whether `host` carries the `prod` tag. Tags are stored in lower case. O(t). */
 export function isProd(host: Pick<HostView, "tags">): boolean {
@@ -74,6 +77,11 @@ export const IMPORT_SOURCES: Record<ImportKind, string> = {
   mobaXterm: "MobaXterm",
   secureCrt: "SecureCRT",
 };
+
+/** A local reader stops as soon as it sees an entry beyond the scan limit. */
+export function puttyScanLimit(count: number): string {
+  return `At least ${count} more source ${count === 1 ? "entry" : "entries"} omitted at the local session scan limit`;
+}
 
 /** What an import did, in a sentence: what it added, and each skip and why. */
 export function importNotice(result: ImportResult, from: string): string {
@@ -107,7 +115,6 @@ export class HostsStore {
     notice: undefined,
   };
   #groupNames = new Map<string, string>();
-  #guarded = new Map<string, boolean>();
   #hosts = new Map<string, HostView>();
   #epoch = 0;
   #aliasEpoch = 0;
@@ -156,29 +163,18 @@ export class HostsStore {
   }
 
   /**
-   * The prod guard for a terminal connected to `hostId`. It follows the
-   * host's tags and settings as they change. A host deleted while connected
-   * keeps the guard it last had.
+   * Whether the host behind a terminal connected to `hostId` is tagged
+   * `prod`, as its tags change: the visual cue. A host deleted while
+   * connected keeps the mark it last had.
    */
-  guardFor(hostId: string): GuardSource {
-    let last = this.#guarded.get(hostId) ?? false;
+  prodMarkFor(hostId: string): ProdMark {
     let host = this.#host(hostId);
-    const current = () => {
-      host = this.#host(hostId) ?? host;
-      return host;
-    };
     return {
-      active: () => {
-        last = this.#guarded.get(hostId) ?? last;
-        return last;
-      },
       prod: () => {
-        const known = current();
-        return known ? isProd(known) : false;
+        host = this.#host(hostId) ?? host;
+        return host ? isProd(host) : false;
       },
-      name: () => current()?.label ?? "",
       subscribe: this.subscribe,
-      check: (lines) => this.#client.checkCommand(hostId, lines),
     };
   }
 
@@ -434,7 +430,10 @@ export class HostsStore {
    * Add host can close while it runs: a file on a stalled mount must not
    * keep the dialog open, and the backend ends the import by its deadline.
    */
-  async importFrom(kind: ImportKind, detached = false): Promise<ImportResult | null> {
+  async importFrom(
+    kind: Exclude<ImportKind, PreviewImportKind>,
+    detached = false,
+  ): Promise<ImportResult | null> {
     const from = IMPORT_SOURCES[kind] ?? kind;
     return this.#importOther(
       from,
@@ -443,6 +442,76 @@ export class HostsStore {
         return result && { result, notice: importNotice(result, from) };
       },
       detached,
+    );
+  }
+
+  async filePreview(kind: PreviewImportKind): Promise<CsvPreview | null> {
+    let preview: CsvPreview | null = null;
+    await this.#importOther(
+      IMPORT_SOURCES[kind],
+      async () => {
+        const method = {
+          csv: "csvPreview",
+          mobaXterm: "mobaPreview",
+          putty: "puttyPreview",
+        } as const;
+        preview = await this.#client[method[kind]]();
+        return null;
+      },
+      true,
+    );
+    return preview;
+  }
+
+  csvRemap(token: number, fields: (CsvField | null)[]): Promise<CsvPreview> {
+    return this.#client.csvRemap(token, fields);
+  }
+
+  csvDiscard(token: number): Promise<void> {
+    return this.#client.csvDiscard(token);
+  }
+
+  async importSelectedFile(
+    kind: PreviewImportKind,
+    token: number,
+    chosen: number[],
+  ): Promise<void> {
+    await this.#importOther(
+      IMPORT_SOURCES[kind],
+      async () => {
+        const done = await this.#client.csvImport(token, chosen);
+        const details = [
+          importNotice(done.result, IMPORT_SOURCES[kind]),
+          ...(done.ignoredFields.length
+            ? [`Ignored fields: ${done.ignoredFields.join(", ")}`]
+            : []),
+          ...done.folderChanges,
+          ...(done.folderChangeCount > done.folderChanges.length
+            ? [
+                `${done.folderChangeCount - done.folderChanges.length} more hosts saved in a different folder`,
+              ]
+            : []),
+          ...(done.omittedColumns ? [`${done.omittedColumns} further columns omitted`] : []),
+          ...(done.omittedRows
+            ? [
+                kind === "putty"
+                  ? puttyScanLimit(done.omittedRows)
+                  : `${done.omittedRows} further rows omitted`,
+              ]
+            : []),
+        ];
+        return {
+          result: done.result,
+          notice: details.join(". "),
+          partial:
+            done.result.durabilityWarning !== null ||
+            done.folderChangeCount > 0 ||
+            done.ignoredFields.length > 0 ||
+            done.omittedColumns > 0 ||
+            done.omittedRows > 0,
+        };
+      },
+      true,
     );
   }
 
@@ -483,7 +552,7 @@ export class HostsStore {
    */
   async #importOther(
     from: string,
-    write: () => Promise<{ result: ImportResult; notice: string } | null>,
+    write: () => Promise<{ result: ImportResult; notice: string; partial?: boolean } | null>,
     detached = false,
   ): Promise<ImportResult | null> {
     if (this.#state.backgroundImport?.kind === "pending")
@@ -505,7 +574,11 @@ export class HostsStore {
         return null;
       }
       const { result, notice } = done;
-      const report = { kind: "report", text: notice, partial: result.skippedCount > 0 } as const;
+      const report = {
+        kind: "report",
+        text: notice,
+        partial: result.skippedCount > 0 || done.partial === true,
+      } as const;
       const shown: Partial<HostsState> = background
         ? { notice, backgroundImport: report }
         : { notice };
@@ -543,7 +616,6 @@ export class HostsStore {
     }
     this.#epoch += 1;
     this.#groupNames = new Map(view.groups.map((g) => [g.id, g.name]));
-    this.#guarded = new Map(view.hosts.map((h) => [h.id, h.guarded]));
     this.#hosts = new Map(view.hosts.map((h) => [h.id, h]));
     this.#set({ ...this.#state, status: "ready", error: undefined, ...extra, view });
   }

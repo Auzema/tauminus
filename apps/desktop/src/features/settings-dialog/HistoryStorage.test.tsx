@@ -35,15 +35,19 @@ it("explains retained incomplete recordings and requires confirmation to include
   });
   try {
     await render(<HistoryStorage shell={shell} />);
-    const scope = page.getByRole("combobox", { name: "Delete scope" });
+    const scope = page.getByRole("button", { name: "Delete scope" });
+    const choose = async (label: string) => {
+      await scope.click();
+      await page.getByRole("option", { name: label }).click();
+    };
     const prepare = page.getByRole("button", { name: "Delete history and recordings..." });
-    await scope.selectOptions("host");
+    await choose("This host");
     await prepare.click();
     await page.getByRole("button", { name: /Delete for This host/ }).click();
     await expect.poll(message).toContain("Kept 1 incomplete recording with missing metadata");
     expect(message()).toContain("Everything on this computer");
     expect(remove).toHaveBeenLastCalledWith({ kind: "host", host: null });
-    await scope.selectOptions("all");
+    await choose("Everything on this computer");
     await prepare.click();
     expect(remove).toHaveBeenCalledTimes(1);
     await page.getByRole("button", { name: "Delete for Everything on this computer" }).click();

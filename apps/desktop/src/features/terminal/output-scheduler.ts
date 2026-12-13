@@ -60,6 +60,8 @@ export class OutputScheduler {
   readonly #waiting = new Set<Lane>();
   #active: Lane | undefined;
   #scheduled = false;
+  #inputWindow: { lane: Lane; cancelTimer: () => void } | undefined;
+  #bulkGranted = true;
 
   constructor(options: {
     slice: number;
@@ -106,8 +108,21 @@ export class OutputScheduler {
   lane(
     write: (chunk: Uint8Array, parsed: () => void) => void,
     onParsed: (bytes: number) => void,
+    shortTurns?: () => boolean,
   ): Lane {
-    return new Lane(this, write, onParsed);
+    return new Lane(this, write, onParsed, shortTurns);
+  }
+
+  /** Leave one refresh interval for input and its echo. One bulk turn must run
+   * before further input can reserve another interval, even under key repeat. */
+  yieldForInput(lane: Lane): void {
+    if (!this.#bulkGranted || (!this.#active && this.#waiting.size === 0)) return;
+    this.#bulkGranted = false;
+    const cancelTimer = this.setTimer(() => {
+      this.#inputWindow = undefined;
+      this.#schedule();
+    }, 1000 / 60);
+    this.#inputWindow = { lane, cancelTimer };
   }
 
   /** Whether `lane` holds no turn and waits for none. */
@@ -119,6 +134,11 @@ export class OutputScheduler {
   enqueue(lane: Lane): void {
     if (this.#active === lane) return;
     this.#waiting.add(lane);
+    // The response needs an ordinary turn, so waiting for a direct echo would delay it.
+    if (this.#inputWindow?.lane === lane) {
+      this.#inputWindow.cancelTimer();
+      this.#inputWindow = undefined;
+    }
     this.#schedule();
   }
 
@@ -132,7 +152,7 @@ export class OutputScheduler {
   }
 
   #schedule(): void {
-    if (this.#scheduled || this.#active || this.#waiting.size === 0) return;
+    if (this.#scheduled || this.#active || this.#inputWindow || this.#waiting.size === 0) return;
     this.#scheduled = true;
     this.#post(() => {
       this.#scheduled = false;
@@ -141,11 +161,12 @@ export class OutputScheduler {
   }
 
   #grant(): void {
-    if (this.#active) return;
+    if (this.#active || this.#inputWindow) return;
     const next = this.#waiting.values().next();
     if (next.done) return;
     const lane = next.value;
     this.#waiting.delete(lane);
+    this.#bulkGranted = true;
     this.#active = lane;
     lane.run();
   }
@@ -159,8 +180,17 @@ export class Lane {
   readonly #scheduler: OutputScheduler;
   readonly #write: (chunk: Uint8Array, parsed: () => void) => void;
   readonly #onParsed: (bytes: number) => void;
+  readonly #shortTurns: (() => boolean) | undefined;
+  /** One parse callback per in-flight slot, reused after its chunk is parsed. */
+  readonly #callbacks: [
+    { bytes: number; parsed: () => void },
+    { bytes: number; parsed: () => void },
+  ] = [
+    { bytes: 0, parsed: () => this.#complete(0) },
+    { bytes: 0, parsed: () => this.#complete(1) },
+  ];
   /** Chunks of at most `slice` bytes, oldest first, from `#head` on. */
-  #chunks: Uint8Array[] = [];
+  #chunks: (Uint8Array | undefined)[] = [];
   #head = 0;
   /** Chunks handed to xterm.js in a turn and not parsed yet, at most IN_FLIGHT. */
   #inFlight = 0;
@@ -168,21 +198,40 @@ export class Lane {
    * The open turn: when its first chunk came back (undefined until then) and
    * when a chunk last finished or the turn was granted.
    */
-  #turn: { started: number | undefined; progress: number; cancelWatchdog: () => void } | undefined;
+  #turn:
+    | {
+        started: number | undefined;
+        progress: number;
+        budgetMs: number;
+        cancelWatchdog: () => void;
+      }
+    | undefined;
   #closed = false;
 
   constructor(
     scheduler: OutputScheduler,
     write: (chunk: Uint8Array, parsed: () => void) => void,
     onParsed: (bytes: number) => void,
+    shortTurns?: () => boolean,
   ) {
     this.#scheduler = scheduler;
     this.#write = write;
     this.#onParsed = onParsed;
+    this.#shortTurns = shortTurns;
+  }
+
+  yieldForInput(): void {
+    // If this lane needs a bulk grant, delaying it also delays its own echo.
+    if (!this.#closed && this.#inFlight === 0 && this.#canWriteDirectly)
+      this.#scheduler.yieldForInput(this);
   }
 
   get hasQueued(): boolean {
     return this.#head < this.#chunks.length;
+  }
+
+  get #canWriteDirectly(): boolean {
+    return !this.hasQueued && this.#scheduler.isIdle(this);
   }
 
   /** Whether the lane can use a turn: chunks to send and none in flight. */
@@ -193,8 +242,7 @@ export class Lane {
   push(data: Uint8Array): void {
     if (this.#closed || data.byteLength === 0) return;
     if (
-      !this.hasQueued &&
-      this.#scheduler.isIdle(this) &&
+      this.#canWriteDirectly &&
       (data.byteLength <= this.#scheduler.direct || this.#scheduler.hidden())
     ) {
       this.#write(data, () => {
@@ -219,6 +267,7 @@ export class Lane {
     this.#turn = {
       started: undefined,
       progress: now(),
+      budgetMs: this.#shortTurns?.() ? Math.min(2, this.#scheduler.turnMs) : this.#scheduler.turnMs,
       cancelWatchdog: setTimer(() => this.#checkStall(), stallMs),
     };
     while (this.#turn && this.hasQueued && this.#inFlight < IN_FLIGHT) this.#sendNext();
@@ -236,18 +285,31 @@ export class Lane {
 
   #sendNext(): void {
     const chunk = this.#chunks[this.#head]!;
+    this.#chunks[this.#head] = undefined;
     this.#head += 1;
     this.#compact();
+    const slot = this.#callbacks[this.#callbacks[0].bytes === 0 ? 0 : 1];
+    slot.bytes = chunk.byteLength;
     this.#inFlight += 1;
     try {
-      this.#write(chunk, () => this.#parsed(chunk.byteLength));
+      this.#write(chunk, slot.parsed);
     } catch (error) {
       // xterm.js throws only past its 50 MB discard limit, which flow
       // control keeps out of reach. The pane cannot go on either way.
       console.error("terminal refused output; closing its output lane", error);
-      this.#inFlight -= 1;
+      if (slot.bytes !== 0) {
+        slot.bytes = 0;
+        this.#inFlight -= 1;
+      }
       this.close();
     }
+  }
+
+  #complete(index: 0 | 1): void {
+    const slot = this.#callbacks[index];
+    const bytes = slot.bytes;
+    slot.bytes = 0;
+    if (bytes !== 0) this.#parsed(bytes);
   }
 
   #parsed(bytes: number): void {
@@ -271,7 +333,7 @@ export class Lane {
     const at = this.#scheduler.now();
     turn.progress = at;
     turn.started ??= at;
-    if (at - turn.started < this.#scheduler.turnMs) {
+    if (at - turn.started < turn.budgetMs) {
       if (this.hasQueued) {
         this.#sendNext();
         return;
@@ -332,8 +394,9 @@ function taskPoster(): (task: () => void) => void {
 }
 
 /**
- * Sizes for every terminal in the window. A 6 ms turn leaves most of a
- * 16.7 ms frame to paint and to handle input. 1 KiB chunks bound how far a
+ * Sizes for every terminal in the window. On the macOS DOM renderer, shorter bulk turns
+ * leave WKWebView more time to deliver input and draw neighbouring panes.
+ * Other webviews use the measured 6 ms turn. 1 KiB chunks bound how far a
  * turn overshoots: on the 3-core macOS runner a 4 KiB chunk of wrapped text
  * took long enough that two in flight stretched turns past a frame, and 1 KiB
  * cost about 3% of throughput on Linux. No legitimate chunk takes 250 ms to

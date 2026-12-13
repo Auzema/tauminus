@@ -3,10 +3,13 @@
 
 // The fields for one slot's source: this vault, or a password manager.
 
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
+
+import { Select } from "@/design/Select.tsx";
 
 import type { SecretRefSpec } from "@/ipc/index.ts";
 
+import { Info } from "./Info.tsx";
 import { blankReference, MANAGERS, managersFor, type Slot } from "./references.ts";
 
 const FIELD = "tm-input";
@@ -31,26 +34,24 @@ export function SlotSource({
   onChange: (next: SecretRefSpec | null) => void;
   children: ReactNode;
 }) {
+  const id = useId();
   return (
-    <fieldset aria-label={`${label} source`} className="mb-1">
-      <label className="mb-3 block">
-        <span className="mb-1.5 block text-[13px] font-medium text-muted">{`${label} from`}</span>
-        <select
+    <fieldset aria-label={`${label} source`} className="tm-keys-slot">
+      <div className="tm-keys-field">
+        <span id={id}>{`${label} from`}</span>
+        <Select
+          aria-labelledby={id}
           value={reference?.manager ?? "here"}
-          onChange={(e) => {
-            const chosen = MANAGERS.find((m) => m.value === e.target.value);
+          options={[
+            { value: "here", label: "This vault" },
+            ...managersFor(slot).map(({ value, label: name }) => ({ value, label: name })),
+          ]}
+          onChange={(value) => {
+            const chosen = MANAGERS.find((m) => m.value === value);
             onChange(chosen ? blankReference(chosen.value, like) : null);
           }}
-          className={FIELD}
-        >
-          <option value="here">This vault</option>
-          {managersFor(slot).map(({ value, label: name }) => (
-            <option key={value} value={value}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </label>
+        />
+      </div>
       {reference ? <ManagerFields reference={reference} onChange={onChange} /> : children}
     </fieldset>
   );
@@ -71,12 +72,7 @@ function ManagerFields({
           value={reference.reference}
           placeholder="op://vault/item/field"
           onChange={(value) => onChange({ ...reference, reference: value })}
-          hint={
-            <>
-              1Password's Copy Secret Reference. Read with <code>op read</code> when a host asks for
-              it.
-            </>
-          }
+          hint="1Password's Copy Secret Reference. Read with `op read` when a host asks for it."
         />
       );
     case "bitwarden":
@@ -86,12 +82,7 @@ function ManagerFields({
           value={reference.item}
           placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
           onChange={(value) => onChange({ ...reference, item: value })}
-          hint={
-            <>
-              The item's password, read with <code>bw get password</code>. Start Tauminus from a
-              shell where <code>bw unlock</code> set <code>BW_SESSION</code>.
-            </>
-          }
+          hint="The item's password, read with `bw get password`. Start Tauminus from a shell where `bw unlock` set BW_SESSION."
         />
       );
     default:
@@ -118,12 +109,7 @@ function ManagerFields({
             label="Field"
             value={reference.field}
             onChange={(value) => onChange({ ...reference, field: value })}
-            hint={
-              <>
-                Read with <code>vault kv get</code> and the token <code>vault login</code> keeps;
-                that token goes to this address.
-              </>
-            }
+            hint="Read with `vault kv get` and the token `vault login` keeps; that token goes to this address."
           />
         </>
       );
@@ -141,12 +127,19 @@ function Text({
   value: string;
   placeholder?: string;
   onChange: (value: string) => void;
-  hint?: ReactNode;
+  /** Shown in the (i) tooltip beside the label. */
+  hint?: string;
 }) {
+  const id = useId();
+  // The (i) sits outside the <label>: a label names its first control.
   return (
-    <label className="mb-3 block">
-      <span className="mb-1.5 block text-[13px] font-medium text-muted">{label}</span>
+    <div className="tm-keys-field">
+      <span>
+        <label htmlFor={id}>{label}</label>
+        {hint && <Info label="Where to find it" text={hint} />}
+      </span>
       <input
+        id={id}
         required
         value={value}
         placeholder={placeholder}
@@ -155,7 +148,6 @@ function Text({
         onChange={(e) => onChange(e.target.value)}
         className={FIELD}
       />
-      {hint && <span className="mt-1 block text-xs opacity-70">{hint}</span>}
-    </label>
+    </div>
   );
 }

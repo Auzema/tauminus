@@ -627,19 +627,12 @@ impl InstallLeases for Leases {
     }
 }
 
-struct Guard {
-    read: Mutex<Result<GuardRead, ()>>,
-    hang: AtomicBool,
-}
+/// The saved list: one host, `web`, until a test removes it.
+struct Hosts(Mutex<Option<String>>);
 
-impl InstallGuard for Guard {
-    fn read<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<GuardRead, ()>> {
-        Box::pin(async {
-            if self.hang.load(Ordering::SeqCst) {
-                std::future::pending::<()>().await;
-            }
-            locked(&self.read).clone()
-        })
+impl InstallHosts for Hosts {
+    fn label(&self, _: &HostRef) -> Option<String> {
+        locked(&self.0).clone()
     }
 }
 
@@ -684,27 +677,11 @@ impl InventoryStore for Memory {
     }
 }
 
-struct Bind(
-    Mutex<Option<String>>,
-    /// Runs while the binding of a host is looked up, as an edit that lands during the await.
-    Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-);
-
-impl Bind {
-    fn during_lookup(&self, hook: impl Fn() + Send + Sync + 'static) {
-        *locked(&self.1) = Some(Arc::new(hook));
-    }
-}
+struct Bind(Mutex<Option<String>>);
 
 impl HostBindings for Bind {
     fn current<'a>(&'a self, _: &'a HostRef) -> BoxFuture<'a, Result<Option<String>, String>> {
-        Box::pin(async {
-            let hook = locked(&self.1).clone();
-            if let Some(hook) = hook {
-                hook();
-            }
-            Ok(locked(&self.0).clone())
-        })
+        Box::pin(async { Ok(locked(&self.0).clone()) })
     }
 }
 
@@ -946,21 +923,13 @@ struct Rig {
     runs: Arc<Runs>,
     host: Arc<Host>,
     leases: Arc<Leases>,
-    guard: Arc<Guard>,
+    hosts: Arc<Hosts>,
     clock: Arc<TestClock>,
     preflight: Arc<Preflight>,
     store: Arc<Memory>,
     bind: Arc<Bind>,
     events: Arc<Recorder>,
     web: HostRef,
-}
-
-fn guard_off() -> GuardRead {
-    GuardRead {
-        label: "web".into(),
-        confirm_name: None,
-        revision: 1,
-    }
 }
 
 fn rig(facts: &str) -> Rig {
@@ -972,13 +941,10 @@ fn rig(facts: &str) -> Rig {
         family: Mutex::new(OsFamily::Posix),
         taken: AtomicUsize::new(0),
     });
-    let guard = Arc::new(Guard {
-        read: Mutex::new(Ok(guard_off())),
-        hang: AtomicBool::new(false),
-    });
+    let hosts = Arc::new(Hosts(Mutex::new(Some("web".into()))));
     let clock = Arc::new(TestClock(AtomicU64::new(1_000_000)));
     let store = Arc::new(Memory::default());
-    let bind = Arc::new(Bind(Mutex::new(Some("b1".into())), Mutex::new(None)));
+    let bind = Arc::new(Bind(Mutex::new(Some("b1".into()))));
     let preflight = Arc::new(Preflight::new(
         Arc::clone(&host) as Arc<dyn HostExec>,
         Arc::clone(&store) as Arc<dyn InventoryStore>,
@@ -988,7 +954,7 @@ fn rig(facts: &str) -> Rig {
     let installs = Arc::new(
         HostInstalls::new(
             Arc::clone(&leases) as Arc<dyn InstallLeases>,
-            Arc::clone(&guard) as Arc<dyn InstallGuard>,
+            Arc::clone(&hosts) as Arc<dyn InstallHosts>,
             Arc::clone(&preflight),
             Arc::clone(&clock) as Arc<dyn Clock>,
             Arc::clone(&runs) as Arc<dyn InstallRuns>,
@@ -1001,7 +967,7 @@ fn rig(facts: &str) -> Rig {
         runs,
         host,
         leases,
-        guard,
+        hosts,
         clock,
         preflight,
         store,
@@ -1044,7 +1010,7 @@ impl Rig {
     }
 
     async fn run(&self, id: &str) -> Result<StatusView, Refused> {
-        self.installs.run(&self.web, id, None, &*self.events).await
+        self.installs.run(&self.web, id, &*self.events).await
     }
 
     /// Plans and runs to the end.

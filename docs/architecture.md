@@ -23,8 +23,9 @@ crates/
   tauminus-cloud/          adapter: hosts from cloud accounts through the providers' CLIs
   tauminus-fido/           leaf: FIDO2 assertions from USB security keys (ctap-hid-fido2)
   tauminus-forge/          adapter: GitHub project avatars and their local cache
-  tauminus-guard/          executable: the host guard helper and approval broker
+  tauminus-guard/          executable: the host helper for agent status hooks, the journal and supervised Codex
   tauminus-import/         adapter: hosts from CSV, PuTTY, MobaXterm and SecureCRT files
+  tauminus-managed/        executable: manages EC2 worktree machines through tauminus-cloud
   tauminus-mosh/           adapter: the upstream mosh-client on a PTY
   tauminus-presence/       adapter: Touch ID, Windows Hello, polkit before the keychain unlocks
   tauminus-pty/            adapter: local shells over portable-pty
@@ -39,7 +40,7 @@ crates/
 apps/desktop/
   src-tauri/               Tauri shell: composition root, IPC commands, wire types
   src/
-    app/                   Workbench, Root, Frame, CommandPalette, theme and global styles
+    app/                   Workbench, Root, ResponsiveFrame, Palette, theme and global styles
     design/                shared controls, tokens, component styles and design rules tests
     features/              one folder per feature, listed in "The view side"
     ipc/                   the only code that imports @tauri-apps; bindings.ts is generated; fake-*.ts for tests
@@ -76,7 +77,8 @@ manifest lists. Three checks keep the manifests honest:
 - `deny.toml` bans each driver outside its adapter: `portable-pty` outside
   `tauminus-pty`, `russh` outside `tauminus-ssh`, `encoding_rs` outside
   `tauminus-charset`, `serialport` outside `tauminus-serial`, `keyring-core`
-  outside `tauminus-store`, `reqwest` outside `tauminus-sync` and the updater,
+  outside `tauminus-store`, `reqwest` outside the sync, forge and managed-cloud
+  clients and the Tauri updater,
   `arboard` outside the desktop shell, and `tauri` and `specta` outside the
   desktop shell and their plugins.
 - `cargo xtask ci` runs both, plus format, clippy, tests and the frontend
@@ -104,15 +106,16 @@ No tokio, no serde, no driver. Wire types live in the desktop shell, and
 `tauminus-app` uses `tauminus-domain`, `thiserror`, `tracing`, `zeroize`,
 `sha2` (a fingerprint another device cannot match with a different host,
 [ADR 0030](adr/0030-sync.md)) and `tokio` for channels, timers and task
-spawning. Use cases such as `SessionManager`, `LocalShells`, `SshSessions`,
+spawning. It also uses `base64`, `serde`, `serde_json` and `toml` to process host
+data, `sha1` for Git object ids and `url` to parse Git remote addresses.
+Use cases such as `SessionManager`, `LocalShells`, `SshSessions`,
 `HostBook` and the vault live here, with the ports adapters implement
 (`ports.rs`).
 
 ### Adapters
 
-An adapter depends on `tauminus-app` and `tauminus-domain`, plus only the
-crates in the next table. Edges as `cargo metadata` reports them for normal
-dependencies:
+The table lists the normal dependencies of each adapter on other workspace
+crates.
 
 | Adapter | Other `tauminus` crates it uses |
 |---|---|
@@ -143,8 +146,9 @@ direction only: `ssh` to `pty`, `ssh` to `mosh`, `mosh` to `pty`, `sync` to
 
 `tauminus-desktop` composes the adapters and registers the Tauri commands. It is the only workspace crate that depends on
 Tauri or Specta.
-The host runs `tauminus-guard` as a separate executable. Its broker handles
-approval requests from agent hooks. [ADR 0045](adr/0045-guard-helper.md)
+The host runs `tauminus-guard` as a separate executable. It serves the agent
+status hook, the journal stream and supervised Codex. Its broker and check
+modes are deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814). [ADR 0045](adr/0045-guard-helper.md)
 
 ### Removed in the rebuild
 
@@ -155,23 +159,26 @@ approval requests from agent hooks. [ADR 0045](adr/0045-guard-helper.md)
   `edit_done` and `edits_status` commands and `src-tauri/src/edit.rs`. The
   workspace now edits files in CodeMirror 6. [ADR 0041](adr/0041-editor.md)
 
-Later milestones delete more, per the
-[deletion map](plan/epic.md#311-deletion-map).
+The [deletion map](plan/epic.md#311-deletion-map) also covers the old shell,
+dialog bridge and standalone dialogs. CI runs `ci/check_retired_test.py`
+and `ci/check_retired.py` to catch retired paths and identifiers.
 
 ### Rebuild dependency inventory
 
-The comparison starts at `0ac58f03`, the parent of the commit introducing the rebuild plan. The tables cover the packages still present from every new external name/version pair in the Cargo and pnpm locks, including replacements of an older version, build tools and target-specific packages. The Rust table also includes existing transitive crates taken as new direct dependencies. The JavaScript table includes the existing headless terminal parser used for recording playback. A source import scan of the desktop's TypeScript, JavaScript and CSS found uses for all 34 direct production dependencies. The old `cmdk` palette and the Inter font have left the manifest and lock. A Rust source scan also found unused direct declarations of `serde` and `tracing` in the cloud adapter and `tracing` in the secrets adapter. Removing those declarations preserves the crates used by other adapters.
+The comparison starts at `0ac58f03`, the parent of the commit introducing the rebuild plan. The tables cover the packages still present from every new external name/version pair in the Cargo and pnpm locks, including replacements of an older version, build tools and target-specific packages. The Rust table also includes existing transitive crates taken as new direct dependencies. The JavaScript table includes the existing headless terminal parser used for recording playback. A source import scan of the desktop's TypeScript, JavaScript and CSS found uses for all 35 direct production dependencies, including `pdfjs-dist` for PDF preview. The old `cmdk` palette and the Inter font have left the manifest and lock. The cloud and secrets adapters dropped unused direct `tracing` declarations. The cloud adapter uses `serde` directly to deserialize GCE operation errors.
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
+
+The managed HTTP inventory check on 2026-12-10 passed Cargo's bans, licences and sources checks, the pnpm production audit and REUSE lint. The Cargo advisory check reported RUSTSEC-2026-0662 for `p521@0.14.0`, also present in the base branch's lockfile.
 
 The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell widths for wrapping and editing. It still drops combining marks from the stored text. With the locked Cargo and desktop dependencies installed, run `node ci/agent-widths.mjs` to compare every Unicode scalar. After updating either width provider, regenerate the differing ranges with `node ci/agent-widths.mjs --write` and run the comparison again.
 
 <details>
-<summary>Rust packages (120)</summary>
+<summary>Rust packages (133)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance · date | Bytes |
 | --- | --- | --- | --- | ---: |
@@ -194,6 +201,8 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `cssparser@0.38.0` | Rust implementation of CSS Syntax Level 3 | MPL-2.0 | Active · 2026-11-23 | 57,272 |
 | `ctap-hid-fido2@3.6.1` | Rust FIDO2 CTAP library | MIT | Active · 2026-11-02 | 97,932 |
 | `dom_query@0.30.0` | HTML querying and manipulation with CSS selectors | MIT | Active · 2026-11-26 | 189,197 |
+| `ecdsa@0.17.1` | Signs and verifies ECDSA keys in the SSH stack | Apache-2.0 OR MIT | Active · 2026-12-09 | 38,555 |
+| `elliptic-curve@0.14.3` | Provides elliptic-curve traits and key types used by the SSH stack | Apache-2.0 OR MIT | Active · 2026-12-07 | 51,761 |
 | `encoding_rs@0.8.44` | A Gecko-oriented implementation of the Encoding Standard | (Apache-2.0 OR MIT) AND BSD-3-Clause | Active · 2026-11-18 | 554,960 |
 | `filedescriptor@0.8.3` | More ergonomic wrappers around RawFd and RawHandle | MIT | Active · 2026-12-07 | 12,635 |
 | `flate2@1.1.11` | DEFLATE compression and decompression exposed as Read/BufRead/Write streams. Supports miniz_oxide and multiple zlib implementations. Supports zlib, gzip, and raw deflate streams | MIT OR Apache-2.0 | Active · 2026-11-21 | 89,270 |
@@ -211,10 +220,14 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `glib-sys@0.22.11` | FFI bindings to libglib-2.0 | MIT | Active · 2026-12-07 | 67,054 |
 | `glob@0.3.4` | Support for matching file paths against Unix shell style patterns | MIT OR Apache-2.0 | Active · 2026-10-08 | 23,511 |
 | `gobject-sys@0.22.9` | FFI bindings to libgobject-2.0 | MIT | Active · 2026-12-07 | 22,055 |
-| `gtk@0.19.0` | Rust bindings for the GTK+ 3 library | MIT | Active · 2026-12-01 | 415,169 |
+| `gtk@0.19.0` | GTK 3 bindings, used directly for the Linux window resize border | MIT | Active · 2026-12-01 | 415,169 |
 | `gtk-sys@0.19.0` | FFI bindings to libgtk-3 | MIT | Active · 2026-12-01 | 141,077 |
 | `gtk3-macros@0.19.0` | proc-macro crate for the GTK 3 library Rust bindings | MIT | Active · 2026-12-01 | 6,829 |
 | `html5ever@0.40.1` | High-performance browser-grade HTML5 parser | MIT OR Apache-2.0 | Active · 2026-11-17 | 86,221 |
+| `http-body-util@0.1.5` | Bounds and collects request bodies and constructs responses for the managed VM service | MIT | Active · 2026-11-13 | 18,574 |
+| `httpdate@1.0.3` | Formats HTTP response dates for Hyper's HTTP/1 server | MIT OR Apache-2.0 | Quiet · 2024-12-22 | 10,639 |
+| `hyper@1.12.0` | Serves HTTP/1 requests on the managed operator's loopback listener | MIT | Active · 2026-12-09 | 172,269 |
+| `hyper-util@0.1.21` | Adapts Tokio TCP streams to Hyper's connection interface | MIT | Active · 2026-12-09 | 126,820 |
 | `image-webp@0.2.5` | WebP encoding and decoding in pure Rust | MIT OR Apache-2.0 | Active · 2026-12-02 | 82,670 |
 | `javascriptcore-rs@2.0.0` | Rust bindings for the JavaScriptCore library | MIT | Active · 2026-12-02 | 18,948 |
 | `javascriptcore-rs-sys@2.0.0` | Sys functions for the Rust bindings of the JavaScriptCore library | MIT | Active · 2026-12-02 | 12,620 |
@@ -224,6 +237,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `libappindicator@0.10.0` | Rust safe bindings for libappindicator | Apache-2.0 OR MIT | Listed · 2026-11-19 | 51,736 |
 | `libappindicator-sys@0.10.0` | Rust sys bindings for libappindicator | Apache-2.0 OR MIT | Listed · 2026-11-19 | 10,040 |
 | `libloading@0.9.1` | Bindings around the platform's dynamic library loading primitives with greatly improved memory safety | ISC | Active · 2026-11-13 | 31,795 |
+| `libyaml-rs@0.3.0` | Parses YAML into the events `yaml_serde` uses to decode GCE operation errors | MIT | Active · 2026-03-11 | 64,160 |
 | `markup5ever@0.40.0` | Common code for xml5ever and html5ever | MIT OR Apache-2.0 | Active · 2026-11-17 | 19,195 |
 | `muda@0.22.0` | Menu Utilities for Desktop Applications | Apache-2.0 OR MIT | Active · 2026-12-05 | 142,713 |
 | `objc2-uniform-type-identifiers@0.3.2` | Bindings to the UniformTypeIdentifiers framework | Zlib OR Apache-2.0 OR MIT | Active · 2026-11-21 | 16,935 |
@@ -239,12 +253,16 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `png@0.18.1` | PNG decoding and encoding library in pure Rust | MIT OR Apache-2.0 | Active · 2026-09-23 | 125,800 |
 | `quick-error@2.0.1` | A macro which makes error types pleasant to write | MIT OR Apache-2.0 | Quiet · 2024-04-21 | 14,265 |
 | `rand@0.10.4` | Random number generators and other randomness functionality | MIT OR Apache-2.0 | Active · 2026-12-06 | 107,579 |
-| `regex@1.13.2` | An implementation of regular expressions for Rust. This implementation uses finite automata and guarantees linear time matching on all inputs | MIT OR Apache-2.0 | Active · 2026-11-18 | 162,594 |
+| `regex@1.13.2` | Matches terminal highlight rules and GCE capacity messages for the requested VM type and zone | MIT OR Apache-2.0 | Active · 2026-11-18 | 162,594 |
 | `regex-automata@0.4.19` | Automata construction and matching using regular expressions | MIT OR Apache-2.0 | Active · 2026-11-18 | 630,798 |
 | `regex-syntax@0.8.12` | A regular expression parser | MIT OR Apache-2.0 | Active · 2026-11-18 | 359,630 |
 | `rfd@0.18.0` | Rusty File Dialog | MIT | Active · 2026-11-28 | 64,282 |
+| `ryu@1.0.23` | Formats floating-point values for `yaml_serde`, the cloud adapter's YAML decoder | Apache-2.0 OR BSL-1.0 | Active · 2026-08-06 | 52,823 |
 | `selectors@0.41.0` | CSS Selectors matching for Rust | MPL-2.0 | Active · 2026-12-06 | 69,626 |
 | `semver@1.0.28` | Parser and evaluator for Cargo's flavor of Semantic Versioning | MIT OR Apache-2.0 | Active · 2026-06-24 | 33,064 |
+| `serde@1.0.230` | Serializes and deserializes settings, stored data and IPC payloads | MIT OR Apache-2.0 | Active · 2026-12-08 | 83,171 |
+| `serde_core@1.0.230` | Provides Serde's serialization and deserialization traits | MIT OR Apache-2.0 | Active · 2026-12-08 | 62,430 |
+| `serde_derive@1.0.230` | Generates Rust implementations of Serialize and Deserialize at build time | MIT OR Apache-2.0 | Active · 2026-12-08 | 59,724 |
 | `serde_json@1.0.157` | A JSON serialization file format | MIT OR Apache-2.0 | Active · 2026-12-07 | 160,492 |
 | `servo_arc@0.5.0` | A fork of std::sync::Arc with some extra functionality and without weak references | MIT OR Apache-2.0 | Active · 2026-12-06 | 18,687 |
 | `soup3@0.9.0` | Soup crate for Rust | MIT | Listed · 2026-03-08 | 3,597,080 |
@@ -268,6 +286,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `tauri-runtime-wry@2.13.0` | Wry bindings to the Tauri runtime | Apache-2.0 OR MIT | Active · 2026-12-07 | 79,954 |
 | `tauri-utils@2.11.0` | Utilities for Tauri | Apache-2.0 OR MIT | Active · 2026-12-07 | 171,970 |
 | `tempfile@3.27.0` | A library for managing temporary files and directories | MIT OR Apache-2.0 | Active · 2026-12-04 | 44,780 |
+| `time@0.3.55` | Format the Google Cloud VM termination time as an RFC 3339 UTC timestamp | MIT OR Apache-2.0 | Active · 2026-10-16 | 279,955 |
 | `toml@1.1.8+spec-1.1.0` | A native Rust encoder and decoder of TOML-formatted files and streams. Provides implementations of the standard Serialize/Deserialize traits for TOML data to facilitate deserializing and serializing Rust structures | MIT OR Apache-2.0 | Active · 2026-12-01 | 56,518 |
 | `tray-icon@0.27.0` | Create tray icons for desktop applications | MIT OR Apache-2.0 | Active · 2026-12-03 | 68,911 |
 | `unicode-width@0.1.14` | Determine displayed width of `char` and `str` types according to Unicode Standard Annex #11 rules | MIT OR Apache-2.0 | Active · 2026-10-28 | 271,615 |
@@ -292,6 +311,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `wry@0.58.2` | Cross-platform WebView rendering library | Apache-2.0 OR MIT | Active · 2026-12-06 | 235,667 |
 | `x11rb@0.13.2` | Rust bindings to X11 | MIT OR Apache-2.0 | Active · 2026-11-11 | 220,549 |
 | `xattr@1.6.1` | unix extended filesystem attributes | MIT OR Apache-2.0 | Active · 2026-12-01 | 15,952 |
+| `yaml_serde@0.10.7` | Decodes YAML errors from `gcloud` so the cloud adapter can recognize a refused VM launch | MIT OR Apache-2.0 | Active · 2026-08-18 | 72,752 |
 | `zeroize@1.9.2` | Securely clear secrets from memory with a simple trait built on stable Rust primitives which guarantee memory is zeroed using an operation will not be 'optimized away' by the compiler. Uses a portable pure Rust implementation that works everywhere, even WASM, with `asm!` optimizations on select platforms | Apache-2.0 OR MIT | Active · 2026-12-07 | 30,529 |
 | `zune-core@0.5.4` | Core utilities for image processing in the zune family of crates | MIT OR Apache-2.0 OR Zlib | Active · 2026-12-07 | 30,963 |
 | `zune-jpeg@0.5.15` | A fast, correct and safe jpeg decoder | MIT OR Apache-2.0 OR Zlib | Active · 2026-12-07 | 88,879 |
@@ -489,7 +509,7 @@ each area has a client interface with a real and a fake implementation
 
 Commands are Rust functions in `apps/desktop/src-tauri/src`, registered with
 `tauri-specta`. The command modules define their payloads and `src-tauri/src/ipc.rs`
-provides shared wire types. A test keeps the command names in these three files in sync.
+provides shared wire types.
 
 | File | Role |
 |---|---|
@@ -497,11 +517,12 @@ provides shared wire types. A test keeps the command names in these three files 
 | `src-tauri/capabilities/main.json` | the permissions the main window holds |
 | `src/ipc/bindings.ts` | generated TypeScript for every command and channel |
 
-After any change to a command, run `cargo xtask bindings` and commit
-`bindings.ts`. `cargo test -p tauminus-desktop` regenerates it, the test
-`command_lists_agree` fails when the three differ, and CI fails when the
-committed copy differs from the generated one. A new command touches all three
-files.
+After changing a command, run `cargo xtask bindings` and commit the regenerated
+`bindings.ts`. The desktop test `command_lists_agree` compares the commands
+exported by Specta with `command_names.rs` and checks that each main window
+permission names a registered command. Grant a command in `capabilities/main.json`
+only if the production webview needs it. CI checks the committed bindings
+against the regenerated file.
 
 Terminal output uses a `Channel<OutputChunk>` that delivers raw `ArrayBuffer`
 bytes ([ADR 0003](adr/0003-workspace-layout.md#typed-ipc-with-tauri-specta)).
@@ -661,7 +682,66 @@ in reverse order. All four retained 64 streams, rejected the 65th, and
 delivered the status event in 12.91–22.63 ms p95. The two CPU comparisons
 favored the wait, but all four runs exceeded both resource budgets.
 
-A standalone GTK3 process on the same Xvfb host used 124.43 MiB RSS with
+On Ubuntu 22.04 under WSL2 (Ryzen 7 7800X3D, WebKitGTK 2.50.4), a production
+release with the session fixture compared the 64 KiB heap buffer with a
+64 KiB anonymous mapping for each Linux PTY reader. All six trials retained
+the original 64 PTYs and used the Bench renderer on Xvfb.
+
+| Linux reader buffer, in run order | Backend peak RSS, 1 / 64 PTYs | WebKit peak RSS, 64 PTYs | Full-load idle CPU | Status p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Heap control | 172.86 / 194.36 MiB | 630.59 MiB | 2.150% | 29.13 ms |
+| Anonymous mapping | 176.49 / 183.32 MiB | 624.01 MiB | 2.150% | 24.78 ms |
+| Anonymous mapping, repeat | 175.18 / 190.12 MiB | 632.64 MiB | 2.166% | 38.09 ms |
+| Heap control, repeat | 173.87 / 192.71 MiB | 629.79 MiB | 2.200% | 21.10 ms |
+| Anonymous mapping, additional pair | 172.38 / 188.75 MiB | 631.32 MiB | 2.183% | 26.54 ms |
+| Heap control, additional pair | 170.45 / 191.91 MiB | 631.78 MiB | 2.216% | 27.58 ms |
+
+The mapped reader saved 11.04 and 2.59 MiB of full-load backend RSS against
+the adjacent controls. One-tab backend RSS rose in both pairs. Separate
+measurements found 3,840 KiB of resident pages wholly inside the 64 heap
+buffers. The mapped buffers occupied 256 KiB in total, one 4 KiB page per
+reader. The additional pair saved 3.16 MiB of full-load RSS. The first pair
+had no observed compiler activity and had essentially identical idle CPU.
+The repeated control had an eight-second gap in compiler observation, and
+the additional mapped run overlapped compilation. All six samples exceeded
+128 MiB backend RSS and 1% idle CPU. The cap stays at 64.
+
+The Linux Bench release also ran the fixture before and after the xterm.js
+scrollback changes in #747. The heap reader reached 188.22 and 193.82 MiB
+of full-load backend RSS on the parent commit. Its adjacent runs on
+`1c0af412` reached 194.05 and 192.92 MiB. The change in backend peak
+went in opposite directions. On that same revision, the mapped PTY reader
+reached 189.63 and 189.69 MiB.
+
+All 64 PTYs measured 86 columns by 34 rows. Replaying a short primary
+line and the fixture's alternate-screen output at that size used 24,566 B
+of screen-model heap per pane. Allocating a row's character buffer on
+first write reduced that to 1,862 B, a saving of 1.39 MiB across 64 panes.
+Scrolling reuses the buffers of previously populated rows.
+
+| Screen rows, in run order | Backend peak RSS, 1 / 64 PTYs | WebKit peak RSS, 64 PTYs | Full-load idle CPU | Status p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Eager allocation | 172.74 / 190.45 MiB | 637.00 MiB | 2.116% | 21.87 ms |
+| Allocation on first write | 172.27 / 188.07 MiB | 639.19 MiB | 2.050% | 18.19 ms |
+| Allocation on first write, repeat | 172.18 / 189.14 MiB | 636.36 MiB | 2.066% | 21.79 ms |
+| Eager allocation, repeat | 172.75 / 190.11 MiB | 639.85 MiB | 2.100% | 16.25 ms |
+
+These four runs used the same #747 frontend and mapped PTY reader. Each
+retained all 64 original terminals, 500 detached records, 20 SSH links and
+20 journal readers. Both 65th-stream requests returned their cap reasons,
+and all 40 status probes completed in each run. The compiler monitor
+recorded zero compiler ticks in the four full-load windows. Allocating
+rows on first write reduced peak backend RSS by 2.38 and 0.97 MiB against
+the adjacent controls. Both new CPU readings stayed above 2% of one core.
+The backend RSS and idle CPU limits remain open. The cap stays at 64.
+
+Exposing the WSL graphics driver on the Ryzen runner gave the X11 display an
+accelerated D3D12 AMD Radeon renderer. Tauminus and WebKit both opened the
+GPU device. The original full fixture used 295.66 MiB of backend RSS and
+4.183% CPU with shipping renderer settings. A standalone GTK3 window
+displaying one paragraph through WebKit used 222.88 MiB on that hardware path.
+
+A standalone GTK3 process on the earlier Intel Xvfb host used 124.43 MiB RSS with
 one WebKitGTK webview displaying a single paragraph. The sample came from
 `/proc/<pid>/status` three seconds after `WEBKIT_LOAD_FINISHED`, at a
 1,100 × 720 window size with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The LLVM
@@ -700,7 +780,7 @@ accounted for 2,504 and 2,220 KiB of those differences. All four runs kept 64
 streams, refused the 65th at both boundaries and delivered 40 status probes
 each. The second baseline failed the 100 ms latency check. All four exceeded
 the backend RSS and combined idle CPU budgets, and CPU and latency changed
-direction between pairs. [Four raw reports and sampling details](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7525321419)
+direction between pairs. [Four raw reports and sampling details (GitHub API)](https://api.github.com/repos/KKloudTarus/tauminus/issues/comments/7525321419)
 
 Two further Linux WebKitGTK runs used the same instrumented release based on
 `a0a4ff0b`. The original full-load window ran before all 40 status probes.
@@ -729,6 +809,41 @@ stream IDs survived, and all 500 detached records stayed in the list.
 Bench warns on these two known misses and records them under `expected_misses`
 in `session-load.json`. If either budget passes, Bench fails so its #223
 exemption can be removed. Fixture, sampling and latency failures remain fatal.
+
+#### Results from the Linux PTY reader and screen changes
+
+The two matched runs on `669bad46` used 188.07 and 189.14 MiB of backend
+RSS, 60.07 and 61.14 MiB over the 128 MiB budget. Combined idle CPU was
+2.050% and 2.066% of one core over 60 seconds, 1.050 and 1.066 percentage
+points above the 1% budget. WebKit used 639.19 and 636.36 MiB separately.
+All 64 original PTYs survived both cap refusals. The 40 status probes in
+each run reached the rendered list at 18.19 and 21.79 ms p95.
+[Full-load measurements](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7561671077)
+
+Seven designs had native Linux comparisons against controls. Each line below
+describes a different change. CPU differences use percentage points of one
+core. The hosts and release configurations differed across comparisons.
+
+| Design | Measured result and decision |
+| --- | --- |
+| Fault in a 64 KiB Linux PTY read buffer on demand | Kept. Full-load backend RSS fell 11.04, 2.59 and 3.16 MiB against the adjacent heap controls. The reader still delivered all 8,196 final bytes under queue pressure. |
+| Allocate native screen rows on first write | Kept. Backend RSS fell 2.38 and 0.97 MiB. At the fixture's 86×34 geometry the quiet screen's heap fell from 24,566 to 1,862 B per pane. |
+| Subscribe only timestamp labels to the Agents clock | CPU rose from 0.633% to 0.833% and from 0.733% to 0.867%. [Paired runs](https://github.com/pho-veteran/tauminus/actions/runs/48269678346) |
+| Drive the focused block cursor with a timer | CPU fell 0.383 and 0.183 points. Terminal output replaced the cursor cell, and the timer continued after detach and disposal. [Cursor comparison](https://github.com/pho-veteran/tauminus/actions/runs/48284161325) |
+| Apply CSS containment to offscreen Agents rows | CPU rose 0.533 and 0.083 points. Backend RSS fell 788 and 152 KiB. [Row containment comparison](https://github.com/pho-veteran/tauminus/actions/runs/48325541988) |
+| Compile the desktop crate with size optimization | The size-optimized build saved 21.11 and 1.98 MiB of backend RSS on adjacent runs. Their peaks were 176.61 and 189.42 MiB, and both still exceeded the idle CPU budget. [Release comparison](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7554236897) |
+| Limit glibc to two allocator arenas | Backend RSS fell 15.50 and 3.24 MiB. The setting applies to the entire process tree. [Allocator comparison](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7557617799) |
+
+The two budget misses need a follow-up after merge. On the measured Linux
+release, file-backed pages in the backend already occupied 135.96–136.55 MiB
+at one PTY. In a separate trace, 71% of the WebKit content process's
+anonymous-memory growth occurred by the time all 64 tabs opened, before SSH
+links and agent records were added. With the steady cursor selected, a
+full-load window with zero observed outside CPU ticks still used 1.433% of
+one core. These measurements give the follow-up separate starting points
+for backend memory and web-content CPU. The functional gates and both budget
+exemptions stay in Bench.
+[Process, thread and window measurements](https://github.com/KKloudTarus/tauminus/issues/223#issuecomment-7561671077)
 
 ### Ending a session
 
@@ -825,42 +940,32 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
 
 ### Workspace
 
-The webview owns tabs and layout today. `Workspace` (`features/workspace/workspace.ts`)
+`HostTree` groups tabs by host and project in the sidebar. `HostLinkStatus`
+gives each connection state an accessible name. `TabStrip` displays the open
+tabs above the work area. `Workspace` (`features/workspace/workspace.ts`)
 holds the tabs and, per tab, an immutable split-pane tree (`layout.ts`) with
-these invariants: a split has at least two children; its sizes are positive
-and sum to 100; no split repeats its parent's direction (such children are
-flattened); ids are unique. A seeded property test applies 2000 random
-sequences of splits, closes and resizes and checks every invariant after each
-step. Spatial focus (`neighbor`) maps the tree to unit rectangles and picks
+unique ids. Every split has at least two children with positive sizes that
+sum to 100. A split in the same direction as its parent is flattened.
+A seeded property test applies 2000 random sequences of splits, closes and
+resizes and checks every invariant after each step. Spatial focus (`neighbor`) maps the tree to unit rectangles and picks
 the pane beyond the current edge with the smallest gap, then the largest
 overlap.
 
-Limits: 16 panes per tab (`MAX_PANES_PER_TAB`) and 64 panes in total
-(`MAX_PANES`), matching the backend's session limit. A pane whose shell exits
-with code 0 closes itself; any other exit stays open so its message can be
-read.
+The workspace allows 16 panes per tab (`MAX_PANES_PER_TAB`) and 64 panes
+in total (`MAX_PANES`), matching the backend's session limit. A pane closes
+when its shell exits with code 0. Any other exit leaves the message visible.
 
-The open tabs are kept in `state.db` by the Workspaces use case
-(`crates/tauminus-app/src/workspaces.rs`, [ADR 0042](adr/0042-device-state.md)):
-the view sends the whole workspace on each change and the backend writes it at
-most twice a second. A pane stores how it was launched: a saved host's id, a
-serial port, a local shell. It never stores an endpoint, a jump host or a proxy
-command, so a connection is always read from `hosts.json` when the tab opens; a
-connection typed in by hand comes back as an unavailable pane. The workspaces
-saved in webview storage before are imported once as named workspaces.
+The backend keeps tabs, pane trees and layout on this device in `state.db`
+([ADR 0042](adr/0042-device-state.md)). The Workspaces use case
+(`crates/tauminus-app/src/workspaces.rs`) batches changes to the open tabs
+at 500 ms intervals. A pane records how to reopen it. For a saved host it
+stores the host id and reads the connection details from `hosts.json` on
+restore. A connection entered by hand comes back as an unavailable pane.
 
-The rebuild changes the model, and none of it is in the code yet:
-
-- A tab belongs to one host and one project, and the sidebar shows the tree
-  Host, Project, Tab with an icon rail (M2, spec 7.4; `Sidebar.tsx` and
-  `TabBar.tsx` are replaced).
-- Workspaces, tabs, pane trees and the device layout move to `state.db`
-  ([ADR 0042](adr/0042-device-state.md), `#100` and `#106`). The split tree and
-  its tests stay.
-- A tab whose host or folder is gone stays in place with an error. It does not
-  open a local shell, which replaces the rule of ADR 0013.
-- Status dots by colour give way to marks with their own shape and name
-  (plan decision D29).
+`SavedWorkspaces` restores tabs at launch or holds them for **Restore session**
+when the user chooses to start with a new terminal. A missing host or folder
+leaves an error in the saved tab. Restoring a runtime session attaches by
+its saved key and never creates a replacement.
 
 App shortcuts avoid keys the shell needs, with one table per platform in
 [ADR 0040](adr/0040-shortcuts-leave-shell-keys.md): Ctrl+Shift on Linux and
@@ -1004,29 +1109,19 @@ view, and saving a host may keep a stored ProxyCommand but not add or change
 it; saved hosts connect through `host_connect`, which reads the target from
 the store.
 
-### Prod guard
+### Production hosts
 
-On a guarded host, `CommandGuard` in the view holds back Enter, reads the
-line from the screen (from a marker set when the user started typing, and
-the whole wrapped line), and sends both to `guard_check`. The backend reads
-the host's policy from `HostBook` and runs `Policy::check` in the domain: a
-lexer that never fails splits the line into every simple command it may
-run, and the rules check each. Findings come back to a dialog over the
-pane; Enter goes on only if the user picks Run. Later input waits behind
-the check, so keystrokes stay in order. Details in
-[ADR 0006](adr/0006-prod-guard.md) and [the guide](prod-guard.md).
-
-For supported agents on guarded hosts, the pre-tool hook calls the
-`tauminus-guard` host helper before a shell command runs. The helper checks
-the command against the host policy. A failed check or timeout denies the
-command. [ADR 0038](adr/0038-agents-on-guarded-hosts.md)
+A host tagged `prod` shows the tag, a Production pill and a 2 px line at the
+top of the work area. The tag changes no behaviour: Enter, paste, saving and
+agent launches work as on any other host. Issue #815 took the prod guard out
+of the first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back
+([ADR 0006](adr/0006-prod-guard.md), [ADR 0038](adr/0038-agents-on-guarded-hosts.md)).
 
 ### Complexity
 
 | Operation | Time | Space |
 |---|---|---|
 | Registry lookup per write, resize, or ack | O(1) expected | O(s) for s sessions |
-| Guard check of a line of n characters, w words | O(n·d + w·64) for nesting d ≤ 8, plus O(n·m) per pattern of m characters | O(n) |
 | Batching a chunk of c bytes | O(c); full chunks pass through uncopied, others are copied into the buffer and once more into the batch | O(F) per session |
 | Flow control update | O(1) | O(1) |
 | Input queue, n bytes in m chunks | O(n + m) | O(n) until sent |
@@ -1053,8 +1148,11 @@ workspace, stores and feature controllers together and owns the shared
 `WindowState`. React 19 views subscribe through `useSyncExternalStore`.
 Keyboard shortcuts and palette actions use the command registry in
 `app/commands.ts`, which checks availability before calling a handler.
-`Root.tsx` fills the header, sidebar, work area, Inspector and status bar in
-`Frame.tsx` and mounts feature dialogs when their controllers open them.
+`Root.tsx` mounts feature dialogs and supplies the content to `ResponsiveFrame`,
+which switches between the desktop `Frame` and `PhoneFrame`.
+The main window has no native title bar (`decorations: false`): the header
+holds the window buttons and is the drag region (`data-tauri-drag-region`;
+`capabilities/window.json` grants the drag and double-click maximise commands).
 `design/primitives.css` styles the shared controls with colours from
 `design/tokens.css`.
 
@@ -1062,15 +1160,17 @@ Keyboard shortcuts and palette actions use the command registry in
 
 | Folder | Holds |
 |---|---|
-| `terminal` | `TerminalController`, `TerminalView`, broadcast input, input queue, ack batching, output scheduler, WebGL budget, command guard, zmodem and trigger watchers |
+| `terminal` | `TerminalController`, `TerminalView`, broadcast input, input queue, ack batching, output scheduler, WebGL budget, zmodem and trigger watchers |
 | `workspace` | `TabController`, split-pane layout tree, `PaneTree`, tab strip and saved workspaces |
 | `agents`, `lifecycle` | Agent sessions and activity, notification targets and window lifecycle events |
 | `sidebar`, `inspector`, `editor` | Window layout, file browsing and project editing |
 | `hosts` | saved hosts sidebar, search, Add host, host and group editors, cloud and file import menus |
 | `ssh` | destination parsing, host key and secret prompts |
 | `keymap` | shortcut parsing, defaults per platform, user overrides |
-| `vault`, `history`, `recording`, `snippets`, `triggers`, `complete` | their dialogs and stores |
-| `files`, `forwards`, `sync`, `updates`, `serial` | SFTP view, forwards, sync, update banner, serial dialog |
+| `vault`, `history`, `recording`, `snippets` | Keys, history, session logs, playback and snippets |
+| `settings-dialog`, `sync`, `triggers`, `updates` | App and Host settings, sync, highlights, captures and updates |
+| `files`, `forwards`, `preview`, `serial` | File transfers, tunnels, web previews and the serial port dialog |
+| `start`, `mobile`, `complete` | Start screen, phone controls and command completion |
 
 `TerminalController` lives outside React and owns the `Terminal` and its
 session. `TerminalView` attaches it to a DOM node on mount and detaches it on

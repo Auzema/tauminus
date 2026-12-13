@@ -5,7 +5,7 @@ import { parseAgentArguments } from "@/ipc/agent-arguments.ts";
 
 /** The twelve groups of spec 22.1-R3, in their fixed order. */
 export const GROUPS = [
-  { id: "appearance", label: "Appearance", fills: null },
+  { id: "appearance", label: "Appearance & preferences", fills: null },
   { id: "workspace", label: "Workspace & navigation", fills: null },
   { id: "terminal", label: "Terminal", fills: "M3 Hosts and connections" },
   { id: "connections", label: "Connections & hosts", fills: "M3 Hosts and connections" },
@@ -39,6 +39,8 @@ export interface Entry {
   /** The family a missing font falls back to, when it is not the interface fallback. */
   readonly fontFallback?: string;
   readonly unit?: string;
+  /** What an empty text field shows. */
+  readonly placeholder?: string;
   readonly validateText?: (text: string) => string | undefined;
 }
 
@@ -78,19 +80,19 @@ export const CATALOG: readonly Entry[] = [
     id: "notify.input",
     group: "notifications",
     label: "Needs input",
-    description: "An agent asks a question or requests permission.",
+    description: "An agent asks a question or a permission.",
   },
   {
     id: "notify.completed",
     group: "notifications",
     label: "Completed",
-    description: "An agent finishes a task.",
+    description: "An agent's task finished.",
   },
   {
     id: "notify.failed",
     group: "notifications",
     label: "Failed",
-    description: "An agent reports a confirmed failure.",
+    description: "A confirmed error in an agent or command.",
   },
   {
     id: "notify.interrupted",
@@ -102,13 +104,13 @@ export const CATALOG: readonly Entry[] = [
     id: "notify.transfer",
     group: "notifications",
     label: "Transfers",
-    description: "A file transfer finishes or fails.",
+    description: "A transfer finished or failed.",
   },
   {
     id: "notify.connection",
     group: "notifications",
     label: "Connection",
-    description: "A host disconnects or reconnects.",
+    description: "A host disconnected or reconnected.",
   },
   {
     id: "notify.install",
@@ -126,33 +128,34 @@ export const CATALOG: readonly Entry[] = [
     id: "notify.os",
     group: "notifications",
     label: "OS notifications",
-    description: "Show notifications in the system notification centre.",
+    description: "Show in the system notification centre while Tauminus is in the background.",
   },
   {
     id: "notify.quiet",
     group: "notifications",
     label: "Quiet mode",
-    description: "Silence notifications while activity counts continue to update.",
+    description: "Silence every notification; counts still update.",
   },
   {
     id: "notify.mute",
     group: "notifications",
     label: "Mute this host",
-    description: "Silence notifications for the selected host.",
+    description: "Only takes effect in a host scope.",
   },
   {
     id: "agents.defaultRuntime",
     group: "agents",
     label: "Default runtime",
-    description: "Choose how new agent sessions run on this host.",
-    optionLabels: { plain: "Plain PTY", tmux: "tmux" },
+    description:
+      "Used for new agent sessions on SSH hosts. Plain sessions end when the connection drops.",
+    keywords: "default runtime plain PTY tmux foreground terminal persistent",
+    optionLabels: { plain: "Plain terminal", tmux: "tmux" },
   },
   {
     id: "agents.customExecutable",
     group: "agents",
     label: "Custom command",
-    description:
-      "Full path to the executable on this host. Leave empty to hide the custom command in New tab.",
+    description: "Full path to the executable on this host.",
   },
   ...Object.entries({
     custom: "Custom command",
@@ -168,8 +171,8 @@ export const CATALOG: readonly Entry[] = [
       parseAgentArguments(text)
         ? undefined
         : "Enter a JSON array with up to 64 string arguments and 8192 bytes of text.",
-    description:
-      'Enter a JSON array such as ["--model", "my model"]. Each entry is passed as one argument at the next launch.',
+    description: "Added to each new launch, one JSON array entry per argument.",
+    placeholder: '["--model", "name"]',
   })),
   {
     id: "appearance.theme",
@@ -191,9 +194,16 @@ export const CATALOG: readonly Entry[] = [
     id: "appearance.uiSize",
     group: "appearance",
     label: "Interface text size",
-    description: "Scales interface text. Terminal size is set under Terminal.",
+    description: "Scales interface text; terminal size is set under Terminal.",
     keywords: "font size zoom",
     optionLabels: { small: "Small", default: "Default", large: "Large" },
+  },
+  {
+    id: "appearance.avatars",
+    group: "appearance",
+    label: "Show repository avatars",
+    description: "Loads avatars from GitHub, which learns which organisations you work with",
+    keywords: "github avatar owner organisation organization logo privacy",
   },
   {
     id: "appearance.density",
@@ -206,48 +216,39 @@ export const CATALOG: readonly Entry[] = [
   {
     id: "appearance.motion",
     group: "appearance",
-    label: "Reduced motion",
+    label: "Reduce motion",
     description: "System follows the OS accessibility setting.",
     keywords: "animation accessibility",
     optionLabels: { system: "System", reduce: "Reduce", full: "Full motion" },
   },
   {
-    id: "appearance.avatars",
-    group: "appearance",
-    label: "Show repository avatars",
-    description:
-      "Shows the GitHub owner's avatar on a project. Tauminus fetches it, so GitHub learns which owners you work with.",
-    keywords: "github avatar owner organisation organization logo privacy",
-  },
-  {
     id: "workspace.onLaunch",
     group: "workspace",
     label: "On launch",
-    description: "What opens when Tauminus starts on this device.",
+    description:
+      "What opens when Tauminus starts on this computer. Without a saved workspace a local terminal opens.",
     keywords: "restore startup",
     optionLabels: { restore: "Restore last workspace", terminal: "New local terminal" },
   },
   {
     id: "workspace.railLabels",
     group: "workspace",
-    label: "Names under rail icons",
+    label: "Host names under rail icons",
     description: "Short names under each host icon in the collapsed sidebar.",
     keywords: "rail sidebar collapsed labels",
   },
   {
     id: "workspace.agentsRegion",
     group: "workspace",
-    label: "Agents region in the sidebar",
-    description:
-      "The cross-host agent list below Hosts. The rail keeps its Agents button either way.",
+    label: "Agents region in sidebar",
+    description: "Cross-host agent list below Hosts. The rail keeps its Agents button either way.",
     keywords: "agents sidebar",
   },
   {
     id: "workspace.closeButton",
     group: "workspace",
     label: "Close button",
-    description:
-      "Close to tray keeps connections, agents, transfers and forwards running. Quit asks first.",
+    description: "Close to tray keeps terminals, transfers and forwards running.",
     keywords: "tray quit window",
     optionLabels: { quit: "Quit", tray: "Close to tray" },
   },
@@ -255,7 +256,7 @@ export const CATALOG: readonly Entry[] = [
     id: "workspace.minimizeButton",
     group: "workspace",
     label: "Minimize button",
-    description: "Where the window goes when it is minimized.",
+    description: "Where the window goes when minimized.",
     keywords: "window tray taskbar",
     optionLabels: { taskbar: "Taskbar", tray: "Tray" },
   },
@@ -263,8 +264,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.font",
     group: "terminal",
     label: "Terminal font",
-    description:
-      "Monospace font for terminals. A font missing on this device shows its fallback, and each device keeps its own.",
+    description: "Monospace font for terminals, editor and diffs.",
     keywords: "monospace typeface",
     font: true,
     fontFallback: "JetBrains Mono",
@@ -273,7 +273,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.size",
     group: "terminal",
     label: "Font size",
-    description: "Terminal text size, from 10 to 20 px. Open terminals resize at once.",
+    description: "Terminal text size in px.",
     keywords: "zoom text",
     unit: "px",
   },
@@ -281,23 +281,21 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.lineHeight",
     group: "terminal",
     label: "Line height",
-    description: "Space between terminal lines, as a multiple of the font size.",
+    description: "Space between terminal lines.",
     keywords: "spacing",
   },
   {
     id: "terminal.ligatures",
     group: "terminal",
     label: "Font ligatures",
-    description:
-      "Joins characters such as => and != when the font has ligatures. Off shows commands as the bytes that run. A terminal with them on uses the DOM renderer.",
+    description: "Join => != and similar when the font supports it.",
     keywords: "arrow font",
   },
   {
     id: "terminal.scheme",
     group: "terminal",
     label: "Colour scheme",
-    description:
-      "Follow app theme uses the Light or Dark palette. High contrast raises every colour to a contrast ratio of 7.",
+    description: "Follow app theme matches Light or Dark.",
     keywords: "color palette ansi contrast",
     optionLabels: { follow: "Follow app theme", contrast: "High contrast" },
   },
@@ -319,8 +317,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.scrollback",
     group: "terminal",
     label: "Scrollback lines",
-    description:
-      "Lines of history kept per terminal, from 1000 to 100000. Terminals opened after Apply use it; open terminals keep theirs. A host can override it.",
+    description: "Lines kept per pane. Applies to new panes.",
     keywords: "history buffer",
     unit: "lines",
   },
@@ -328,15 +325,14 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.copyOnSelect",
     group: "terminal",
     label: "Copy on select",
-    description: "Selecting text copies it to the system clipboard.",
+    description: "Selecting text copies it.",
     keywords: "clipboard",
   },
   {
     id: "terminal.paste",
     group: "terminal",
     label: "Multi-line paste",
-    description:
-      "Whether a paste of several lines asks first and shows the target. Production hosts always ask.",
+    description: "Ask before pasting several lines into a shell.",
     keywords: "clipboard confirm",
     optionLabels: { ask: "Ask first", always: "Paste without asking" },
   },
@@ -344,8 +340,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.clipboard",
     group: "terminal",
     label: "Clipboard access (OSC 52)",
-    description:
-      "Whether a session may write to or read from the system clipboard over OSC 52. Denied by default; a host can override it.",
+    description: "Let sessions use the clipboard over OSC 52.",
     keywords: "osc 52 copy paste permission",
     optionLabels: { deny: "Deny", write: "Allow write only", both: "Allow read and write" },
   },
@@ -353,7 +348,7 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.bell",
     group: "terminal",
     label: "Bell",
-    description: "What a terminal bell does. A host can override it.",
+    description: "What a terminal bell does.",
     keywords: "beep sound flash",
     optionLabels: { visual: "Mark the tab", sound: "Sound", off: "Off" },
   },
@@ -368,23 +363,21 @@ export const CATALOG: readonly Entry[] = [
     id: "terminal.shellIntegration",
     group: "terminal",
     label: "Shell integration",
-    description:
-      "Marks prompts and command results when the shell reports them. Terminals opened afterwards use it; open terminals keep theirs. A host can override it.",
+    description: "Marks prompts and command results. Applies to new sessions.",
     keywords: "prompt osc 133 marks",
   },
   {
     id: "connections.autoReconnect",
     group: "connections",
     label: "Auto-reconnect",
-    description:
-      "Retry with backoff after a dropped connection. Off leaves the host down until you choose Reconnect.",
+    description: "Retry with backoff after a dropped connection.",
     keywords: "retry drop",
   },
   {
     id: "connections.timeout",
     group: "connections",
     label: "Connect timeout",
-    description: "Seconds a connection attempt may take before it fails, from 5 to 120.",
+    description: "Seconds before a connection attempt fails, 5 to 120.",
     keywords: "seconds wait",
     unit: "s",
   },
@@ -392,8 +385,7 @@ export const CATALOG: readonly Entry[] = [
     id: "connections.keepalive",
     group: "connections",
     label: "Keepalive interval",
-    description:
-      "Seconds between keepalive probes on a quiet link, from 0 to 300. 0 turns them off.",
+    description: "ServerAliveInterval in seconds; 0 turns it off.",
     keywords: "serveraliveinterval idle",
     unit: "s",
   },
@@ -401,23 +393,21 @@ export const CATALOG: readonly Entry[] = [
     id: "connections.jump",
     group: "connections",
     label: "Jump host",
-    description:
-      "Hosts to reach the server through, as ProxyJump writes them, for example ops@bastion:2222. Only a host that sets no route of its own uses it.",
+    description: "ProxyJump target, for example bastion.internal.",
     keywords: "bastion proxyjump proxy",
   },
   {
     id: "connections.identity",
     group: "connections",
     label: "Identity",
-    description:
-      "Vault identity id offered at login by every host that has none of its own, so choose one you would give to any of them. Empty leaves each host to its own login or the SSH agent.",
+    description: "Key used when a host has none of its own.",
     keywords: "key ssh vault login",
   },
   {
     id: "vault.idleMinutes",
     group: "security",
     label: "Auto-lock vault",
-    description: "Lock the vault after 1 to 1440 minutes of inactivity, including time asleep.",
+    description: "Lock the vault after this many idle minutes.",
     keywords: "security idle lock vault sleep",
     unit: "minutes",
   },
@@ -425,14 +415,15 @@ export const CATALOG: readonly Entry[] = [
     id: "files.hidden",
     group: "files",
     label: "Show hidden files",
-    description: "Include dotfiles and hidden folders in the project file tree.",
+    description: "Dotfiles and hidden folders in the file tree.",
     keywords: "files editor transfers",
   },
   {
     id: "files.open",
     group: "files",
     label: "Open files with",
-    description: "Choose one click or two to open a file in the project tree.",
+    description:
+      "Single click opens a preview tab that the next click reuses, and a double click keeps it. With Double click, a single click only selects.",
     optionLabels: { single: "Single click", double: "Double click" },
     keywords: "files editor transfers",
   },
@@ -448,56 +439,51 @@ export const CATALOG: readonly Entry[] = [
     id: "files.wrap",
     group: "files",
     label: "Editor word wrap",
-    description: "Wrap long lines in the editor.",
+    description: "Wrap long lines in the light editor.",
     keywords: "files editor transfers",
   },
   {
     id: "files.tabSize",
     group: "files",
     label: "Editor indent",
-    description:
-      "Keep the file’s detected indentation, or choose the number of spaces in newly opened files.",
+    description: "Spaces per indent level, or detect them from the file.",
     optionLabels: { "2": "2 spaces", "4": "4 spaces", detect: "Detect from file" },
     keywords: "files editor transfers",
   },
   {
     id: "files.destination",
     group: "files",
-    label: "Default destination folder",
-    description: "Local folder shown for downloads. Empty uses your home folder.",
+    label: "Default destination",
+    description: "Folder downloads land in. Empty uses your home folder.",
     keywords: "files editor transfers",
   },
   {
     id: "files.concurrent",
     group: "files",
     label: "Concurrent transfers",
-    description:
-      "How many transfers run at once on this device, from 1 to 8. Each uses a session of its own on the host, and a server allows only so many. Lowering it interrupts nothing.",
+    description: "Jobs that run at once; the rest wait in the queue.",
     keywords: "queue parallel upload download sftp",
     unit: "transfers",
   },
   {
     id: "history.enabled",
     group: "history",
-    label: "Record command history",
-    description:
-      "Save commands and their output on this computer. Each host can also turn history off.",
+    label: "Record session history",
+    description: "Keep command history and output logs per session.",
     keywords: "record commands history",
   },
   {
     id: "history.retentionDays",
     group: "history",
-    label: "Command history retention (days)",
-    description:
-      "Keep commands for this many days. Zero keeps them until the storage limit is reached.",
+    label: "Retention",
+    description: "Days to keep logs. 0 keeps them until the size limit.",
     keywords: "prune keep days retention",
   },
   {
     id: "files.historyKeep",
     group: "files",
-    label: "Transfers kept in history",
-    description:
-      "How many finished transfers the queue keeps listed once you have seen them, from 0 to 200. A failed transfer stays with its cause and Retry until you retry, cancel or clear it, up to 1000. Clearing the history removes rows and never a transferred file.",
+    label: "Queue history",
+    description: "Finished transfers kept in the queue.",
     keywords: "queue finished clear",
     unit: "transfers",
   },
@@ -506,7 +492,7 @@ export const CATALOG: readonly Entry[] = [
     group: "files",
     label: "Auto save",
     description:
-      "Saves a file in the editor 900 ms after you stop typing. Production hosts and read-only files always save by hand. Guarded hosts and files whose last save failed also require a manual save.",
+      "Saves an edited file shortly after you stop typing. Read-only files and failed saves save by hand.",
     keywords: "editor save automatic",
   },
 ];

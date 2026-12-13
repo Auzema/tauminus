@@ -1,35 +1,84 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useId, useState } from "react";
+import { type CSSProperties, useId, useState } from "react";
 
 import { Button, Select, Switch, TextInput } from "@/design/index.ts";
 import type { SelectOption } from "@/design/index.ts";
-import { type SettingValue, type SettingView, settingFromSpec } from "@/ipc/index.ts";
+import {
+  type IdentityView,
+  type SettingValue,
+  type SettingView,
+  settingFromSpec,
+} from "@/ipc/index.ts";
 
 import { FONT_FALLBACK } from "./appearance.ts";
 import type { Entry } from "./catalog.ts";
 
-const EFFECT: Record<SettingView["apply"], string> = {
-  now: "Applies now",
+/** When a change takes effect; a change that applies at once says nothing, as in the reference. */
+const EFFECT: Record<SettingView["apply"], string | undefined> = {
+  now: undefined,
   apply: "Applies after Apply",
   newSessions: "Applies in new sessions",
   reconnect: "Applies after reconnecting",
   restart: "Applies after restarting Tauminus",
 };
 
-/** Where the shown value comes from, in words (spec 22.2-R3). */
-function sourceNote(view: SettingView, hostName: string | undefined): string {
-  if (hostName !== undefined) {
-    if (view.source === "host") return `Overridden for ${hostName}`;
-    return view.source === "default" ? "Inherited from App (default)" : "Inherited from App";
+/**
+ * Where the shown value comes from, in words (spec 22.2-R3). As in the
+ * reference, only Host scope says it: in App scope a value is the App's.
+ */
+function sourceNote(view: SettingView, hostName: string | undefined): string | undefined {
+  if (hostName === undefined) return undefined;
+  if (view.source === "host") return `Overridden for ${hostName}`;
+  return view.source === "default" ? "Inherited from App (default)" : "Inherited from App";
+}
+
+/** The room a field leaves at its right for its unit. */
+function unitWidth(unit: string): CSSProperties & Record<`--${string}`, string> {
+  return { "--tm-unit-w": `${unit.length}ch` };
+}
+
+/** Ignore collapsed whitespace and invisible formatting when comparing saved names. */
+function identityLabelKey(text: string): string {
+  return text
+    .replaceAll(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .trim()
+    .replace(/\s+/gu, " ");
+}
+
+function identityOptions(identities: readonly IdentityView[], value: string): SelectOption[] {
+  const labels = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { name } of identities) {
+    const key = identityLabelKey(name);
+    if (labels.has(key)) duplicates.add(key);
+    labels.add(key);
   }
-  if (view.source === "default") return "Default";
-  return view.source === "device" ? "Set on this device" : "Set in App";
+  const options: SelectOption[] = [{ value: "", label: "No default identity" }];
+  for (const { id, name, user } of identities) {
+    let label = name;
+    let key = identityLabelKey(name);
+    if (duplicates.has(key)) {
+      const detail = user ? `${user}, ${id}` : id;
+      // A literal name can already include another identity's qualifier.
+      do {
+        label += ` [${detail}]`;
+        key = identityLabelKey(label);
+      } while (labels.has(key));
+      labels.add(key);
+    }
+    options.push({ value: id, label: `Vault · ${label}`, searchLabel: label });
+  }
+  if (!options.some((option) => option.value === value)) {
+    options.push({ value, label: "Saved identity unavailable", disabled: true });
+  }
+  return options;
 }
 
 interface RowProps {
   entry: Entry;
+  identities?: readonly IdentityView[] | undefined;
   /** `undefined` when the store has no such setting. */
   view: SettingView | undefined;
   /** The scope's host, when the scope is Host. */
@@ -40,12 +89,14 @@ interface RowProps {
   fontAvailable: (family: string) => boolean;
   onChange: (value: SettingValue) => void;
   onOverride: () => void;
+  overrideLabel?: string;
   onUseApp: () => void;
 }
 
 /** One setting: label, description, control, and what it says about its value. */
 export function SettingRow({
   entry,
+  identities,
   view,
   host,
   pending,
@@ -53,6 +104,7 @@ export function SettingRow({
   fontAvailable,
   onChange,
   onOverride,
+  overrideLabel,
   onUseApp,
 }: RowProps) {
   const controlId = useId();
@@ -107,18 +159,22 @@ export function SettingRow({
         />
       );
     }
-    if (kind.type === "choice") {
-      const options: SelectOption[] = kind.options.map((value) => {
-        const reason = entry.unavailableOptions?.[value];
-        const base = entry.optionLabels?.[value] ?? value;
-        const label = entry.font && !fontAvailable(value) ? `${base} (not installed)` : base;
-        return { value, label, ...(reason ? { disabled: true, reason } : {}) };
-      });
+    if (kind.type === "choice" || entry.id === "connections.identity") {
+      const options: SelectOption[] =
+        kind.type === "choice"
+          ? kind.options.map((value) => {
+              const reason = entry.unavailableOptions?.[value];
+              const base = entry.optionLabels?.[value] ?? value;
+              const label = entry.font && !fontAvailable(value) ? `${base} (not installed)` : base;
+              return { value, label, ...(reason ? { disabled: true, reason } : {}) };
+            })
+          : identityOptions(identities ?? [], String(shown));
       return (
         <Select
           id={controlId}
           value={String(shown)}
           options={options}
+          describeValue={entry.id === "connections.identity"}
           disabled={inherited}
           {...(lockReason ? { reason: lockReason } : {})}
           aria-describedby={noteId}
@@ -133,23 +189,29 @@ export function SettingRow({
         kind={kind}
         value={shown}
         unit={entry.unit}
+        placeholder={entry.placeholder}
         validateText={entry.validateText}
         disabled={inherited}
         onChange={onChange}
       />
     );
   })();
+  const source = sourceNote(view, host?.name);
   return (
     <div className="tm-set-row" data-inherited={inherited || undefined}>
       <div className="tm-set-text">
         <label htmlFor={controlId} className="tm-set-label">
           {entry.label}
         </label>
-        <p className="tm-set-desc">{entry.description}</p>
+        <p className="tm-set-desc" data-tip={entry.description}>
+          {entry.description}
+        </p>
         <p id={noteId} className="tm-set-meta">
-          <span>{sourceNote(view, host?.name)}</span>
+          {source ? (
+            <span className={view.source === "host" ? "tm-set-over" : undefined}>{source}</span>
+          ) : null}
           <span>{view.device || view.localOnly ? "This device only" : "Syncs"}</span>
-          <span>{EFFECT[view.apply]}</span>
+          {EFFECT[view.apply] ? <span>{EFFECT[view.apply]}</span> : null}
           {pending !== undefined ? <span className="tm-set-pending">Not applied yet</span> : null}
           {missing ? (
             <span className="tm-set-warn">
@@ -168,7 +230,7 @@ export function SettingRow({
         {host ? (
           inherited ? (
             <Button size="sm" onClick={onOverride}>
-              Override for {host.name}
+              {overrideLabel ?? `Override for ${host.name}`}
             </Button>
           ) : (
             <Button size="sm" onClick={onUseApp}>
@@ -188,11 +250,13 @@ function TextControl({
   validateText,
   value,
   unit,
+  placeholder,
   disabled,
   onChange,
 }: {
   id: string;
   describedBy: string;
+  placeholder: string | undefined;
   validateText: Entry["validateText"];
   kind: Extract<SettingView["kind"], { type: "int" | "text" }>;
   value: SettingValue;
@@ -207,25 +271,28 @@ function TextControl({
   const invalid = draft === undefined ? undefined : validate(draft);
   return (
     <span className="tm-set-num">
-      <TextInput
-        id={id}
-        value={draft ?? String(value)}
-        disabled={disabled}
-        inputMode={kind.type === "int" ? "numeric" : undefined}
-        aria-describedby={invalid ? `${describedBy} ${errorId}` : describedBy}
-        aria-invalid={invalid ? true : undefined}
-        onBlur={() => setDraft(undefined)}
-        onChange={(e) => {
-          const text = e.currentTarget.value;
-          if (validate(text)) {
-            setDraft(text);
-            return;
-          }
-          setDraft(undefined);
-          onChange(kind.type === "int" ? Number(text) : text);
-        }}
-      />
-      {unit ? <span>{unit}</span> : null}
+      <span className="tm-set-field" style={unit ? unitWidth(unit) : undefined}>
+        <TextInput
+          id={id}
+          value={draft ?? String(value)}
+          placeholder={placeholder}
+          disabled={disabled}
+          inputMode={kind.type === "int" ? "numeric" : undefined}
+          aria-describedby={invalid ? `${describedBy} ${errorId}` : describedBy}
+          aria-invalid={invalid ? true : undefined}
+          onBlur={() => setDraft(undefined)}
+          onChange={(e) => {
+            const text = e.currentTarget.value;
+            if (validate(text)) {
+              setDraft(text);
+              return;
+            }
+            setDraft(undefined);
+            onChange(kind.type === "int" ? Number(text) : text);
+          }}
+        />
+        {unit ? <span className="tm-set-unit">{unit}</span> : null}
+      </span>
       {invalid ? (
         <span id={errorId} className="tm-set-error" role="alert">
           {invalid}

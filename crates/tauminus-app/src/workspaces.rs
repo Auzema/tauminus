@@ -414,7 +414,7 @@ impl Workspaces {
             let readable = tree.is_ok();
             let tree = tree.unwrap_or_else(|why| {
                 tracing::warn!(tab = %tab.id, %why, "a saved tab could not be read");
-                PaneTree::Pane(PaneLaunch::Unavailable {
+                PaneTree::pane(PaneLaunch::Unavailable {
                     label: UNREADABLE_TAB.to_owned(),
                     reason: UnavailableReason::NotRestorable,
                     conversation: None,
@@ -845,23 +845,23 @@ fn tree_of(
         return Err(format!("it nests more than {MAX_SPLIT_DEPTH} splits"));
     }
     Ok(match tree {
-        LegacyTree::Pane(LegacyPane::Local) => PaneTree::Pane(PaneLaunch::Local { folder: None }),
-        LegacyTree::Pane(LegacyPane::Host(host)) => PaneTree::Pane(PaneLaunch::Host {
+        LegacyTree::Pane(LegacyPane::Local) => PaneTree::pane(PaneLaunch::Local { folder: None }),
+        LegacyTree::Pane(LegacyPane::Host(host)) => PaneTree::pane(PaneLaunch::Host {
             folder: None,
             host: host.clone(),
             transport: Transport::Ssh,
         }),
         LegacyTree::Pane(LegacyPane::Serial(port)) => {
-            PaneTree::Pane(PaneLaunch::Serial(port.clone()))
+            PaneTree::pane(PaneLaunch::Serial(port.clone()))
         }
-        LegacyTree::Pane(LegacyPane::Tmux) => PaneTree::Pane(PaneLaunch::Unavailable {
+        LegacyTree::Pane(LegacyPane::Tmux) => PaneTree::pane(PaneLaunch::Unavailable {
             label: TMUX_FROM_EARLIER.to_owned(),
             reason: UnavailableReason::NotRestorable,
             conversation: None,
         }),
         LegacyTree::Pane(LegacyPane::Ssh { endpoint }) => {
             endpoints.push(endpoint.clone());
-            PaneTree::Pane(PaneLaunch::Unavailable {
+            PaneTree::pane(PaneLaunch::Unavailable {
                 label: CONNECTION_NOT_SAVED.to_owned(),
                 reason: UnavailableReason::ConnectionNotSaved,
                 conversation: None,
@@ -872,6 +872,7 @@ fn tree_of(
             sizes,
             children,
         } => PaneTree::Split {
+            focused_child: 0,
             direction: *direction,
             sizes: sizes.clone(),
             children: children
@@ -886,7 +887,10 @@ fn tree_of(
 fn remap_tabs(doc: &mut WorkspaceDoc, prefix: &str) -> HashMap<String, String> {
     fn opener(tree: &mut PaneTree, ids: &HashMap<String, String>) {
         match tree {
-            PaneTree::Pane(PaneLaunch::Diff { opener, .. }) => {
+            PaneTree::Pane {
+                launch: PaneLaunch::Diff { opener, .. },
+                ..
+            } => {
                 *opener = opener.as_ref().and_then(|id| ids.get(id).cloned());
             }
             PaneTree::Split { children, .. } => {
@@ -894,7 +898,7 @@ fn remap_tabs(doc: &mut WorkspaceDoc, prefix: &str) -> HashMap<String, String> {
                     opener(child, ids);
                 }
             }
-            PaneTree::Pane(_) => {}
+            PaneTree::Pane { .. } => {}
         }
     }
     let ids: HashMap<_, _> = doc

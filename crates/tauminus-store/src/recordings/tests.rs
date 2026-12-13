@@ -173,7 +173,7 @@ fn scoped_deletion_reaches_beyond_the_display_list_after_reopen() {
     };
     let first = recorded(Some("db"), "one");
     let second = recorded(None, "two");
-    let remote = recorded(Some("db"), "other");
+    let database = recorded(Some("db"), "other");
     let local = recorded(None, "other");
     let survivor = recorded(Some("db-copy"), "other");
     let mut active = meta(&store, 0);
@@ -215,7 +215,7 @@ fn scoped_deletion_reaches_beyond_the_display_list_after_reopen() {
     remove(RecordingScope::Host(None), 1, 0);
     gone(&local);
     remove(RecordingScope::Host(Some("db".into())), 1, 1);
-    gone(&remote);
+    gone(&database);
     assert_eq!(reopened.bookmarks(&survivor, &secret).unwrap(), marks);
     assert_eq!(
         reopened.checkpoints(&survivor, &secret).unwrap().unwrap(),
@@ -256,7 +256,7 @@ fn interrupted_recording_creation_does_not_block_scoped_deletion() {
     }
     std::fs::remove_file(store.path(&orphan, ".json").unwrap()).unwrap();
     let live = meta(&store, 0);
-    let unrelated = dir.0.join(format!("{}.json.not-a-nonce.tmp", orphan));
+    let unrelated = dir.0.join(format!("{orphan}.json.not-a-nonce.tmp"));
     std::fs::write(&unrelated, b"unrelated").unwrap();
     let writer = store.create(&live, &public).unwrap();
     std::fs::remove_file(store.path(&live.id, ".json").unwrap()).unwrap();

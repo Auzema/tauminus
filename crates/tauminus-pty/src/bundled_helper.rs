@@ -136,8 +136,7 @@ fn acl_permits(file: &File, path: &Path) -> bool {
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .output()
-        .ok()
-        .is_some_and(|out| out.status.success() && deny_only_acl(&out.stdout))
+        .is_ok_and(|out| out.status.success() && deny_only_acl(&out.stdout))
 }
 
 #[cfg(any(target_os = "macos", test))]

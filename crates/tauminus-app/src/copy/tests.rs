@@ -300,19 +300,20 @@ async fn a_source_that_changed_during_the_copy_is_not_a_complete_copy() {
 #[tokio::test]
 async fn a_cancel_stops_it_and_leaves_the_part_file_for_a_resume() {
     let w = world(pattern(8 * MIB), Some(42), Some(0o644));
-    *w.dst.store.write_delay.lock().unwrap() = Duration::from_millis(50);
+    // The first half lands; the writes after it stay in flight until the
+    // cancel, however fast this machine is.
+    let half = 4 * MIB as u64;
+    *w.dst.store.stall_write_at.lock().unwrap() = Some(half);
     let (stop, cancel) = watch::channel(());
+    let (progress, mut seen) = channel();
     let copy_job = job("/srv/a.bin", "/out/a.bin");
     let stopper = async {
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        seen.wait_for(|p| p.done >= half).await.unwrap();
         drop(stop);
     };
-    let (result, ()) = tokio::join!(
-        copy(&w.src, &w.dst, &copy_job, channel().0, cancel),
-        stopper
-    );
+    let (result, ()) = tokio::join!(copy(&w.src, &w.dst, &copy_job, progress, cancel), stopper);
     assert!(matches!(result, Err(SftpError::Cancelled)), "{result:?}");
-    assert!(w.dst.store.parts.lock().unwrap().contains_key("/out/a.bin"));
+    assert_eq!(w.dst.store.parts.lock().unwrap()["/out/a.bin"].acked, half);
     assert_eq!(w.src.store.closed_reads.load(Ordering::SeqCst), 1);
 }
 
@@ -462,15 +463,15 @@ async fn a_cancel_during_finish_is_seen_after_it_with_the_file_in_place() {
     let w = world(pattern(MIB), Some(9), Some(0o600));
     *w.dst.store.finish_delay.lock().unwrap() = Duration::from_millis(150);
     let (stop, cancel) = watch::channel(());
+    let (progress, mut seen) = channel();
     let copy_job = job("/srv/a.bin", "/out/a.bin");
+    // Every byte is written: the copy is in its finish, however slow this
+    // machine is.
     let stopper = async {
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        seen.wait_for(|p| p.done == MIB as u64).await.unwrap();
         drop(stop);
     };
-    let (result, ()) = tokio::join!(
-        copy(&w.src, &w.dst, &copy_job, channel().0, cancel),
-        stopper
-    );
+    let (result, ()) = tokio::join!(copy(&w.src, &w.dst, &copy_job, progress, cancel), stopper);
     assert_eq!(result.unwrap(), MIB as u64, "complete, not half cancelled");
     assert_eq!(stored(&w, "/out/a.bin").data, pattern(MIB));
     assert!(w.dst.store.parts.lock().unwrap().is_empty());

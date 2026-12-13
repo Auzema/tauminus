@@ -6,7 +6,7 @@
 import "@/app/styles.css";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { type Locator, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
@@ -19,6 +19,13 @@ import {
   unreachableLink,
 } from "@/features/hosts/test-support.ts";
 import { Workbench } from "@/app/workbench.ts";
+import {
+  choose,
+  expectPicked,
+  optionValues,
+  picker,
+  pickedValue,
+} from "@/design/select-testing.ts";
 import { observedAt } from "@/features/hosts/host-axes.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { fakeSessions, fakeSessionsOver } from "@/ipc/fake.ts";
@@ -160,14 +167,20 @@ function todayAt(hours: number, minutes: number): number {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes).getTime();
 }
 
+/** Opens the Host tools filters (tag and favourites), unless they are open. */
+async function openFilter(dialog: Locator) {
+  const button = dialog.getByRole("button", { name: "Filter hosts" });
+  await expect.element(button).toBeVisible();
+  if (button.element().getAttribute("aria-expanded") !== "true") await button.click();
+}
+
 /** Waits for the Hosts page's Connection, Runtime and Freshness to read these. */
 function statusAxes(dialog: ReturnType<typeof page.getByRole>) {
   return async (connection: string, runtime: string, freshness: string) => {
     await expect.element(dialog.getByText(runtime, { exact: true })).toBeVisible();
-    const shown = dialog
-      .getByRole("definition")
-      .elements()
-      .map((dd) => dd.textContent);
+    // The Status list, wherever the page places it beside the host's details.
+    const status = dialog.element().querySelector('dl[aria-label="Status"]');
+    const shown = [...(status?.querySelectorAll("dd") ?? [])].map((dd) => dd.textContent);
     expect(shown.slice(0, 3)).toEqual([connection, runtime, freshness]);
   };
 }
@@ -234,6 +247,14 @@ describe("Terminal settings per host", () => {
   });
 });
 
+async function applyAndReopenConnections(app: Workbench, dialog: Locator) {
+  await dialog.getByRole("button", { name: "Apply" }).click();
+  await expect.element(dialog.getByText(/^Applied 1 setting\./u)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  app.settings.open({ group: "connections" });
+}
+
 describe("Terminal settings in the dialog", () => {
   it("applies scrollback to new sessions after Apply and leaves existing tabs unchanged", async () => {
     const { app } = await start(async () => {});
@@ -271,13 +292,156 @@ describe("Terminal settings in the dialog", () => {
     await fakePreflight().run(null);
     expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     app.settings.open({ group: "terminal" });
-    await page.getByRole("button", { name: /Default shell|bash/ }).click();
+    await page.getByRole("button", { name: "Default shell", exact: true }).click();
     await page.getByRole("option", { name: /fish/ }).click();
     await expect
       .element(
         page.getByText("New terminals on This computer use fish. Existing tabs are unchanged."),
       )
       .toBeVisible();
+  });
+
+  it("saves and clears the named default identity across Settings reopens (#875)", async () => {
+    const { app } = await start(async () => {});
+    await app.vault.create("fixture password");
+    const id = await app.vault.saveIdentity({
+      name: "Release key",
+      user: "deploy",
+      generate: "ed25519",
+    });
+    const other = await app.vault.saveIdentity({
+      name: "Release  key",
+      user: "backup",
+      generate: "ed25519",
+    });
+    const clearLookalikes = [];
+    for (const name of ["No  default identity", "No\u00a0default identity"]) {
+      const key = await app.vault.saveIdentity({ name, user: "ops", generate: "ed25519" });
+      clearLookalikes.push({ name, key });
+    }
+    await app.vault.saveIdentity({
+      name: "Saved\u00a0identity unavailable",
+    });
+    const nonbreaking = await app.vault.saveIdentity({ name: "Release\u00a0key" });
+    const invisible = await app.vault.saveIdentity({ name: "Release key\u200b" });
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    const identity = dialog.getByRole("button", { name: "Identity", exact: true });
+    app.settings.open({ group: "connections" });
+    await expect.element(identity).toHaveTextContent("No default identity");
+    await identity.click();
+    await expect.element(page.getByRole("listbox")).toBeVisible();
+    const labels = page
+      .getByRole("option")
+      .elements()
+      .filter((option) => option instanceof HTMLElement)
+      .map((option) => option.innerText.replaceAll("\u00a0", " ").replaceAll("\u200b", ""));
+    expect(labels.filter((label) => label === "No default identity")).toHaveLength(1);
+    expect(labels).toContain(`Vault · Release key [${nonbreaking}]`);
+    expect(labels).toContain(`Vault · Release key [${invisible}]`);
+    expect(labels).toContain("Vault · Saved identity unavailable");
+    await expect
+      .element(
+        page.getByRole("option", { name: `Vault · Release key [backup, ${other}]`, exact: true }),
+      )
+      .toBeVisible();
+    const keyLabel = `Vault · Release key [deploy, ${id}]`;
+    await page.getByRole("option", { name: keyLabel, exact: true }).click();
+    await applyAndReopenConnections(app, dialog);
+    await expect.element(identity).toHaveTextContent(keyLabel);
+    await expect.element(identity).toHaveAccessibleDescription(/Release key/);
+    await expect.element(identity).toHaveAttribute("data-value", id);
+
+    for (const { name, key } of clearLookalikes) {
+      const label = `Vault · No default identity [ops, ${key}]`;
+      await identity.click();
+      await page.getByRole("option", { name: label, exact: true }).click();
+      await applyAndReopenConnections(app, dialog);
+      await expect.element(identity).toHaveAttribute("data-value", key);
+      await expect.element(identity).toHaveTextContent(label);
+      expect(app.vault.getSnapshot().identities.find((item) => item.id === key)?.name).toBe(name);
+    }
+
+    await identity.click();
+    await expect
+      .element(page.getByRole("option", { name: "No default identity", exact: true }))
+      .toBeVisible();
+    await userEvent.keyboard("{Home}{Enter}");
+    await applyAndReopenConnections(app, dialog);
+    await expect.element(identity).toHaveTextContent("No default identity");
+    await expect.element(identity).toHaveAttribute("data-value", "");
+  });
+
+  it.each(["No default identity", "Saved identity unavailable"])(
+    "distinguishes a saved identity named '%s' with a zero-width space (#883)",
+    async (reserved) => {
+      const { app, settings } = await start(async (client) => {
+        await client.set("connections.identity", "missing-key");
+      });
+      await app.vault.create("fixture password");
+      const name = `${reserved}\u200b`;
+      const id = await app.vault.saveIdentity({ name, generate: "ed25519" });
+      const dialog = page.getByRole("dialog", { name: "Settings" });
+      const identity = dialog.getByRole("button", { name: "Identity", exact: true });
+      const savedReference = async () =>
+        (await settings.list()).find((view) => view.id === "connections.identity")?.value.text;
+
+      app.settings.open({ group: "connections" });
+      await expect.element(identity).toHaveTextContent("Saved identity unavailable");
+      await expectPicked(identity, "missing-key");
+      await identity.click();
+      await userEvent.keyboard(`${reserved.charAt(0)}{Enter}`);
+      await expectPicked(identity, id);
+      await applyAndReopenConnections(app, dialog);
+      expect(await savedReference()).toBe(id);
+      const label = `Vault · ${reserved}`;
+      await expectPicked(identity, id);
+      await expect.element(identity.getByText(label)).toBeVisible();
+      await expect.element(identity).toHaveAccessibleDescription(new RegExp(label, "u"));
+      await identity.click();
+      const option = page.getByRole("option", { name: label });
+      await expect.element(option).toBeVisible();
+      await expect.element(option).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{Home}{Enter}");
+      await applyAndReopenConnections(app, dialog);
+      await expect.element(identity).toHaveTextContent("No default identity");
+      await expectPicked(identity, "");
+      expect(await savedReference()).toBe("");
+      expect(app.vault.getSnapshot().identities.find((item) => item.id === id)?.name).toBe(name);
+    },
+  );
+
+  it("preserves locked and missing identities in App and Host scope", async () => {
+    const { app, web, settings } = await start(async () => {});
+    await app.vault.create("fixture password");
+    const id = await app.vault.saveIdentity({ name: "Release key", generate: "ed25519" });
+    await settings.set("connections.identity", id);
+    await settings.override(web, "connections.identity", "missing-key");
+    await app.vault.lock();
+
+    app.settings.open({ group: "connections" });
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    const identity = dialog.getByRole("button", { name: "Identity", exact: true });
+    await expect.element(identity).toHaveTextContent("Saved identity unavailable");
+    await expect.element(identity).toHaveAccessibleDescription(/Saved identity unavailable/);
+    await dialog.getByRole("textbox", { name: "Connect timeout" }).fill("60");
+    await dialog.getByRole("button", { name: "Apply" }).click();
+    await expect.element(dialog.getByText(/^Applied 1 setting\./u)).toBeVisible();
+    await app.vault.unlock("fixture password");
+    await expect.element(identity).toHaveTextContent("Vault · Release key");
+    await expect.element(identity).toHaveAttribute("data-value", id);
+
+    app.settings.open({ group: "connections", host: web });
+    await expect.element(identity).toHaveTextContent("Saved identity unavailable");
+    await expect.element(identity).toHaveAttribute("data-value", "missing-key");
+    await identity.click();
+    await page.getByRole("option", { name: "No default identity" }).click();
+    await dialog.getByRole("button", { name: "Apply" }).click();
+    await expect.element(dialog.getByText(/^Applied 1 setting\./u)).toBeVisible();
+    await expect.element(identity).toHaveTextContent("No default identity");
+    await dialog.getByRole("button", { name: "Use app value" }).click();
+    await expect.element(identity).toHaveAttribute("aria-disabled", "true");
+    await expect.element(identity).toHaveTextContent("Vault · Release key");
+    await expect.element(identity).toHaveAccessibleDescription(/Release key.*Inherited from App/);
   });
 
   it("opens the host's editor from Open in Host tools and closes Settings", async () => {
@@ -304,8 +468,15 @@ describe("Terminal settings in the dialog", () => {
       "Not checked yet",
       "Not read yet",
     );
-    const status = dialog.getByRole("definition").elements();
-    expect(status.slice(3, 5).map((dd) => dd.textContent)).toEqual(["Unknown", "Unknown"]);
+    // What a run survives sits on the Connection row, as a tip the keyboard reaches.
+    await expect
+      .element(
+        dialog.getByRole("button", {
+          name: "Survives logout: Unknown. Survives reboot: Unknown.",
+        }),
+      )
+      .toBeVisible();
+    expect(dialog.getByText("Survives logout", { exact: true }).elements()).toHaveLength(0);
   });
 
   it("offers Open updates in Host tools for a connected host whose runtime needs an update", async () => {
@@ -384,7 +555,7 @@ describe("Terminal settings in the dialog", () => {
     app.hostActions.openHostTools(web, false, "Tunnels");
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const card = tools.getByRole("listitem", { name: "relay", exact: true });
-    await card.getByText("More", { exact: true }).click();
+    await card.getByRole("button", { name: "More actions for relay" }).click();
     await card.getByRole("button", { name: "Duplicate" }).click();
     try {
       await expect.element(card.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
@@ -418,7 +589,7 @@ describe("Terminal settings in the dialog", () => {
     app.hostActions.openHostTools(web, false, "Tunnels");
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const card = tools.getByRole("listitem", { name: "relay", exact: true });
-    await card.getByText("More", { exact: true }).click();
+    await card.getByRole("button", { name: "More actions for relay" }).click();
     await card.getByRole("button", { name: "Delete", exact: true }).click();
     await card.getByRole("button", { name: "Confirm delete" }).click();
     try {
@@ -528,7 +699,7 @@ describe("Terminal settings in the dialog", () => {
     await expect
       .element(dbCard.getByText("SSH host db · Connecting", { exact: true }))
       .toBeVisible();
-    await webCard.getByText("More", { exact: true }).click();
+    await webCard.getByRole("button", { name: "More actions for relay" }).click();
     await webCard.getByRole("button", { name: "Edit", exact: true }).click();
     const form = tools.getByRole("form", { name: "Edit tunnel" });
     await expect.element(form.getByText("SSH host web · Connected", { exact: true })).toBeVisible();
@@ -553,7 +724,7 @@ describe("Terminal settings in the dialog", () => {
     const { added } = await app.projects.add({ host: web, path: "/api", name: "API" });
     app.hostActions.openHostTools(web, false, "Tunnels", added.id);
     const form = page.getByRole("form", { name: "New tunnel" });
-    await expect.element(form.getByRole("combobox", { name: "Project" })).toHaveValue(added.id);
+    await expectPicked(picker(form, "Project"), added.id);
     await form.getByLabelText("Name", { exact: true }).fill("API docs");
     await form.getByLabelText(/^Listen port/).fill("4310");
     await form.getByLabelText(/^Target/).fill("localhost:3000");
@@ -587,13 +758,18 @@ describe("Terminal settings in the dialog", () => {
         .element(card.getByText("SSH host web · " + fallback, { exact: true }))
         .toBeVisible();
       await card.getByRole("button", { name: "Start", exact: true }).first().click();
-      await tools.getByRole("combobox", { name: "Target host" }).selectOptions(web);
+      await choose(picker(tools, "Target host"), web);
       const headerScope = protocol === "ssh" ? "Supervised SSH link" : "Terminal connection";
-      await expect.element(tools.getByText(new RegExp(headerScope + ": "))).toBeVisible();
+      // The header says the scope in its tip.
+      await vi.waitFor(() =>
+        expect(
+          tools.element().querySelector(".tm-host-tools-state")?.getAttribute("data-tip"),
+        ).toMatch(new RegExp(`^${headerScope}: `)),
+      );
       await expect
         .element(card.getByText("SSH host web · Connected", { exact: true }))
         .toBeVisible();
-      await card.getByText("More", { exact: true }).click();
+      await card.getByRole("button", { name: "More actions for relay" }).click();
       await card.getByRole("button", { name: "Edit", exact: true }).click();
       const form = tools.getByRole("form", { name: "Edit tunnel" });
       await expect
@@ -643,7 +819,7 @@ describe("Terminal settings in the dialog", () => {
     const tools = page.getByRole("dialog", { name: "Host tools" });
     const remove = async (name: string) => {
       const card = tools.getByRole("listitem", { name, exact: true });
-      await card.getByText("More", { exact: true }).click();
+      await card.getByRole("button", { name: `More actions for ${name}` }).click();
       await card.getByRole("button", { name: "Delete", exact: true }).click();
       await card.getByRole("button", { name: "Confirm delete" }).click();
     };
@@ -773,11 +949,11 @@ describe("Terminal settings in the dialog", () => {
     expect(terminal.buffer.active.viewportY).toBe(3);
     app.hostActions.openHostTools(null);
     const tools = page.getByRole("dialog", { name: "Host tools" });
-    const target = tools.getByRole("combobox", { name: "Target host" });
-    await expect.element(target).toHaveValue("");
+    const target = picker(tools, "Target host");
+    await expectPicked(target, "");
     expect(tools.getByRole("button", { name: "Edit host" }).elements()).toHaveLength(0);
-    await target.selectOptions(web);
-    await expect.element(tools.getByText("web.test", { exact: true })).toBeVisible();
+    await choose(target, web);
+    await expect.element(tools.getByText(/^([^@ ]+@)?web\.test(:\d+)?$/u)).toBeVisible();
     await tools.getByRole("button", { name: "Edit host" }).click();
     await expect.element(tools.getByRole("heading", { name: "Edit web" })).toBeVisible();
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
@@ -828,11 +1004,11 @@ describe("Terminal settings in the dialog", () => {
     expect(app.hosts.getSnapshot().view.hosts.some((h) => h.address === "prompt.test")).toBe(false);
     await tools.getByRole("button", { name: "Back" }).click();
     await tools.getByRole("button", { name: "Save host" }).click();
-    const target = tools.getByRole("combobox", { name: "Target host" });
+    const target = picker(tools, "Target host");
     await vi.waitFor(() => {
       const saved = app.hosts.getSnapshot().view.hosts.find((h) => h.address === "prompt.test");
       expect(saved).toBeDefined();
-      expect(target.element()).toHaveValue(saved!.id);
+      expect(pickedValue(target)).toBe(saved!.id);
     });
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
   });
@@ -899,23 +1075,23 @@ describe("Terminal settings in the dialog", () => {
     await expect.element(dialog.getByText("Inherited from Parent: operator")).toBeVisible();
     await expect.element(dialog.getByText("Inherited from Child: 2022")).toBeVisible();
     const port = dialog.getByRole("textbox", { name: /^Port/u });
-    const identity = dialog.getByRole("combobox", { name: "Identity from the vault" });
-    expect(identity.element().querySelector("option:checked")?.textContent).toBe(
+    const identity = picker(dialog, "Identity from the vault");
+    expect(identity.element().querySelector(".tm-select-value")?.textContent).toBe(
       "Inherited from Parent: Saved identity",
     );
     await dialog.getByText("Session", { exact: true }).click();
-    const forwarding = dialog.getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" });
-    expect(forwarding.element().querySelector("option:checked")?.textContent).toBe(
+    const forwarding = picker(dialog, "Forward the SSH agent (ssh -A)");
+    expect(forwarding.element().querySelector(".tm-select-value")?.textContent).toBe(
       "Inherited from Child: Off",
     );
-    const protocol = dialog.getByRole("combobox", { name: "Protocol" });
-    await protocol.selectOptions("telnet");
+    const protocol = picker(dialog, "Protocol");
+    await choose(protocol, "telnet");
     await expect.element(port).toHaveAttribute("placeholder", "23");
     expect(dialog.getByText("Inherited from Child: 2022").elements()).toHaveLength(0);
     // Telnet keeps the Session settings it uses and drops the SSH agent.
-    await expect.element(dialog.getByRole("combobox", { name: "Character set" })).toBeVisible();
+    await expect.element(picker(dialog, "Character set")).toBeVisible();
     expect(forwarding.query()).toBeNull();
-    await protocol.selectOptions("ssh");
+    await choose(protocol, "ssh");
     await port.fill("65536");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect.element(port).toHaveAttribute("aria-invalid", "true");
@@ -924,9 +1100,9 @@ describe("Terminal settings in the dialog", () => {
       app.hosts.getSnapshot().view.hosts.find((h) => h.id === web)?.settings.port ?? null,
     ).toBeNull();
     await port.fill("3022");
-    await dialog.getByRole("combobox", { name: "Group", exact: true }).selectOptions(parent.id);
+    await choose(picker(dialog, "Group"), parent.id);
     await expect.element(port).toHaveValue("3022");
-    expect(forwarding.element().querySelector("option:checked")?.textContent).toBe(
+    expect(forwarding.element().querySelector(".tm-select-value")?.textContent).toBe(
       "Inherited from Parent: On",
     );
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
@@ -942,7 +1118,7 @@ describe("Terminal settings in the dialog", () => {
     await app.hosts.saveHost({ id: web, label: "web", address: "web.test", tags: ["prod"] });
     app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
-    const target = dialog.getByRole("combobox", { name: "Target host" });
+    const target = picker(dialog, "Target host");
     const favourite = dialog.getByRole("button", { name: "Favourite", exact: true });
     await favourite.click();
     await expect.element(favourite).toHaveAttribute("aria-pressed", "true");
@@ -954,16 +1130,21 @@ describe("Terminal settings in the dialog", () => {
       "Bastion\nChange window",
     );
     const only = dialog.getByRole("checkbox", { name: "Favourites only" });
+    // The filters sit behind one button; a click outside them closes it.
+    await openFilter(dialog);
     await only.click();
-    expect([...target.element().querySelectorAll("option")].map((o) => o.value)).toEqual(["", web]);
+    expect(await optionValues(target)).toEqual(["", web]);
+    await openFilter(dialog);
     await only.click();
-    await target.selectOptions(db);
-    await dialog.getByRole("combobox", { name: "Filter by tag" }).selectOptions("prod");
-    await expect.element(target).toHaveValue("");
-    await target.selectOptions(web);
+    await choose(target, db);
+    await openFilter(dialog);
+    await choose(picker(dialog, "Filter by tag"), "prod");
+    await expectPicked(target, "");
+    await choose(target, web);
+    await openFilter(dialog);
     await only.click();
     await favourite.click();
-    await expect.element(target).toHaveValue("");
+    await expectPicked(target, "");
     expect(app.hosts.getSnapshot().view.hosts.find((h) => h.id === web)).toMatchObject({
       favourite: false,
       notes: "Bastion\nChange window",
@@ -988,7 +1169,10 @@ describe("Terminal settings in the dialog", () => {
     for (const action of ["Edit host", "Delete host…", "Rescan sessions", "Reconnect"]) {
       expect(dialog.getByRole("button", { name: action }).elements()).toHaveLength(0);
     }
-    await dialog.getByRole("combobox", { name: "Target host" }).selectOptions(web);
+    await expect.element(dialog.getByText("Local, no SSH", { exact: true })).toBeVisible();
+    await expect.element(dialog.getByText("Not needed", { exact: true })).toBeVisible();
+    await expect.element(picker(dialog, "Target host")).toBeVisible();
+    await choose(picker(dialog, "Target host"), web);
     expect(reconnect).not.toHaveBeenCalled();
     await dialog.getByRole("button", { name: "Reconnect" }).click();
     expect(reconnect).toHaveBeenCalledWith(web, expect.any(Function));
@@ -997,7 +1181,7 @@ describe("Terminal settings in the dialog", () => {
     // The question names what is open; with nothing open it is one button.
     const question = page.getByRole("dialog", { name: "Delete web from Tauminus?" });
     await question.getByRole("button", { name: "Delete host" }).click();
-    await expect.element(dialog.getByRole("combobox", { name: "Target host" })).toHaveValue("");
+    await expectPicked(picker(dialog, "Target host"), "");
     expect(app.hosts.getSnapshot().view.hosts.some((h) => h.id === web)).toBe(false);
   });
 
@@ -1041,8 +1225,8 @@ describe("Terminal settings in the dialog", () => {
     // The delete runs under the store's guard, whichever view started it.
     const deleting = app.hosts.deleteHost(web);
     await vi.waitFor(() => expect(pending).toHaveBeenCalledWith(web));
-    const target = dialog.getByRole("combobox", { name: "Target host" });
-    await target.selectOptions(db);
+    const target = picker(dialog, "Target host");
+    await choose(target, db);
     await dialog.getByRole("button", { name: "Edit host" }).click();
     const notes = dialog.getByRole("textbox", { name: "Notes" });
     await notes.fill("db draft");
@@ -1051,7 +1235,7 @@ describe("Terminal settings in the dialog", () => {
     await vi.waitFor(() =>
       expect(app.hosts.getSnapshot().view.hosts.some((h) => h.id === web)).toBe(false),
     );
-    await expect.element(target).toHaveValue(db);
+    await expectPicked(target, db);
     await expect.element(notes).toHaveValue("db draft");
   });
 
@@ -1073,16 +1257,17 @@ describe("Terminal settings in the dialog", () => {
       });
       app.hostActions.openHostTools(web);
       const dialog = page.getByRole("dialog", { name: "Host tools" });
+      await openFilter(dialog);
       await dialog.getByRole("checkbox", { name: "Favourites only" }).click();
       await dialog.getByRole("button", { name: "Favourite", exact: true }).click();
-      const target = dialog.getByRole("combobox", { name: "Target host" });
-      await target.selectOptions(db);
+      const target = picker(dialog, "Target host");
+      await choose(target, db);
       await dialog.getByRole("button", { name: "Edit host" }).click();
       const notes = dialog.getByRole("textbox", { name: "Notes" });
       await notes.fill("notes for db");
       reply();
       await pending.mock.results[0]!.value.catch(() => {});
-      await expect.element(target).toHaveValue(db);
+      await expectPicked(target, db);
       await expect.element(notes).toHaveValue("notes for db");
       await dialog.getByRole("button", { name: "Save", exact: true }).click();
       expect(dialog.getByText("Old target favourite failed").elements()).toHaveLength(0);
@@ -1103,12 +1288,13 @@ describe("Terminal settings in the dialog", () => {
     });
     app.hostActions.openHostTools(web);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
+    await openFilter(dialog);
     await dialog.getByRole("checkbox", { name: "Favourites only" }).click();
     await dialog.getByRole("button", { name: "Favourite", exact: true }).click();
     await expect.element(dialog.getByRole("button", { name: "Add host" })).toBeDisabled();
     await expect.element(dialog.getByRole("button", { name: "Edit host" })).toBeDisabled();
     finish();
-    await expect.element(dialog.getByRole("combobox", { name: "Target host" })).toHaveValue("");
+    await expectPicked(picker(dialog, "Target host"), "");
   });
 
   it.each(["success", "failure"])(
@@ -1129,16 +1315,16 @@ describe("Terminal settings in the dialog", () => {
       const dialog = page.getByRole("dialog", { name: "Host tools" });
       const add = dialog.getByRole("button", { name: "Add host" });
       const edit = dialog.getByRole("button", { name: "Edit host" });
-      const target = dialog.getByRole("combobox", { name: "Target host" });
+      const target = picker(dialog, "Target host");
       const deleteButton = dialog.getByRole("button", { name: "Delete host…" });
       const deleting = app.hosts.deleteHost(web).catch(() => {});
       await expect.element(add).toBeDisabled();
       await expect.element(edit).toBeDisabled();
       await expect.element(deleteButton).toBeDisabled();
-      await target.selectOptions(db);
+      await choose(target, db);
       await expect.element(add).toBeEnabled();
       await expect.element(edit).toBeEnabled();
-      await target.selectOptions(web);
+      await choose(target, web);
       await expect.element(add).toBeDisabled();
       await expect.element(edit).toBeDisabled();
       release();
@@ -1146,7 +1332,7 @@ describe("Terminal settings in the dialog", () => {
       await expect.element(add).toBeEnabled();
       // A delete this dialog did not ask for leaves its target as "Saved host
       // unavailable"; a failed one leaves the host.
-      await expect.element(target).toHaveValue(web);
+      await expectPicked(target, web);
       expect(app.hosts.getSnapshot().view.hosts.some((h) => h.id === web)).toBe(
         outcome === "failure",
       );
@@ -1224,11 +1410,13 @@ describe("Terminal settings in the dialog", () => {
     app.hostActions.openHostTools(router.id);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     const axes = statusAxes(dialog);
-    /** The status line beside the host's name and the Connection field. */
+    /** The status line beside the host's name, which says the whole state in its tip. */
     const connection = async (text: string) => {
       await expect
-        .poll(() => [...dialog.element().querySelectorAll("output")].map((o) => o.textContent))
-        .toContain(text);
+        .poll(() =>
+          dialog.element().querySelector(".tm-host-tools-state")?.getAttribute("data-tip"),
+        )
+        .toBe(text);
     };
     await axes(
       "Connected with 1 session",
@@ -1252,7 +1440,7 @@ describe("Terminal settings in the dialog", () => {
     expect(telnet.screenSnapshot()).toContain("before disconnect");
     await expect.element(reconnect).toBeDisabled();
 
-    await dialog.getByRole("combobox", { name: "Target host" }).selectOptions(edge.id);
+    await choose(picker(dialog, "Target host"), edge.id);
     const running = "Mosh client running with 1 session. Remote health unknown";
     await axes(running, "Not read for Mosh hosts", "Live, from open terminals");
     await connection(running);
@@ -1315,7 +1503,7 @@ describe("Terminal settings in the dialog", () => {
     app.hostActions.openHostTools(router.id);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
     await dialog.getByRole("button", { name: "Edit host" }).click();
-    await dialog.getByRole("combobox", { name: "Protocol" }).selectOptions("mosh");
+    await choose(picker(dialog, "Protocol"), "mosh");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect
       .element(
@@ -1440,20 +1628,20 @@ describe("Terminal settings in the dialog", () => {
         .map((item) => item.textContent);
     await expect.element(inherited).toBeVisible();
     expect(items()).toEqual(["Inherited from Ops: LANG=C.UTF-8"]);
-    const history = dialog.getByRole("combobox", { name: "Record commands in the history" });
-    expect(history.element().querySelector("option:checked")?.textContent).toBe(
+    const history = picker(dialog, "Record commands in the history");
+    expect(history.element().querySelector(".tm-select-value")?.textContent).toBe(
       "Inherited from Ops: Off",
     );
-    const encoding = dialog.getByRole("combobox", { name: "Character set" });
-    expect(encoding.element().querySelector("option:checked")?.textContent).toBe(
+    const encoding = picker(dialog, "Character set");
+    expect(encoding.element().querySelector(".tm-select-value")?.textContent).toBe(
       "Inherited from Ops: Western (Windows-1252, ISO-8859-1)",
     );
     const own = dialog.getByRole("textbox", { name: /^Environment variables/u });
     await own.fill("LANG=en_US.UTF-8");
     expect(items()).toEqual(["Inherited from Ops: LANG=C.UTF-8. Overridden here"]);
-    await dialog.getByRole("combobox", { name: "Group", exact: true }).selectOptions(dev.id);
+    await choose(picker(dialog, "Group"), dev.id);
     expect(items()).toEqual(["Inherited from Dev: TZ=UTC"]);
-    expect(history.element().querySelector("option:checked")?.textContent).toBe(
+    expect(history.element().querySelector(".tm-select-value")?.textContent).toBe(
       "Inherit (on by default)",
     );
     await expect.element(own).toHaveValue("LANG=en_US.UTF-8");
@@ -1511,7 +1699,7 @@ describe("Terminal settings in the dialog", () => {
       app.hosts.getSnapshot().view.hosts.find((host) => host.id === web)?.settings.identityFiles,
     ).toEqual([]);
     await dialog.getByRole("button", { name: "Edit host" }).click();
-    await dialog.getByRole("combobox", { name: "Protocol" }).selectOptions("telnet");
+    await choose(picker(dialog, "Protocol"), "telnet");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect.element(dialog.getByText("TELNET", { exact: true })).toBeVisible();
     expect(dialog.getByText("Identity", { exact: true }).elements()).toHaveLength(0);
@@ -1533,7 +1721,7 @@ describe("Terminal settings in the dialog", () => {
     const retry = dialog.getByRole("button", { name: "Reconnect" });
     await retry.click();
     const first = reconnect.mock.calls[0]![1];
-    await dialog.getByRole("combobox", { name: "Target host" }).selectOptions(db);
+    await choose(picker(dialog, "Target host"), db);
     expect(await first({ kind: "password", endpoint: "web" })).toEqual({ kind: "cancel" });
     await retry.click();
     const second = reconnect.mock.calls[1]![1];
@@ -1552,8 +1740,8 @@ describe("Terminal settings in the dialog", () => {
     await dialog.getByRole("button", { name: "New group" }).click();
     await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Support");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    const group = dialog.getByRole("combobox", { name: "Group", exact: true });
-    await expect.element(group).toHaveValue(app.hosts.getSnapshot().view.groups[0]!.id);
+    const group = picker(dialog, "Group");
+    await expectPicked(group, app.hosts.getSnapshot().view.groups[0]!.id);
     await dialog.getByRole("button", { name: "Edit group" }).click();
     await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Support team");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
@@ -1594,7 +1782,9 @@ describe("Terminal settings in the dialog", () => {
         await expect.element(dialog.getByRole("region", { name: "Tunnels" })).toBeVisible();
         expect(dialog.element().getBoundingClientRect().width).toBe(width);
       }
-      await page.viewport(640, 560);
+      // Dialogs sit below the window bar, so the wide layout needs its height on top.
+      const bar = document.querySelector(".tm-scrim")!.getBoundingClientRect().top;
+      await page.viewport(640, 560 + Math.ceil(bar));
       await expect.element(nav).toBeVisible();
       await expect.element(dialog.getByRole("region", { name: "Tunnels" })).toBeVisible();
     } finally {

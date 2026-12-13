@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, expect, it, vi } from "vitest";
+import { startupNotices } from "../app/startup-notices.ts";
+import {
+  managedMachines,
+  managedServiceSettings,
+  scanManagedMachines,
+} from "./managed-machines.ts";
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("keeps the selected checkout and lease identities on the desktop command boundary", async () => {
+  vi.stubGlobal("window", { crypto: globalThis.crypto });
+  const checkoutId = "ca".repeat(32);
+  const leaseId = "ab".repeat(16);
+  const lease = { checkoutId, leaseId, status: "active", expiresAt: 2_000_000_000 };
+  const ask = { projectId: "local-project", checkout: "/fixture/sibling", ttlHours: 2 };
+  const settings = { endpoint: "https://operator.example.test" };
+  const ssh = { address: "192.0.2.7", hostKey: "fixture-key", configPath: "/fixture/pin" };
+  const calls: [string, unknown][] = [];
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    switch (command) {
+      case "managed_machine_settings":
+        return settings;
+      case "managed_machine_create":
+        return lease;
+      case "managed_machine_list":
+        return [lease];
+      case "managed_machine_ssh":
+        return ssh;
+      case "managed_machine_remove":
+        return Promise.reject({ code: "cancelled", message: "Cancelled" });
+      default:
+        throw new Error(`Unexpected command ${command}`);
+    }
+  });
+
+  await expect(managedMachines.settings()).resolves.toEqual(settings);
+  await expect(managedMachines.create(ask, settings.endpoint)).resolves.toEqual(lease);
+  await expect(managedMachines.list(settings.endpoint)).resolves.toEqual([lease]);
+  await expect(managedMachines.ssh(leaseId, checkoutId, settings.endpoint)).resolves.toEqual(ssh);
+  await expect(
+    managedMachines.remove(leaseId, checkoutId, settings.endpoint),
+  ).rejects.toMatchObject({
+    code: "cancelled",
+  });
+  expect(calls).toEqual([
+    ["managed_machine_settings", {}],
+    ["managed_machine_create", { endpoint: settings.endpoint, ask }],
+    ["managed_machine_list", { endpoint: settings.endpoint }],
+    ["managed_machine_ssh", { endpoint: settings.endpoint, leaseId, checkoutId }],
+    ["managed_machine_remove", { endpoint: settings.endpoint, leaseId, checkoutId }],
+  ]);
+});
+
+it.each([
+  [0, 0, false, false, ""],
+  [
+    2,
+    0,
+    false,
+    false,
+    "2 outstanding managed VM leases. Open Worktree machines in the Hosts menu to review.",
+  ],
+  [
+    0,
+    1,
+    true,
+    false,
+    "1 outstanding managed VM lease at a previously selected operator. Select the owning endpoint in Settings to review or terminate a lease. Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.",
+  ],
+  [
+    0,
+    1,
+    false,
+    true,
+    "1 outstanding managed VM lease at a previously selected operator. Select the owning endpoint in Settings to review or terminate a lease. Could not verify a previous managed VM operator. Restore its endpoint and credential in Settings and retry.",
+  ],
+] as const)(
+  "publishes verified current (%i) and historical (%i) leases with independent retry results",
+  async (selectedCount, count, selectedIncomplete, incomplete, expected) => {
+    vi.stubGlobal("window", { crypto: globalThis.crypto });
+    const calls: string[] = [];
+    mockIPC((command) => {
+      calls.push(command);
+      if (command !== "managed_machine_previous_leases") throw new Error(command);
+      return { selectedCount, count, selectedIncomplete, incomplete };
+    });
+    let visible: string | undefined;
+    const channel = startupNotices(
+      () => visible,
+      (text) => {
+        visible = text;
+      },
+    );
+    await scanManagedMachines(channel("managed"));
+    expect(calls).toEqual(["managed_machine_previous_leases"]);
+    expect(visible ?? "").toBe(expected);
+  },
+);
+
+it("keeps concurrent startup results visible and replaces progress only for its source", () => {
+  let visible: string | undefined;
+  const channel = startupNotices(
+    () => visible,
+    (message) => {
+      visible = message;
+    },
+  );
+  const azure = channel("azure");
+  const managed = channel("managed");
+  const ec2 = channel("ec2");
+  azure("Azure still checking.");
+  managed("Managed VM leases found.");
+  ec2("EC2 inventory incomplete.");
+  azure("Azure finished.");
+  expect(visible).toBe("Azure finished. Managed VM leases found. EC2 inventory incomplete.");
+  visible = undefined;
+  managed("Managed scan failed.");
+  expect(visible).toBe("Managed scan failed.");
+});
+
+it("keeps private IPC failure details out of the startup banner", async () => {
+  const notify = vi.fn<(message: string) => void>();
+  await scanManagedMachines(notify, async () => {
+    throw new Error("private endpoint and credential");
+  });
+  expect(notify).toHaveBeenCalledExactlyOnceWith(
+    "Could not verify a previous managed VM operator. Restore its endpoint and credential in Settings and retry. Could not check managed VM leases. Open Worktree machines in the Hosts menu to retry.",
+  );
+});
+
+it("reopening Settings waits for the previous save and can recover after a refused write", async () => {
+  vi.stubGlobal("window", { crypto: globalThis.crypto });
+  const calls: string[] = [];
+  const displayed = "https://operator.example.test";
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let saved: string | null = null;
+  mockIPC(async (command) => {
+    calls.push(command);
+    if (command === "managed_machine_set_endpoint") {
+      if (saved !== null) throw { code: "checkFailed", message: "rejected" };
+      await pending;
+      saved = displayed;
+    }
+    return { endpoint: saved };
+  });
+  const write = managedServiceSettings.save(displayed);
+  const reopened = managedServiceSettings.read();
+  await vi.waitFor(() => expect(calls).toEqual(["managed_machine_set_endpoint"]));
+  release();
+  await expect(write).resolves.toEqual({ endpoint: displayed });
+  await expect(reopened).resolves.toEqual({ endpoint: displayed });
+  const refused = managedServiceSettings.save("bad endpoint");
+  const afterFailure = managedServiceSettings.read();
+  await expect(refused).rejects.toBeDefined();
+  await expect(afterFailure).resolves.toEqual({ endpoint: displayed });
+  expect(calls).toEqual([
+    "managed_machine_set_endpoint",
+    "managed_machine_settings",
+    "managed_machine_set_endpoint",
+    "managed_machine_settings",
+  ]);
+});

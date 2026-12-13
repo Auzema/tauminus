@@ -4,6 +4,7 @@
 import {
   type CloudMachineAsk,
   type CloudMachineInventory,
+  type CloudMachineProvider,
   type CloudMachineScope,
   type CloudMachineSshView,
   type CloudMachineView,
@@ -12,15 +13,22 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
-export type { CloudMachineAsk, CloudMachineScope, CloudMachineSshView, CloudMachineView };
+export type {
+  CloudMachineAsk,
+  CloudMachineProvider,
+  CloudMachineScope,
+  CloudMachineSshView,
+  CloudMachineView,
+};
 
 export interface CloudMachinesClient {
+  providers(): Promise<CloudMachineProvider[]>;
   scopes(): Promise<CloudMachineScope[]>;
   forget(scope: CloudMachineScope): Promise<void>;
   list(scope: CloudMachineScope): Promise<CloudMachineInventory>;
   create(ask: CloudMachineAsk): Promise<CloudMachineView>;
   terminate(machine: CloudMachineView): Promise<void>;
-  ssh(machine: CloudMachineView): Promise<CloudMachineSshView>;
+  ssh(machine: CloudMachineView, consoleLine?: string): Promise<CloudMachineSshView>;
 }
 
 async function unwrap<T>(
@@ -32,6 +40,7 @@ async function unwrap<T>(
 }
 
 export const tauriCloudMachines: CloudMachinesClient = {
+  providers: () => unwrap(commands.cloudMachineProviders()),
   scopes: () => unwrap(commands.cloudMachineScopes()),
   forget: async (scope) => {
     await unwrap(commands.cloudMachineForget(scope));
@@ -41,5 +50,5 @@ export const tauriCloudMachines: CloudMachinesClient = {
   terminate: async (machine) => {
     await unwrap(commands.cloudMachineTerminate(machine));
   },
-  ssh: (machine) => unwrap(commands.cloudMachineSsh(machine)),
+  ssh: (machine, consoleLine) => unwrap(commands.cloudMachineSsh(machine, consoleLine ?? null)),
 };

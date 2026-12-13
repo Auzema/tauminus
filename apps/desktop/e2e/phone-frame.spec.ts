@@ -94,6 +94,9 @@ test("reads desktop panel widths only after leaving the phone frame", async ({ p
 
 test("returns to the host search draft after crossing the frame boundary", async ({ page }) => {
   await page.goto("/");
+  // On the desktop the search shows from its button.
+  await page.getByRole("button", { name: "More host actions" }).click();
+  await page.getByRole("menuitem", { name: "Search hosts" }).click();
   const search = page.getByRole("searchbox", { name: "Search hosts" });
   await search.fill("dev draft");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -134,6 +137,7 @@ test.describe("phone touch targets", () => {
   test("keeps controls on the four screens and tab sheet reachable without hover at 44 px or larger", async ({
     page,
   }) => {
+    await page.addInitScript(() => Object.assign(window, { isTauri: true }));
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: "Workspace views" });
     async function checkScreen(screen: string) {
@@ -153,7 +157,13 @@ test.describe("phone touch targets", () => {
       .getByRole("banner")
       .getByRole("button", { name: /Show \d+ tabs?/u })
       .tap();
-    await auditPhoneControls(page.getByRole("dialog", { name: /Tabs in/u }));
+    const sheet = page.getByRole("dialog", { name: /Tabs in/u });
+    await auditPhoneControls(sheet);
+    const controls = page.getByRole("group", { name: "Window", exact: true });
+    await auditPhoneControls(controls);
+    await controls.getByRole("button", { name: "Maximize", exact: true }).tap();
+    await expect(controls.getByRole("button", { name: "Restore down" })).toBeVisible();
+    await expect(sheet).toBeVisible();
   });
 });
 

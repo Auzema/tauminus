@@ -252,6 +252,10 @@ impl Claim {
         sync_parent(&self.path)
     }
 }
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "only Unix flushes a folder")
+)]
 fn sync_parent(path: &Path) -> Result<(), EntryError> {
     #[cfg(unix)]
     File::open(path.parent().expect("receipt directory"))

@@ -7,7 +7,7 @@
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 import { dialogs, palette } from "./pages/index.ts";
-import { auditPhoneControls } from "./phone-controls.ts";
+import { auditPhoneControls, expectPhoneDialogBounds } from "./phone-controls.ts";
 
 const GALLERY = "/design-gallery.html";
 
@@ -473,7 +473,7 @@ for (const [name, viewport] of [
 async function tapPhoneDialogBack(dialog: Locator, name: string) {
   await expect(dialog).toBeVisible();
   await settled(dialog);
-  expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  await expectPhoneDialogBounds(dialog);
   const back = dialog.getByRole("button", { name, exact: true });
   const box = await back.boundingBox();
   expect(box?.width).toBeGreaterThanOrEqual(44);
@@ -513,8 +513,10 @@ test.describe("phone dialogs", () => {
     await more.getByRole("button", { name: "Settings", exact: true }).tap();
     const settings = dialogs(page).named("Settings");
     const groups = settings.getByRole("navigation", { name: "Settings groups" });
-    await groups.getByRole("button", { name: "Appearance", exact: true }).tap();
-    await expect(settings.getByRole("heading", { name: "Appearance", exact: true })).toBeVisible();
+    await groups.getByRole("button", { name: "Appearance & preferences", exact: true }).tap();
+    await expect(
+      settings.getByRole("heading", { name: "Appearance & preferences", exact: true }),
+    ).toBeVisible();
     await tapPhoneDialogBack(settings, "Back");
     await expect(groups).toBeVisible();
     await tapPhoneDialogBack(settings, "Back to More");

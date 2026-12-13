@@ -316,6 +316,17 @@ test("the editor chunk and each language chunk load only on first use", async ()
   expect(
     [...withEditor].some((c) => c.moduleIds.some((id) => id.includes("@codemirror/view/"))),
   ).toBe(true);
+  // Every editor surface loads the theme and the core it imports, so they
+  // ship as one chunk (vite.config.ts) rather than split by lazy importers.
+  const core = owner(/\/src\/features\/editor\/theme\.ts$/u);
+  expect(withEditor.has(core)).toBe(true);
+  for (const module of [
+    /@codemirror\/state\//u,
+    /@codemirror\/view\//u,
+    /@codemirror\/language\//u,
+  ]) {
+    expect(owner(module).fileName, `chunk holding ${module.source}`).toBe(core.fileName);
+  }
 
   const languageChunks = new Set<Chunk>();
   const cached = new Set([...startup, ...withEditor]);

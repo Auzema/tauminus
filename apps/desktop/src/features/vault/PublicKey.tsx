@@ -5,9 +5,11 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import type { GroupView, HostView, IdentityView, PromptKind, AnswerSpec } from "@/ipc/index.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
+import { Button } from "@/design/Button.tsx";
+import { Select } from "@/design/Select.tsx";
+import { Copy, Upload } from "@/design/icons.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import type { VaultStore } from "./vault-store.ts";
-const FIELD = "tm-input";
 export interface KeyTools {
   hosts: readonly HostView[];
   groups: readonly GroupView[];
@@ -78,45 +80,43 @@ export const PublicKey = memo(function PublicKey({
         setPrompt(undefined);
       });
   };
+  const installable = tools.hosts.filter((h) => h.protocol !== "telnet");
   return (
-    <div className="relative mb-3 rounded border border-current/15 p-2 text-xs">
-      <div className="mb-2 flex items-start gap-2">
-        <code className="min-w-0 flex-1 break-all select-all">{publicKey}</code>
-        <button type="button" onClick={() => tools.copy(publicKey)} className="tm-btn tm-btn-sm">
+    <div className="tm-keys-pub">
+      <div className="tm-keys-head">
+        <span className="tm-keys-note">Public key</span>
+        <Button size="sm" icon={<Copy />} onClick={() => tools.copy(publicKey)}>
           Copy public key
-        </button>
+        </Button>
       </div>
-      <div className="flex items-center gap-2">
-        <select
+      <code>{publicKey}</code>
+      <div className="tm-keys-row">
+        <Select
           aria-label="Host to install the key on"
           value={host}
-          onChange={(e) => setHost(e.target.value)}
-          className={`${FIELD} flex-1`}
-        >
-          <option value="">Choose a saved host…</option>
-          {tools.hosts
+          placeholder="Choose a saved host…"
+          options={[
+            { value: "", label: "Choose a saved host…" },
             // Mosh hosts sign in over SSH too.
-            .filter((h) => h.protocol !== "telnet")
-            .map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.label}
-              </option>
-            ))}
-        </select>
-        <button
-          type="button"
+            ...installable.map((h) => ({ value: h.id, label: h.label })),
+          ]}
+          onChange={setHost}
+        />
+        <Button
+          icon={<Upload />}
           disabled={!host || state.kind === "busy"}
+          busy={state.kind === "busy"}
+          {...(!host ? { reason: "Choose a saved host first" } : {})}
           onClick={install}
-          className="tm-btn tm-btn-sm"
         >
           {state.kind === "busy" ? "Installing…" : "Install on host"}
-        </button>
+        </Button>
       </div>
       {state.kind === "done" && (
-        <output className="mt-2 block">The key is in authorized_keys on {state.label}.</output>
+        <output className="tm-keys-done">The key is in authorized_keys on {state.label}.</output>
       )}
       {state.kind === "failed" && (
-        <p role="alert" className="mt-2 text-error">
+        <p role="alert" className="tm-keys-error">
           {state.text}
         </p>
       )}

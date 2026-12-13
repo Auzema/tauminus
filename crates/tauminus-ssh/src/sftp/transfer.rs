@@ -38,6 +38,33 @@ pub(super) use relay::{open_read, open_write};
 const PART: &str = ".tauminus-part";
 const RECORD_VERSION: &str = "tauminus-part 1";
 
+async fn canonical_location(sftp: &Sftp, path: &str) -> Result<(), SftpError> {
+    use tauminus_app::ports::SftpPort as _;
+    if sftp.canonicalize(path).await? == path {
+        Ok(())
+    } else {
+        Err(SftpError::Changed)
+    }
+}
+
+async fn check_download_source(sftp: &Sftp, job: &Download) -> Result<(), SftpError> {
+    if job.local.held_by_selection() {
+        canonical_location(sftp, &job.remote).await?;
+    }
+    Ok(())
+}
+
+async fn upload_parent(sftp: &Sftp, job: &Upload) -> Result<(), SftpError> {
+    if job.local.held_by_selection() {
+        canonical_location(
+            sftp,
+            tauminus_domain::remote_parent(&job.remote).ok_or(SftpError::Changed)?,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn download(
     sftp: &Sftp,
     job: &Download,
@@ -46,6 +73,7 @@ pub(super) async fn download(
     interactive: bool,
     approval: Option<tauminus_app::FileVersion>,
 ) -> Result<DownloadReceipt, SftpError> {
+    check_download_source(sftp, job).await?;
     // One stat: the size it reports is the most this copies.
     let remote = sftp.stat_path(&job.remote).await?;
     if remote.kind != EntryKind::File {
@@ -61,6 +89,7 @@ pub(super) async fn download(
         total: remote.size,
         resumed_from: offset,
     });
+    check_download_source(sftp, job).await?;
     let handle = sftp
         .raw
         .open(
@@ -77,6 +106,7 @@ pub(super) async fn download(
     };
     let _ = sftp.raw.close(handle.as_str()).await;
     let copied = copied?;
+    check_download_source(sftp, job).await?;
     // The copy is the file only if the file did not change while it ran.
     let after = sftp.stat_path(&job.remote).await?;
     if after.size != remote.size || after.modified != remote.modified {
@@ -141,7 +171,7 @@ pub(super) async fn download(
     }
     #[cfg(not(unix))]
     let _ = fresh;
-    remove_download_records(&record, approval.map(|_| job.local.as_path()), &mut warning).await;
+    remove_download_records(&record, approval.map(|_| job.local.as_ref()), &mut warning).await;
     Ok(DownloadReceipt {
         bytes: copied,
         warning,
@@ -291,11 +321,11 @@ pub(super) async fn resume_plan(sftp: &Sftp, job: &TransferJob) -> Result<Start,
             Ok(plan(Some(&source), &source, size.min(acked)))
         }
         TransferJob::Upload(job) => {
-            let (file, _) = open_upload_source(&job.local).await?;
+            let (file, _) = open_selected_upload_source(&job.local).await?;
             let local = file.metadata().await?;
             let now = Source {
                 host: job.host.clone(),
-                path: format!("{}\n{}", job.remote, job.local.display()),
+                path: upload_source_key(job),
                 size: local.len(),
                 modified: modified_nanos(&local),
             };
@@ -577,12 +607,7 @@ async fn write_owner(record: &Path, owner: u64) -> Result<(), SftpError> {
 
 async fn read_owner(record: &Path) -> Option<u64> {
     let path = owner_path(record);
-    if private_file_len(&path).await > 64 {
-        return None;
-    }
-    let mut file = open_private(&path).await.ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).await.ok()?;
+    let text = read_private_text(&path, 64).await?;
     text.trim().parse().ok()
 }
 
@@ -604,8 +629,28 @@ fn download_is_for(source: &Source, job: &Download) -> bool {
 
 /// Whether `source`, the record of a partial upload, was made for `job`:
 /// the same host, remote file and local file.
+fn upload_location(job: &Upload) -> String {
+    format!("{}\n{}", job.remote, job.local.display())
+}
+
+/// Names survive process restart. For native selections the durable match
+/// also identifies the actual file. NUL cannot occur in either pathname.
+fn upload_source_key(job: &Upload) -> String {
+    let location = upload_location(job);
+    match job.local.selected_file {
+        Some(id) => format!("{location}\0file-id:{}:{}", id.device, id.inode),
+        None => location,
+    }
+}
+
 fn upload_is_for(source: &Source, job: &Upload) -> bool {
-    source.host == job.host && source.path == format!("{}\n{}", job.remote, job.local.display())
+    // Ownership permits cleanup of a legacy or replaced-file receipt. Only
+    // the full source key participates in the decision to reuse file bytes.
+    let location = source
+        .path
+        .split_once("\0file-id:")
+        .map_or(source.path.as_str(), |(path, _)| path);
+    source.host == job.host && location == upload_location(job)
 }
 
 /// Removes the partial upload `part` if it is a regular file of its own.
@@ -956,12 +1001,17 @@ pub(super) async fn upload_attempt(
     attempt: &mut tauminus_app::ports::UploadAttempt,
 ) -> Result<u64, SftpError> {
     let record = job.state.join(record_name(&job.host, &job.remote));
+    upload_parent(sftp, job).await?;
     if attempt.retire_previous.load(Ordering::Acquire) {
         retire_upload_stage(job, &record).await?;
         attempt.retire_previous.store(false, Ordering::Release);
     }
     if attempt.source.is_none() {
-        let (file, identity) = open_upload_source(&job.local).await?;
+        let (file, identity) = match open_selected_upload_source(&job.local).await {
+            Ok(opened) => opened,
+            Err(SftpError::Changed) => return reject_changed_upload(sftp, job, &record).await,
+            Err(error) => return Err(error),
+        };
         let metadata = file.metadata().await?;
         attempt.source = Some(Box::new(PinnedUploadSource {
             file,
@@ -996,15 +1046,20 @@ pub(super) async fn upload_attempt(
         || (matches!(result, Err(SftpError::Closed))
             && !upload_source_matches(source, &job.local).await)
     {
-        if let Err(error) = retire_upload_stage(job, &record).await {
-            return Err(SftpError::UploadSourceChangedWithStage(error.to_string()));
-        }
-        if let Err(error) = discard_invalid_upload_part(sftp, &record, &job.remote).await {
-            return Err(SftpError::UploadSourceChangedWithStage(error.to_string()));
-        }
-        return Err(SftpError::Changed);
+        return reject_changed_upload(sftp, job, &record).await;
     }
     result
+}
+
+async fn reject_changed_upload(sftp: &Sftp, job: &Upload, record: &Path) -> Result<u64, SftpError> {
+    upload_parent(sftp, job).await?;
+    retire_upload_stage(job, record)
+        .await
+        .map_err(|error| SftpError::UploadSourceChangedWithStage(error.to_string()))?;
+    discard_invalid_upload_part(sftp, record, &job.remote)
+        .await
+        .map_err(|error| SftpError::UploadSourceChangedWithStage(error.to_string()))?;
+    Err(SftpError::Changed)
 }
 
 async fn upload_source_matches(source: &PinnedUploadSource, path: &Path) -> bool {
@@ -1034,7 +1089,7 @@ async fn upload_pinned(
     let local = &source.metadata;
     let now = Source {
         host: job.host.clone(),
-        path: format!("{}\n{}", job.remote, job.local.display()),
+        path: upload_source_key(job),
         size: local.len(),
         modified: modified_nanos(local),
     };
@@ -1072,6 +1127,7 @@ async fn upload_pinned(
         if !upload_source_matches(source, &job.local).await {
             return Err(SftpError::Changed);
         }
+        upload_parent(sftp, job).await?;
         Ok(copied)
     }
     .await;
@@ -1803,12 +1859,7 @@ impl PartRecord<'_> {
 type Recorded = (String, u64, Option<u32>);
 
 async fn read_part_record(path: &Path) -> Option<Recorded> {
-    if private_file_len(path).await > MAX_RECORD {
-        return None;
-    }
-    let mut file = open_private(path).await.ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).await.ok()?;
+    let text = read_private_text(path, MAX_RECORD).await?;
     let mut lines = text.lines();
     let bytes = data_encoding::HEXLOWER
         .decode(lines.next()?.as_bytes())
@@ -1900,7 +1951,7 @@ async fn read_full(file: &mut tokio::fs::File, buffer: &mut [u8]) -> std::io::Re
 
 /// `[from, to)` of a local file, or `None` when it cannot be read whole.
 async fn read_local(path: &Path, from: u64, to: u64) -> Option<Vec<u8>> {
-    let mut file = tokio::fs::File::open(path).await.ok()?;
+    let mut file = open_private(path).await.ok()?;
     read_local_range(&mut file, from, to).await
 }
 
@@ -2009,13 +2060,18 @@ fn parse_record(text: &str) -> Option<Source> {
 /// Most bytes a record may have; anything larger is not ours.
 const MAX_RECORD: u64 = 64 * 1024;
 
-async fn read_record(path: &Path) -> Option<Source> {
-    if private_file_len(path).await > MAX_RECORD {
+async fn read_private_text(path: &Path, limit: u64) -> Option<String> {
+    let file = open_private(path).await.ok()?;
+    if file.metadata().await.ok()?.len() > limit {
         return None;
     }
-    let mut file = open_private(path).await.ok()?;
     let mut text = String::new();
-    file.read_to_string(&mut text).await.ok()?;
+    file.take(limit + 1).read_to_string(&mut text).await.ok()?;
+    (text.len() as u64 <= limit).then_some(text)
+}
+
+async fn read_record(path: &Path) -> Option<Source> {
+    let text = read_private_text(path, MAX_RECORD).await?;
     parse_record(&text)
 }
 
@@ -2059,6 +2115,23 @@ async fn create_private(path: &Path) -> std::io::Result<tokio::fs::File> {
     options.open(path).await
 }
 
+async fn open_selected_upload_source(
+    path: &tauminus_app::ports::TransferLocalPath,
+) -> Result<(tokio::fs::File, tauminus_app::ports::DirIdentity), SftpError> {
+    let opened = match open_upload_source(path).await {
+        Ok(opened) => opened,
+        Err(_) if path.selected_file.is_some() => return Err(SftpError::Changed),
+        Err(error) => return Err(error.into()),
+    };
+    if path
+        .selected_file
+        .is_some_and(|expected| expected != opened.1)
+    {
+        return Err(SftpError::Changed);
+    }
+    Ok(opened)
+}
+
 /// Open the same kind of pinned regular file that the local Git adapter uses.
 async fn open_upload_source(
     path: &Path,
@@ -2072,19 +2145,20 @@ async fn open_upload_source(
 
 /// An existing private file, refusing a link in its place.
 async fn open_private(path: &Path) -> std::io::Result<tokio::fs::File> {
-    let mut options = tokio::fs::OpenOptions::new();
-    options.read(true).write(true);
-    #[cfg(unix)]
-    options.custom_flags(nix::libc::O_NOFOLLOW);
-    let file = options.open(path).await?;
-    let metadata = file.metadata().await?;
-    if !metadata.is_file() || !private(&metadata) {
-        return Err(std::io::Error::other(format!(
-            "{} is not a private file",
-            path.display()
-        )));
-    }
-    Ok(file)
+    let path = path.to_owned();
+    let file = tokio::task::spawn_blocking(move || {
+        let file = tauminus_pty::open_single_link_file_for_update(&path)?;
+        if !private(&file.metadata()?) {
+            return Err(std::io::Error::other(format!(
+                "{} is not a private file",
+                path.display()
+            )));
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(std::io::Error::other)??;
+    Ok(tokio::fs::File::from_std(file))
 }
 
 /// Removes `path` when it is a file or a link (never what a link points
@@ -2124,7 +2198,7 @@ pub(super) async fn write_active_upload_fixture(job: &Upload, part: &str, uid: u
     let metadata = file.metadata().await.unwrap();
     let source = Source {
         host: job.host.clone(),
-        path: format!("{}\n{}", job.remote, job.local.display()),
+        path: upload_source_key(job),
         size: metadata.len(),
         modified: modified_nanos(&metadata),
     };
@@ -2212,6 +2286,71 @@ mod tests {
             &up
         ));
         assert!(!upload_is_for(&source("web", path), &up));
+    }
+
+    #[tokio::test]
+    async fn reselected_upload_matches_the_journal_by_its_user_visible_path() {
+        use tauminus_app::ports::TransferLocalPath;
+        let scratch = std::env::temp_dir().join(format!(
+            "tauminus-selected-record-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir(&scratch).unwrap();
+        let name = scratch.join("meeting.txt");
+        std::fs::write(&name, b"notes").unwrap();
+        let select = || {
+            let dir = tauminus_pty::TransferDirectory::open(&scratch).unwrap();
+            let io = dir.io_path().unwrap().join("meeting.txt");
+            let (file, identity) = tauminus_pty::open_pinned_file(&io).unwrap();
+            Upload {
+                local: TransferLocalPath::held(
+                    name.clone(),
+                    io,
+                    Arc::new((dir, file)),
+                    Some(identity),
+                ),
+                remote: "/srv/meeting.txt".into(),
+                host: "fixture".into(),
+                destination_login: None,
+                overwrite: false,
+                state: scratch.join("state"),
+                resume: true,
+                owner: 1,
+            }
+        };
+        let first = select();
+        let written = Source {
+            host: first.host.clone(),
+            path: upload_source_key(&first),
+            size: 5,
+            modified: 1,
+        };
+        drop(first);
+        let next = select();
+        assert!(upload_is_for(&written, &next));
+        assert_eq!(upload_source_key(&next), written.path);
+        assert_eq!(next.local.named(), name);
+        let renamed = scratch.join("archived.txt");
+        std::fs::rename(&name, &renamed).unwrap();
+        std::fs::write(&name, b"notes").unwrap();
+        assert!(matches!(
+            open_selected_upload_source(&next.local).await,
+            Err(SftpError::Changed)
+        ));
+        let changed = select();
+        assert_ne!(upload_source_key(&changed), written.path);
+        assert!(upload_is_for(&written, &changed));
+        let legacy = Source {
+            path: upload_location(&changed),
+            ..written
+        };
+        assert!(upload_is_for(&legacy, &changed));
+        assert_ne!(upload_source_key(&changed), legacy.path);
+        drop((changed, next));
+        std::fs::remove_file(renamed).unwrap();
+        std::fs::remove_file(name).unwrap();
+        std::fs::remove_dir(scratch).unwrap();
     }
 
     #[test]

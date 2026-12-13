@@ -1,0 +1,239 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Terminal tools in Host tools (snippets, session logs, command history),
+   after the reference: a toolbar, flat rows between hairlines, a dashed
+   empty state with an icon, and short text. Colours are tokens only. */
+
+.tm-tt {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-3);
+  min-width: 0;
+}
+.tm-tt :is(h2, h3) {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  margin: 0;
+  font-size: var(--tm-fs-md);
+  font-weight: 600;
+}
+.tm-tt-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-2);
+}
+.tm-tt-bar > .tm-tt-push {
+  margin-left: auto;
+}
+.tm-tt-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+.tm-tt-hint > svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.tm-tt-hint > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-tt-error {
+  margin: 0;
+  color: var(--tm-red);
+  font-size: var(--tm-fs-xs);
+}
+
+/* A search field with its glass inside. */
+.tm-tt-search {
+  position: relative;
+  display: flex;
+  flex: 3 1 160px;
+  align-items: center;
+  min-width: 0;
+}
+.tm-tt-search > svg {
+  position: absolute;
+  left: 9px;
+  width: 14px;
+  height: 14px;
+  color: var(--tm-dim);
+  pointer-events: none;
+}
+.tm-tt-search > input {
+  width: 100%;
+  padding-left: 28px;
+}
+.tm-tt-bar > .tm-select,
+.tm-tt-bar > .tm-tt-field {
+  flex: 1 1 100px;
+  width: auto;
+  min-width: 96px;
+  max-width: 170px;
+}
+.tm-tt-bar > input[type="date"] {
+  flex: 0 1 150px;
+}
+
+.tm-tt-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tm-space-2);
+  padding: var(--tm-space-4);
+  border: 1px dashed var(--tm-line);
+  border-radius: var(--tm-radius);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}
+.tm-tt-empty > svg {
+  width: 16px;
+  height: 16px;
+}
+.tm-tt-empty > p {
+  margin: 0;
+}
+
+/* Rows. */
+.tm-tt-rows {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--tm-line);
+  list-style: none;
+}
+.tm-tt-rows > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-2) var(--tm-space-3);
+  min-height: 44px;
+  padding: var(--tm-space-2);
+  border-bottom: 1px solid var(--tm-line);
+  font-size: var(--tm-fs-sm);
+}
+.tm-tt-rows > li[aria-current="true"] {
+  background: var(--tm-select);
+}
+.tm-tt-rows > li > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--tm-muted);
+}
+.tm-tt-main {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tm-tt-main small {
+  overflow: hidden;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-tt-code {
+  overflow: hidden;
+  color: var(--tm-muted);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-tt-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.tm-tt-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.tm-tt-folder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+}
+.tm-tt-folder > h3 {
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+  font-weight: 500;
+}
+.tm-tt-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+  margin: 0;
+  padding: var(--tm-space-3);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+}
+.tm-tt-box > p,
+.tm-tt-box > legend {
+  margin: 0;
+}
+
+/* Exit status and a command's output. */
+.tm-tt-exit {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--tm-radius-sm);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+}
+.tm-tt-exit[data-ok="true"] {
+  background: var(--tm-fill);
+  color: var(--tm-green);
+}
+.tm-tt-exit[data-ok="false"] {
+  background: var(--tm-red-soft);
+  color: var(--tm-red);
+}
+.tm-tt-pre {
+  flex-basis: 100%;
+  max-height: 340px;
+  margin: 0;
+  overflow: auto;
+  padding: var(--tm-space-3);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  background: var(--tm-bg);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+/* Forms: a small muted label over each field. */
+.tm-tt-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-3);
+}
+.tm-tt-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+  font-weight: 500;
+}
+.tm-tt-label > :is(input, textarea) {
+  font-weight: 400;
+}

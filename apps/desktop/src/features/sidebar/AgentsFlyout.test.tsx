@@ -22,6 +22,7 @@ import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
@@ -246,7 +247,7 @@ describe("Rail Agents button and badge", () => {
 });
 
 describe("opening a row from the Agents flyout", () => {
-  it("attaches once and closes the flyout on success", async () => {
+  it("keeps a session accessible when Settings turns off pinning to the sidebar", async () => {
     const { app, agents, key } = await hostRow();
     agents.report(key, { activity: "working" });
     await show(app);
@@ -254,7 +255,15 @@ describe("opening a row from the Agents flyout", () => {
     await userEvent.click(agentsButton().element());
     const fly = flyout();
     await expect.element(fly).toBeVisible();
-    await fly.getByRole("button", { name: /^work/ }).click();
+    const pin = fly.getByRole("button", { name: "Pin sidebar open" });
+    await expect.element(pin).toBeVisible();
+    const settings = fakeSettings();
+    await settings.set("workspace.agentsRegion", false);
+    app.settings.take(await settings.list());
+    await expect.element(pin).not.toBeInTheDocument();
+    await userEvent.keyboard("{Home}");
+    await expect.element(fly.getByRole("button", { name: /^work/ })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(attach).toHaveBeenCalledTimes(1));
     await vi.waitFor(() => expect(flyoutEl()).toBeNull());
   });
@@ -391,7 +400,7 @@ describe("opening a row from the Agents flyout", () => {
     expect(held.scans).toHaveLength(1);
   });
 
-  it("shows a row's menu button at rest, before any hover or focus", async () => {
+  it("shows a row's menu button on hover or focus, as the reference does", async () => {
     const { app, agents } = await setup({ hostProject: false });
     agents.trackHooks(null);
     const key = await agents.start(startRequest);
@@ -405,12 +414,13 @@ describe("opening a row from the Agents flyout", () => {
     expect(matchMedia("(pointer: fine)").matches).toBe(true);
     const button = fly.getByRole("button", { name: /^Actions for/ });
     const row = button.element().closest("li")!;
+    const holder = button.element().closest<HTMLElement>("[data-row-actions]")!;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     expect(row.contains(document.activeElement)).toBe(false);
     expect(row.matches(":hover")).toBe(false);
-    for (let el: Element | null = button.element(); el && el !== row; el = el.parentElement) {
-      expect(getComputedStyle(el).opacity).toBe("1");
-    }
+    expect(getComputedStyle(holder).opacity).toBe("0");
+    row.querySelector<HTMLElement>("button")!.focus();
+    expect(getComputedStyle(holder).opacity).toBe("1");
     await expect.element(button).toBeVisible();
   });
 

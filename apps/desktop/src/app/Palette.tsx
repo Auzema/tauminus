@@ -18,7 +18,16 @@ import type { ProjectView } from "@/ipc/projects.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { WindowedRows } from "@/design/WindowedRows.tsx";
 import { IconButton } from "@/design/Button.tsx";
-import { ArrowLeft, Close, Search, Settings } from "@/design/icons.tsx";
+import {
+  ArrowLeft,
+  Close,
+  CommandKey,
+  Folder,
+  Server,
+  Settings,
+  TerminalTab,
+  Wrench,
+} from "@/design/icons.tsx";
 import { composing } from "@/design/focus.ts";
 import { useOpenRow, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
 import { displayChord } from "@/features/keymap/keymap.ts";
@@ -27,7 +36,6 @@ import { useKeymap } from "./use-keymap.ts";
 
 import { groupCommands } from "./command-match.ts";
 import { type Command, runCommand } from "./commands.ts";
-import { Icon } from "./icons.tsx";
 import { paletteCommands } from "./palette-commands.ts";
 import type { Workbench } from "@/app/workbench.ts";
 import type { PaletteScope } from "@/app/window-state.ts";
@@ -220,39 +228,38 @@ function PaletteSearch({
       className="command-palette"
       onClose={close}
       footer={
-        <div className="w-full text-[11px] text-muted">
+        <div className="w-full text-[11px] text-muted [&_kbd]:mr-0.5">
           <output className="block">{status}</output>
           {!status && (
             <div aria-hidden="true" className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
                   ↑
                 </kbd>
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
                   ↓
                 </kbd>{" "}
-                Move
+                move
               </span>
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
                   Enter
                 </kbd>{" "}
-                Run
+                run
               </span>
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
+                <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
                   Esc
                 </kbd>{" "}
-                Close
+                close
               </span>
             </div>
           )}
         </div>
       }
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-4">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-3">
         <IconButton className="tm-palette-back" label="Back" icon={<ArrowLeft />} onClick={close} />
-        <Search className="size-4 shrink-0 text-muted" />
         <input
           data-autofocus
           role="combobox"
@@ -262,7 +269,7 @@ function PaletteSearch({
           aria-controls={listId}
           aria-activedescendant={selected?.id}
           placeholder={scoped ? "Find a project or tab…" : "Type a command, host or project…"}
-          className="h-12 min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-muted focus-visible:outline-none pointer-coarse:text-[length:var(--tm-touch-field-text)]"
+          className="h-[46px] min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted focus-visible:outline-none pointer-coarse:text-[length:var(--tm-touch-field-text)]"
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
@@ -278,17 +285,20 @@ function PaletteSearch({
         id={listId}
         role="listbox"
         aria-label={scoped ? "Projects and tabs" : "Commands"}
-        className="min-h-0 flex-1 overflow-y-auto p-1.5 [scroll-padding-block:6px]"
+        className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2 [scroll-padding-block:6px]"
       >
         {groups.map(({ group, headingId, rows: items }) => (
           <div key={group} role="group" aria-labelledby={headingId}>
-            <div id={headingId} className="px-3 pt-1.5 pb-0.5 text-[11px] font-semibold text-muted">
+            <div
+              id={headingId}
+              className="px-2 pt-2 pb-1 text-[10px] font-semibold tracking-[0.06em] text-faint uppercase"
+            >
               {group}
             </div>
             <WindowedRows
               rows={items}
               scroller={scroller}
-              estimatedRowHeight={36}
+              estimatedRowHeight={30}
               activeIndex={selected ? items.indexOf(selected) : -1}
               renderRow={({ command, id, position, reason: unavailable }) => {
                 const chord = keymap.chords(command.id)[0];
@@ -305,7 +315,7 @@ function PaletteSearch({
                     aria-posinset={position}
                     aria-selected={active}
                     aria-disabled={unavailable !== undefined ? true : undefined}
-                    className="flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-1 text-left text-[13px] text-foreground aria-disabled:text-muted aria-selected:bg-accent-soft pointer-coarse:min-h-[var(--tm-touch-target)]"
+                    className="flex min-h-[30px] w-full cursor-default items-center gap-2 rounded-sm px-2 py-0.5 text-left text-[12px] text-foreground aria-disabled:text-faint aria-selected:bg-select [&>svg]:size-[15px] [&>svg]:shrink-0 [&>svg]:text-muted aria-selected:[&>svg]:text-foreground pointer-coarse:min-h-[var(--tm-touch-target)]"
                     onMouseDown={(event) => event.preventDefault()}
                     onPointerMove={() => {
                       if (!active) {
@@ -322,7 +332,7 @@ function PaletteSearch({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{command.label}</span>
                       {unavailable && (
-                        <span className="block text-[11px] text-muted italic">{unavailable}</span>
+                        <span className="block text-[11px] text-faint italic">{unavailable}</span>
                       )}
                     </span>
                     {command.target && (
@@ -331,7 +341,7 @@ function PaletteSearch({
                       </span>
                     )}
                     {chord && (
-                      <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted shrink-0">
+                      <kbd className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
                         {displayChord(chord, shell.platform)}
                       </kbd>
                     )}
@@ -362,13 +372,13 @@ function CommandIcon({ command }: { command: Command }) {
   const className = "size-4 shrink-0 text-muted";
   if (command.group === "Settings") return <Settings className={className} />;
   if (command.id.startsWith("nav.host.") || command.id === "hosts.add") {
-    return <Icon name="server" className={className} />;
+    return <Server className={className} />;
   }
-  const icon = {
-    Navigate: "command",
-    "Terminal & agents": "terminal",
-    "Project & sessions": "folder",
-    "Host tools": "plug",
-  } as const;
-  return <Icon name={icon[command.group]} className={className} />;
+  const Glyph = {
+    Navigate: CommandKey,
+    "Terminal & agents": TerminalTab,
+    "Project & sessions": Folder,
+    "Host tools": Wrench,
+  }[command.group];
+  return <Glyph className={className} />;
 }

@@ -152,7 +152,7 @@ function DeleteHostDialog({ shell, host }: { shell: Workbench; host: HostView })
         </p>
       ))}
       {error && (
-        <p role="alert" className="text-error">
+        <p role="alert" className="text-danger">
           {error}
         </p>
       )}

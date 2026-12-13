@@ -63,7 +63,7 @@ function foundProbes(host: string | null, now: number): ProbeView[] {
       ? FAKE_LOCAL_SHELLS.map((s) => fact(s.name, s.path, `${s.name} 5`, "unknown", s.default))
       : REMOTE_SHELLS.map((s, i) => fact(s.name, s.path, `${s.name} 5`, "unknown", i === 0));
   return [
-    probe("os", "found", now, [fact("Linux", "x86_64", "6.12")]),
+    probe("os", "found", now, [{ ...fact("Linux", "x86_64", "6.12"), distroId: "ubuntu" }]),
     probe("shells", "found", now, shells),
     probe("access", "found", now, [fact("dev", "1000", null)]),
     probe("claude", "notFound", now, [], "not installed"),
@@ -148,9 +148,13 @@ export class FakeInventory implements PreflightClient {
     return Promise.resolve(this.#view(host));
   }
 
-  setDefaultShell(host: string | null, path: string): Promise<InventoryView> {
+  setDefaultShell(host: string | null, path: string | null): Promise<InventoryView> {
     const stored = this.#hosts.get(host);
     const shells = stored?.probes.find((p) => p.group === "shells");
+    if (host === null && path === null) {
+      if (stored) stored.defaultShell = null;
+      return Promise.resolve(this.#view(host));
+    }
     if (!stored || shells?.status !== "found" || !shells.data.some((d) => d.path === path)) {
       return Promise.reject(
         new SessionCommandError({

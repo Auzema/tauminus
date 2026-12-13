@@ -49,6 +49,7 @@ function identity(id: string, publicKey: string | null = "ssh-ed25519 AAAA"): Id
     certificateValidity: null,
     publicKey,
     sync: false,
+    deviceOnly: false,
     references: {},
   };
 }
@@ -75,7 +76,6 @@ function saved(settings: HostView["settings"] = {}): HostView {
     settings,
     target: null,
     problem: null,
-    guarded: false,
     forwardsAgent: false,
     forwards: [],
     startup: [],

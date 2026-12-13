@@ -73,6 +73,92 @@ function terminal(scheduler: OutputScheduler, name: string, log: string[], clock
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 describe("OutputScheduler", () => {
+  it("lets an interactive echo through and resumes the flood even with repeated input", () => {
+    const { scheduler, runTasks, advance } = setup();
+    const log: string[] = [];
+    const flood = terminal(scheduler, "flood", log);
+    const quiet = terminal(scheduler, "quiet", log);
+    flood.lane.push(bytes("12345678"));
+    quiet.lane.yieldForInput();
+    quiet.lane.push(bytes("X"));
+    runTasks();
+    expect(log).toEqual(["quiet:X"]);
+    advance(17);
+    quiet.lane.yieldForInput();
+    runTasks();
+    expect(log).toEqual(["quiet:X", "flood:1234", "flood:5678"]);
+    flood.parseAll();
+    quiet.parseAll();
+    expect(flood.parsedBytes).toEqual([4, 4]);
+    expect(quiet.parsedBytes).toEqual([1]);
+  });
+
+  it.each(["waiting", "active"] as const)(
+    "drains a typing lane's own %s output before its echo without an input timer",
+    (state) => {
+      const { scheduler, runOne, runTasks, timers } = setup();
+      const log: string[] = [];
+      const typing = terminal(scheduler, "typing", log);
+      typing.lane.push(bytes("abcdefgh"));
+      if (state === "active") runOne();
+      const previousTimers = timers.size;
+      typing.lane.yieldForInput();
+      expect(timers.size).toBe(previousTimers);
+      typing.lane.push(bytes("X"));
+      runTasks();
+      typing.parseAll();
+      expect(log).toEqual(["typing:abcd", "typing:efgh", "typing:X"]);
+      expect(typing.parsedBytes).toEqual([4, 4, 1]);
+    },
+  );
+
+  it("resumes the queue when the typing lane's response needs a bulk turn", () => {
+    const { scheduler, runTasks, timers } = setup();
+    const log: string[] = [];
+    const peer = terminal(scheduler, "peer", log);
+    const typing = terminal(scheduler, "typing", log);
+    peer.lane.push(bytes("1234"));
+    typing.lane.yieldForInput();
+
+    // More output from the peer leaves the typing lane's reservation in place.
+    peer.lane.push(bytes("5678"));
+    runTasks();
+    expect(log).toEqual([]);
+
+    typing.lane.push(bytes("abcdefgh"));
+    typing.lane.push(bytes("X"));
+    expect(timers.size).toBe(0);
+    runTasks();
+    expect(log).toEqual(["peer:1234", "peer:5678"]);
+    peer.parseAll();
+    runTasks();
+    typing.parseAll();
+    expect(log).toEqual(["peer:1234", "peer:5678", "typing:abcd", "typing:efgh", "typing:X"]);
+    expect(peer.parsedBytes).toEqual([4, 4]);
+    expect(typing.parsedBytes).toEqual([4, 4, 1]);
+  });
+
+  it("uses the current renderer's bulk budget at the start of each turn", () => {
+    const { scheduler, runOne, clock } = setup();
+    let short = true;
+    const chunks: number[] = [];
+    const lane = scheduler.lane(
+      (chunk, done) => {
+        chunks.push(chunk.byteLength);
+        clock.now += 2;
+        done();
+      },
+      () => {},
+      () => short,
+    );
+    lane.push(bytes("a".repeat(80)));
+    runOne();
+    expect(chunks).toHaveLength(2);
+    short = false;
+    runOne();
+    expect(chunks).toHaveLength(8);
+  });
+
   it("writes a small chunk to a quiet lane at once", () => {
     const { scheduler } = setup();
     const log: string[] = [];
@@ -95,6 +181,21 @@ describe("OutputScheduler", () => {
     expect(log).toEqual(["a:abcd", "a:efgh", "a:ijkl"]);
     a.parseAll();
     expect(a.parsedBytes).toEqual([4, 4, 4]);
+  });
+
+  it("accounts for each chunk when an in-flight callback is reused", () => {
+    const { scheduler, runTasks } = setup();
+    const log: string[] = [];
+    const a = terminal(scheduler, "a", log);
+    a.lane.push(bytes("abcdefghij"));
+    runTasks();
+
+    a.unparsed.splice(1, 1)[0]!();
+    a.parseOne();
+    a.parseOne();
+
+    expect(log).toEqual(["a:abcd", "a:efgh", "a:ij"]);
+    expect(a.parsedBytes).toEqual([4, 4, 2]);
   });
 
   it("ends a turn by time and lets the next lane go", () => {

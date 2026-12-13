@@ -8,6 +8,7 @@ import { type Locator, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Workbench } from "@/app/workbench.ts";
+import { choose, expectPicked, picker } from "@/design/select-testing.ts";
 import { fakeSessions, fakeSessionsOver } from "@/ipc/fake.ts";
 import {
   FakeGuard,
@@ -23,6 +24,8 @@ import { fakeLayout } from "@/ipc/fake-layout.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeTriggers } from "@/ipc/fake-triggers.ts";
+import { fakeFiles } from "@/ipc/fake-files.ts";
+import type { FilesClient } from "@/ipc/files.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type {
   ForwardSpec,
@@ -88,6 +91,12 @@ const inheritedSets = (screen: Locator) =>
     .getByRole("listitem")
     .elements()
     .map((item) => item.textContent);
+
+/** Picks a target host by its label, as a user reads it. */
+async function chooseTarget(scope: Locator, label: string) {
+  await scope.getByRole("button", { name: "Target host" }).click();
+  await page.getByRole("option", { name: label, exact: true }).click();
+}
 
 /** Where Host tools opens: a host's edit form, or a group's form by name (`null` for a new one). */
 type At = { host: string } | { group: string | null };
@@ -209,23 +218,6 @@ async function nested() {
 }
 
 describe("Host tools edit form", () => {
-  it("turns the prod guard on with a deny pattern", async () => {
-    const client = fakeHosts();
-    await client.saveHost({ label: "db", address: "db.internal" });
-    const { screen, hosts, left } = await open(client, { host: "db" });
-    expect(hosts()[0]!.guarded).toBe(false);
-    await screen.getByText("Prod guard").click();
-    await screen
-      .getByRole("combobox", { name: "Check commands before they run" })
-      .selectOptions("on");
-    await screen.getByLabelText(/Always ask before/).fill("systemctl stop *");
-    await screen.getByRole("button", { name: "Save" }).click();
-    await expect.poll(left).toBe(true);
-    const saved = hosts()[0]!;
-    expect(saved.guarded).toBe(true);
-    expect(saved.settings.guard).toEqual({ enabled: true, allow: [], deny: ["systemctl stop *"] });
-  });
-
   it("orders startup snippets, and keeps them when the library is not loaded", async () => {
     const client = fakeHosts();
     await client.saveHost({ label: "db", address: "db.internal", startup: ["tmux"] });
@@ -242,7 +234,7 @@ describe("Host tools edit form", () => {
       snippet("tmux"),
       snippet("env"),
     ]);
-    await screen.getByRole("combobox", { name: "Add" }).selectOptions("env");
+    await choose(picker(screen, "Add a startup snippet"), "env");
     await screen.getByRole("button", { name: "Run env earlier" }).click();
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
@@ -266,16 +258,14 @@ describe("Host tools edit form", () => {
     });
     const { screen, hosts, left } = await open(client, { host: "switch" });
     await screen.getByText("Session", { exact: true }).click();
-    const history = screen.getByRole("combobox", { name: "Record commands in the history" });
-    const encoding = screen.getByRole("combobox", { name: "Character set" });
+    const history = picker(screen, "Record commands in the history");
+    const encoding = picker(screen, "Character set");
     await expect.element(encoding).toBeVisible();
-    const chosen = (select: typeof history) =>
-      select.element().querySelector("option:checked")?.textContent;
-    expect(chosen(history)).toBe("Inherited from Ops: Off");
-    expect(chosen(encoding)).toBe("Inherited from Ops: UTF-8");
+    await expect.element(history).toHaveTextContent("Inherited from Ops: Off");
+    await expect.element(encoding).toHaveTextContent("Inherited from Ops: UTF-8");
     // Telnet connects without SSH: its agent, environment and forwards are not offered.
     for (const absent of [
-      screen.getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" }),
+      picker(screen, "Forward the SSH agent (ssh -A)"),
       screen.getByRole("textbox", { name: /^Environment variables/u }),
       screen.getByRole("list", { name: "Inherited environment variables" }),
       screen.getByText(/^Port forwarding/u),
@@ -283,8 +273,8 @@ describe("Host tools edit form", () => {
     ]) {
       expect(absent.query()).toBeNull();
     }
-    await encoding.selectOptions("windows-1252");
-    await history.selectOptions("on");
+    await choose(encoding, "windows-1252");
+    await choose(history, "on");
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     const saved = hosts()[0]!;
@@ -302,13 +292,11 @@ describe("Host tools edit form", () => {
     await client.saveHost({ label: "laptop", address: "laptop.lan", protocol: "mosh" });
     const { screen } = await open(client, { host: "laptop" });
     await screen.getByText("Session", { exact: true }).click();
-    await expect
-      .element(screen.getByRole("combobox", { name: "Record commands in the history" }))
-      .toBeVisible();
+    await expect.element(picker(screen, "Record commands in the history")).toBeVisible();
     await expect.element(screen.getByText(/A Mosh terminal is always UTF-8/u)).toBeVisible();
     for (const absent of [
-      screen.getByRole("combobox", { name: "Character set" }),
-      screen.getByRole("combobox", { name: "Forward the SSH agent (ssh -A)" }),
+      picker(screen, "Character set"),
+      picker(screen, "Forward the SSH agent (ssh -A)"),
       screen.getByRole("textbox", { name: /^Environment variables/u }),
     ]) {
       expect(absent.query()).toBeNull();
@@ -327,8 +315,8 @@ describe("Host tools edit form", () => {
     });
     const first = await open(client, { host: "dev" });
     await first.screen.getByRole("button", { name: "Add Local (-L)" }).click();
-    await first.screen.getByLabelText("User (blank inherits)").fill("bob");
-    await first.screen.getByRole("combobox", { name: "Protocol" }).selectOptions("telnet");
+    await first.screen.getByRole("textbox", { name: /^User/u }).fill("bob");
+    await choose(picker(first.screen, "Protocol"), "telnet");
     await first.screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(first.left).toBe(true);
     const saved = first.hosts()[0]!;
@@ -338,10 +326,10 @@ describe("Host tools edit form", () => {
     await first.rendered.unmount();
 
     const { screen } = await open(client, { host: "dev" });
-    await screen.getByRole("combobox", { name: "Protocol" }).selectOptions("ssh");
+    await choose(picker(screen, "Protocol"), "ssh");
     await expect.element(screen.getByLabelText("Rule name")).toHaveValue("web");
     expect(screen.getByLabelText("Rule name").elements()).toHaveLength(1);
-    await expect.element(screen.getByLabelText("User (blank inherits)")).toHaveValue("alice");
+    await expect.element(screen.getByRole("textbox", { name: /^User/u })).toHaveValue("alice");
   });
 
   it("saves after a switch to Mosh with an incomplete environment line", async () => {
@@ -356,7 +344,7 @@ describe("Host tools edit form", () => {
     await first.screen
       .getByRole("textbox", { name: /^Environment variables/u })
       .fill("TERM=vt100\nBROKEN");
-    await first.screen.getByRole("combobox", { name: "Protocol" }).selectOptions("mosh");
+    await choose(picker(first.screen, "Protocol"), "mosh");
     await first.screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(first.left).toBe(true);
     const saved = first.hosts()[0]!;
@@ -365,7 +353,7 @@ describe("Host tools edit form", () => {
     await first.rendered.unmount();
 
     const { screen } = await open(client, { host: "dev" });
-    await screen.getByRole("combobox", { name: "Protocol" }).selectOptions("ssh");
+    await choose(picker(screen, "Protocol"), "ssh");
     await screen.getByText("Session", { exact: true }).click();
     await expect
       .element(screen.getByRole("textbox", { name: /^Environment variables/u }))
@@ -388,7 +376,7 @@ describe("Host tools edit form", () => {
       const env = first.screen.getByRole("textbox", { name: /^Environment variables/u });
       await expect.element(env).toHaveValue("LANG=C.UTF-8");
       await env.fill(draft);
-      await first.screen.getByRole("combobox", { name: "Protocol" }).selectOptions("mosh");
+      await choose(picker(first.screen, "Protocol"), "mosh");
       await first.screen.getByRole("button", { name: "Save" }).click();
       await expect.poll(first.left).toBe(true);
       const saved = first.hosts()[0]!;
@@ -397,7 +385,7 @@ describe("Host tools edit form", () => {
       await first.rendered.unmount();
 
       const { screen } = await open(client, { host: "dev" });
-      await screen.getByRole("combobox", { name: "Protocol" }).selectOptions("ssh");
+      await choose(picker(screen, "Protocol"), "ssh");
       await screen.getByText("Session", { exact: true }).click();
       await expect
         .element(screen.getByRole("textbox", { name: /^Environment variables/u }))
@@ -483,7 +471,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Add SOCKS (-D)" }).click();
     await screen.getByLabelText("Rule name").nth(0).fill("proxy");
     await screen.getByLabelText("Rule name").nth(1).fill("tunnel");
-    await screen.getByLabelText("Listen on this machine").nth(1).selectOptions("custom");
+    await choose(screen.getByLabelText("Listen on this machine").nth(1), "custom");
     const address = screen.getByLabelText("Listen address").nth(1);
     await address.fill("server.example");
     await screen.getByRole("button", { name: "Save" }).click();
@@ -628,18 +616,6 @@ describe("Host tools edit form", () => {
       value: "agent/socket",
       message: "agent/socket is not an absolute path",
     },
-    {
-      field: /^Always ask before/u,
-      value: "rm *".repeat(17),
-      message: `${"rm *".repeat(17)}: a pattern is 1 to 256 characters with no control characters and at most 16 *`,
-      section: "Prod guard",
-    },
-    {
-      field: /^Never ask before/u,
-      value: "* --help",
-      message: "* --help: an allow pattern starts with a command name, such as rm -rf /tmp/*",
-      section: "Prod guard",
-    },
   ])('shows "$message" at its field and saves nothing', async (test) => {
     const client = fakeHosts();
     await client.saveHost({
@@ -672,8 +648,8 @@ describe("Host tools edit form", () => {
     await user.fill("-root");
     await port.fill("0");
     await screen.getByRole("button", { name: "Save" }).click();
-    await expect.element(user).toHaveFocus();
-    await expect.element(port).toHaveAttribute("aria-invalid", "true");
+    await expect.element(port).toHaveFocus();
+    await expect.element(user).toHaveAttribute("aria-invalid", "true");
     await expect.element(screen.getByText("Port must be 1 to 65535")).toBeVisible();
 
     await user.fill("root");
@@ -700,7 +676,7 @@ describe("Host tools edit form", () => {
     await client.saveHost({ label: "db", address: "db.lan", settings: { user: "root" } });
     const { screen, hosts, left } = await open(client, { host: "db" });
     await screen.getByRole("textbox", { name: /^User/u }).fill("-bad");
-    await screen.getByRole("combobox", { name: "Protocol" }).selectOptions("telnet");
+    await choose(picker(screen, "Protocol"), "telnet");
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     expect(hosts()[0]).toMatchObject({ protocol: "telnet", settings: { user: "root" } });
@@ -749,7 +725,7 @@ describe("Host tools edit form", () => {
     expect(left()).toBe(false);
     expect(hosts()[0]!.settings.env ?? []).toEqual([]);
 
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
+    await choose(picker(screen, "Group"), "");
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     expect(hosts()[0]!.settings.env).toHaveLength(3);
@@ -807,8 +783,7 @@ describe("Host tools edit form", () => {
   });
   it("keeps what a host inherited when its group is deleted from the host form", async () => {
     const client = fakeHosts();
-    const guard = { enabled: true, allow: [], deny: ["reboot"] };
-    await client.saveGroup({ name: "ops", settings: { port: 2222, user: "ops", guard } });
+    await client.saveGroup({ name: "ops", settings: { port: 2222, user: "ops" } });
     const group = (await client.list()).groups[0]!.id;
     await client.saveHost({ label: "db", address: "db.lan", group });
     const { screen, hosts, groups, left } = await open(client, { host: "db" });
@@ -818,17 +793,16 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
     await expect.poll(groups).toEqual([]);
-    // The delete copied port and guard onto the host; the draft takes them,
-    // and the user typed before stays.
+    // The delete copied port and user onto the host; the draft takes the
+    // port, and the user typed before stays.
     await expect.element(screen.getByLabelText("Port", { exact: true })).toHaveValue("2222");
-    await expect.element(screen.getByRole("combobox", { name: "Group" })).toHaveValue("");
+    await expectPicked(picker(screen, "Group"), "");
     await expect.element(user).toHaveValue("me");
     await screen.getByRole("textbox", { name: "Notes" }).fill("moved");
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     const saved = hosts()[0]!;
-    expect(saved.settings).toMatchObject({ port: 2222, user: "me", guard });
-    expect(saved.guarded).toBe(true);
+    expect(saved.settings).toMatchObject({ port: 2222, user: "me" });
     expect(saved.group).toBeNull();
     expect(saved.notes).toBe("moved");
   });
@@ -866,9 +840,9 @@ describe("Host tools edit form", () => {
         .poll(() => screen.getByText(/directory flush failed/).query() !== null)
         .toBe(failed);
       await expect.element(confirm).not.toBeInTheDocument();
-      await expect.element(screen.getByRole("combobox", { name: "Group" })).toHaveValue("parent");
+      await expectPicked(picker(screen, "Group"), "parent");
       await expect.element(screen.getByRole("textbox", { name: /^User/u })).toHaveValue("");
-      await expect.element(screen.getByText(/deploy/)).toBeVisible();
+      await expect.element(screen.getByText(/Inherited from Production: deploy/)).toBeVisible();
       await edit.click();
       await expect
         .element(screen.getByRole("heading", { name: "Edit group Production" }))
@@ -889,31 +863,6 @@ describe("Host tools edit form", () => {
     },
   );
 
-  it("keeps the guard a deleted group gave an untagged host beside a pattern typed here", async () => {
-    const client = fakeHosts();
-    await client.saveGroup({
-      name: "ops",
-      settings: { guard: { enabled: true, allow: ["ls *"], deny: ["reboot"] } },
-    });
-    const group = (await client.list()).groups[0]!.id;
-    await client.saveHost({ label: "db", address: "db.lan", group });
-    const { screen, hosts, groups, left } = await open(client, { host: "db" });
-    expect(hosts()[0]!.guarded).toBe(true);
-    await screen.getByText("Prod guard").click();
-    await screen.getByLabelText(/Always ask before/u).fill("rm *");
-    await screen.getByRole("button", { name: "Edit group" }).click();
-    await screen.getByRole("button", { name: "Delete" }).click();
-    await screen.getByRole("button", { name: "Confirm delete" }).click();
-    await expect.poll(groups).toEqual([]);
-    await screen.getByRole("button", { name: "Save" }).click();
-    await expect.poll(left).toBe(true);
-    const saved = hosts()[0]!;
-    expect(saved.settings.guard?.enabled).toBe(true);
-    expect(saved.settings.guard?.allow).toEqual(["ls *"]);
-    expect(saved.settings.guard?.deny?.toSorted()).toEqual(["reboot", "rm *"]);
-    expect(saved.guarded).toBe(true);
-  });
-
   it("keeps the variables a deleted group gave when only the history choice changed", async () => {
     const client = fakeHosts();
     await client.saveGroup({ name: "ops", settings: { env: [{ name: "LANG", value: "C" }] } });
@@ -921,9 +870,7 @@ describe("Host tools edit form", () => {
     await client.saveHost({ label: "db", address: "db.lan", group });
     const { screen, hosts, groups, left } = await open(client, { host: "db" });
     await screen.getByText("Session").click();
-    await screen
-      .getByRole("combobox", { name: "Record commands in the history" })
-      .selectOptions("off");
+    await choose(picker(screen, "Record commands in the history"), "off");
     await screen.getByRole("button", { name: "Edit group" }).click();
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
@@ -966,7 +913,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Confirm delete" }).click();
     await expect.element(screen.getByText(/directory flush failed/)).toBeVisible();
     await screen.getByRole("button", { name: "Cancel" }).click();
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
+    await choose(picker(screen, "Group"), "");
     const save = screen.getByRole("button", { name: "Save", exact: true });
     await save.click();
     await expect.element(screen.getByRole("textbox", { name: /^Port/u })).toHaveValue("2222");
@@ -1096,9 +1043,8 @@ describe("Host tools edit form", () => {
       .poll(() => toasts)
       .toContainEqual(expect.stringMatching(/db: .*the folder could not be flushed/u));
     expect(screen.getByRole("heading", { name: "Edit db" }).elements()).toHaveLength(0);
-    const picker = screen.getByRole("combobox", { name: "Target host" });
-    await expect.element(picker).toBeEnabled();
-    await picker.selectOptions("web");
+    await expect.element(picker(screen, "Target host")).toBeEnabled();
+    await chooseTarget(screen, "web");
     await expect.element(screen.getByRole("heading", { name: "web" })).toBeVisible();
   });
 
@@ -1119,9 +1065,9 @@ describe("Host tools edit form", () => {
     await question.getByRole("button", { name: "Delete host" }).click();
     await expect.poll(() => hosts().map((item) => item.label)).toEqual(["web"]);
     expect(screen.getByRole("heading", { name: "Edit db" }).elements()).toHaveLength(0);
-    const picker = screen.getByRole("combobox", { name: "Target host" });
-    await expect.element(picker).toBeEnabled();
-    await expect.element(picker).toHaveValue("");
+    const target = picker(screen, "Target host");
+    await expect.element(target).toBeEnabled();
+    await expectPicked(target, "");
   });
 
   it("keeps the parent a deleted child group moved the host to, and its user", async () => {
@@ -1130,8 +1076,8 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Edit group" }).click();
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
-    const group = screen.getByRole("combobox", { name: "Group" });
-    await expect.element(group).toHaveValue(parent);
+    const group = picker(screen, "Group");
+    await expectPicked(group, parent);
     await screen.getByRole("textbox", { name: "Notes" }).fill("rack 4");
     await screen.getByRole("button", { name: "Save", exact: true }).click();
     await expect.poll(left).toBe(true);
@@ -1168,7 +1114,7 @@ describe("Host tools edit form", () => {
     await expect.element(screen.getByText(/the folder could not be flushed/u)).toBeVisible();
     expect(screen.getByRole("heading", { name: "Edit group ops" }).elements()).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Confirm delete" }).elements()).toHaveLength(0);
-    await expect.element(screen.getByRole("combobox", { name: "Group" })).toHaveValue(parent);
+    await expectPicked(picker(screen, "Group"), parent);
     expect(groups().map((g) => g.id)).toEqual([parent]);
     // The parent's form starts again from Delete: one click deletes nothing.
     await screen.getByRole("button", { name: "Edit group" }).click();
@@ -1226,7 +1172,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Confirm delete" }).click();
     await committed.promise;
     await screen.getByRole("button", { name: "Cancel" }).click();
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
+    await choose(picker(screen, "Group"), "");
     expect((await base.list()).hosts[0]!.settings.port).toBe(2222);
     // The draft stays editable; Save says why it is off, and no path saves.
     const save = screen.getByRole("button", { name: "Save" });
@@ -1284,7 +1230,7 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Confirm delete" }).click();
     await expect.element(screen.getByText(/could not be flushed/u)).toBeVisible();
     await screen.getByRole("button", { name: "Cancel" }).click();
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
+    await choose(picker(screen, "Group"), "");
     const port = screen.getByRole("textbox", { name: /^Port/u });
     // The recovery list was the old one: the draft still shows no port.
     await expect.element(port).toHaveValue("");
@@ -1307,16 +1253,12 @@ describe("Host tools edit form", () => {
     const client = fakeHosts();
     await client.saveGroup({
       name: "ops",
-      settings: { port: 2222, guard: { enabled: true, allow: [], deny: [] } },
+      settings: { port: 2222 },
     });
     const group = (await client.list()).groups[0]!.id;
     await client.saveHost({ label: "db", address: "db.lan", group });
     const { screen, hosts, groups, left } = await open(client, { host: "db" });
     await screen.getByRole("textbox", { name: /^Port/u }).fill("2200");
-    await screen.getByText("Prod guard").click();
-    await screen
-      .getByRole("combobox", { name: "Check commands before they run" })
-      .selectOptions("off");
     await screen.getByRole("button", { name: "Edit group" }).click();
     await screen.getByRole("button", { name: "Delete" }).click();
     await screen.getByRole("button", { name: "Confirm delete" }).click();
@@ -1325,8 +1267,6 @@ describe("Host tools edit form", () => {
     await screen.getByRole("button", { name: "Save" }).click();
     await expect.poll(left).toBe(true);
     expect(hosts()[0]!.settings.port).toBe(2200);
-    expect(hosts()[0]!.settings.guard?.enabled).toBe(false);
-    expect(hosts()[0]!.guarded).toBe(false);
   });
 
   it("shows the highlight sets a host gets from its groups apart from its own", async () => {
@@ -1387,49 +1327,6 @@ describe("Host tools edit form", () => {
     await expect.element(db.screen.getByText("Inherited from ops: bastion")).toBeVisible();
   });
 
-  it("shows the guard a prod host inherits, and its groups' patterns apart from its own", async () => {
-    const client = fakeHosts();
-    await client.saveGroup({
-      name: "all",
-      settings: { guard: { enabled: true, allow: ["ls *"], deny: ["reboot"] } },
-    });
-    const all = (await client.list()).groups[0]!.id;
-    await client.saveGroup({
-      name: "ops",
-      parent: all,
-      settings: { guard: { enabled: false, allow: [], deny: ["rm *"] } },
-    });
-    const ops = (await client.list()).groups.find((item) => item.name === "ops")!.id;
-    await client.saveHost({
-      label: "db",
-      address: "db.lan",
-      group: ops,
-      tags: ["prod"],
-      settings: { guard: { enabled: null, allow: [], deny: ["shutdown *"] } },
-    });
-    const { screen, hosts } = await open(client, { host: "db" });
-    expect(hosts()[0]!.guarded).toBe(false);
-    await screen.getByText("Prod guard").click();
-    const choice = screen.getByRole("combobox", { name: "Check commands before they run" });
-    await expect.element(choice).toHaveDisplayValue("Inherit: Off (from ops)");
-    await expect.element(screen.getByLabelText(/Always ask before/u)).toHaveValue("shutdown *");
-    const items = (name: string) =>
-      screen
-        .getByRole("list", { name })
-        .getByRole("listitem")
-        .elements()
-        .map((item) => item.textContent);
-    await expect
-      .element(screen.getByRole("list", { name: "Groups also ask before" }))
-      .toBeVisible();
-    expect(items("Groups also ask before")).toEqual(["rm * from ops", "reboot from all"]);
-    expect(items("Groups also never ask before")).toEqual(["ls * from all"]);
-    // Without a group the prod tag decides.
-    await screen.getByRole("combobox", { name: "Group" }).selectOptions("");
-    await expect.element(choice).toHaveDisplayValue("Inherit: On (tagged prod)");
-    expect(screen.getByRole("list", { name: "Groups also ask before" }).query()).toBeNull();
-  });
-
   it.each(["save", "delete"] as const)(
     "leaves a newer host draft open when an earlier group %s resolves",
     async (operation) => {
@@ -1459,7 +1356,7 @@ describe("Host tools edit form", () => {
         await screen.getByRole("button", { name: "Confirm delete" }).click();
         await screen.getByRole("button", { name: "Cancel" }).click();
       }
-      await screen.getByRole("combobox", { name: "Target host" }).selectOptions("db");
+      await chooseTarget(screen, "db");
       await screen.getByRole("button", { name: "Edit host" }).click();
       const notes = screen.getByRole("textbox", { name: "Notes" });
       await notes.fill("newer");
@@ -1568,18 +1465,6 @@ describe("Host tools group form", () => {
       value: Array.from({ length: 9 }, (_, i) => `j${i}.lan`).join(", "),
       message: "At most 8 jump hosts",
     },
-    {
-      field: /^Never ask before/u,
-      value: "rm? -rf",
-      message: "rm? -rf: an allow pattern starts with a command name, such as rm -rf /tmp/*",
-      section: "Prod guard",
-    },
-    {
-      field: /^Always ask before/u,
-      value: Array.from({ length: 101 }, (_, i) => `stop ${i}`).join("\n"),
-      message: "At most 100 patterns",
-      section: "Prod guard",
-    },
   ])('shows a group\'s "$message" at its field and saves nothing', async (test) => {
     const client = fakeHosts();
     await client.saveGroup({ name: "ops", settings: {} });
@@ -1610,7 +1495,7 @@ describe("Host tools group form", () => {
   });
 });
 
-async function guardedTools(settings: { user?: string } = {}) {
+async function helperTools(settings: { user?: string } = {}, files?: FilesClient) {
   const client = fakeHosts();
   await client.saveHost({ label: "prod-web", address: "10.0.0.5", tags: ["prod"], settings });
   const guard = new FakeGuard();
@@ -1620,6 +1505,7 @@ async function guardedTools(settings: { user?: string } = {}) {
     hostLinks: fakeHostLinks,
     vault: fakeVault(),
     guard: () => Promise.resolve(guard),
+    ...(files ? { files } : {}),
     userAgent: "test",
     storage: undefined,
     root: document.documentElement,
@@ -1632,13 +1518,26 @@ async function guardedTools(settings: { user?: string } = {}) {
   return { app, guard, shown };
 }
 
+describe("Host tools on This computer", () => {
+  it("offers Browse files, which opens SFTP", async () => {
+    const { app } = await helperTools({}, fakeFiles());
+    await render(<HostToolsDialog shell={app} initialHost={null} onClose={() => {}} />);
+    const browse = page.getByRole("button", { name: "Browse files", exact: true });
+    await expect.element(browse).toBeEnabled();
+    await browse.click();
+    await expect
+      .element(page.getByRole("button", { name: "SFTP", exact: true }))
+      .toHaveAttribute("aria-current", "page");
+  });
+});
+
 describe("Host tools guard helper", () => {
   it("offers the supervised helper an update and records the confirmed versioned destination", async () => {
-    const { app, guard, shown } = await guardedTools();
-    guard.setHost(shown.id, { older: "0.0.2" });
+    const { app, guard, shown } = await helperTools();
+    guard.setHost(shown.id, { older: "0.0.5" });
     await render(<HostToolsDialog shell={app} initialHost={shown.id} onClose={() => {}} />);
     const part = page.getByRole("region", { name: "Guard helper" });
-    await expect.element(part).toMatchTextContent("the host has 0.0.2");
+    await expect.element(part).toMatchTextContent("the host has 0.0.5");
     await part.getByRole("button", { name: "Update helper" }).click();
     const dialog = page.getByRole("dialog", { name: "Update guard helper on prod-web" });
     await expect.element(dialog).toMatchTextContent(HELPER_PATH);
@@ -1654,7 +1553,7 @@ describe("Host tools guard helper", () => {
     ]);
   });
 
-  it("offers confirmed helper installation for guarded and unguarded SSH hosts only", async () => {
+  it("offers confirmed helper installation for SSH hosts only, prod or not", async () => {
     const client = fakeHosts();
     await client.saveHost({ label: "prod-web", address: "p.lan", tags: ["prod"] });
     await client.saveHost({ label: "dev", address: "d.lan", tags: [] });
@@ -1692,7 +1591,11 @@ describe("Host tools guard helper", () => {
     setFakeLink(id("dev"), { kind: "connected" });
     await render(<HostToolsDialog shell={app} initialHost={id("dev")} onClose={() => {}} />);
     await expect.element(page.getByRole("dialog", { name: "Host tools" })).toBeVisible();
-    await expect.element(page.getByText("d.lan").first()).toBeInTheDocument();
+    await expect
+      .poll(() => document.querySelector(".tm-host-tools")?.textContent ?? "none")
+      .toContain("d.lan");
+    // As the reference: an SSH host that is up offers no Reconnect.
+    expect(page.getByRole("button", { name: "Reconnect" }).elements()).toHaveLength(0);
     await expect.element(part).toMatchTextContent("not installed");
     await part.getByRole("button", { name: "Install helper" }).click();
     const dev = page.getByRole("dialog", { name: "Install guard helper on dev" });
@@ -1703,20 +1606,20 @@ describe("Host tools guard helper", () => {
     await expect.element(part).toMatchTextContent(`Version ${VERSION} is installed`);
     expect(guard.written).toEqual([id("prod-web"), id("dev")]);
     const expectNoHelper = async (label: string) => {
-      await page.getByRole("combobox", { name: "Target host" }).selectOptions(id(label));
+      await choose(picker(page, "Target host"), id(label));
       await expect.element(page.getByText(`${label}.lan`).first()).toBeVisible();
       await expect.element(part).not.toBeInTheDocument();
       expect(page.getByText("Shells", { exact: true }).elements()).toHaveLength(1);
-      expect(page.getByText("Runtimes", { exact: true }).elements()).toHaveLength(1);
+      expect(page.getByText("Runtimes found", { exact: true }).elements()).toHaveLength(1);
     };
     await expectNoHelper("telnet");
-    await page.getByRole("combobox", { name: "Target host" }).selectOptions(id("dev"));
+    await choose(picker(page, "Target host"), id("dev"));
     await expect.element(part).toMatchTextContent(`Version ${VERSION} is installed`);
     await expectNoHelper("mosh");
   });
 
   it("hides a manual step from a reconnect until the login it goes through is read", async () => {
-    const { app, guard, shown } = await guardedTools();
+    const { app, guard, shown } = await helperTools();
     guard.setHost(shown.id, {
       checkFailed: true,
       login: loginAt("me@10.0.0.5:22", ["j@a.lan:22"]),
@@ -1753,8 +1656,8 @@ describe("Host tools guard helper", () => {
     expect(manual.elements()).toHaveLength(0);
   });
 
-  it("says a guarded host whose link is down is not connected, and offers the install once it reconnects", async () => {
-    const { app, guard, shown } = await guardedTools();
+  it("says an SSH host whose link is down is not connected, and offers the install once it reconnects", async () => {
+    const { app, guard, shown } = await helperTools();
     guard.setHost(shown.id, { checkFailed: true, noLink: true });
     setFakeLink(shown.id, {
       kind: "unreachable",
@@ -1779,7 +1682,7 @@ describe("Host tools guard helper", () => {
   });
 
   it("shows why a connected Windows host has no helper, with nothing to retry", async () => {
-    const { app, guard, shown } = await guardedTools();
+    const { app, guard, shown } = await helperTools();
     // The backend stops at the host's system: its status names no login.
     guard.setHost(shown.id, { windows: true });
     expect((await guard.helperStatus(shown.id)).login).toBeNull();
@@ -1793,7 +1696,7 @@ describe("Host tools guard helper", () => {
 
   it("keeps the offer for the user a vault identity logs in as", async () => {
     // The list says ops; the host's identity logs in as deploy, without a helper.
-    const { app, guard, shown } = await guardedTools({ user: "ops" });
+    const { app, guard, shown } = await helperTools({ user: "ops" });
     expect(shown.target?.destination.user).toBe("ops");
     guard.setHost(shown.id, { login: loginAt("deploy@10.0.0.5:22") });
     await render(<HostToolsDialog shell={app} initialHost={shown.id} onClose={() => {}} />);

@@ -125,7 +125,7 @@ impl SnippetBook {
         hosts_now: &tauminus_domain::Inventory,
     ) -> Result<bool, SnippetBookError> {
         let inventory = hosts.reading().await;
-        if !inventory.same_lists(hosts_now) {
+        if *inventory != *hosts_now {
             return Ok(false);
         }
         self.replace_if(expected, next).await

@@ -20,6 +20,24 @@ fn entry(host: HostRef, known: bool, origin: ProjectOrigin) -> ProjectEntry {
 }
 
 #[test]
+fn finder_opens_regular_and_package_directories_by_their_full_path() {
+    use std::{ffi::OsStr, path::Path};
+
+    for folder in [
+        "/Users/test/Work/My Project",
+        "/Users/test/Work/My Project.xcodeproj",
+        "/Applications/My App.app",
+    ] {
+        let command = finder_folder_command(Path::new(folder));
+        assert_eq!(command.get_program(), OsStr::new("/usr/bin/open"));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-b", "com.apple.finder", "--", folder].map(OsStr::new)
+        );
+    }
+}
+
+#[test]
 fn a_view_shows_the_host_by_id_and_flags_a_missing_one() {
     let local = view(&entry(HostRef::Local, true, ProjectOrigin::Manual));
     assert_eq!(local.host, None);
@@ -182,4 +200,34 @@ fn a_path_check_is_a_verdict_for_the_field_and_an_error_for_the_rest() {
     ))))
     .unwrap_err();
     assert_eq!(gone.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn a_chosen_folder_keeps_its_exact_name() {
+    let path = std::env::temp_dir().join("app");
+    assert_eq!(
+        chosen_folder_text(path.clone()).unwrap(),
+        path.to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_folder_whose_name_is_not_text_is_refused_not_replaced() {
+    use std::os::unix::ffi::OsStringExt as _;
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(b"/srv/a\xff".to_vec()));
+    let refused = chosen_folder_text(path).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidArgument);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_chosen_folder_whose_name_is_not_text_is_refused_not_replaced() {
+    use std::os::windows::ffi::OsStringExt as _;
+    // A lone surrogate: valid in a Windows name, not in text.
+    let mut wide: Vec<u16> = r"C:\srv\a".encode_utf16().collect();
+    wide.push(0xD800);
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&wide));
+    let refused = chosen_folder_text(path).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidArgument);
 }

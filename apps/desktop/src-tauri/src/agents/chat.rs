@@ -935,6 +935,7 @@ fn resumed_process(context: &Prepared, conversation: String, token: String) -> L
             conversation,
         ],
         cwd: Some(context.directory()),
+        integration: false,
         env: vec![
             ("TAUMINUS_AGENT".into(), token),
             ("SSH_AUTH_SOCK".into(), String::new()),

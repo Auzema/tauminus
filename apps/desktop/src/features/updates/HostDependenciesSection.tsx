@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { Button, Select } from "@/design/index.ts";
+import { Cancelled, CheckCircle, NotInstalled, Offline, UpdateAvailable } from "@/design/icons.tsx";
 import { isBusy } from "@/features/settings-dialog/write.ts";
 import { InstallDialog } from "@/features/settings-dialog/InstallDialog.tsx";
 import type { HostChoice } from "@/features/settings-dialog/SettingsDialog.tsx";
@@ -29,6 +31,54 @@ const states: Record<HostDependencyView["status"], string> = {
   unsupported: "Unsupported",
   checkFailed: "Check failed",
 };
+
+/** Each state's mark, as the reference draws them. */
+const marks: Record<HostDependencyView["status"], ReactNode> = {
+  unknown: <NotInstalled aria-hidden="true" />,
+  notInstalled: <NotInstalled aria-hidden="true" />,
+  upToDate: <CheckCircle aria-hidden="true" />,
+  updateAvailable: <UpdateAvailable aria-hidden="true" />,
+  unsupported: <Cancelled aria-hidden="true" />,
+  checkFailed: <Offline aria-hidden="true" />,
+};
+
+/**
+ * One line of facts, as the reference writes it: "Installed 3.4, available 3.5.
+ * Source: apt. Needs sudo. Checked 13:50". Facts nobody has read are left out
+ * rather than written as Unknown. The versions keep their own element.
+ */
+function facts(row: HostDependencyView, runtime: boolean): ReactNode {
+  const parts: ReactNode[] = [];
+  const available =
+    runtime && row.availableVersion && row.availableVersion !== row.version
+      ? `, available ${row.availableVersion}`
+      : "";
+  parts.push(
+    row.version ? (
+      <span key="v">
+        Installed <span>{row.version}</span>
+        {available}
+      </span>
+    ) : (
+      <span key="v">
+        {row.status === "notInstalled" ? "Not installed" : "Installed version unknown"}
+        {available}
+      </span>
+    ),
+  );
+  if (row.source) parts.push(runtime ? `Source: ${row.source}` : row.source);
+  if (runtime && row.permission) parts.push(`Needs ${row.permission}`);
+  if (row.checkedMs !== null) parts.push(`Checked ${checkedAt(row.checkedMs)}`);
+  return parts.flatMap((part, i) => (i === 0 ? [part] : [". ", part]));
+}
+
+/** "13:50" today, the date otherwise, as the reference keeps it short. */
+function checkedAt(ms: number): string {
+  const at = new Date(ms);
+  return at.toDateString() === new Date().toDateString()
+    ? at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : at.toLocaleDateString();
+}
 
 function canUpdate(row: HostDependencyView, online: boolean, checking: boolean): string | null {
   if (!online) return "Host is offline";
@@ -63,20 +113,28 @@ export function HostDependenciesSection({ client, installs, hosts, scope }: Prop
       <div className="tm-set-subhead">
         <h3 className="tm-set-gh">Host dependencies</h3>
         {scope === undefined ? (
-          <Select
-            aria-label="Dependency host"
-            placeholder="Choose a host"
-            value={host ? selected : undefined}
-            onChange={setChoice}
-            options={[
-              { value: "local", label: local.name },
-              ...hosts.map((h) => ({ value: "host:" + h.id, label: h.name })),
-            ]}
-          />
+          <span className="tm-set-inline-label">
+            <span aria-hidden="true">Host</span>
+            <Select
+              aria-label="Dependency host"
+              placeholder="Choose a host"
+              value={host ? selected : undefined}
+              onChange={setChoice}
+              options={[
+                { value: "local", label: local.name },
+                ...hosts.map((h) => ({ value: "host:" + h.id, label: h.name })),
+              ]}
+            />
+          </span>
         ) : (
           <span>{host?.name}</span>
         )}
       </div>
+      {host && host.ssh !== false ? (
+        <p className="tm-set-desc">
+          {host.name}. Checks and installs run only on this host, and only when you click.
+        </p>
+      ) : null}
       {host &&
         (host.ssh === false ? (
           <p className="tm-set-note">Dependency checks require an SSH host or This computer.</p>
@@ -209,6 +267,18 @@ function HostInventory({
       : slot
         ? "Review the current operation first"
         : undefined;
+  const renderRow = (row: HostDependencyView) => (
+    <DependencyRow
+      key={row.id}
+      row={row}
+      blocked={blocked}
+      checkFailed={checkFailed}
+      online={online}
+      checking={checking}
+      canInstall={Boolean(installs)}
+      onRun={setDialog}
+    />
+  );
   return (
     <>
       <div className="tm-set-subhead">
@@ -233,61 +303,16 @@ function HostInventory({
           {error}
         </p>
       ) : null}
-      {rows.map((row) => {
-        const runtime = row.id === "tmux" ? "tmux" : row.id === "herdr" ? "herdr-core" : undefined;
-        const reason =
-          blocked ?? (checkFailed ? "Check the host again" : canUpdate(row, online, checking));
-        const action = row.action ?? (row.status === "notInstalled" ? "install" : "update");
-        return (
-          <section key={row.id} aria-label={labels[row.id] ?? row.id} className="tm-set-upd">
-            <div className="tm-set-subhead">
-              <h4>{labels[row.id] ?? row.id}</h4>
-              <output>{checkFailed ? "Check failed" : states[row.status]}</output>
-            </div>
-            <dl className="tm-set-kv">
-              <dt>Installed version</dt>
-              <dd>{row.version ?? "Unknown"}</dd>
-              {runtime ? (
-                <>
-                  <dt>Available version</dt>
-                  <dd>{row.availableVersion ?? "Unknown"}</dd>
-                </>
-              ) : null}
-              <dt>{runtime ? "Install source" : "Managed by"}</dt>
-              <dd>{row.source ?? "Unknown"}</dd>
-              {runtime ? (
-                <>
-                  <dt>Required permission</dt>
-                  <dd>{row.permission ?? "Unknown"}</dd>
-                  <dt>Compatibility</dt>
-                  <dd>{row.compatibility ?? "Unknown"}</dd>
-                </>
-              ) : null}
-              <dt>Last checked</dt>
-              <dd>{row.checkedMs === null ? "Never" : new Date(row.checkedMs).toLocaleString()}</dd>
-            </dl>
-            {row.reason ? <p className="tm-set-note">{row.reason}</p> : null}
-            <div>
-              {runtime && installs ? (
-                <Button
-                  size="sm"
-                  disabled={Boolean(reason)}
-                  {...(reason ? { reason } : {})}
-                  onClick={() => setDialog({ runtime, operation: action })}
-                >
-                  {action === "install" ? "Install" : "Update"}
-                </Button>
-              ) : null}
-              {row.instructions ? (
-                <details>
-                  <summary>Open instructions</summary>
-                  <p className="whitespace-pre-wrap">{row.instructions}</p>
-                </details>
-              ) : null}
-            </div>
-          </section>
-        );
-      })}
+      <DependencyList
+        title={null}
+        rows={rows.filter((row) => row.id === "tmux" || row.id === "herdr")}
+        render={renderRow}
+      />
+      <DependencyList
+        title={`Agent CLIs on ${name}`}
+        rows={rows.filter((row) => row.id !== "tmux" && row.id !== "herdr")}
+        render={renderRow}
+      />
       {dialog && installs ? (
         <InstallDialog
           client={installs}
@@ -309,5 +334,86 @@ function HostInventory({
         />
       ) : null}
     </>
+  );
+}
+
+function DependencyList({
+  title,
+  rows,
+  render,
+}: {
+  title: string | null;
+  rows: readonly HostDependencyView[];
+  render: (row: HostDependencyView) => ReactNode;
+}) {
+  if (rows.length === 0) return null;
+  return (
+    <>
+      {title ? <h3 className="tm-set-gh">{title}</h3> : null}
+      <div className="tm-deps">{rows.map(render)}</div>
+    </>
+  );
+}
+
+/** One dependency on one line, its actions at the right, as the reference lists them. */
+function DependencyRow({
+  row,
+  blocked,
+  checkFailed,
+  online,
+  checking,
+  canInstall,
+  onRun,
+}: {
+  row: HostDependencyView;
+  blocked: string | undefined;
+  checkFailed: boolean;
+  online: boolean;
+  checking: boolean;
+  canInstall: boolean;
+  onRun: (operation: Operation) => void;
+}) {
+  const [how, setHow] = useState(false);
+  const runtime = row.id === "tmux" ? "tmux" : row.id === "herdr" ? "herdr-core" : undefined;
+  const reason =
+    blocked ?? (checkFailed ? "Check the host again" : canUpdate(row, online, checking));
+  const action = row.action ?? (row.status === "notInstalled" ? "install" : "update");
+  const status = checkFailed ? "checkFailed" : row.status;
+  const label = labels[row.id] ?? row.id;
+  return (
+    <section aria-label={label} className="tm-dep">
+      <div className="tm-dep-main">
+        <strong>{label}</strong>
+        <output className="tm-dep-state" data-state={status}>
+          {marks[status]}
+          {states[status]}
+        </output>
+        <span className="tm-dep-meta">{facts(row, runtime !== undefined)}</span>
+        {runtime && row.compatibility ? (
+          <span className="tm-dep-meta">{row.compatibility}</span>
+        ) : null}
+      </div>
+      <div className="tm-dep-act">
+        {runtime && canInstall ? (
+          <Button
+            variant={reason ? "secondary" : "primary"}
+            disabled={Boolean(reason)}
+            {...(reason ? { reason } : {})}
+            onClick={() => onRun({ runtime, operation: action })}
+          >
+            {action === "install" ? "Install" : "Update"}
+          </Button>
+        ) : null}
+        {row.instructions ? (
+          <Button aria-expanded={how} onClick={() => setHow(!how)}>
+            {how ? "Hide instructions" : "Open instructions"}
+          </Button>
+        ) : null}
+      </div>
+      {row.reason ? <p className="tm-dep-why">{row.reason}</p> : null}
+      {how && row.instructions ? (
+        <p className="tm-dep-how whitespace-pre-wrap">{row.instructions}</p>
+      ) : null}
+    </section>
   );
 }

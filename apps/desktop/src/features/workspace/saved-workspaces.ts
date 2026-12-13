@@ -13,6 +13,7 @@ import {
   type Placement,
 } from "@/features/workspace/workspace.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
+import { SessionCommandError } from "@/ipc/index.ts";
 import type {
   LoadedWorkspaceView,
   PaneLaunchSpec,
@@ -21,6 +22,7 @@ import type {
   RecentsClient,
   SessionSpec,
   SessionKeyView,
+  WorkspaceSpec,
   WorkspacesClient,
 } from "@/ipc/index.ts";
 import type { WorkspaceAction, WindowState, WorkbenchOptions } from "@/app/window-state.ts";
@@ -67,17 +69,29 @@ function paneCountOf(tree: PaneTreeSpec): number {
   return tree.kind === "pane" ? 1 : tree.children.reduce((sum, c) => sum + paneCountOf(c), 0);
 }
 
+/** Leaf order survives template normalization and the assignment of fresh pane IDs. */
+function focusedPaneIndex(tree: PaneTreeSpec): number {
+  if (tree.kind === "pane") return 0;
+  const index = tree.focusedChild ?? 0;
+  const child = tree.children[index];
+  if (!child) return 0;
+  return (
+    tree.children.slice(0, index).reduce((sum, c) => sum + paneCountOf(c), 0) +
+    focusedPaneIndex(child)
+  );
+}
+
 /** A restored pane that opens nothing and says why. */
 function unavailablePane(label: string, message: string, saved: PaneLaunchSpec): SessionSpec {
   return { kind: "unavailable", label, message, saved };
 }
 
-/** Whether a pane shows a question: a password or host key, a failed connect, a production check. */
+/** Whether a pane shows a question: a password or host key, a paste, or a failed connect. */
 export function asksUser(terminal: TerminalController | undefined): boolean {
   if (!terminal) return false;
   return (
     terminal.getPrompt() !== undefined ||
-    terminal.getGuardRequest() !== undefined ||
+    terminal.getPasteRequest() !== undefined ||
     terminal.getStatus().kind === "failed"
   );
 }
@@ -585,7 +599,7 @@ export class SavedWorkspaces {
                   : "The previous agent terminal cannot be reattached. The remote process is unverified."
                 : launch.reason === "connectionNotSaved"
                   ? "This pane was opened over a connection typed in by hand, which is not kept. Choose a saved host to open it."
-                  : "This pane could not be opened again.",
+                  : "This pane cannot be restored. Choose New tab to start a new session.",
             launch,
           );
         default: {
@@ -759,6 +773,7 @@ export class SavedWorkspaces {
             restored: true,
             savedId: tab.id,
             ...(tab.folder != null ? { folder: tab.folder } : {}),
+            focusedPaneIndex: focusedPaneIndex(tab.tree),
           },
           serialPanes
             ? (spec) =>
@@ -841,6 +856,18 @@ export class SavedWorkspaces {
     return result(true);
   }
 
+  #workspaceSpec(): WorkspaceSpec {
+    const { workspace, runtimeTabs } = this.#app;
+    return workspaceSpecOf(
+      workspace.getSharedSnapshot(),
+      (pane) => workspace.terminal(pane)?.spec,
+      (pane) => runtimeTabs.isDetached(pane),
+      // A tmux control client saves one attachment. Another window may be
+      // first on reattach, so a window's name stays with its live pane.
+      (pane) => (workspace.terminal(pane)?.tmuxControlPane ? undefined : workspace.paneName(pane)),
+    );
+  }
+
   /**
    * Saves the open tabs on every change, from now on. Called once a restore
    * is settled and only when something usable is open: a snapshot held for
@@ -850,14 +877,20 @@ export class SavedWorkspaces {
   #startSaving(client: WorkspacesClient): void {
     this.#stopSaving?.();
     this.#stopSaving = undefined;
-    const saver = new WorkspaceSaver(client, () =>
-      workspaceSpecOf(
-        this.#app.workspace.getSharedSnapshot(),
-        (pane) => this.#app.workspace.terminal(pane)?.spec,
-        (pane) => this.#app.runtimeTabs.isDetached(pane),
-      ),
+    const saver = new WorkspaceSaver(
+      client,
+      () => this.#workspaceSpec(),
+      (error) => {
+        if (this.#drainWorkspace !== drain) return;
+        this.#app.toast(
+          error instanceof SessionCommandError && error.code === "limit_reached"
+            ? "The workspace is too large to save. Shorten a pane name or close a pane to retry."
+            : "Workspace changes could not be saved. The next change will retry the save.",
+        );
+      },
     );
-    this.#drainWorkspace = () => saver.drain();
+    const drain = () => saver.drain();
+    this.#drainWorkspace = drain;
     const stop = this.#app.workspace.subscribe(() => saver.changed());
     this.paneSpecChanged = () => saver.changed();
     this.#app.runtimeTabs.onKeptChange = this.paneSpecChanged;
@@ -889,19 +922,12 @@ export class SavedWorkspaces {
 
   async saveNamedWorkspace(name: string): Promise<void> {
     if (!this.#workspaceClient) throw new Error("Workspace storage is unavailable.");
-    await this.#workspaceClient.saveNamed(
-      name,
-      workspaceSpecOf(
-        this.#app.workspace.getSharedSnapshot(),
-        (pane) => this.#app.workspace.terminal(pane)?.spec,
-        (pane) => this.#app.runtimeTabs.isDetached(pane),
-      ),
-    );
+    await this.#workspaceClient.saveNamed(name, this.#workspaceSpec());
   }
 
   #switchingNamed = false;
 
-  async openNamedWorkspace(id: string): Promise<void> {
+  async openNamedWorkspace(id: string): Promise<boolean> {
     if (this.#switchingNamed) throw new Error("Another workspace is opening.");
     this.#switchingNamed = true;
     try {
@@ -910,7 +936,7 @@ export class SavedWorkspaces {
       const loaded = await client.loadNamed(id);
       if (loaded.failedTabs.length) throw new Error(loaded.failedTabs[0]!.why);
       await this.#drainWorkspace?.();
-      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return;
+      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return false;
       this.#planNamedSwitch(loaded);
       const opening: Promise<void>[] = [];
       this.#app.workspace.forEachTerminal((terminal) =>
@@ -934,7 +960,7 @@ export class SavedWorkspaces {
             this.#app.tabs.showTab(tab.id);
             this.#app.workspace.focusPane(pending);
             this.#app.toast("Answer the SSH prompt, then open the workspace again.");
-            return;
+            return false;
           }
         }
         throw error;
@@ -948,7 +974,7 @@ export class SavedWorkspaces {
       const failure = outcomes.find((outcome) => outcome.status === "rejected");
       if (failure)
         throw new Error(`Could not detach the current session: ${messageOf(failure.reason)}`);
-      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return;
+      if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return false;
       // A process can exit or a tab can change while the backend detaches its client.
       for (
         let pending = this.#app.terminalInput.broadcast.clearForLayoutChange();
@@ -957,7 +983,8 @@ export class SavedWorkspaces {
       ) {
         // oxlint-disable-next-line no-await-in-loop -- a pane may rejoin while a previous removal is pending.
         await pending;
-        if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open") return;
+        if (this.#workspaceClient !== client || this.#state.workspaceAction !== "open")
+          return false;
       }
       const reuse = this.#planNamedSwitch(loaded);
       this.#stopSaving?.();
@@ -966,7 +993,8 @@ export class SavedWorkspaces {
       const result = this.#openSaved(loaded, undefined, reuse);
       if (result.saving) this.#startSaving(client);
       this.#app.start.setRestore({ kind: "open" });
-      this.closeStart();
+      this.closeStart(false);
+      return true;
     } finally {
       this.#switchingNamed = false;
     }

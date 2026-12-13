@@ -1,1 +1,65 @@
-{"n":["ps"],"d":"Report a snapshot of the current processes","o":[{"n":["-A","-e"],"d":"Select all processes"},{"n":["-a"],"d":"Select all processes except both session leaders","a":[{"n":"getsid"}]},{"n":["-d"],"d":"Select all processes except session leaders"},{"n":["--deselect"],"d":"Select all processes except those that fulfill the specified conditions"},{"n":["-N"],"d":"Select all processes except those that fulfill the specified conditions (negates the selection)"},{"n":["--pid"],"d":"Select by process ID","a":[{"n":"pidlist"}]},{"n":["--ppid"],"d":"Select by parent process ID. This selects the processes with a parent process ID in pidlist","a":[{"n":"pidlist"}]},{"n":["--sid"],"d":"Select by session ID","a":[{"n":"sesslist"}]},{"n":["--tty"],"d":"Select by terminal","a":[{"n":"ttylist"}]},{"n":["U"],"d":"Select by effective user ID (EUID) or name","a":[{"n":"userlist"}]},{"n":["-U"],"d":"Select by real user ID (RUID) or name","a":[{"n":"userlist"}]},{"n":["-u"],"d":"Select by effective user ID (EUID) or name","a":[{"n":"userlist"}]},{"n":["--User"],"d":"Select by real user ID (RUID) or name","a":[{"n":"userlist"}]},{"n":["--user"],"d":"Select by effective user ID (EUID) or name","a":[{"n":"userlist"}]},{"n":["-c"],"d":"Show different scheduler information for the -l option"},{"n":["--context"],"d":"Display security context format (for SE Linux)"},{"n":["-f"],"d":"Do full-format listing"},{"n":["-F"],"d":"Extra full format"},{"n":["--format","-o","o"],"a":[{"n":"format"}],"r":1},{"n":["-M","Z"],"d":"(for SE Linux)"},{"n":["-y","-l"]},{"n":["--cols"],"d":"Set screen width","a":[{"n":"n"}]},{"n":["--columns"],"d":"Set screen width","a":[{"n":"n"}]},{"n":["--cumulative"],"d":"Include some dead child process data (as a sum with the parent)"},{"n":["--forest"],"d":"ASCII art process tree"},{"n":["-H"],"d":"Show process hierarchy (forest)"},{"n":["--headers"],"d":"Repeat header lines, one per page of output"},{"n":["-n"],"d":"Set namelist file","a":[{"n":"namelist"}]},{"n":["--lines"],"d":"Set screen height","a":[{"n":"n"}]},{"n":["--no-headers","--no-heading"],"d":"Print no header line at all"},{"n":["--rows"],"d":"Set screen height","a":[{"n":"n"}]},{"n":["--sort"],"d":"Specify sorting order","a":[{"n":"spec"}]},{"n":["--width"],"d":"Set screen width","a":[{"n":"n"}]},{"n":["-L"],"d":"Show threads, possibly with LWP and NLWP columns"},{"n":["-T"],"d":"Show threads, possibly with SPID column"},{"n":["--help"],"d":"Print a help message"},{"n":["--info"],"d":"Print debugging info"},{"n":["--version"],"d":"Print the procps version"}]}
+{
+  "n": ["ps"],
+  "d": "Report a snapshot of the current processes",
+  "o": [
+    { "n": ["-A", "-e"], "d": "Select all processes" },
+    {
+      "n": ["-a"],
+      "d": "Select all processes except both session leaders",
+      "a": [{ "n": "getsid" }]
+    },
+    { "n": ["-d"], "d": "Select all processes except session leaders" },
+    {
+      "n": ["--deselect"],
+      "d": "Select all processes except those that fulfill the specified conditions"
+    },
+    {
+      "n": ["-N"],
+      "d": "Select all processes except those that fulfill the specified conditions (negates the selection)"
+    },
+    { "n": ["--pid"], "d": "Select by process ID", "a": [{ "n": "pidlist" }] },
+    {
+      "n": ["--ppid"],
+      "d": "Select by parent process ID. This selects the processes with a parent process ID in pidlist",
+      "a": [{ "n": "pidlist" }]
+    },
+    { "n": ["--sid"], "d": "Select by session ID", "a": [{ "n": "sesslist" }] },
+    { "n": ["--tty"], "d": "Select by terminal", "a": [{ "n": "ttylist" }] },
+    { "n": ["U"], "d": "Select by effective user ID (EUID) or name", "a": [{ "n": "userlist" }] },
+    { "n": ["-U"], "d": "Select by real user ID (RUID) or name", "a": [{ "n": "userlist" }] },
+    { "n": ["-u"], "d": "Select by effective user ID (EUID) or name", "a": [{ "n": "userlist" }] },
+    { "n": ["--User"], "d": "Select by real user ID (RUID) or name", "a": [{ "n": "userlist" }] },
+    {
+      "n": ["--user"],
+      "d": "Select by effective user ID (EUID) or name",
+      "a": [{ "n": "userlist" }]
+    },
+    { "n": ["-c"], "d": "Show different scheduler information for the -l option" },
+    { "n": ["--context"], "d": "Display security context format (for SE Linux)" },
+    { "n": ["-f"], "d": "Do full-format listing" },
+    { "n": ["-F"], "d": "Extra full format" },
+    { "n": ["--format", "-o", "o"], "a": [{ "n": "format" }], "r": 1 },
+    { "n": ["-M", "Z"], "d": "(for SE Linux)" },
+    { "n": ["-y", "-l"] },
+    { "n": ["--cols"], "d": "Set screen width", "a": [{ "n": "n" }] },
+    { "n": ["--columns"], "d": "Set screen width", "a": [{ "n": "n" }] },
+    {
+      "n": ["--cumulative"],
+      "d": "Include some dead child process data (as a sum with the parent)"
+    },
+    { "n": ["--forest"], "d": "ASCII art process tree" },
+    { "n": ["-H"], "d": "Show process hierarchy (forest)" },
+    { "n": ["--headers"], "d": "Repeat header lines, one per page of output" },
+    { "n": ["-n"], "d": "Set namelist file", "a": [{ "n": "namelist" }] },
+    { "n": ["--lines"], "d": "Set screen height", "a": [{ "n": "n" }] },
+    { "n": ["--no-headers", "--no-heading"], "d": "Print no header line at all" },
+    { "n": ["--rows"], "d": "Set screen height", "a": [{ "n": "n" }] },
+    { "n": ["--sort"], "d": "Specify sorting order", "a": [{ "n": "spec" }] },
+    { "n": ["--width"], "d": "Set screen width", "a": [{ "n": "n" }] },
+    { "n": ["-L"], "d": "Show threads, possibly with LWP and NLWP columns" },
+    { "n": ["-T"], "d": "Show threads, possibly with SPID column" },
+    { "n": ["--help"], "d": "Print a help message" },
+    { "n": ["--info"], "d": "Print debugging info" },
+    { "n": ["--version"], "d": "Print the procps version" }
+  ]
+}

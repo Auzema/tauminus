@@ -18,8 +18,7 @@ use super::status_subscriptions::app_with_events;
 use super::{SecretFlowCanaries, call, project_with_remote, save_password_identity};
 
 #[cfg(target_os = "linux")]
-#[path = "../../../../../crates/tauminus-ssh/tests/support/mod.rs"]
-mod sshd;
+use super::sshd;
 
 const MASTER: &str = "fixture-228-transfer-vault-master";
 const PASSWORD: &str = "fixture-228-transfer-identity-password";
@@ -28,11 +27,11 @@ const BODY_ONLY: &str = "fixture-228-transfer-body-only";
 const NOTE: &str = "notes.txt";
 const WAIT: Duration = Duration::from_secs(10);
 
-fn queue_note(app: &App<MockRuntime>, source: &Path, into: &Path) -> u64 {
+fn queue_note(app: &App<MockRuntime>, plan: u32, source: &Path, into: &Path) -> u64 {
     call(
         app,
         "transfer_sftp_file",
-        json!({"spec": {"from": null, "path": source, "to": null, "into": into,
+        json!({"plan": plan, "spec": {"from": null, "path": source, "to": null, "into": into,
             "name": NOTE, "replace": null}}),
     )
     .unwrap()
@@ -62,6 +61,7 @@ fn expect_completion(events: &mut broadcast::Receiver<(Option<HostId>, TransferN
 
 fn copy_folder(
     app: &App<MockRuntime>,
+    plan: u32,
     source: &Path,
     into: &Path,
     events: &mut broadcast::Receiver<(Option<HostId>, TransferNotice)>,
@@ -69,7 +69,7 @@ fn copy_folder(
     let staged = call(
         app,
         "local_change",
-        json!({"change": {"kind": "transferMkdir", "parent": into, "name": "release",
+        json!({"plan": plan, "change": {"kind": "transferMkdir", "parent": into, "name": "release",
             "local_source": true, "mode": null, "modified": null}}),
     )
     .unwrap();
@@ -77,7 +77,12 @@ fn copy_folder(
     call(app, "transfer_pause", json!({"id": folder})).unwrap();
     assert_eq!(transfer_row(app, folder)["status"]["kind"], "paused");
 
-    let child = queue_note(app, source, Path::new(staged["workPath"].as_str().unwrap()));
+    let child = queue_note(
+        app,
+        plan,
+        source,
+        Path::new(staged["workPath"].as_str().unwrap()),
+    );
     expect_completion(events);
     let file = transfer_row(app, child);
     assert_eq!(file["status"]["kind"], "completed");
@@ -102,7 +107,7 @@ fn copy_folder(
     call(
         app,
         "local_change",
-        json!({"change": {"kind": "sealDirectory", "id": folder, "children": [child]}}),
+        json!({"plan": plan, "change": {"kind": "sealDirectory", "id": folder, "children": [child]}}),
     )
     .unwrap();
     expect_completion(events);
@@ -112,11 +117,11 @@ fn copy_folder(
     assert_eq!(transfer_row(app, child)["publicationPending"], false);
 }
 
-fn copy_again(app: &App<MockRuntime>, source: &Path, into: &Path) -> u64 {
+fn copy_again(app: &App<MockRuntime>, plan: u32, source: &Path, into: &Path) -> u64 {
     let existing = call(
         app,
         "transfer_existing_entries",
-        json!({"id": null, "folder": into, "names": [NOTE], "fingerprint": true}),
+        json!({"plan": plan, "id": null, "folder": into, "names": [NOTE], "fingerprint": true}),
     )
     .unwrap();
     assert_eq!(existing.as_array().unwrap().len(), 1);
@@ -127,7 +132,7 @@ fn copy_again(app: &App<MockRuntime>, source: &Path, into: &Path) -> u64 {
         existing[0]["digest"].as_str().map(str::len),
         replaceable.then_some(64)
     );
-    let id = queue_note(app, source, into);
+    let id = queue_note(app, plan, source, into);
     let deadline = Instant::now() + WAIT;
     let revision = loop {
         let row = transfer_row(app, id);
@@ -215,14 +220,17 @@ fn local_project_transfer_reports_progress_and_preserves_both_copies() {
     assert_eq!(note["name"], NOTE);
     assert_eq!(note["kind"], "file");
     let source = source.join(note["rawName"].as_str().unwrap());
+    // The native user selection precedes enqueue, as it does in the SFTP pane.
+    let grants = app.state::<crate::files::grants::TransferGrants>();
+    let plan = grants.selected_plan(&source, &into);
     let mut events = app.state::<Arc<Files>>().notice_events();
-    copy_folder(&app, &source, &into, &mut events);
+    copy_folder(&app, plan, &source, &into, &mut events);
 
     let folder = into.join("release");
     let original = folder.join(NOTE);
     assert_eq!(fs::read(&original).unwrap(), body.as_bytes());
     fs::write(&original, b"locally edited notes\n").unwrap();
-    let duplicate = copy_again(&app, &source, &folder);
+    let duplicate = copy_again(&app, plan, &source, &folder);
     expect_completion(&mut events);
     let copy = folder.join("notes (1).txt");
     let row = transfer_row(&app, duplicate);
@@ -293,11 +301,15 @@ fn transfer_upload_replies_exclude_vault_secrets() {
     let body = b"Release notes\n";
     fs::write(&source, body).unwrap();
     fs::create_dir(&into).unwrap();
+    // The user picked the file and approved the remote folder, as the SFTP pane asks.
+    let plan = app
+        .state::<crate::files::grants::TransferGrants>()
+        .upload_plan(&source, u32::try_from(session).unwrap(), &into);
     let upload = || {
         call(
             &app,
             "transfer_upload",
-            json!({"id": session, "local": source, "into": into, "overwrite": false}),
+            json!({"id": session, "local": source, "into": into, "overwrite": false, "plan": plan}),
         )
     };
     let mut notices = app.state::<Arc<Files>>().notice_events();
@@ -316,6 +328,15 @@ fn transfer_upload_replies_exclude_vault_secrets() {
     assert_eq!(row["status"]["kind"], "completed");
     assert_eq!(fs::read(into.join(NOTE)).unwrap(), body);
 
+    // Closing the session ends its approval of the remote folder.
     call(&app, "sftp_close", json!({"id": session})).unwrap();
-    assert_eq!(upload().unwrap_err()["code"], "not_found");
+    assert_eq!(upload().unwrap_err(), closed_session_refusal());
+}
+
+/// The reply to a transfer into a folder of a closed SFTP session: closing
+/// it released the remote folders approved in every plan.
+#[cfg(target_os = "linux")]
+pub(super) fn closed_session_refusal() -> Value {
+    json!({"code": "invalid_argument",
+        "message": "Choose this transfer location in the native dialog", "class": null})
 }

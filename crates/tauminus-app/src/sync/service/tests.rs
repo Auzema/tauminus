@@ -280,8 +280,8 @@ async fn one_sync_runs_at_a_time_and_leaving_waits_for_it() {
         service.status().await,
         Status {
             setup: Setup::Off,
-            preferences: Default::default(),
-            history: Default::default(),
+            preferences: crate::ports::SyncPreferences::default(),
+            history: crate::ports::SyncHistory::default(),
             offline: false,
             running: false,
             last: None

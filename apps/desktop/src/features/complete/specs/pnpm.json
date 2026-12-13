@@ -1,1 +1,1077 @@
-{"n":["pnpm"],"d":"Fast, disk space efficient package manager","s":[{"n":["add"],"d":"Installs a package and any packages that it depends on. By default, any new package is installed as a production depend…","o":[{"n":["--offline"],"d":"If true, pnpm will use only packages already available in the store. If a package won't be found locally, the installat…"},{"n":["--prefer-offline"],"d":"If true, staleness checks for cached data will be bypassed, but missing data will be requested from the server. To forc…"},{"n":["--ignore-scripts"],"d":"Do not execute any scripts defined in the project package.json and its dependencies"},{"n":["--reporter"],"d":"Allows you to choose the reporter that will log debug info to the terminal about the installation progress","a":[{"n":"Reporter Type","s":[{"n":"silent"},{"n":"default"},{"n":"append-only"},{"n":"ndjson"}]}]},{"n":["-P","--save-prod"],"d":"Install the specified packages as regular dependencies"},{"n":["-D","--save-dev"],"d":"Install the specified packages as devDependencies"},{"n":["-O","--save-optional"],"d":"Install the specified packages as optionalDependencies"},{"n":["--no-save"],"d":"Prevents saving to `dependencies`"},{"n":["-E","--save-exact"],"d":"Saved dependencies will be configured with an exact version rather than using pnpm's default semver range operator"},{"n":["--save-peer"],"d":"Using --save-peer will add one or more packages to peerDependencies and install them as dev dependencies"},{"n":["--ignore-workspace-root-check","-W#"],"d":"Adding a new dependency to the root workspace package fails, unless the --ignore-workspace-root-check or -W flag is use…"},{"n":["--global","-g"],"d":"Install a package globally"},{"n":["--workspace"],"d":"Only adds the new dependency if it is found in the workspace"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"package","v":1}]},{"n":["install","i"],"d":"Pnpm install is used to install all dependencies for a project. In a CI environment, installation fails if a lockfile i…","a":[{"n":"package","o":1,"v":1}]},{"n":["install-test","it"],"d":"Runs pnpm install followed immediately by pnpm test. It takes exactly the same arguments as pnpm install","o":[{"n":["--offline"],"d":"If true, pnpm will use only packages already available in the store. If a package won't be found locally, the installat…"},{"n":["--prefer-offline"],"d":"If true, staleness checks for cached data will be bypassed, but missing data will be requested from the server. To forc…"},{"n":["--ignore-scripts"],"d":"Do not execute any scripts defined in the project package.json and its dependencies"},{"n":["--reporter"],"d":"Allows you to choose the reporter that will log debug info to the terminal about the installation progress","a":[{"n":"Reporter Type","s":[{"n":"silent"},{"n":"default"},{"n":"append-only"},{"n":"ndjson"}]}]},{"n":["-P","--save-prod"],"d":"Pnpm will not install any package listed in devDependencies if the NODE_ENV environment variable is set to production. …"},{"n":["-D","--save-dev"],"d":"Only devDependencies are installed regardless of the NODE_ENV"},{"n":["--no-optional"],"d":"OptionalDependencies are not installed"},{"n":["--lockfile-only"],"d":"When used, only updates pnpm-lock.yaml and package.json instead of checking node_modules and downloading dependencies"},{"n":["--frozen-lockfile"],"d":"If true, pnpm doesn't generate a lockfile and fails to install if the lockfile is out of sync with the manifest / an up…"},{"n":["--use-store-server"],"d":"Starts a store server in the background. The store server will keep running after installation is done. To stop the sto…"},{"n":["--shamefully-hoist"],"d":"Creates a flat node_modules structure, similar to that of npm or yarn. WARNING: This is highly discouraged"}]},{"n":["update","upgrade","up"],"d":"Pnpm update updates packages to their latest version based on the specified range. When used without arguments, updates…","o":[{"n":["--recursive","-r"],"d":"Concurrently runs update in all subdirectories with a package.json (excluding node_modules)"},{"n":["--latest","-L"],"d":"Ignores the version range specified in package.json. Instead, the version specified by the latest tag will be used (pot…"},{"n":["--global"],"d":"Update global packages"},{"n":["-P","--save-prod"],"d":"Only update packages in dependencies and optionalDependencies"},{"n":["-D","--save-dev"],"d":"Only update packages in devDependencies"},{"n":["--no-optional"],"d":"Don't update packages in optionalDependencies"},{"n":["--interactive","-i"],"d":"Show outdated dependencies and select which ones to update"},{"n":["--workspace"],"d":"Tries to link all packages from the workspace. Versions are updated to match the versions of packages inside the worksp…"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Package","o":1,"v":1}]},{"n":["remove","rm","uninstall","un"],"d":"Removes packages from node_modules and from the project's package.json","o":[{"n":["--recursive","-r"],"d":"When used inside a workspace, removes a dependency (or dependencies) from every workspace package. When used not inside…"},{"n":["--global"],"d":"Remove a global package"},{"n":["-P","--save-prod"],"d":"Only remove the dependency from dependencies"},{"n":["-D","--save-dev"],"d":"Only remove the dependency from devDependencies"},{"n":["--save-optional","-O"],"d":"Only remove the dependency from optionalDependencies"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Package","v":1}]},{"n":["link","ln"],"d":"Makes the current local package accessible system-wide, or in another location","o":[{"n":["--dir","-C"],"d":"Changes the link location to <dir>"},{"n":["--global"],"d":"Links the specified package (<pkg>) from global node_modules to the node_nodules of package from where this command was…"}],"a":[{"n":"Package","v":1},{"t":"f"}]},{"n":["unlink"],"d":"Unlinks a system-wide package (inverse of pnpm link). If called without arguments, all linked dependencies will be unli…","o":[{"n":["--recursive","-r"],"d":"Unlink in every package found in subdirectories or in every workspace package, when executed inside a workspace"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Package","v":1},{"t":"f"}]},{"n":["import"],"d":"Pnpm import generates a pnpm-lock.yaml from an npm package-lock.json (or npm-shrinkwrap.json) file"},{"n":["rebuild","rb"],"d":"Rebuild a package","o":[{"n":["--recursive","-r"],"d":"This command runs the pnpm rebuild command in every package of the monorepo"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Package","v":1},{"t":"f"}]},{"n":["prune"],"d":"Removes unnecessary packages","o":[{"n":["--prod"],"d":"Remove the packages specified in devDependencies"},{"n":["--no-optional"],"d":"Remove the packages specified in optionalDependencies"}]},{"n":["fetch"],"d":"EXPERIMENTAL FEATURE: Fetch packages from a lockfile into virtual store, package manifest is ignored: https://pnpm.io/c…","o":[{"n":["--prod"],"d":"Development packages will not be fetched"},{"n":["--dev"],"d":"Only development packages will be fetched"}]},{"n":["patch"],"d":"This command will cause a package to be extracted in a temporary directory intended to be editable at will","o":[{"n":["--edit-dir"],"d":"The package that needs to be patched will be extracted to this directory"}],"a":[{"n":"package"}]},{"n":["patch-commit"],"d":"Generate a patch out of a directory","a":[{"n":"dir"}]},{"n":["patch-remove"],"a":[{"n":"package","v":1}]},{"n":["audit"],"d":"Checks for known security issues with the installed packages. If security issues are found, try to update your dependen…","o":[{"n":["--audit-level"],"d":"Only print advisories with severity greater than or equal to <severity>","a":[{"n":"Audit Level","s":[{"n":"low"},{"n":"moderate"},{"n":"high"},{"n":"critical"}]}]},{"n":["--fix"],"d":"Add overrides to the package.json file in order to force non-vulnerable versions of the dependencies"},{"n":["--json"],"d":"Output audit report in JSON format"},{"n":["--dev","-D"],"d":"Only audit dev dependencies"},{"n":["--prod","-P"],"d":"Only audit production dependencies"},{"n":["--no-optional"],"d":"Don't audit optionalDependencies"},{"n":["--ignore-registry-errors"],"d":"If the registry responds with a non-200 status code, the process should exit with 0. So the process will fail only if t…"}]},{"n":["list","ls"],"d":"This command will output all the versions of packages that are installed, as well as their dependencies, in a tree-stru…","o":[{"n":["--recursive","-r"],"d":"Perform command on every package in subdirectories or on every workspace package, when executed inside a workspace"},{"n":["--json"],"d":"Log output in JSON format"},{"n":["--long"],"d":"Show extended information"},{"n":["--parseable"],"d":"Outputs package directories in a parseable format instead of their tree view"},{"n":["--global"],"d":"List packages in the global install directory instead of in the current project"},{"n":["--depth"],"d":"Max display depth of the dependency tree. pnpm ls --depth 0 will list direct dependencies only. pnpm ls --depth -1 will…","a":[{"n":"number"}]},{"n":["--dev","-D"],"d":"Only list dev dependencies"},{"n":["--prod","-P"],"d":"Only list production dependencies"},{"n":["--no-optional"],"d":"Don't list optionalDependencies"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}]},{"n":["outdated"],"d":"Checks for outdated packages. The check can be limited to a subset of the installed packages by providing arguments (pa…","o":[{"n":["--recursive","-r"],"d":"Check for outdated dependencies in every package found in subdirectories, or in every workspace package when executed i…"},{"n":["--long"],"d":"Print details"},{"n":["--global"],"d":"List outdated global packages"},{"n":["--no-table"],"d":"Prints the outdated dependencies in a list format instead of the default table. Good for small consoles"},{"n":["--compatible"],"d":"Prints only versions that satisfy specifications in package.json"},{"n":["--dev","-D"],"d":"Only list dev dependencies"},{"n":["--prod","-P"],"d":"Only list production dependencies"},{"n":["--no-optional"],"d":"Doesn't check optionalDependencies"}]},{"n":["why"],"d":"Shows all packages that depend on the specified package","o":[{"n":["--recursive","-r"],"d":"Show the dependency tree for the specified package on every package in subdirectories or on every workspace package whe…"},{"n":["--json"],"d":"Log output in JSON format"},{"n":["--long"],"d":"Show verbose output"},{"n":["--parseable"],"d":"Show parseable output instead of tree view"},{"n":["--global"],"d":"List packages in the global install directory instead of in the current project"},{"n":["--dev","-D"],"d":"Only display the dependency tree for packages in devDependencies"},{"n":["--prod","-P"],"d":"Only display the dependency tree for packages in dependencies"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Scripts","v":1}]},{"n":["run","run-script"],"d":"Runs a script defined in the package's manifest file","o":[{"n":["-r","--recursive"],"d":"This runs an arbitrary command from each package's \"scripts\" object. If a package doesn't have the command, it is skipp…"},{"n":["--if-present"],"d":"You can use the --if-present flag to avoid exiting with a non-zero exit code when the script is undefined. This lets yo…"},{"n":["--parallel"],"d":"Completely disregard concurrency and topological sorting, running a given script immediately in all matching packages w…"},{"n":["--stream"],"d":"Stream output from child processes immediately, prefixed with the originating package directory. This allows output fro…"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Scripts","v":1}]},{"n":["exec"],"d":"Execute a shell command in scope of a project. node_modules/.bin is added to the PATH, so pnpm exec allows executing co…","o":[{"n":["-r","--recursive"],"d":"Execute the shell command in every project of the workspace. The name of the current package is available through the e…"},{"n":["--parallel"],"d":"Completely disregard concurrency and topological sorting, running a given script immediately in all matching packages w…"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Scripts","v":1}]},{"n":["test","t","tst"],"d":"Runs an arbitrary command specified in the package's test property of its scripts object. The intended usage of the pro…"},{"n":["start"],"d":"Runs an arbitrary command specified in the package's start property of its scripts object. If no start property is spec…"},{"n":["publish"],"d":"Publishes a package to the registry. When publishing a package inside a workspace, the LICENSE file from the root of th…","o":[{"n":["--tag"],"d":"Publishes the package with the given tag. By default, pnpm publish updates the latest tag","a":[{"n":"<tag>"}]},{"n":["--dry-run"],"d":"Does everything a publish would do except actually publishing to the registry"},{"n":["--ignore-scripts"],"d":"Ignores any publish related lifecycle scripts (prepublishOnly, postpublish, and the like)"},{"n":["--no-git-checks"],"d":"Don't check if current branch is your publish branch, clean, and up-to-date"},{"n":["--access"],"d":"Tells the registry whether the published package should be public or restricted","a":[{"n":"Type","s":[{"n":"public"},{"n":"private"}]}]},{"n":["--force"],"d":"Try to publish packages even if their current version is already found in the registry"},{"n":["--report-summary"],"d":"Save the list of published packages to pnpm-publish-summary.json. Useful when some other tooling is used to report the …"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Branch"}]},{"n":["recursive","m","multi","-r"],"d":"Runs a pnpm command recursively on all subdirectories in the package or every available workspace","s":[{"n":["add"],"d":"Installs a package and any packages that it depends on. By default, any new package is installed as a production depend…","o":[{"n":["--offline"],"d":"If true, pnpm will use only packages already available in the store. If a package won't be found locally, the installat…"},{"n":["--prefer-offline"],"d":"If true, staleness checks for cached data will be bypassed, but missing data will be requested from the server. To forc…"},{"n":["--ignore-scripts"],"d":"Do not execute any scripts defined in the project package.json and its dependencies"},{"n":["--reporter"],"d":"Allows you to choose the reporter that will log debug info to the terminal about the installation progress","a":[{"n":"Reporter Type","s":[{"n":"silent"},{"n":"default"},{"n":"append-only"},{"n":"ndjson"}]}]},{"n":["-P","--save-prod"],"d":"Install the specified packages as regular dependencies"},{"n":["-D","--save-dev"],"d":"Install the specified packages as devDependencies"},{"n":["-O","--save-optional"],"d":"Install the specified packages as optionalDependencies"},{"n":["--no-save"],"d":"Prevents saving to `dependencies`"},{"n":["-E","--save-exact"],"d":"Saved dependencies will be configured with an exact version rather than using pnpm's default semver range operator"},{"n":["--save-peer"],"d":"Using --save-peer will add one or more packages to peerDependencies and install them as dev dependencies"},{"n":["--ignore-workspace-root-check","-W#"],"d":"Adding a new dependency to the root workspace package fails, unless the --ignore-workspace-root-check or -W flag is use…"},{"n":["--global","-g"],"d":"Install a package globally"},{"n":["--workspace"],"d":"Only adds the new dependency if it is found in the workspace"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"package","v":1}]},{"n":["install","i"],"d":"Pnpm install is used to install all dependencies for a project. In a CI environment, installation fails if a lockfile i…","a":[{"n":"package","o":1,"v":1}]},{"n":["update","upgrade","up"],"d":"Pnpm update updates packages to their latest version based on the specified range. When used without arguments, updates…","o":[{"n":["--recursive","-r"],"d":"Concurrently runs update in all subdirectories with a package.json (excluding node_modules)"},{"n":["--latest","-L"],"d":"Ignores the version range specified in package.json. Instead, the version specified by the latest tag will be used (pot…"},{"n":["--global"],"d":"Update global packages"},{"n":["-P","--save-prod"],"d":"Only update packages in dependencies and optionalDependencies"},{"n":["-D","--save-dev"],"d":"Only update packages in devDependencies"},{"n":["--no-optional"],"d":"Don't update packages in optionalDependencies"},{"n":["--interactive","-i"],"d":"Show outdated dependencies and select which ones to update"},{"n":["--workspace"],"d":"Tries to link all packages from the workspace. Versions are updated to match the versions of packages inside the worksp…"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Package","o":1,"v":1}]},{"n":["remove","rm","uninstall","un"],"d":"Removes packages from node_modules and from the project's package.json","o":[{"n":["--recursive","-r"],"d":"When used inside a workspace, removes a dependency (or dependencies) from every workspace package. When used not inside…"},{"n":["--global"],"d":"Remove a global package"},{"n":["-P","--save-prod"],"d":"Only remove the dependency from dependencies"},{"n":["-D","--save-dev"],"d":"Only remove the dependency from devDependencies"},{"n":["--save-optional","-O"],"d":"Only remove the dependency from optionalDependencies"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Package","v":1}]},{"n":["unlink"],"d":"Unlinks a system-wide package (inverse of pnpm link). If called without arguments, all linked dependencies will be unli…","o":[{"n":["--recursive","-r"],"d":"Unlink in every package found in subdirectories or in every workspace package, when executed inside a workspace"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Package","v":1},{"t":"f"}]},{"n":["rebuild","rb"],"d":"Rebuild a package","o":[{"n":["--recursive","-r"],"d":"This command runs the pnpm rebuild command in every package of the monorepo"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Package","v":1},{"t":"f"}]},{"n":["list","ls"],"d":"This command will output all the versions of packages that are installed, as well as their dependencies, in a tree-stru…","o":[{"n":["--recursive","-r"],"d":"Perform command on every package in subdirectories or on every workspace package, when executed inside a workspace"},{"n":["--json"],"d":"Log output in JSON format"},{"n":["--long"],"d":"Show extended information"},{"n":["--parseable"],"d":"Outputs package directories in a parseable format instead of their tree view"},{"n":["--global"],"d":"List packages in the global install directory instead of in the current project"},{"n":["--depth"],"d":"Max display depth of the dependency tree. pnpm ls --depth 0 will list direct dependencies only. pnpm ls --depth -1 will…","a":[{"n":"number"}]},{"n":["--dev","-D"],"d":"Only list dev dependencies"},{"n":["--prod","-P"],"d":"Only list production dependencies"},{"n":["--no-optional"],"d":"Don't list optionalDependencies"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}]},{"n":["outdated"],"d":"Checks for outdated packages. The check can be limited to a subset of the installed packages by providing arguments (pa…","o":[{"n":["--recursive","-r"],"d":"Check for outdated dependencies in every package found in subdirectories, or in every workspace package when executed i…"},{"n":["--long"],"d":"Print details"},{"n":["--global"],"d":"List outdated global packages"},{"n":["--no-table"],"d":"Prints the outdated dependencies in a list format instead of the default table. Good for small consoles"},{"n":["--compatible"],"d":"Prints only versions that satisfy specifications in package.json"},{"n":["--dev","-D"],"d":"Only list dev dependencies"},{"n":["--prod","-P"],"d":"Only list production dependencies"},{"n":["--no-optional"],"d":"Doesn't check optionalDependencies"}]},{"n":["why"],"d":"Shows all packages that depend on the specified package","o":[{"n":["--recursive","-r"],"d":"Show the dependency tree for the specified package on every package in subdirectories or on every workspace package whe…"},{"n":["--json"],"d":"Log output in JSON format"},{"n":["--long"],"d":"Show verbose output"},{"n":["--parseable"],"d":"Show parseable output instead of tree view"},{"n":["--global"],"d":"List packages in the global install directory instead of in the current project"},{"n":["--dev","-D"],"d":"Only display the dependency tree for packages in devDependencies"},{"n":["--prod","-P"],"d":"Only display the dependency tree for packages in dependencies"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Scripts","v":1}]},{"n":["run","run-script"],"d":"Runs a script defined in the package's manifest file","o":[{"n":["-r","--recursive"],"d":"This runs an arbitrary command from each package's \"scripts\" object. If a package doesn't have the command, it is skipp…"},{"n":["--if-present"],"d":"You can use the --if-present flag to avoid exiting with a non-zero exit code when the script is undefined. This lets yo…"},{"n":["--parallel"],"d":"Completely disregard concurrency and topological sorting, running a given script immediately in all matching packages w…"},{"n":["--stream"],"d":"Stream output from child processes immediately, prefixed with the originating package directory. This allows output fro…"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Scripts","v":1}]},{"n":["exec"],"d":"Execute a shell command in scope of a project. node_modules/.bin is added to the PATH, so pnpm exec allows executing co…","o":[{"n":["-r","--recursive"],"d":"Execute the shell command in every project of the workspace. The name of the current package is available through the e…"},{"n":["--parallel"],"d":"Completely disregard concurrency and topological sorting, running a given script immediately in all matching packages w…"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Scripts","v":1}]},{"n":["test","t","tst"],"d":"Runs an arbitrary command specified in the package's test property of its scripts object. The intended usage of the pro…"},{"n":["publish"],"d":"Publishes a package to the registry. When publishing a package inside a workspace, the LICENSE file from the root of th…","o":[{"n":["--tag"],"d":"Publishes the package with the given tag. By default, pnpm publish updates the latest tag","a":[{"n":"<tag>"}]},{"n":["--dry-run"],"d":"Does everything a publish would do except actually publishing to the registry"},{"n":["--ignore-scripts"],"d":"Ignores any publish related lifecycle scripts (prepublishOnly, postpublish, and the like)"},{"n":["--no-git-checks"],"d":"Don't check if current branch is your publish branch, clean, and up-to-date"},{"n":["--access"],"d":"Tells the registry whether the published package should be public or restricted","a":[{"n":"Type","s":[{"n":"public"},{"n":"private"}]}]},{"n":["--force"],"d":"Try to publish packages even if their current version is already found in the registry"},{"n":["--report-summary"],"d":"Save the list of published packages to pnpm-publish-summary.json. Useful when some other tooling is used to report the …"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}],"a":[{"n":"Branch"}]}],"o":[{"n":["--link-workspace-packages"],"d":"Link locally available packages in workspaces of a monorepo into node_modules instead of re-downloading them from the r…","a":[{"n":"bool or `deep`","s":[{"n":"dee["}]}]},{"n":["--workspace-concurrency"],"d":"Set the maximum number of tasks to run simultaneously. For unlimited concurrency use Infinity","a":[{"n":"<number>"}]},{"n":["--bail"],"d":"Stops when a task throws an error"},{"n":["--no-bail"],"d":"Don't stop when a task throws an error"},{"n":["--sort"],"d":"Packages are sorted topologically (dependencies before dependents)"},{"n":["--no-sort"],"d":"Disable packages sorting"},{"n":["--reverse"],"d":"The order of packages is reversed"},{"n":["--filter"],"d":"Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…","a":[{"n":"Filepath / Package","d":"To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format","t":"f"}]}]},{"n":["server"],"d":"Manage a store server","s":[{"n":["start"],"d":"Starts a server that performs all interactions with the store. Other commands will delegate any store-related tasks to …","o":[{"n":["--background"],"d":"Runs the server in the background, similar to daemonizing on UNIX systems"},{"n":["--network-concurrency"],"d":"The maximum number of network requests to process simultaneously","a":[{"n":"number"}]},{"n":["--protocol"],"d":"The communication protocol used by the server. When this is set to auto, IPC is used on all systems except for Windows,…","a":[{"n":"Type","s":[{"n":"auto"},{"n":"tcp"},{"n":"ipc"}]}]},{"n":["--port"],"d":"The port number to use when TCP is used for communication. If a port is specified and the protocol is set to auto, rega…","a":[{"n":"port number"}]},{"n":["--store-dir"],"d":"The directory to use for the content addressable store","a":[{"n":"Path","t":"f"}]},{"n":["--lock"],"d":"Set to make the package store immutable to external processes while the server is running or not"},{"n":["--no-lock"],"d":"Set to make the package store mutable to external processes while the server is running or not"},{"n":["--ignore-stop-requests"],"d":"Prevents you from stopping the server using pnpm server stop"},{"n":["--ignore-upload-requests"],"d":"Prevents creating a new side effect cache during install"}]},{"n":["stop"],"d":"Stops the store server"},{"n":["status"],"d":"Prints information about the running server"}]},{"n":["store"],"d":"Managing the package store","s":[{"n":["status"],"d":"Checks for modified packages in the store. Returns exit code 0 if the content of the package is the same as it was at t…"},{"n":["add"],"d":"Functionally equivalent to pnpm add, except this adds new packages to the store directly without modifying any projects…"},{"n":["prune"],"d":"Removes orphan packages from the store. Pruning the store will save disk space, however may slow down future installati…"},{"n":["path"],"d":"Returns the path to the active store directory"}]},{"n":["init"],"d":"Creates a basic package.json file in the current directory, if it doesn't exist already"},{"n":["doctor"],"d":"Checks for known common issues with pnpm configuration"}],"o":[{"n":["-C","--dir"],"d":"Run as if pnpm was started in <path> instead of the current working directory","a":[{"n":"path","t":"d"}],"p":1},{"n":["-w","--workspace-root"],"d":"Run as if pnpm was started in the root of the <workspace> instead of the current working directory","a":[{"n":"workspace"}],"p":1},{"n":["-h","--help"],"d":"Output usage information","p":1},{"n":["-v","--version"],"d":"Show pnpm's version"}],"a":[{"n":"Scripts","v":1}]}
+{
+  "n": ["pnpm"],
+  "d": "Fast, disk space efficient package manager",
+  "s": [
+    {
+      "n": ["add"],
+      "d": "Installs a package and any packages that it depends on. By default, any new package is installed as a production depend…",
+      "o": [
+        {
+          "n": ["--offline"],
+          "d": "If true, pnpm will use only packages already available in the store. If a package won't be found locally, the installat…"
+        },
+        {
+          "n": ["--prefer-offline"],
+          "d": "If true, staleness checks for cached data will be bypassed, but missing data will be requested from the server. To forc…"
+        },
+        {
+          "n": ["--ignore-scripts"],
+          "d": "Do not execute any scripts defined in the project package.json and its dependencies"
+        },
+        {
+          "n": ["--reporter"],
+          "d": "Allows you to choose the reporter that will log debug info to the terminal about the installation progress",
+          "a": [
+            {
+              "n": "Reporter Type",
+              "s": [
+                { "n": "silent" },
+                { "n": "default" },
+                { "n": "append-only" },
+                { "n": "ndjson" }
+              ]
+            }
+          ]
+        },
+        {
+          "n": ["-P", "--save-prod"],
+          "d": "Install the specified packages as regular dependencies"
+        },
+        { "n": ["-D", "--save-dev"], "d": "Install the specified packages as devDependencies" },
+        {
+          "n": ["-O", "--save-optional"],
+          "d": "Install the specified packages as optionalDependencies"
+        },
+        { "n": ["--no-save"], "d": "Prevents saving to `dependencies`" },
+        {
+          "n": ["-E", "--save-exact"],
+          "d": "Saved dependencies will be configured with an exact version rather than using pnpm's default semver range operator"
+        },
+        {
+          "n": ["--save-peer"],
+          "d": "Using --save-peer will add one or more packages to peerDependencies and install them as dev dependencies"
+        },
+        {
+          "n": ["--ignore-workspace-root-check", "-W#"],
+          "d": "Adding a new dependency to the root workspace package fails, unless the --ignore-workspace-root-check or -W flag is use…"
+        },
+        { "n": ["--global", "-g"], "d": "Install a package globally" },
+        {
+          "n": ["--workspace"],
+          "d": "Only adds the new dependency if it is found in the workspace"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "package", "v": 1 }]
+    },
+    {
+      "n": ["install", "i"],
+      "d": "Pnpm install is used to install all dependencies for a project. In a CI environment, installation fails if a lockfile i…",
+      "a": [{ "n": "package", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["install-test", "it"],
+      "d": "Runs pnpm install followed immediately by pnpm test. It takes exactly the same arguments as pnpm install",
+      "o": [
+        {
+          "n": ["--offline"],
+          "d": "If true, pnpm will use only packages already available in the store. If a package won't be found locally, the installat…"
+        },
+        {
+          "n": ["--prefer-offline"],
+          "d": "If true, staleness checks for cached data will be bypassed, but missing data will be requested from the server. To forc…"
+        },
+        {
+          "n": ["--ignore-scripts"],
+          "d": "Do not execute any scripts defined in the project package.json and its dependencies"
+        },
+        {
+          "n": ["--reporter"],
+          "d": "Allows you to choose the reporter that will log debug info to the terminal about the installation progress",
+          "a": [
+            {
+              "n": "Reporter Type",
+              "s": [
+                { "n": "silent" },
+                { "n": "default" },
+                { "n": "append-only" },
+                { "n": "ndjson" }
+              ]
+            }
+          ]
+        },
+        {
+          "n": ["-P", "--save-prod"],
+          "d": "Pnpm will not install any package listed in devDependencies if the NODE_ENV environment variable is set to production. …"
+        },
+        {
+          "n": ["-D", "--save-dev"],
+          "d": "Only devDependencies are installed regardless of the NODE_ENV"
+        },
+        { "n": ["--no-optional"], "d": "OptionalDependencies are not installed" },
+        {
+          "n": ["--lockfile-only"],
+          "d": "When used, only updates pnpm-lock.yaml and package.json instead of checking node_modules and downloading dependencies"
+        },
+        {
+          "n": ["--frozen-lockfile"],
+          "d": "If true, pnpm doesn't generate a lockfile and fails to install if the lockfile is out of sync with the manifest / an up…"
+        },
+        {
+          "n": ["--use-store-server"],
+          "d": "Starts a store server in the background. The store server will keep running after installation is done. To stop the sto…"
+        },
+        {
+          "n": ["--shamefully-hoist"],
+          "d": "Creates a flat node_modules structure, similar to that of npm or yarn. WARNING: This is highly discouraged"
+        }
+      ]
+    },
+    {
+      "n": ["update", "upgrade", "up"],
+      "d": "Pnpm update updates packages to their latest version based on the specified range. When used without arguments, updates…",
+      "o": [
+        {
+          "n": ["--recursive", "-r"],
+          "d": "Concurrently runs update in all subdirectories with a package.json (excluding node_modules)"
+        },
+        {
+          "n": ["--latest", "-L"],
+          "d": "Ignores the version range specified in package.json. Instead, the version specified by the latest tag will be used (pot…"
+        },
+        { "n": ["--global"], "d": "Update global packages" },
+        {
+          "n": ["-P", "--save-prod"],
+          "d": "Only update packages in dependencies and optionalDependencies"
+        },
+        { "n": ["-D", "--save-dev"], "d": "Only update packages in devDependencies" },
+        { "n": ["--no-optional"], "d": "Don't update packages in optionalDependencies" },
+        {
+          "n": ["--interactive", "-i"],
+          "d": "Show outdated dependencies and select which ones to update"
+        },
+        {
+          "n": ["--workspace"],
+          "d": "Tries to link all packages from the workspace. Versions are updated to match the versions of packages inside the worksp…"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "Package", "o": 1, "v": 1 }]
+    },
+    {
+      "n": ["remove", "rm", "uninstall", "un"],
+      "d": "Removes packages from node_modules and from the project's package.json",
+      "o": [
+        {
+          "n": ["--recursive", "-r"],
+          "d": "When used inside a workspace, removes a dependency (or dependencies) from every workspace package. When used not inside…"
+        },
+        { "n": ["--global"], "d": "Remove a global package" },
+        { "n": ["-P", "--save-prod"], "d": "Only remove the dependency from dependencies" },
+        { "n": ["-D", "--save-dev"], "d": "Only remove the dependency from devDependencies" },
+        {
+          "n": ["--save-optional", "-O"],
+          "d": "Only remove the dependency from optionalDependencies"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "Package", "v": 1 }]
+    },
+    {
+      "n": ["link", "ln"],
+      "d": "Makes the current local package accessible system-wide, or in another location",
+      "o": [
+        { "n": ["--dir", "-C"], "d": "Changes the link location to <dir>" },
+        {
+          "n": ["--global"],
+          "d": "Links the specified package (<pkg>) from global node_modules to the node_nodules of package from where this command was…"
+        }
+      ],
+      "a": [{ "n": "Package", "v": 1 }, { "t": "f" }]
+    },
+    {
+      "n": ["unlink"],
+      "d": "Unlinks a system-wide package (inverse of pnpm link). If called without arguments, all linked dependencies will be unli…",
+      "o": [
+        {
+          "n": ["--recursive", "-r"],
+          "d": "Unlink in every package found in subdirectories or in every workspace package, when executed inside a workspace"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "Package", "v": 1 }, { "t": "f" }]
+    },
+    {
+      "n": ["import"],
+      "d": "Pnpm import generates a pnpm-lock.yaml from an npm package-lock.json (or npm-shrinkwrap.json) file"
+    },
+    {
+      "n": ["rebuild", "rb"],
+      "d": "Rebuild a package",
+      "o": [
+        {
+          "n": ["--recursive", "-r"],
+          "d": "This command runs the pnpm rebuild command in every package of the monorepo"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "Package", "v": 1 }, { "t": "f" }]
+    },
+    {
+      "n": ["prune"],
+      "d": "Removes unnecessary packages",
+      "o": [
+        { "n": ["--prod"], "d": "Remove the packages specified in devDependencies" },
+        { "n": ["--no-optional"], "d": "Remove the packages specified in optionalDependencies" }
+      ]
+    },
+    {
+      "n": ["fetch"],
+      "d": "EXPERIMENTAL FEATURE: Fetch packages from a lockfile into virtual store, package manifest is ignored: https://pnpm.io/c…",
+      "o": [
+        { "n": ["--prod"], "d": "Development packages will not be fetched" },
+        { "n": ["--dev"], "d": "Only development packages will be fetched" }
+      ]
+    },
+    {
+      "n": ["patch"],
+      "d": "This command will cause a package to be extracted in a temporary directory intended to be editable at will",
+      "o": [
+        {
+          "n": ["--edit-dir"],
+          "d": "The package that needs to be patched will be extracted to this directory"
+        }
+      ],
+      "a": [{ "n": "package" }]
+    },
+    { "n": ["patch-commit"], "d": "Generate a patch out of a directory", "a": [{ "n": "dir" }] },
+    { "n": ["patch-remove"], "a": [{ "n": "package", "v": 1 }] },
+    {
+      "n": ["audit"],
+      "d": "Checks for known security issues with the installed packages. If security issues are found, try to update your dependen…",
+      "o": [
+        {
+          "n": ["--audit-level"],
+          "d": "Only print advisories with severity greater than or equal to <severity>",
+          "a": [
+            {
+              "n": "Audit Level",
+              "s": [{ "n": "low" }, { "n": "moderate" }, { "n": "high" }, { "n": "critical" }]
+            }
+          ]
+        },
+        {
+          "n": ["--fix"],
+          "d": "Add overrides to the package.json file in order to force non-vulnerable versions of the dependencies"
+        },
+        { "n": ["--json"], "d": "Output audit report in JSON format" },
+        { "n": ["--dev", "-D"], "d": "Only audit dev dependencies" },
+        { "n": ["--prod", "-P"], "d": "Only audit production dependencies" },
+        { "n": ["--no-optional"], "d": "Don't audit optionalDependencies" },
+        {
+          "n": ["--ignore-registry-errors"],
+          "d": "If the registry responds with a non-200 status code, the process should exit with 0. So the process will fail only if t…"
+        }
+      ]
+    },
+    {
+      "n": ["list", "ls"],
+      "d": "This command will output all the versions of packages that are installed, as well as their dependencies, in a tree-stru…",
+      "o": [
+        {
+          "n": ["--recursive", "-r"],
+          "d": "Perform command on every package in subdirectories or on every workspace package, when executed inside a workspace"
+        },
+        { "n": ["--json"], "d": "Log output in JSON format" },
+        { "n": ["--long"], "d": "Show extended information" },
+        {
+          "n": ["--parseable"],
+          "d": "Outputs package directories in a parseable format instead of their tree view"
+        },
+        {
+          "n": ["--global"],
+          "d": "List packages in the global install directory instead of in the current project"
+        },
+        {
+          "n": ["--depth"],
+          "d": "Max display depth of the dependency tree. pnpm ls --depth 0 will list direct dependencies only. pnpm ls --depth -1 will…",
+          "a": [{ "n": "number" }]
+        },
+        { "n": ["--dev", "-D"], "d": "Only list dev dependencies" },
+        { "n": ["--prod", "-P"], "d": "Only list production dependencies" },
+        { "n": ["--no-optional"], "d": "Don't list optionalDependencies" },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["outdated"],
+      "d": "Checks for outdated packages. The check can be limited to a subset of the installed packages by providing arguments (pa…",
+      "o": [
+        {
+          "n": ["--recursive", "-r"],
+          "d": "Check for outdated dependencies in every package found in subdirectories, or in every workspace package when executed i…"
+        },
+        { "n": ["--long"], "d": "Print details" },
+        { "n": ["--global"], "d": "List outdated global packages" },
+        {
+          "n": ["--no-table"],
+          "d": "Prints the outdated dependencies in a list format instead of the default table. Good for small consoles"
+        },
+        {
+          "n": ["--compatible"],
+          "d": "Prints only versions that satisfy specifications in package.json"
+        },
+        { "n": ["--dev", "-D"], "d": "Only list dev dependencies" },
+        { "n": ["--prod", "-P"], "d": "Only list production dependencies" },
+        { "n": ["--no-optional"], "d": "Doesn't check optionalDependencies" }
+      ]
+    },
+    {
+      "n": ["why"],
+      "d": "Shows all packages that depend on the specified package",
+      "o": [
+        {
+          "n": ["--recursive", "-r"],
+          "d": "Show the dependency tree for the specified package on every package in subdirectories or on every workspace package whe…"
+        },
+        { "n": ["--json"], "d": "Log output in JSON format" },
+        { "n": ["--long"], "d": "Show verbose output" },
+        { "n": ["--parseable"], "d": "Show parseable output instead of tree view" },
+        {
+          "n": ["--global"],
+          "d": "List packages in the global install directory instead of in the current project"
+        },
+        {
+          "n": ["--dev", "-D"],
+          "d": "Only display the dependency tree for packages in devDependencies"
+        },
+        {
+          "n": ["--prod", "-P"],
+          "d": "Only display the dependency tree for packages in dependencies"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "Scripts", "v": 1 }]
+    },
+    {
+      "n": ["run", "run-script"],
+      "d": "Runs a script defined in the package's manifest file",
+      "o": [
+        {
+          "n": ["-r", "--recursive"],
+          "d": "This runs an arbitrary command from each package's \"scripts\" object. If a package doesn't have the command, it is skipp…"
+        },
+        {
+          "n": ["--if-present"],
+          "d": "You can use the --if-present flag to avoid exiting with a non-zero exit code when the script is undefined. This lets yo…"
+        },
+        {
+          "n": ["--parallel"],
+          "d": "Completely disregard concurrency and topological sorting, running a given script immediately in all matching packages w…"
+        },
+        {
+          "n": ["--stream"],
+          "d": "Stream output from child processes immediately, prefixed with the originating package directory. This allows output fro…"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "Scripts", "v": 1 }]
+    },
+    {
+      "n": ["exec"],
+      "d": "Execute a shell command in scope of a project. node_modules/.bin is added to the PATH, so pnpm exec allows executing co…",
+      "o": [
+        {
+          "n": ["-r", "--recursive"],
+          "d": "Execute the shell command in every project of the workspace. The name of the current package is available through the e…"
+        },
+        {
+          "n": ["--parallel"],
+          "d": "Completely disregard concurrency and topological sorting, running a given script immediately in all matching packages w…"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "Scripts", "v": 1 }]
+    },
+    {
+      "n": ["test", "t", "tst"],
+      "d": "Runs an arbitrary command specified in the package's test property of its scripts object. The intended usage of the pro…"
+    },
+    {
+      "n": ["start"],
+      "d": "Runs an arbitrary command specified in the package's start property of its scripts object. If no start property is spec…"
+    },
+    {
+      "n": ["publish"],
+      "d": "Publishes a package to the registry. When publishing a package inside a workspace, the LICENSE file from the root of th…",
+      "o": [
+        {
+          "n": ["--tag"],
+          "d": "Publishes the package with the given tag. By default, pnpm publish updates the latest tag",
+          "a": [{ "n": "<tag>" }]
+        },
+        {
+          "n": ["--dry-run"],
+          "d": "Does everything a publish would do except actually publishing to the registry"
+        },
+        {
+          "n": ["--ignore-scripts"],
+          "d": "Ignores any publish related lifecycle scripts (prepublishOnly, postpublish, and the like)"
+        },
+        {
+          "n": ["--no-git-checks"],
+          "d": "Don't check if current branch is your publish branch, clean, and up-to-date"
+        },
+        {
+          "n": ["--access"],
+          "d": "Tells the registry whether the published package should be public or restricted",
+          "a": [{ "n": "Type", "s": [{ "n": "public" }, { "n": "private" }] }]
+        },
+        {
+          "n": ["--force"],
+          "d": "Try to publish packages even if their current version is already found in the registry"
+        },
+        {
+          "n": ["--report-summary"],
+          "d": "Save the list of published packages to pnpm-publish-summary.json. Useful when some other tooling is used to report the …"
+        },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ],
+      "a": [{ "n": "Branch" }]
+    },
+    {
+      "n": ["recursive", "m", "multi", "-r"],
+      "d": "Runs a pnpm command recursively on all subdirectories in the package or every available workspace",
+      "s": [
+        {
+          "n": ["add"],
+          "d": "Installs a package and any packages that it depends on. By default, any new package is installed as a production depend…",
+          "o": [
+            {
+              "n": ["--offline"],
+              "d": "If true, pnpm will use only packages already available in the store. If a package won't be found locally, the installat…"
+            },
+            {
+              "n": ["--prefer-offline"],
+              "d": "If true, staleness checks for cached data will be bypassed, but missing data will be requested from the server. To forc…"
+            },
+            {
+              "n": ["--ignore-scripts"],
+              "d": "Do not execute any scripts defined in the project package.json and its dependencies"
+            },
+            {
+              "n": ["--reporter"],
+              "d": "Allows you to choose the reporter that will log debug info to the terminal about the installation progress",
+              "a": [
+                {
+                  "n": "Reporter Type",
+                  "s": [
+                    { "n": "silent" },
+                    { "n": "default" },
+                    { "n": "append-only" },
+                    { "n": "ndjson" }
+                  ]
+                }
+              ]
+            },
+            {
+              "n": ["-P", "--save-prod"],
+              "d": "Install the specified packages as regular dependencies"
+            },
+            { "n": ["-D", "--save-dev"], "d": "Install the specified packages as devDependencies" },
+            {
+              "n": ["-O", "--save-optional"],
+              "d": "Install the specified packages as optionalDependencies"
+            },
+            { "n": ["--no-save"], "d": "Prevents saving to `dependencies`" },
+            {
+              "n": ["-E", "--save-exact"],
+              "d": "Saved dependencies will be configured with an exact version rather than using pnpm's default semver range operator"
+            },
+            {
+              "n": ["--save-peer"],
+              "d": "Using --save-peer will add one or more packages to peerDependencies and install them as dev dependencies"
+            },
+            {
+              "n": ["--ignore-workspace-root-check", "-W#"],
+              "d": "Adding a new dependency to the root workspace package fails, unless the --ignore-workspace-root-check or -W flag is use…"
+            },
+            { "n": ["--global", "-g"], "d": "Install a package globally" },
+            {
+              "n": ["--workspace"],
+              "d": "Only adds the new dependency if it is found in the workspace"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "package", "v": 1 }]
+        },
+        {
+          "n": ["install", "i"],
+          "d": "Pnpm install is used to install all dependencies for a project. In a CI environment, installation fails if a lockfile i…",
+          "a": [{ "n": "package", "o": 1, "v": 1 }]
+        },
+        {
+          "n": ["update", "upgrade", "up"],
+          "d": "Pnpm update updates packages to their latest version based on the specified range. When used without arguments, updates…",
+          "o": [
+            {
+              "n": ["--recursive", "-r"],
+              "d": "Concurrently runs update in all subdirectories with a package.json (excluding node_modules)"
+            },
+            {
+              "n": ["--latest", "-L"],
+              "d": "Ignores the version range specified in package.json. Instead, the version specified by the latest tag will be used (pot…"
+            },
+            { "n": ["--global"], "d": "Update global packages" },
+            {
+              "n": ["-P", "--save-prod"],
+              "d": "Only update packages in dependencies and optionalDependencies"
+            },
+            { "n": ["-D", "--save-dev"], "d": "Only update packages in devDependencies" },
+            { "n": ["--no-optional"], "d": "Don't update packages in optionalDependencies" },
+            {
+              "n": ["--interactive", "-i"],
+              "d": "Show outdated dependencies and select which ones to update"
+            },
+            {
+              "n": ["--workspace"],
+              "d": "Tries to link all packages from the workspace. Versions are updated to match the versions of packages inside the worksp…"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "Package", "o": 1, "v": 1 }]
+        },
+        {
+          "n": ["remove", "rm", "uninstall", "un"],
+          "d": "Removes packages from node_modules and from the project's package.json",
+          "o": [
+            {
+              "n": ["--recursive", "-r"],
+              "d": "When used inside a workspace, removes a dependency (or dependencies) from every workspace package. When used not inside…"
+            },
+            { "n": ["--global"], "d": "Remove a global package" },
+            { "n": ["-P", "--save-prod"], "d": "Only remove the dependency from dependencies" },
+            { "n": ["-D", "--save-dev"], "d": "Only remove the dependency from devDependencies" },
+            {
+              "n": ["--save-optional", "-O"],
+              "d": "Only remove the dependency from optionalDependencies"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "Package", "v": 1 }]
+        },
+        {
+          "n": ["unlink"],
+          "d": "Unlinks a system-wide package (inverse of pnpm link). If called without arguments, all linked dependencies will be unli…",
+          "o": [
+            {
+              "n": ["--recursive", "-r"],
+              "d": "Unlink in every package found in subdirectories or in every workspace package, when executed inside a workspace"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "Package", "v": 1 }, { "t": "f" }]
+        },
+        {
+          "n": ["rebuild", "rb"],
+          "d": "Rebuild a package",
+          "o": [
+            {
+              "n": ["--recursive", "-r"],
+              "d": "This command runs the pnpm rebuild command in every package of the monorepo"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "Package", "v": 1 }, { "t": "f" }]
+        },
+        {
+          "n": ["list", "ls"],
+          "d": "This command will output all the versions of packages that are installed, as well as their dependencies, in a tree-stru…",
+          "o": [
+            {
+              "n": ["--recursive", "-r"],
+              "d": "Perform command on every package in subdirectories or on every workspace package, when executed inside a workspace"
+            },
+            { "n": ["--json"], "d": "Log output in JSON format" },
+            { "n": ["--long"], "d": "Show extended information" },
+            {
+              "n": ["--parseable"],
+              "d": "Outputs package directories in a parseable format instead of their tree view"
+            },
+            {
+              "n": ["--global"],
+              "d": "List packages in the global install directory instead of in the current project"
+            },
+            {
+              "n": ["--depth"],
+              "d": "Max display depth of the dependency tree. pnpm ls --depth 0 will list direct dependencies only. pnpm ls --depth -1 will…",
+              "a": [{ "n": "number" }]
+            },
+            { "n": ["--dev", "-D"], "d": "Only list dev dependencies" },
+            { "n": ["--prod", "-P"], "d": "Only list production dependencies" },
+            { "n": ["--no-optional"], "d": "Don't list optionalDependencies" },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "n": ["outdated"],
+          "d": "Checks for outdated packages. The check can be limited to a subset of the installed packages by providing arguments (pa…",
+          "o": [
+            {
+              "n": ["--recursive", "-r"],
+              "d": "Check for outdated dependencies in every package found in subdirectories, or in every workspace package when executed i…"
+            },
+            { "n": ["--long"], "d": "Print details" },
+            { "n": ["--global"], "d": "List outdated global packages" },
+            {
+              "n": ["--no-table"],
+              "d": "Prints the outdated dependencies in a list format instead of the default table. Good for small consoles"
+            },
+            {
+              "n": ["--compatible"],
+              "d": "Prints only versions that satisfy specifications in package.json"
+            },
+            { "n": ["--dev", "-D"], "d": "Only list dev dependencies" },
+            { "n": ["--prod", "-P"], "d": "Only list production dependencies" },
+            { "n": ["--no-optional"], "d": "Doesn't check optionalDependencies" }
+          ]
+        },
+        {
+          "n": ["why"],
+          "d": "Shows all packages that depend on the specified package",
+          "o": [
+            {
+              "n": ["--recursive", "-r"],
+              "d": "Show the dependency tree for the specified package on every package in subdirectories or on every workspace package whe…"
+            },
+            { "n": ["--json"], "d": "Log output in JSON format" },
+            { "n": ["--long"], "d": "Show verbose output" },
+            { "n": ["--parseable"], "d": "Show parseable output instead of tree view" },
+            {
+              "n": ["--global"],
+              "d": "List packages in the global install directory instead of in the current project"
+            },
+            {
+              "n": ["--dev", "-D"],
+              "d": "Only display the dependency tree for packages in devDependencies"
+            },
+            {
+              "n": ["--prod", "-P"],
+              "d": "Only display the dependency tree for packages in dependencies"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "Scripts", "v": 1 }]
+        },
+        {
+          "n": ["run", "run-script"],
+          "d": "Runs a script defined in the package's manifest file",
+          "o": [
+            {
+              "n": ["-r", "--recursive"],
+              "d": "This runs an arbitrary command from each package's \"scripts\" object. If a package doesn't have the command, it is skipp…"
+            },
+            {
+              "n": ["--if-present"],
+              "d": "You can use the --if-present flag to avoid exiting with a non-zero exit code when the script is undefined. This lets yo…"
+            },
+            {
+              "n": ["--parallel"],
+              "d": "Completely disregard concurrency and topological sorting, running a given script immediately in all matching packages w…"
+            },
+            {
+              "n": ["--stream"],
+              "d": "Stream output from child processes immediately, prefixed with the originating package directory. This allows output fro…"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "Scripts", "v": 1 }]
+        },
+        {
+          "n": ["exec"],
+          "d": "Execute a shell command in scope of a project. node_modules/.bin is added to the PATH, so pnpm exec allows executing co…",
+          "o": [
+            {
+              "n": ["-r", "--recursive"],
+              "d": "Execute the shell command in every project of the workspace. The name of the current package is available through the e…"
+            },
+            {
+              "n": ["--parallel"],
+              "d": "Completely disregard concurrency and topological sorting, running a given script immediately in all matching packages w…"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "Scripts", "v": 1 }]
+        },
+        {
+          "n": ["test", "t", "tst"],
+          "d": "Runs an arbitrary command specified in the package's test property of its scripts object. The intended usage of the pro…"
+        },
+        {
+          "n": ["publish"],
+          "d": "Publishes a package to the registry. When publishing a package inside a workspace, the LICENSE file from the root of th…",
+          "o": [
+            {
+              "n": ["--tag"],
+              "d": "Publishes the package with the given tag. By default, pnpm publish updates the latest tag",
+              "a": [{ "n": "<tag>" }]
+            },
+            {
+              "n": ["--dry-run"],
+              "d": "Does everything a publish would do except actually publishing to the registry"
+            },
+            {
+              "n": ["--ignore-scripts"],
+              "d": "Ignores any publish related lifecycle scripts (prepublishOnly, postpublish, and the like)"
+            },
+            {
+              "n": ["--no-git-checks"],
+              "d": "Don't check if current branch is your publish branch, clean, and up-to-date"
+            },
+            {
+              "n": ["--access"],
+              "d": "Tells the registry whether the published package should be public or restricted",
+              "a": [{ "n": "Type", "s": [{ "n": "public" }, { "n": "private" }] }]
+            },
+            {
+              "n": ["--force"],
+              "d": "Try to publish packages even if their current version is already found in the registry"
+            },
+            {
+              "n": ["--report-summary"],
+              "d": "Save the list of published packages to pnpm-publish-summary.json. Useful when some other tooling is used to report the …"
+            },
+            {
+              "n": ["--filter"],
+              "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+              "a": [
+                {
+                  "n": "Filepath / Package",
+                  "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+                  "t": "f"
+                }
+              ]
+            }
+          ],
+          "a": [{ "n": "Branch" }]
+        }
+      ],
+      "o": [
+        {
+          "n": ["--link-workspace-packages"],
+          "d": "Link locally available packages in workspaces of a monorepo into node_modules instead of re-downloading them from the r…",
+          "a": [{ "n": "bool or `deep`", "s": [{ "n": "dee[" }] }]
+        },
+        {
+          "n": ["--workspace-concurrency"],
+          "d": "Set the maximum number of tasks to run simultaneously. For unlimited concurrency use Infinity",
+          "a": [{ "n": "<number>" }]
+        },
+        { "n": ["--bail"], "d": "Stops when a task throws an error" },
+        { "n": ["--no-bail"], "d": "Don't stop when a task throws an error" },
+        {
+          "n": ["--sort"],
+          "d": "Packages are sorted topologically (dependencies before dependents)"
+        },
+        { "n": ["--no-sort"], "d": "Disable packages sorting" },
+        { "n": ["--reverse"], "d": "The order of packages is reversed" },
+        {
+          "n": ["--filter"],
+          "d": "Filtering allows you to restrict commands to specific subsets of packages. pnpm supports a rich selector syntax for pic…",
+          "a": [
+            {
+              "n": "Filepath / Package",
+              "d": "To only select packages under the specified directory, you may specify any absolute path, typically in POSIX format",
+              "t": "f"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "n": ["server"],
+      "d": "Manage a store server",
+      "s": [
+        {
+          "n": ["start"],
+          "d": "Starts a server that performs all interactions with the store. Other commands will delegate any store-related tasks to …",
+          "o": [
+            {
+              "n": ["--background"],
+              "d": "Runs the server in the background, similar to daemonizing on UNIX systems"
+            },
+            {
+              "n": ["--network-concurrency"],
+              "d": "The maximum number of network requests to process simultaneously",
+              "a": [{ "n": "number" }]
+            },
+            {
+              "n": ["--protocol"],
+              "d": "The communication protocol used by the server. When this is set to auto, IPC is used on all systems except for Windows,…",
+              "a": [{ "n": "Type", "s": [{ "n": "auto" }, { "n": "tcp" }, { "n": "ipc" }] }]
+            },
+            {
+              "n": ["--port"],
+              "d": "The port number to use when TCP is used for communication. If a port is specified and the protocol is set to auto, rega…",
+              "a": [{ "n": "port number" }]
+            },
+            {
+              "n": ["--store-dir"],
+              "d": "The directory to use for the content addressable store",
+              "a": [{ "n": "Path", "t": "f" }]
+            },
+            {
+              "n": ["--lock"],
+              "d": "Set to make the package store immutable to external processes while the server is running or not"
+            },
+            {
+              "n": ["--no-lock"],
+              "d": "Set to make the package store mutable to external processes while the server is running or not"
+            },
+            {
+              "n": ["--ignore-stop-requests"],
+              "d": "Prevents you from stopping the server using pnpm server stop"
+            },
+            {
+              "n": ["--ignore-upload-requests"],
+              "d": "Prevents creating a new side effect cache during install"
+            }
+          ]
+        },
+        { "n": ["stop"], "d": "Stops the store server" },
+        { "n": ["status"], "d": "Prints information about the running server" }
+      ]
+    },
+    {
+      "n": ["store"],
+      "d": "Managing the package store",
+      "s": [
+        {
+          "n": ["status"],
+          "d": "Checks for modified packages in the store. Returns exit code 0 if the content of the package is the same as it was at t…"
+        },
+        {
+          "n": ["add"],
+          "d": "Functionally equivalent to pnpm add, except this adds new packages to the store directly without modifying any projects…"
+        },
+        {
+          "n": ["prune"],
+          "d": "Removes orphan packages from the store. Pruning the store will save disk space, however may slow down future installati…"
+        },
+        { "n": ["path"], "d": "Returns the path to the active store directory" }
+      ]
+    },
+    {
+      "n": ["init"],
+      "d": "Creates a basic package.json file in the current directory, if it doesn't exist already"
+    },
+    { "n": ["doctor"], "d": "Checks for known common issues with pnpm configuration" }
+  ],
+  "o": [
+    {
+      "n": ["-C", "--dir"],
+      "d": "Run as if pnpm was started in <path> instead of the current working directory",
+      "a": [{ "n": "path", "t": "d" }],
+      "p": 1
+    },
+    {
+      "n": ["-w", "--workspace-root"],
+      "d": "Run as if pnpm was started in the root of the <workspace> instead of the current working directory",
+      "a": [{ "n": "workspace" }],
+      "p": 1
+    },
+    { "n": ["-h", "--help"], "d": "Output usage information", "p": 1 },
+    { "n": ["-v", "--version"], "d": "Show pnpm's version" }
+  ],
+  "a": [{ "n": "Scripts", "v": 1 }]
+}

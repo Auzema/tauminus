@@ -3,6 +3,21 @@
 
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
+import { Select } from "@/design/Select.tsx";
+import { cx } from "@/design/cx.ts";
+import { FileIcon } from "@/features/inspector/FileIcon.tsx";
+import {
+  ArrowUp,
+  ChevronRight,
+  File,
+  Folder,
+  FolderPlus,
+  More,
+  Pencil,
+  Refresh,
+  Upload,
+  Warning,
+} from "@/design/icons.tsx";
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { connectionOf } from "@/features/hosts/host-status.ts";
@@ -29,12 +44,23 @@ function sortEntries(entries: readonly EntryView[], key: Column, asc: boolean) {
       a.name.localeCompare(b.name),
   );
 }
+/**
+ * A root as people read it: Windows' long-path prefix is not shown
+ * (`\\?\C:\` reads `C:`, `\\?\UNC\srv\share` reads `\\srv\share`).
+ */
+function rootLabel(root: string): string {
+  const unc = /^\\\\[?.]\\UNC\\/u;
+  const clean = unc.test(root) ? "\\\\" + root.replace(unc, "") : root.replace(/^\\\\[?.]\\/u, "");
+  return /^[A-Za-z]:[\\/]$/u.test(clean)
+    ? clean.slice(0, 2)
+    : clean.replace(/[\\/]$/u, "") || clean;
+}
 function crumbs(path: string) {
   const root =
     path.match(
       /^(?:\\\\[?.]\\UNC\\[^\\]+\\[^\\]+\\?|\\\\[?.]\\[A-Za-z]:\\|\\\\[^\\]+\\[^\\]+\\?|[A-Za-z]:[\\/]|\/)/,
     )?.[0] ?? "";
-  const result = root ? [{ name: root, path: root }] : [];
+  const result = root ? [{ name: rootLabel(root), path: root }] : [];
   let at = root;
   for (const name of path
     .slice(root.length)
@@ -80,6 +106,7 @@ export function FilePane({
   if (edit && edit.directory !== side.path) setEdit(undefined);
   const anchor = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<string>();
+  const [rowMenu, setRowMenu] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(0);
   const drag = useRef<string[]>([]);
@@ -209,7 +236,7 @@ export function FilePane({
   const editForm = edit ? (
     <form
       id={editId}
-      className="sftp-actions"
+      className="sftp-edit"
       aria-label={edit.kind === "chmod" ? "Change permissions" : "File action"}
       onSubmit={(e) => {
         e.preventDefault();
@@ -217,26 +244,39 @@ export function FilePane({
       }}
     >
       {edit.kind === "delete" ? (
-        <p>
+        <p className="sftp-confirm">
           Delete {edit.entry?.kind === "dir" ? "the empty folder" : "the file"}{" "}
           {joinPath(side.path, edit.entry?.name ?? "")} on {model.host}?
         </p>
       ) : (
-        <label>
-          {edit.kind === "chmod"
-            ? "Octal permissions"
-            : edit.kind === "mkdir"
-              ? "New folder name"
-              : "New name"}
-          <input value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} />
-        </label>
+        <input
+          className="tm-input"
+          aria-label={
+            edit.kind === "chmod"
+              ? "Octal permissions"
+              : edit.kind === "mkdir"
+                ? "New folder name"
+                : "New name"
+          }
+          placeholder={
+            edit.kind === "chmod" ? "0644" : edit.kind === "mkdir" ? "New folder" : "Name"
+          }
+          value={edit.text}
+          onChange={(e) => setEdit({ ...edit, text: e.target.value })}
+        />
       )}
       {!compact && (
         <>
-          <button type="submit" className="tm-btn">
+          <button
+            type="submit"
+            className={cx(
+              "tm-btn tm-btn-sm",
+              edit.kind === "delete" ? "tm-btn-danger" : "tm-btn-primary",
+            )}
+          >
             {edit.kind === "delete" ? "Confirm delete" : "Apply"}
           </button>
-          <button type="button" className="tm-btn" onClick={() => setEdit(undefined)}>
+          <button type="button" className="tm-btn tm-btn-sm" onClick={() => setEdit(undefined)}>
             Cancel
           </button>
         </>
@@ -281,93 +321,132 @@ export function FilePane({
       }}
     >
       <div className="sftp-bar">
-        <label>
-          {name}
-          <select
-            aria-label={name + " host"}
-            value={model.host}
-            onChange={(e) => {
-              setEdit(undefined);
-              setTyped(undefined);
-              setHost(e.target.value);
-            }}
-          >
-            <option value="">This computer</option>
-            {hosts
+        <Select
+          aria-label={name + " host"}
+          value={model.host}
+          options={[
+            { value: "", label: "This computer" },
+            ...hosts
               .filter((h) => h.protocol !== "telnet")
-              .map((h) => (
-                <option key={h.id} value={h.id}>
-                  {h.label} ({connectionOf(links.get(h.id))?.kind ?? "not connected"})
-                </option>
-              ))}
-          </select>
-        </label>
-        <span>{model.connection}</span>
+              .map((h) => {
+                const state = connectionOf(links.get(h.id))?.kind;
+                return {
+                  value: h.id,
+                  label: state && state !== "connected" ? `${h.label} (${state})` : h.label,
+                };
+              }),
+          ]}
+          onChange={(value) => {
+            setEdit(undefined);
+            setTyped(undefined);
+            setHost(value);
+          }}
+        />
+        {model.host && <span className="sftp-connection">{model.connection}</span>}
+        <button
+          type="button"
+          className="tm-icon-btn tm-icon-btn-sm"
+          aria-label="Parent folder"
+          data-tip="Parent folder"
+          disabled={!model.ready || !side.parent}
+          onClick={() => side.parent && go(side.parent)}
+        >
+          <ArrowUp />
+        </button>
+        <button
+          type="button"
+          className="tm-icon-btn tm-icon-btn-sm"
+          aria-label="Refresh"
+          data-tip="Refresh"
+          disabled={!model.ready || !side.path}
+          onClick={() => go(side.path)}
+        >
+          <Refresh />
+        </button>
       </div>
       {(!model.host || store.session !== undefined) && (
-        <>
-          <div className="sftp-crumbs" aria-label={name + " breadcrumbs"}>
-            {crumbs(side.path).map((c) => (
-              <button type="button" key={c.path} onClick={() => go(c.path)}>
-                {c.name}
-              </button>
+        <form
+          className="sftp-where"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (typed) go(typed);
+          }}
+        >
+          <nav className="sftp-crumbs" aria-label={name + " breadcrumbs"}>
+            {crumbs(side.path).map((c, i, all) => (
+              <span key={c.path}>
+                {i > 0 && <ChevronRight aria-hidden="true" />}
+                <button
+                  type="button"
+                  aria-current={i === all.length - 1 ? "location" : undefined}
+                  onClick={() => go(c.path)}
+                >
+                  {c.name}
+                </button>
+              </span>
             ))}
-          </div>
-          <form
-            className="sftp-bar"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (typed) go(typed);
+          </nav>
+          {/* Typing a path: hidden until focused, then it takes the crumbs' place. */}
+          <input
+            className="sftp-path"
+            aria-label={name + " path"}
+            spellCheck={false}
+            value={typed ?? side.path}
+            onChange={(e) => setTyped(e.target.value)}
+            onBlur={() => setTyped(undefined)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && typed !== undefined) {
+                e.stopPropagation();
+                setTyped(undefined);
+              }
             }}
+          />
+          <button
+            type="button"
+            className="tm-icon-btn tm-icon-btn-sm"
+            aria-label="Type a path"
+            data-tip="Type a path"
+            onClick={(e) =>
+              e.currentTarget.parentElement?.querySelector<HTMLInputElement>(".sftp-path")?.select()
+            }
           >
-            <button
-              type="button"
-              className="tm-btn"
-              disabled={!side.parent}
-              onClick={() => side.parent && go(side.parent)}
-            >
-              Up
-            </button>
-            <input
-              aria-label={name + " path"}
-              value={typed ?? side.path}
-              onChange={(e) => setTyped(e.target.value)}
-            />
-            <button
-              type="button"
-              className="tm-btn"
-              disabled={!side.path}
-              onClick={() => go(side.path)}
-            >
-              Refresh
-            </button>
-          </form>
-        </>
+            <Pencil />
+          </button>
+        </form>
       )}
       {(side.error || failure || model.snapshot.error) && (
-        <p role="alert">{side.error || failure || model.snapshot.error}</p>
+        <p role="alert" className="sftp-alert">
+          <Warning aria-hidden="true" />
+          <span>{side.error || failure || model.snapshot.error}</span>
+        </p>
       )}
       {!model.ready ? (
-        <div>
+        <div className="sftp-list">
           {model.host && store.session === undefined && (
-            <>
-              <p>No listing is cached for this host.</p>
-              <button className="tm-btn" type="button" onClick={model.connect}>
+            <div className="sftp-empty">
+              <Folder aria-hidden="true" />
+              <span>No listing is cached for this host.</span>
+              <button
+                className="tm-btn tm-btn-sm tm-btn-primary"
+                type="button"
+                onClick={model.connect}
+              >
                 Connect to browse
               </button>
-            </>
+            </div>
           )}
         </div>
       ) : (
         <>
           <div
-            className="sftp-scroll"
+            className="sftp-list sftp-scroll"
             ref={grid}
             onScroll={(e) => setTop(e.currentTarget.scrollTop)}
           >
             <table
               // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- keyboard-selectable tabular grid.
               role="grid"
+              className="sftp-table"
               aria-label={name + " files"}
               aria-multiselectable="true"
               aria-rowcount={rows.length + 1}
@@ -377,6 +456,7 @@ export function FilePane({
                   {columns.map((k) => (
                     <th
                       key={k}
+                      className={"c-" + k}
                       aria-sort={sort.key === k ? (sort.asc ? "ascending" : "descending") : "none"}
                     >
                       <button
@@ -394,6 +474,7 @@ export function FilePane({
                 {rows.slice(start, end).map((r, i) => (
                   <tr
                     key={r.name}
+                    className="sftp-row"
                     data-row={start + i}
                     aria-rowindex={start + i + 2}
                     aria-selected={side.selected.has(r.name)}
@@ -414,15 +495,25 @@ export function FilePane({
                     onDoubleClick={() => r.kind === "dir" && go(joinPath(side.path, r.name))}
                     onKeyDown={(e) => key(e, start + i)}
                   >
-                    <td title={r.name}>
-                      {r.kind === "dir" ? "▸ " : ""}
-                      {r.name}
+                    <td className="c-name" title={r.name}>
+                      <span className="sftp-name">
+                        {r.kind === "dir" ? (
+                          <Folder aria-hidden="true" className="sftp-folder" />
+                        ) : r.kind === "file" ? (
+                          <FileIcon name={r.name} />
+                        ) : (
+                          <File aria-hidden="true" />
+                        )}
+                        <span>{r.name}</span>
+                      </span>
                     </td>
-                    <td>{r.kind === "file" && r.size !== null ? sizeText(r.size) : "—"}</td>
-                    <td>
-                      {r.modified === null ? "—" : new Date(r.modified * 1000).toLocaleDateString()}
+                    <td className="c-size">
+                      {r.kind === "file" && r.size !== null ? sizeText(r.size) : ""}
                     </td>
-                    <td>{modeText(r.mode) || "—"}</td>
+                    <td className="c-modified">
+                      {r.modified === null ? "" : new Date(r.modified * 1000).toLocaleDateString()}
+                    </td>
+                    <td className="c-mode">{modeText(r.mode)}</td>
                   </tr>
                 ))}
                 {end < rows.length && (
@@ -430,57 +521,93 @@ export function FilePane({
                 )}
               </tbody>
             </table>
-            {!rows.length && <p>Empty folder. Drop files here from the other side.</p>}
+            {!rows.length && (
+              <div className="sftp-empty">
+                <Folder aria-hidden="true" />
+                <span>Empty folder. Drop files here from the other side.</span>
+              </div>
+            )}
           </div>
-          <div className="sftp-actions">
+          <div className="sftp-tools">
             <button
-              className="tm-btn"
+              className="tm-icon-btn tm-icon-btn-sm"
               type="button"
+              aria-label="New folder"
+              data-tip="New folder"
               onClick={() => beginEdit({ kind: "mkdir", text: "" })}
             >
-              New folder
+              <FolderPlus />
             </button>
             {!compact && (
               <>
-                <button className="tm-btn" type="button" onClick={() => void onPick(false)}>
-                  Pick files
+                <button
+                  className="tm-icon-btn tm-icon-btn-sm"
+                  type="button"
+                  aria-label="Pick files"
+                  data-tip="Copy files from this computer here"
+                  onClick={() => void onPick(false)}
+                >
+                  <Upload />
                 </button>
-                <button className="tm-btn" type="button" onClick={() => void onPick(true)}>
-                  Pick folder
+                <button
+                  className="tm-icon-btn tm-icon-btn-sm"
+                  type="button"
+                  aria-label="Pick folder"
+                  data-tip="Copy a folder from this computer here"
+                  onClick={() => void onPick(true)}
+                >
+                  <Folder />
                 </button>
               </>
             )}
             {one && (
-              <details>
-                <summary>Row actions</summary>
+              <>
+                <span className="sftp-tools-sep" aria-hidden="true" />
                 <button
                   type="button"
-                  disabled={one.mode === null || one.kind === "link"}
-                  onClick={() =>
-                    beginEdit({
-                      kind: "chmod",
-                      entry: one,
-                      text: ((one.mode ?? 0) & 0o7777).toString(8),
-                    })
-                  }
+                  className="tm-icon-btn tm-icon-btn-sm"
+                  aria-label="Row actions"
+                  data-tip={"Actions for " + one.name}
+                  aria-expanded={rowMenu}
+                  onClick={() => setRowMenu(!rowMenu)}
                 >
-                  Permissions
+                  <More />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => beginEdit({ kind: "rename", entry: one, text: one.name })}
-                >
-                  Rename
-                </button>
-                {which === "remote" && (
-                  <button
-                    type="button"
-                    onClick={() => beginEdit({ kind: "delete", entry: one, text: "" })}
-                  >
-                    Delete
-                  </button>
+                {rowMenu && (
+                  <fieldset className="sftp-row-actions" aria-label="Row actions">
+                    <button
+                      type="button"
+                      className="tm-btn tm-btn-sm tm-btn-ghost"
+                      disabled={one.mode === null || one.kind === "link"}
+                      onClick={() =>
+                        beginEdit({
+                          kind: "chmod",
+                          entry: one,
+                          text: ((one.mode ?? 0) & 0o7777).toString(8),
+                        })
+                      }
+                    >
+                      Permissions
+                    </button>
+                    <button
+                      type="button"
+                      className="tm-btn tm-btn-sm tm-btn-ghost"
+                      onClick={() => beginEdit({ kind: "rename", entry: one, text: one.name })}
+                    >
+                      Rename
+                    </button>
+                    {which === "remote" && (
+                      <button
+                        type="button"
+                        className="tm-btn tm-btn-sm tm-btn-ghost"
+                        onClick={() => beginEdit({ kind: "delete", entry: one, text: "" })}
+                      >
+                        Delete
+                      </button>
+                    )}
+                  </fieldset>
                 )}
-              </details>
+              </>
             )}
           </div>
           {compact && edit ? (

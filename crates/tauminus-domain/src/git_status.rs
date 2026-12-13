@@ -158,6 +158,51 @@ pub fn parse_status(bytes: &[u8], input_truncated: bool) -> Result<GitStatus, Gi
     Ok(status)
 }
 
+/// Parses `git diff-tree -r -z --name-status --find-renames` between two
+/// trees: what a commit of the second tree changes against the first. A
+/// type change reads as modified and a copy as added. O(n) in the bytes.
+///
+/// # Errors
+/// Returns an error for truncated input, more than [`MAX_STATUS_ENTRIES`]
+/// files, or a malformed record.
+pub fn parse_tree_changes(
+    bytes: &[u8],
+    input_truncated: bool,
+) -> Result<Vec<GitStatusEntry>, GitParseError> {
+    if input_truncated || bytes.len() > MAX_STATUS_BYTES {
+        return Err(GitParseError::IncompleteStatus);
+    }
+    let mut status = GitStatus::default();
+    let mut remaining = bytes;
+    while !remaining.is_empty() {
+        let code = token(&mut remaining).ok_or(GitParseError::IncompleteStatus)?;
+        let (state, paths) = match code {
+            [b'M' | b'T'] => (GitFileState::Modified, 1),
+            [b'A'] => (GitFileState::Added, 1),
+            [b'D'] => (GitFileState::Deleted, 1),
+            [b'C', score @ ..] if number(score).is_some() => (GitFileState::Added, 2),
+            [b'R', score @ ..] if number(score).is_some() => (GitFileState::Renamed, 2),
+            _ => return Err(GitParseError::Status),
+        };
+        let mut next = || match token(&mut remaining) {
+            Some(path) if !path.is_empty() => Ok(path),
+            Some(_) => Err(GitParseError::Status),
+            None => Err(GitParseError::IncompleteStatus),
+        };
+        let first = next()?;
+        let (path, orig) = if paths == 2 {
+            let path = next()?;
+            (path, (state == GitFileState::Renamed).then_some(first))
+        } else {
+            (first, None)
+        };
+        if !push_status(&mut status, path, orig, state, true) {
+            return Err(GitParseError::Status);
+        }
+    }
+    Ok(status.entries)
+}
+
 fn status_fields(fields: &[u8], preceding: usize) -> Result<(&[u8], &[u8]), GitParseError> {
     let mut fields = fields.splitn(preceding + 1, |&b| b == b' ');
     let xy = fields.next().ok_or(GitParseError::Status)?;

@@ -19,7 +19,7 @@ async fn running(r: &Rig) -> tokio::task::JoinHandle<Result<StatusView, Refused>
     let installs = Arc::clone(&r.installs);
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &plan.id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &plan.id, &*events).await });
     settle().await;
     assert_eq!(r.installs.status(&r.web).phase, PhaseName::Running);
     run
@@ -275,7 +275,7 @@ async fn the_stop_check_carries_the_step_token_in_halves_and_the_log_never_shows
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     for _ in 0..64 {
         tokio::task::yield_now().await;
     }

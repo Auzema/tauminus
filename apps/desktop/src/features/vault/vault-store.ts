@@ -82,6 +82,10 @@ export class VaultStore {
     }
   }
 
+  async fileImportIdentities(token: number): Promise<IdentityView[]> {
+    return (await this.#identities(token)) ?? [];
+  }
+
   async create(password: string): Promise<void> {
     await this.#client.create(password);
     await this.refresh();
@@ -136,6 +140,19 @@ export class VaultStore {
   /** Adds an identity's public key to a saved host's authorized_keys. */
   installKey(identity: string, host: string, onPrompt: PromptHandler): Promise<void> {
     return this.#thenRefresh(this.#client.installKey(identity, host, onPrompt));
+  }
+
+  /** Agent token copies (spec 27-R9): review, copy and cancel pass straight through. */
+  reviewAgentToken(host: string | null, agent: string, credentialRecord: string) {
+    return this.#client.reviewAgentToken(host, agent, credentialRecord);
+  }
+
+  copyAgentToken(review: string, host: string | null, agent: string): Promise<void> {
+    return this.#client.copyAgentToken(review, host, agent);
+  }
+
+  cancelAgentToken(review: string): Promise<boolean> {
+    return this.#client.cancelAgentToken(review);
   }
 
   setKeychain(on: boolean, password?: string): Promise<void> {
@@ -200,9 +217,9 @@ export class VaultStore {
   }
 
   /** An unlocked vault may have no identities. A lock during this read makes the list unknown. */
-  async #identities(): Promise<IdentityView[] | undefined> {
+  async #identities(previewToken?: number): Promise<IdentityView[] | undefined> {
     try {
-      return await this.#client.identities();
+      return await this.#client.identities(previewToken);
     } catch (error) {
       if (error instanceof SessionCommandError && error.code === "vault_locked") return undefined;
       throw error;

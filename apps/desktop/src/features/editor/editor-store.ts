@@ -23,8 +23,16 @@ import { SessionCommandError } from "@/ipc/sessions.ts";
 
 // The editor chunk's shape; its code arrives with `import()` below.
 import type * as Chunk from "./codemirror.ts";
-import { type Indent, type Language, PLAIN, detectIndent, languageOf } from "./languages.ts";
+import {
+  type Indent,
+  type Language,
+  PLAIN,
+  detectIndent,
+  effectiveIndent,
+  languageOf,
+} from "./languages.ts";
 import { AUTO_SAVE_DELAY_MS, autoSave, saveAsNameError } from "./save-state.ts";
+import { linkScroll, sourceScroll } from "./scroll-sync.ts";
 
 type Editor = typeof Chunk;
 
@@ -45,6 +53,8 @@ export interface OpenRequest {
   readonly download?: () => Promise<void>;
   readonly openInTerminal?: () => void | Promise<void>;
   readonly path: string;
+  /** A tree gesture opened this tab. Its first click previews and its second click keeps. */
+  readonly keepTab?: boolean;
 }
 
 type DocBody =
@@ -61,7 +71,7 @@ type DocBody =
       readonly encodingProvisional?: boolean;
       readonly displayedFrom?: number;
       readonly displayedTo?: number;
-      readonly indent: Indent;
+      readonly detectedIndent: Indent;
       /** Absent for a large file shown in part, whose bytes are not decoded by the backend. */
       readonly encoding?: string;
       readonly bom: boolean;
@@ -82,6 +92,7 @@ export interface EditorDoc {
   readonly projectName: string;
   readonly host: string;
   readonly path: string;
+  readonly keepTab: boolean;
   readonly language: Language;
   readonly body: DocBody;
   /** The text differs from what was opened or last saved. */
@@ -138,8 +149,44 @@ export interface EditorSnapshot {
    * Unsaved text is about to go: the document's project, and the path that
    * would open in its place, or none when the editor would close.
    */
-  readonly asking?: { readonly projectId: string; readonly next?: string } | undefined;
+  readonly asking?:
+    | { readonly projectId: string; readonly next?: string; readonly fromPreviewClick?: boolean }
+    | undefined;
   readonly navigators: ReadonlyMap<string, Navigator>;
+  /** Whether long lines soft wrap: the setting, or Alt+Z since it last changed. */
+  readonly wrap: boolean;
+  /** Spaces per indent level. When unset, each file uses its detected indent. */
+  readonly indentWidth: number | undefined;
+  /** How each file kind with a preview shows: its source, both side by side, or the preview. */
+  readonly views: Readonly<Record<PreviewKind, DocumentView>>;
+}
+
+/** A file kind the editor can also show rendered. */
+type PreviewKind = "markdown";
+/** Source only, source and preview side by side, or preview only. */
+export type DocumentView = "source" | "split" | "preview";
+const DOCUMENT_VIEWS: ReadonlySet<string> = new Set<DocumentView>(["source", "split", "preview"]);
+
+function isView(value: string | null | undefined): value is DocumentView {
+  return value != null && DOCUMENT_VIEWS.has(value);
+}
+
+/** The kind of preview a path has, or none. */
+export function previewKind(path: string): PreviewKind | undefined {
+  return /\.(md|markdown)$/iu.test(path) ? "markdown" : undefined;
+}
+
+const VIEW_KEY = "tauminus.editor.view.";
+
+function storedViews(storage: Storage | undefined): Record<PreviewKind, DocumentView> {
+  let markdown: DocumentView = "split";
+  try {
+    const value = storage?.getItem(VIEW_KEY + "markdown");
+    if (isView(value)) markdown = value;
+  } catch {
+    // Storage may refuse a read; the default stands.
+  }
+  return { markdown };
 }
 
 /** What the unsaved question's answer did. */
@@ -282,16 +329,18 @@ export interface EditorStoreOptions {
   /** The `files.autoSave` setting. Off when not given. */
   readonly autoSave?: () => boolean;
   /**
-   * Why a host saves only by hand (guarded or production), as the host list
-   * says now; none when it may auto save. The backend checks again.
+   * Why a host saves only by hand (one the host list does not know), as the
+   * host list says now; none when it may auto save. The backend checks again.
    */
   readonly hostManual?: (hostId: string | null) => string | undefined;
   /**
-   * Calls back when what `hostManual` says may have changed, such as a host
-   * turning guarded. The store reads both again on every change of its own,
+   * Calls back when what `hostManual` says may have changed, such as the
+   * host list loading. The store reads both again on every change of its own,
    * and once more when an automatic save is due.
    */
   readonly watch?: (changed: () => void) => unknown;
+  /** Where the Source / Split / Preview choice per file kind is kept between runs. */
+  readonly storage?: Storage | undefined;
 }
 
 /** A save's trigger. An automatic one passes the host's policy in the backend. */
@@ -347,7 +396,7 @@ export class EditorStore {
   readonly #hostManual: (hostId: string | null) => string | undefined;
   #editor: Promise<Editor> | undefined;
   readonly #listeners = new Set<() => void>();
-  #snapshot: EditorSnapshot = { docs: new Map(), navigators: new Map() };
+  #snapshot: EditorSnapshot;
   // Private per project: none of it reaches a snapshot.
   readonly #states = new Map<string, EditorState>();
   readonly #saved = new Map<string, Text>();
@@ -358,7 +407,7 @@ export class EditorStore {
   /** The write in flight for a project, until it settles. */
   readonly #writing = new Map<string, Promise<boolean>>();
   /** Only the most recent navigation may resume after a project write. */
-  readonly #waiting = new Map<string, symbol>();
+  readonly #waiting = new Map<string, { kind: "write" | "connection" }>();
   /** What a save compares the file with: the last confirmed save, or the open. */
   readonly #baselines = new Map<string, InspectorExpected>();
   /** A pending automatic save, 900 ms after the last change. */
@@ -372,7 +421,12 @@ export class EditorStore {
   /** The Reload whose read may still land; a write that starts meanwhile drops it. */
   readonly #reloads = new Map<string, symbol>();
   #generation = 0;
+  /** The setting as last read, and the wrap documents have now. */
+  #lastSetting: boolean;
   #lastWrap: boolean;
+  /** Alt+Z's choice, until the setting changes. */
+  #wrapOverride: boolean | undefined;
+  readonly #storage: Storage | undefined;
 
   /** `load` brings in the editor chunk; tests may pass it in directly. */
   constructor(
@@ -381,8 +435,18 @@ export class EditorStore {
   ) {
     this.#load = load;
     this.#autoSave = options.autoSave ?? (() => false);
-    this.#display = options.display ?? (() => ({ wrap: true, indent: undefined }));
-    this.#lastWrap = this.#display().wrap;
+    this.#display = options.display ?? (() => ({ wrap: false, indent: undefined }));
+    const { wrap, indent } = this.#display();
+    this.#lastSetting = wrap;
+    this.#lastWrap = this.#lastSetting;
+    this.#storage = options.storage;
+    this.#snapshot = {
+      docs: new Map(),
+      navigators: new Map(),
+      wrap: this.#lastWrap,
+      indentWidth: indent,
+      views: storedViews(this.#storage),
+    };
     this.#hostManual = options.hostManual ?? (() => undefined);
     options.watch?.(() => this.#refresh());
   }
@@ -418,17 +482,66 @@ export class EditorStore {
    * its wait without another edit.
    */
   #refresh(): void {
-    const wrap = this.#display().wrap;
-    if (wrap !== this.#lastWrap) {
-      this.#lastWrap = wrap;
-      void this.#editor?.then((editor) => {
-        if (wrap !== this.#lastWrap) return;
-        for (const projectId of this.#states.keys())
-          this.#apply(projectId, editor.wrapEffect(wrap));
-      });
+    const { wrap: setting, indent } = this.#display();
+    if (setting !== this.#lastSetting) {
+      // A changed setting is the newer choice: it replaces Alt+Z's.
+      this.#lastSetting = setting;
+      this.#wrapOverride = undefined;
     }
+    this.#applyWrap();
+    this.#applyIndent(indent);
     if (this.#withPolicy(this.#snapshot.docs) !== this.#snapshot.docs) this.#set({});
     for (const projectId of this.#snapshot.docs.keys()) this.#waitIfDue(projectId);
+  }
+
+  #applyIndent(width: number | undefined): void {
+    if (width === this.#snapshot.indentWidth) return;
+    this.#set({ indentWidth: width });
+    if (this.#states.size === 0) return;
+    void this.#editor?.then((cm) => {
+      if (width !== this.#snapshot.indentWidth) return;
+      for (const [projectId, { body }] of this.#snapshot.docs) {
+        if (body.kind === "text")
+          this.#apply(projectId, cm.indentEffect(effectiveIndent(body.detectedIndent, width)));
+      }
+    });
+  }
+
+  /** The wrap every document should have now. */
+  #wrapNow(): boolean {
+    return this.#wrapOverride ?? this.#lastSetting;
+  }
+
+  /** Gives every document the wrap it should have, once it changed. */
+  #applyWrap(): void {
+    const wrap = this.#wrapNow();
+    if (wrap === this.#lastWrap) return;
+    this.#lastWrap = wrap;
+    this.#set({ wrap });
+    void this.#editor?.then((editor) => {
+      if (wrap !== this.#lastWrap) return;
+      for (const projectId of this.#states.keys()) this.#apply(projectId, editor.wrapEffect(wrap));
+    });
+  }
+
+  /**
+   * Soft wrap on or off for every open document (Alt+Z, as VS Code has it),
+   * until the setting changes. The setting itself stays as it is.
+   */
+  toggleWrap = (): void => {
+    this.#wrapOverride = !this.#wrapNow();
+    this.#applyWrap();
+  };
+
+  /** Shows a file kind as source, split or preview from now on, and keeps the choice. */
+  setView(kind: PreviewKind, view: DocumentView): void {
+    if (this.#snapshot.views[kind] === view) return;
+    try {
+      this.#storage?.setItem(VIEW_KEY + kind, view);
+    } catch {
+      // A full or refused storage keeps the choice for this run only.
+    }
+    this.#set({ views: { ...this.#snapshot.views, [kind]: view } });
   }
 
   /** Starts the wait for unsaved text that may save by itself and has none running. */
@@ -471,15 +584,45 @@ export class EditorStore {
     return this.#editor;
   }
 
-  /** Claim the pending navigation after a write, unless a later request replaced it. */
-  #deferNavigation(projectId: string): () => boolean {
-    const intent = Symbol();
+  /** Claim a pending navigation unless a later open or close replaced it. */
+  #deferNavigation(projectId: string, kind: "write" | "connection" = "write"): () => boolean {
+    const intent = { kind };
     this.#waiting.set(projectId, intent);
     return () => {
       if (this.#waiting.get(projectId) !== intent) return false;
       this.#waiting.delete(projectId);
       return true;
     };
+  }
+
+  /**
+   * A kept tab may need to verify its connection before opening. A newer
+   * navigation wins even if the older connection lookup finishes last.
+   */
+  async openTab(
+    projectId: string,
+    path: string,
+    resolve: () => Promise<OpenRequest | undefined>,
+  ): Promise<void> {
+    const current = this.#sources.get(projectId);
+    if (current?.path === path) {
+      this.open(current);
+      return;
+    }
+    const latest = this.#deferNavigation(projectId, "connection");
+    let request: OpenRequest | undefined;
+    try {
+      request = await resolve();
+    } catch (error) {
+      if (latest()) throw error;
+      return;
+    }
+    if (latest() && request) this.open(request);
+  }
+
+  /** Leaving the tab's work area invalidates an outstanding connection lookup. */
+  cancelTabOpen(projectId: string): void {
+    if (this.#waiting.get(projectId)?.kind === "connection") this.#waiting.delete(projectId);
   }
 
   /**
@@ -491,6 +634,7 @@ export class EditorStore {
     this.#waiting.delete(request.projectId);
     this.#focus.add(request.projectId);
     if (current?.path === request.path) {
+      if (request.keepTab && !current.keepTab) this.#doc(request.projectId, { keepTab: true });
       this.#views.get(request.projectId)?.focus();
       return;
     }
@@ -506,7 +650,13 @@ export class EditorStore {
     }
     if (current?.dirty) {
       this.#next.set(request.projectId, request);
-      this.#set({ asking: { projectId: request.projectId, next: request.path } });
+      this.#set({
+        asking: {
+          projectId: request.projectId,
+          next: request.path,
+          fromPreviewClick: request.keepTab === false,
+        },
+      });
       return;
     }
     this.#replace(request);
@@ -522,6 +672,7 @@ export class EditorStore {
       projectName: request.projectName,
       host: request.host,
       path,
+      keepTab: request.keepTab ?? false,
       language: languageOf(path),
       body: { kind: "loading" },
       ...(savedAt !== undefined && { savedAt }),
@@ -590,7 +741,7 @@ export class EditorStore {
           rangeVersion: version,
           displayedFrom: range.from,
           displayedTo: range.to,
-          indent: this.#indent(text, language.id),
+          detectedIndent: detectIndent(text, language.id),
           bom: file.bom !== "none",
           mixed: false,
         };
@@ -602,7 +753,7 @@ export class EditorStore {
         body = {
           kind: "text",
           ...(readOnly ? { readOnly } : {}),
-          indent: this.#indent(text, language.id),
+          detectedIndent: detectIndent(text, language.id),
           encoding: file.encoding,
           bom: file.bom,
           lineEnding: file.lineEnding,
@@ -613,8 +764,9 @@ export class EditorStore {
         text,
         label: `Edit ${path}`,
         readOnly: body.readOnly !== undefined,
-        indent: body.indent,
-        wrap: this.#display().wrap,
+        indent: effectiveIndent(body.detectedIndent, this.#snapshot.indentWidth),
+        wrap: this.#wrapNow(),
+        toggleWrap: this.toggleWrap,
         save: () => {
           // A read-only file saves only to a new path (spec 11-R13).
           if (body.readOnly === undefined) void this.save(projectId);
@@ -684,12 +836,13 @@ export class EditorStore {
     preview?: HTMLElement,
     focusOnAttach = false,
   ): () => void {
-    const state = this.#states.get(projectId);
+    const generation = this.#snapshot.docs.get(projectId)?.generation;
     const editor = this.#editor;
-    if (!state || !editor) return () => {};
+    if (generation === undefined || !editor) return () => {};
     let view: EditorView | undefined;
     let detached = false;
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
+    let unlink: (() => void) | undefined;
     const updatePreview = () => {
       if (!preview) return;
       clearTimeout(previewTimer);
@@ -700,24 +853,32 @@ export class EditorStore {
       }, 120);
     };
     void editor.then((cm) => {
-      if (detached || this.#states.get(projectId) !== state) return;
+      const state = this.#states.get(projectId);
+      if (detached || !state || this.#snapshot.docs.get(projectId)?.generation !== generation)
+        return;
       view = cm.mountView(parent, state, (shown, transactions) => {
         this.#states.set(projectId, shown.state);
         if (transactions.some((tr) => tr.docChanged)) {
           this.#changed(projectId, cm, shown.state);
           updatePreview();
         }
-        if (transactions.some((tr) => tr.docChanged || tr.selection))
+        if (
+          transactions.some(
+            (tr) => tr.docChanged || tr.selection || tr.startState.tabSize !== tr.state.tabSize,
+          )
+        )
           caret(cm.caretOf(shown.state));
       });
       this.#views.set(projectId, view);
       caret(cm.caretOf(state));
       updatePreview();
+      if (preview) unlink = linkScroll(sourceScroll(view), preview);
       if (this.#focus.delete(projectId) || focusOnAttach) view.focus();
     });
     return () => {
       detached = true;
       clearTimeout(previewTimer);
+      unlink?.();
       if (!view) return;
       if (this.#views.get(projectId) === view) {
         this.#states.set(projectId, view.state);
@@ -756,7 +917,7 @@ export class EditorStore {
     if (!this.#autoSaveOf(this.#snapshot.docs.get(projectId)).on) return;
     const timer = setTimeout(() => {
       this.#timers.delete(projectId);
-      // Asked again when it is due: the host may have turned guarded meanwhile.
+      // Asked again when it is due: the host may have been removed meanwhile.
       if (this.#autoSaveOf(this.#snapshot.docs.get(projectId)).on)
         void this.save(projectId, "auto");
       else this.#refresh();
@@ -767,6 +928,16 @@ export class EditorStore {
   #cancel(projectId: string): void {
     clearTimeout(this.#timers.get(projectId));
     this.#timers.delete(projectId);
+  }
+
+  /** The document's path on its host, in the host's own separators, for Copy path. */
+  absolutePath(doc: EditorDoc): string {
+    const root = this.#sources.get(doc.projectId)?.scope.root;
+    if (!root) return doc.path;
+    const base = root.replace(/[\\/]$/u, "");
+    return root.includes("\\")
+      ? `${base}\\${doc.path.replaceAll("/", "\\")}`
+      : `${base}/${doc.path}`;
   }
 
   metadataActions(doc: EditorDoc): Pick<OpenRequest, "download" | "openInTerminal"> {
@@ -813,11 +984,6 @@ export class EditorStore {
     );
   }
 
-  #indent(text: string, language: Language["id"]): Indent {
-    const width = this.#display().indent;
-    return width === undefined ? detectIndent(text, language) : { tabs: false, width };
-  }
-
   #displayWindow(
     doc: EditorDoc,
     window: RangeWindow,
@@ -840,8 +1006,9 @@ export class EditorStore {
       text,
       label: "Edit " + doc.path,
       readOnly: true,
-      indent: doc.body.indent,
-      wrap: this.#display().wrap,
+      indent: effectiveIndent(doc.body.detectedIndent, this.#snapshot.indentWidth),
+      wrap: this.#wrapNow(),
+      toggleWrap: this.toggleWrap,
       save: () => {},
     });
     const needle = match?.query.replace(/\r\n?/gu, "\n") ?? "";
@@ -1135,8 +1302,11 @@ export class EditorStore {
       if (!current()) return;
       this.#reloads.delete(projectId);
       this.#stopComparing(projectId);
+      const detectedIndent = detectIndent(text, languageOf(doc.path).id);
       const state = this.#replaceText(projectId, cm.replaceAll, text);
       if (state) this.#saved.set(projectId, state.doc);
+      if (this.#snapshot.indentWidth === undefined)
+        this.#apply(projectId, cm.indentEffect(detectedIndent));
       this.#baselines.set(projectId, baselineOf(file.entry, file.sha256));
       this.#cancel(projectId);
       this.#doc(
@@ -1144,6 +1314,7 @@ export class EditorStore {
         {
           body: {
             ...body,
+            detectedIndent,
             encoding: file.encoding,
             bom: file.bom,
             lineEnding: file.lineEnding,
@@ -1463,6 +1634,11 @@ export class EditorStore {
     }
     this.#remove(projectId);
     return "closed";
+  }
+
+  keepPendingTab(projectId: string): void {
+    const next = this.#next.get(projectId);
+    if (next?.keepTab === false) this.#next.set(projectId, { ...next, keepTab: true });
   }
 
   #drop(projectId: string): void {

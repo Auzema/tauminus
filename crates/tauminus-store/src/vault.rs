@@ -512,33 +512,40 @@ impl OpenVault {
         self.records.remove(id).is_some()
     }
 
-    /// Changes two encrypted records as one logical identity update. A failed
-    /// validation or capacity check leaves their previous contents available.
-    pub(crate) fn put_with_optional_record(
+    /// Changes encrypted records as one logical identity update: each `related` record is set
+    /// to its bytes, or removed for `None`, then `id` is put. A failed validation or capacity
+    /// check leaves every previous content available. O(k log r) for k related records.
+    pub(crate) fn put_with_related_records(
         &mut self,
         id: &str,
         plain: Vec<u8>,
-        related_id: &str,
-        related: Option<Vec<u8>>,
+        related: Vec<(String, Option<Vec<u8>>)>,
     ) -> Result<(), VaultError> {
         let mut plain = Zeroizing::new(plain);
-        let previous = self.records.remove(related_id);
-        if let Some(bytes) = related
-            && let Err(error) = self.put(related_id, bytes)
-        {
-            if let Some(value) = previous {
-                self.records.insert(related_id.to_owned(), value);
+        let mut previous = Vec::with_capacity(related.len());
+        let mut result = Ok(());
+        for (related_id, bytes) in related {
+            let value = self.records.remove(&related_id);
+            previous.push((related_id.clone(), value));
+            if let Some(bytes) = bytes
+                && let Err(error) = self.put(&related_id, bytes)
+            {
+                result = Err(error);
+                break;
             }
-            return Err(error);
         }
-        if let Err(error) = self.put(id, std::mem::take(&mut *plain)) {
-            self.records.remove(related_id);
-            if let Some(value) = previous {
-                self.records.insert(related_id.to_owned(), value);
+        if result.is_ok() {
+            result = self.put(id, std::mem::take(&mut *plain));
+        }
+        if result.is_err() {
+            for (related_id, value) in previous.into_iter().rev() {
+                self.records.remove(&related_id);
+                if let Some(value) = value {
+                    self.records.insert(related_id, value);
+                }
             }
-            return Err(error);
         }
-        Ok(())
+        result
     }
 
     /// A new keychain slot of `kind` opening this vault with `key`,

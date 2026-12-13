@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { uniqueKeys } from "@/design/cx.ts";
-import { Button, Dialog, Field, TextInput } from "@/design/index.ts";
+import { Button, Dialog } from "@/design/index.ts";
 import { LogTail } from "./logTail.ts";
 import type {
   InstallClient,
@@ -103,9 +103,8 @@ function viewOf(status: InstallStatusView): View {
 
 /**
  * Installs a runtime on one host, only on the user's action (ADR 0043). It shows the host, the
- * account, the permission, what changes and the exact commands, and runs them after one click
- * (and the host name typed, on a guarded host). The log is a collapsed, bounded view; the
- * result is the backend's, checked by a fresh probe.
+ * account, the permission, what changes and the exact commands, and runs them after one click.
+ * The log is a collapsed, bounded view; the result is the backend's, checked by a fresh probe.
  */
 export function InstallDialog({
   client,
@@ -134,7 +133,6 @@ export function InstallDialog({
   onEnded: () => void;
 }) {
   const [view, setView] = useState<View>({ step: "loading" });
-  const [typed, setTyped] = useState("");
   // The log tail lives outside React state: a line costs O(1) amortised, not a copy of the log.
   const [tail] = useState(() => new LogTail());
   const [, rerender] = useState(0);
@@ -218,7 +216,6 @@ export function InstallDialog({
   const plan = useCallback(
     (requested = operation) => {
       setView({ step: "loading" });
-      setTyped("");
       ask(requested);
     },
     [ask, operation],
@@ -332,7 +329,7 @@ export function InstallDialog({
       command: "",
     });
     hear();
-    client.run(host, offered.id, offered.confirmName === null ? null : typed, onEvent).then(
+    client.run(host, offered.id, onEvent).then(
       (reply) => {
         clearTimeout(silence.current);
         setOwning(false);
@@ -444,7 +441,6 @@ export function InstallDialog({
       footer={
         <Footer
           view={view}
-          typed={typed}
           blocked={blocked}
           unidentified={unidentified}
           operation={actual}
@@ -461,9 +457,7 @@ export function InstallDialog({
         {view.step === "loading" ? <output>Reading the host...</output> : null}
         {view.step === "refused" ? <Refused refusal={view.refusal} /> : null}
         {view.step === "failed" ? <p role="alert">{view.message}</p> : null}
-        {view.step === "review" ? (
-          <Review plan={view.plan} typed={typed} onTyped={setTyped} />
-        ) : null}
+        {view.step === "review" ? <Review plan={view.plan} /> : null}
         {view.step === "running" ? <Running view={view} quiet={quiet} /> : null}
         {view.step === "holding" ? (
           <>
@@ -503,15 +497,7 @@ export function InstallDialog({
   );
 }
 
-function Review({
-  plan,
-  typed,
-  onTyped,
-}: {
-  plan: InstallPlanView;
-  typed: string;
-  onTyped: (value: string) => void;
-}) {
+function Review({ plan }: { plan: InstallPlanView }) {
   const sessionKeys = uniqueKeys(plan.sessions);
   return (
     <>
@@ -561,21 +547,6 @@ function Review({
           ? "The update runs only after you confirm. Use the package manager's history to inspect changes."
           : "Nothing is installed until you confirm. Tauminus does not undo an install; the package manager's own history does."}
       </p>
-      {plan.confirmName !== null ? (
-        <Field label={`Type ${plan.confirmName} to confirm`}>
-          {(control) => (
-            <TextInput
-              {...control}
-              autoComplete="off"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              value={typed}
-              onChange={(event) => onTyped(event.target.value)}
-            />
-          )}
-        </Field>
-      ) : null}
     </>
   );
 }
@@ -630,7 +601,6 @@ function Footer({
   blocked,
   operation,
   unidentified,
-  typed,
   onRun,
   onCancel,
   onRecheck,
@@ -642,7 +612,6 @@ function Footer({
   blocked?: string | undefined;
   operation: "install" | "update";
   unidentified: boolean;
-  typed: string;
   onRun: (plan: InstallPlanView) => void;
   onCancel: () => void;
   onRecheck: () => void;
@@ -651,15 +620,13 @@ function Footer({
   onClose: () => void;
 }) {
   if (view.step === "review") {
-    const needsName = view.plan.confirmName !== null;
-    const matches = !needsName || typed.trim() === view.plan.confirmName;
     return (
       <>
         <Button onClick={onClose}>{operation === "update" ? "Postpone" : "Cancel"}</Button>
         <Button
           variant="primary"
-          disabled={Boolean(blocked) || !matches}
-          reason={blocked ?? `Type ${view.plan.confirmName ?? ""} to confirm`}
+          disabled={Boolean(blocked)}
+          reason={blocked ?? ""}
           onClick={() => onRun(view.plan)}
         >
           {operation === "update"

@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { Marker, Screen, ScreenLine } from "./command-guard.ts";
+import type { Marker, Screen, ScreenLine } from "./screen-line.ts";
 import { CommandRecorder, type RecordedCommand } from "./recorder.ts";
 
 const PROMPT = "user@box:~$ ";

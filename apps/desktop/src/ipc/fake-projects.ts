@@ -351,6 +351,13 @@ export interface FakeProjects extends ProjectsClient {
   readonly setReachable: (host: string, reachable: boolean) => void;
   /** Listings asked for, in order: `host:path`. */
   readonly browsed: () => readonly string[];
+  /**
+   * What the system folder dialog answers next: a folder, `null` for closed, or
+   * a promise the test settles, to answer late or fail.
+   */
+  readonly setLocalChoice: (path: string | null | Promise<string | null>) => void;
+  /** Where each system folder dialog opened, in order. */
+  readonly localChoices: () => readonly (string | null)[];
   /** The saved host takes longer than the deadline to answer, or not. */
   readonly setSlow: (host: string, slow: boolean) => void;
   /** Links in `path` that a listing leaves unfollowed. */
@@ -361,9 +368,11 @@ export interface FakeProjects extends ProjectsClient {
   readonly requirePassword: (host: string) => void;
 }
 
+const worktreeKey = (p: Pick<ProjectView, "host" | "path">) => JSON.stringify([p.host, p.path]);
+
 export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   const folders = [...(options.folders ?? [])];
-  const worktrees = new Map<string, { branch: string; path: string }[]>();
+  const worktrees = new Map<string, { branch: string; path: string; identity: string }[]>();
   const taskBranches = new Map<string, Set<string>>();
   const restored = readStoredProjects(options.storage);
   let stored: Stored[] = restored?.projects ?? [];
@@ -385,6 +394,8 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   const slow = new Set<string>();
   const skipped = new Map<string, number>();
   const questions: PromptKind[] = [];
+  const opened: (string | null)[] = [];
+  let localChoice: string | null | Promise<string | null> = null;
   /** A host that cannot be asked now, as the backend says it. */
   const unusable = (host: string | null): ["unavailable" | "timed_out", string] | null => {
     if (host === null) return null;
@@ -640,6 +651,17 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
     return fetched.get(owner) ?? null;
   };
 
+  const shellFolder = (id: string) => {
+    const home = id === "home" ? homeView()[0] : undefined;
+    if (id === "home" && home === undefined) return null;
+    const project =
+      home ?? stored.find((p) => p.id === id) ?? fail("not_found", `no project ${id}`);
+    if (project.host !== null) fail("not_allowed", `project ${id} is not on This computer`);
+    const problem = probe(null, project.path);
+    if (problem !== null) fail("invalid_argument", `path: ${problemMessage(problem)}`);
+    return project.path;
+  };
+
   return {
     restored: restored !== undefined,
     commandsRun: () => run,
@@ -671,6 +693,14 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       locked.delete(host);
     },
     browse: async (host, path) => browse(host, path),
+    chooseLocalFolder: async (start) => {
+      opened.push(start);
+      return await localChoice;
+    },
+    setLocalChoice: (path) => {
+      localChoice = path;
+    },
+    localChoices: () => opened,
     checkPath: async (target, path) => checkPath(target, path),
     removeFolder: (host, path) => {
       const family = familyOf(host);
@@ -687,32 +717,94 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       if (at >= 0) folders.splice(at, 1);
       folders.push(folder);
     },
-    shellFolder: (id) => {
-      const home = id === "home" ? homeView()[0] : undefined;
-      if (id === "home" && home === undefined) return null;
-      const project =
-        home ?? stored.find((p) => p.id === id) ?? fail("not_found", `no project ${id}`);
-      if (project.host !== null) fail("not_allowed", `project ${id} is not on This computer`);
-      const problem = probe(null, project.path);
-      if (problem !== null) fail("invalid_argument", `path: ${problemMessage(problem)}`);
-      return project.path;
+    shellFolder,
+    openFolder: async (id) => {
+      if (shellFolder(id) === null) fail("not_found", "The project folder is unavailable");
     },
-    taskWorktrees: async (id) => worktrees.get(find(id).path) ?? [],
-    createWorktree: async (id, expectedPath, name) => {
+    taskWorktrees: async (id) => worktrees.get(worktreeKey(find(id))) ?? [],
+    worktreeSetup: async (id, expectedPath, expectedHost) => {
       const project = find(id);
-      if (project.path !== expectedPath)
+      if (project.path !== expectedPath || project.host !== (expectedHost ?? null))
         return fail(
           "invalid_argument",
           "The project folder changed. Reopen Task worktrees to review the new location.",
         );
-      const existing = worktrees.get(project.path) ?? [];
+      return [project.host === null ? "" : worktreeKey(project), []];
+    },
+    createWorktreeWithSetup: async () =>
+      fail("unavailable", "Local worktree setup is unavailable in this build."),
+    taskPortInUse: async () => fail("unavailable", "Local ports are unavailable in this build."),
+    taskStatus: async (selection) => {
+      const project = find(selection.projectId);
+      if (
+        project.path !== selection.projectPath ||
+        !worktrees
+          .get(worktreeKey(project))
+          ?.some(
+            (tree) =>
+              tree.path === selection.path &&
+              tree.branch === selection.branch &&
+              tree.identity === selection.identity,
+          )
+      )
+        return fail("invalid_argument", "The selected task worktree changed.");
+      return {
+        reviewId: "fixture",
+        repoRoot: selection.path,
+        branch: {
+          name: selection.branch,
+          oid: null,
+          detached: false,
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+        },
+        entries: [],
+        stale: false,
+        truncated: false,
+      };
+    },
+    taskCommittedDiff: async () => ({
+      mergeBase: "base",
+      head: "head",
+      files: [],
+      totalFiles: 0,
+      totalKnown: true,
+      truncated: false,
+    }),
+    taskCommittedFile: async () => fail("invalid_argument", "This file has no committed change."),
+    taskBranchAction: async () => {
+      throw new Error("No Git repository");
+    },
+    taskConflictResolution: async () => {
+      throw new Error("No conflicted task file");
+    },
+    taskPullRequestText: async () =>
+      fail("invalid_argument", "This task has no committed changes relative to the base."),
+    taskDiff: async () => fail("git_file_absent", "The Git file is no longer present."),
+    createWorktree: async (id, expectedPath, name, origin, expectedHost) => {
+      const project = find(id);
+      if (
+        project.path !== expectedPath ||
+        project.host !== (expectedHost ?? null) ||
+        (project.host !== null && origin !== worktreeKey(project))
+      )
+        return fail(
+          "invalid_argument",
+          "The project folder changed. Reopen Task worktrees to review the new location.",
+        );
+      const existing = worktrees.get(worktreeKey(project)) ?? [];
       const branch = `task/${name}`;
-      const branches = taskBranches.get(project.path) ?? new Set<string>();
+      const branches = taskBranches.get(worktreeKey(project)) ?? new Set<string>();
       if (branches.has(branch)) return fail("invalid_argument", "The task branch already exists");
-      const created = { branch, path: `${project.path}-task-${name}` };
+      const created = {
+        branch,
+        identity: crypto.randomUUID(),
+        path: `${project.path}-task-${name}`,
+      };
       branches.add(branch);
-      taskBranches.set(project.path, branches);
-      worktrees.set(project.path, [...existing, created]);
+      taskBranches.set(worktreeKey(project), branches);
+      worktrees.set(worktreeKey(project), [...existing, created]);
       return created;
     },
     removeWorktree: async (id, expectedPath, branch, path) => {
@@ -722,7 +814,7 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
           "invalid_argument",
           "The project folder changed. Reopen Task worktrees to review the new location.",
         );
-      const existing = worktrees.get(project.path) ?? [];
+      const existing = worktrees.get(worktreeKey(project)) ?? [];
       const selected = existing.find((entry) => entry.branch === branch && entry.path === path);
       if (!selected)
         fail(
@@ -730,12 +822,16 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
           "The selected task worktree changed. Reopen Task worktrees and select it again.",
         );
       worktrees.set(
-        project.path,
+        worktreeKey(project),
         existing.filter((entry) => entry !== selected),
       );
       return `${path}-recovery`;
     },
     list: () => Promise.resolve(list()),
+    localTerminalProjectIds: () =>
+      Promise.resolve(
+        stored.filter((project) => project.host === null).map((project) => project.id),
+      ),
     add: async (input: ProjectAddInput): Promise<AddedProjectView> => {
       const host = input.host ?? null;
       if (host !== null && !hostsNow().includes(host)) {

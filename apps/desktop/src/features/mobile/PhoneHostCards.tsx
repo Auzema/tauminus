@@ -44,7 +44,7 @@ type ProjectScreen = "Files" | "Changes";
 interface Actions {
   shell: Workbench;
   worktrees: ProjectWorktrees;
-  onOpenWorktree: (task: TaskWorktreeView) => void;
+  onOpenWorktree: (project: ProjectView, task: TaskWorktreeView) => void;
   onHostMenu: (host: HostNode, link?: LinkView) => MenuEntry[];
   onAddProject: (host: HostNode) => void;
   onReconnect: (host: HostView) => void;
@@ -174,7 +174,7 @@ function PhoneHostCard({
           className="tm-phone-host-toggle"
           aria-label={`${expanded ? "Hide" : "Show"} projects on ${host.label}`}
           aria-describedby={
-            host.guarded
+            host.prod
               ? `${descriptionId}-prod ${descriptionId}-address`
               : `${descriptionId}-address`
           }
@@ -213,12 +213,12 @@ function PhoneHostCard({
           }}
         >
           <span className="tm-phone-host-tile">
-            <OsMark host={host} localOs={shell.localOs} />
+            <OsMark host={host} localOs={shell.localOs} systems={shell.hostSystems} />
           </span>
           <span className="tm-phone-host-title">
             <strong>
               {host.label}
-              {host.guarded && (
+              {host.prod && (
                 <Pill tone="prod">
                   <span id={`${descriptionId}-prod`}>prod</span>
                 </Pill>
@@ -316,7 +316,7 @@ function PhoneHostCard({
                       key={task.path}
                       type="button"
                       className="tm-phone-host-tab"
-                      onClick={() => actions.onOpenWorktree(task)}
+                      onClick={() => actions.onOpenWorktree(project, task)}
                     >
                       <Folder /> {task.branch}
                     </button>

@@ -10,7 +10,7 @@
 import type { SessionSpec } from "@/ipc/index.ts";
 
 /** The shape of an origin mark. */
-export type OriginKind = "plain" | "tmux" | "herdr" | "serial" | "remote";
+export type OriginKind = "tmux" | "herdr" | "serial" | "remote";
 
 interface TabOrigin {
   readonly kind: OriginKind;
@@ -39,8 +39,9 @@ export function originOf(
   placeHost: string | null,
 ): TabOrigin | undefined {
   switch (spec?.kind) {
+    // An agent in the foreground terminal is marked no more than a shell is.
     case "plain-agent":
-      return { kind: "plain", label: "Plain PTY" };
+      return undefined;
     case "runtime":
       return spec.key.instance.startsWith("herdr:")
         ? {

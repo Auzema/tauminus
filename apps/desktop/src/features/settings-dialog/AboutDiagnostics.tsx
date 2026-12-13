@@ -2,7 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Button } from "@/design/index.ts";
+import { Button, IconButton } from "@/design/index.ts";
+import { BrandMark } from "@/design/BrandMark.tsx";
+import { osMark } from "@/design/brand.ts";
+import {
+  CheckCircle,
+  Copy,
+  Eye,
+  EyeOff,
+  FileText,
+  Folder,
+  Info,
+  Warning,
+} from "@/design/icons.tsx";
+import "./about-diagnostics.css";
 import type { Workbench } from "@/app/workbench.ts";
 import type { HostView } from "@/ipc/index.ts";
 import type { UpdatesState } from "@/features/updates/updates-store.ts";
@@ -52,6 +65,7 @@ export function AboutDiagnostics({ shell }: { shell: Workbench }) {
   const [visible, setVisible] = useState(false);
   const [folder, setFolder] = useState("");
   const [message, setMessage] = useState("");
+  const [failed, setFailed] = useState(false);
   const [checked, setChecked] = useState<{ vault: Workbench["vault"]; at: Date }>();
   const latest = useRef<{ report?: symbol; copy?: symbol }>({});
   const update = useSyncExternalStore(
@@ -85,8 +99,10 @@ export function AboutDiagnostics({ shell }: { shell: Workbench }) {
   const copy = async (value: string, success: string) => {
     try {
       await shell.terminalTools.writeClipboardText(value);
+      setFailed(false);
       setMessage(success);
     } catch {
+      setFailed(true);
       setMessage("Clipboard unavailable. Select the text to copy it manually.");
     }
   };
@@ -118,72 +134,115 @@ export function AboutDiagnostics({ shell }: { shell: Workbench }) {
       await copy(fresh, "Diagnostics copied.");
     }
   };
+  const os = osMark(platform);
   return (
-    <section className="tm-set-about" aria-label="About Tauminus">
-      <dl>
-        <dt>Version</dt>
-        <dd>
-          Tauminus {version}, build {TAUMINUS_BUILD_REVISION}
-        </dd>
-        <dt>Environment</dt>
-        <dd>{platform}</dd>
-        <dt>Data folder</dt>
-        <dd>
-          <code>{folder || "Unavailable"}</code>
-        </dd>
-      </dl>
-      <div className="tm-set-row">
-        <div className="tm-set-text">
-          <h3 className="tm-set-label">Support</h3>
-          <p className="tm-set-desc">Documentation and the issue tracker.</p>
+    <section className="tm-about" aria-label="About Tauminus">
+      <header className="tm-about-head">
+        <img className="tm-about-logo" src="/brand/tauminus-mark.svg" alt="" />
+        <div className="tm-about-id">
+          <h3>Tauminus</h3>
+          <p>
+            <span className="tm-about-chip" aria-label={`Version ${version}`}>
+              {version}
+            </span>
+            <span className="tm-about-chip tm-about-mono" data-tip="Build">
+              {TAUMINUS_BUILD_REVISION}
+            </span>
+          </p>
         </div>
-        <div className="tm-set-ctl">
-          <Button
+        <span className="tm-about-os" data-tip="Environment">
+          {os && <BrandMark mark={os} />}
+          {platform}
+        </span>
+      </header>
+      <div className="tm-about-folder">
+        <Folder aria-hidden="true" />
+        <span className="tm-about-folder-label">Data folder</span>
+        <code title={folder || undefined}>{folder || "Unavailable"}</code>
+        {folder && (
+          <IconButton
             size="sm"
-            onClick={() => void copy(support + "#readme", "Documentation link copied.")}
-          >
-            Copy docs link
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => void copy(support + "/issues", "Issue tracker link copied.")}
-          >
-            Copy issues link
-          </Button>
-        </div>
+            label="Copy data folder path"
+            icon={<Copy />}
+            onClick={() => void copy(folder, "Data folder path copied.")}
+          />
+        )}
       </div>
-      <div className="tm-set-row">
-        <div className="tm-set-text">
-          <h3 className="tm-set-label">Diagnostics</h3>
-          <p>Addresses, user names and secrets are removed. Logs are never sent automatically.</p>
-        </div>
-        <div className="tm-set-ctl">
-          <Button
-            size="sm"
-            aria-expanded={visible}
-            onClick={() => (visible ? setVisible(false) : void readDiagnostics("view"))}
-          >
-            {visible ? "Hide" : "View"} diagnostics
-          </Button>
-          <Button size="sm" onClick={() => void readDiagnostics("copy")}>
-            Copy diagnostics
-          </Button>
-        </div>
+      <div className="tm-about-cards">
+        <article className="tm-about-card">
+          <span className="tm-about-ico" aria-hidden="true">
+            <Info />
+          </span>
+          <div className="tm-about-text">
+            <h4>Support</h4>
+            <p>Docs and the issue tracker</p>
+          </div>
+          <div className="tm-about-actions">
+            <Button
+              size="sm"
+              icon={<Copy />}
+              aria-label="Copy docs link"
+              onClick={() => void copy(support + "#readme", "Documentation link copied.")}
+            >
+              Docs
+            </Button>
+            <Button
+              size="sm"
+              icon={<Copy />}
+              aria-label="Copy issues link"
+              onClick={() => void copy(support + "/issues", "Issue tracker link copied.")}
+            >
+              Issues
+            </Button>
+          </div>
+        </article>
+        <article className="tm-about-card">
+          <span className="tm-about-ico" aria-hidden="true">
+            <FileText />
+          </span>
+          <div className="tm-about-text">
+            <h4>Diagnostics</h4>
+            <p data-tip="Addresses, user names and secrets are removed. Logs are never sent automatically.">
+              Secrets removed, never sent
+            </p>
+          </div>
+          <div className="tm-about-actions">
+            <Button
+              size="sm"
+              icon={visible ? <EyeOff /> : <Eye />}
+              aria-label={`${visible ? "Hide" : "View"} diagnostics`}
+              aria-expanded={visible}
+              onClick={() => (visible ? setVisible(false) : void readDiagnostics("view"))}
+            >
+              {visible ? "Hide" : "View"}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Copy />}
+              aria-label="Copy diagnostics"
+              onClick={() => void readDiagnostics("copy")}
+            >
+              Copy
+            </Button>
+          </div>
+        </article>
       </div>
       {visible && (
-        <>
-          <pre className="tm-set-notes-body" aria-label="Diagnostics">
-            {report}
-          </pre>
+        <div className="tm-about-report">
+          <pre aria-label="Diagnostics">{report}</pre>
           {checked?.vault === shell.vault && (
-            <p className="tm-set-desc">
+            <p>
               Vault checked at{" "}
-              <time dateTime={checked.at.toISOString()}>{checked.at.toLocaleTimeString()}</time>.
+              <time dateTime={checked.at.toISOString()}>{checked.at.toLocaleTimeString()}</time>
             </p>
           )}
-        </>
+        </div>
       )}
-      <output>{message}</output>
+      <output className="tm-about-status" data-failed={failed || undefined}>
+        {message && (failed ? <Warning aria-hidden="true" /> : <CheckCircle aria-hidden="true" />)}
+        {message}
+      </output>
     </section>
   );
 }

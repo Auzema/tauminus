@@ -1,6 +1,6 @@
 # ADR 0038: Agents on guarded hosts
 
-- Status: accepted
+- Status: accepted, amended 2026-12-11 (the guard rules are deferred to #814)
 - Date: 2026-11-30
 
 ## Context
@@ -113,3 +113,23 @@ the recordings key (ADR 0019), written even while the vault is locked.
   already running uses the current revision, and a helper that loses contact
   with the policy owner refuses the call.
 - The helper is code on the user's host and updates with the agent integration.
+
+## Amendment: the guard rules are deferred to #814
+
+Amended 2026-12-11 for issue #815, which takes the prod guard out of the first
+release; [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it
+back.
+
+- Deferred: "The guard checks agent tool calls", the guarded-host bullets of
+  "Modes" (supervised only, no full access, no CLI without a pre-tool hook,
+  unavailable tools), the guard's check of a Send notes paste, and the sealed
+  record of every tool call, approval and denial.
+- No host is guarded. An agent on a host tagged `prod` starts as on any other
+  saved host. The tag is a visual cue only.
+- Agents on every saved host, tagged `prod` or not, run supervised: the
+  desktop refuses full access for a saved host before any dialog opens.
+  Full access applies to This computer only.
+- The other rules stand: full access on This computer needs a native dialog,
+  the mode is stored per device and never synced, approval flags are
+  passed at every spawn, and the sections "What never syncs", "What agents
+  never get" and "No input without the user's say" apply unchanged.

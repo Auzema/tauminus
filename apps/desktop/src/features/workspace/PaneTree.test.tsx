@@ -150,9 +150,9 @@ async function split(app: Workbench, direction: "row" | "column") {
 
 /**
  * A tab on the production host "live", split with a local shell that has
- * focus: the guarded pane is the one that would be hidden.
+ * focus: the production pane is the one that would be hidden.
  */
-async function guardedSplit() {
+async function prodSplit() {
   // The fake signs in to vault.test with the shared vault.
   const vault = sharedFakeVault();
   if (!vault.unlocked()) await vault.create("correct horse");
@@ -177,12 +177,93 @@ async function guardedSplit() {
 
 const prodLine = () => document.querySelector<HTMLElement>('[data-testid="prod-line"]');
 
+function buttonAtCenter(button: Element) {
+  const box = button.getBoundingClientRect();
+  return button.ownerDocument
+    .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    ?.closest("button");
+}
+
+async function hoverCopy(toolbar: Locator, name: string) {
+  const button = toolbar.getByRole("button", { name });
+  await userEvent.hover(button);
+  await new Promise<void>((done) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done())),
+  );
+  await expect.element(button).toBeVisible();
+  expect(buttonAtCenter(button.element())).toBe(button.element());
+}
+
 describe("the look of a split", () => {
+  it.each(["short", "dense"])(
+    "keeps copy targets clear of pane controls with %s output (#899)",
+    async (kind) => {
+      const { app } = await opened();
+      await split(app, "row");
+      const [left] = paneIds(tab(app).root);
+      const pane = section(left!);
+      const controller = app.workspace.terminal(left!)!;
+      const term = controller.terminal;
+      await document.fonts.ready;
+      term.options.letterSpacing = Math.floor(
+        (7 - controller.cellSize().width) * window.devicePixelRatio,
+      );
+      pane.style.width = "320px";
+      const grid = pane.querySelector(".xterm-screen")!;
+      await vi.waitFor(() =>
+        expect(Math.abs(320 - grid.getBoundingClientRect().width)).toBeLessThan(55),
+      );
+      expect(pane.getBoundingClientRect().width).toBe(320);
+      const header = "QA_PS_PROFILE> ";
+      const command = kind === "short" ? "echo report" : "a".repeat(term.cols - header.length - 1);
+      const output = kind === "short" ? "report" : "x".repeat(term.cols - 1);
+      const marked = "\u001b]133;A\u0007" + header + "\u001b]133;B\u0007";
+      await new Promise<void>((done) =>
+        term.write(
+          "\u001bc" +
+            marked +
+            command +
+            "\r\n\u001b]133;C\u0007" +
+            output +
+            "\r\n\u001b]133;D;7\u0007" +
+            marked,
+          done,
+        ),
+      );
+      await userEvent.hover(pane);
+      const corner = pane.querySelector<HTMLElement>("[data-pane-controls]")!;
+      await vi.waitFor(() => expect(getComputedStyle(corner).pointerEvents).toBe("auto"));
+      const cells = grid.getBoundingClientRect();
+      grid.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: cells.left + 5,
+          clientY: cells.top + controller.cellSize().height / 2,
+        }),
+      );
+      const toolbar = page.getByRole("toolbar", { name: /^Command/u });
+      await expect.element(toolbar).toBeVisible();
+      for (const name of ["Copy command", "Copy output", "Maximize pane", "Close pane"]) {
+        const button = pane.querySelector("button[aria-label='" + name + "']")!;
+        expect(buttonAtCenter(button)).toBe(button);
+      }
+      const box = toolbar.element().getBoundingClientRect();
+      const controls = corner.getBoundingClientRect();
+      expect(
+        box.right <= controls.left || box.top >= controls.bottom || box.bottom <= controls.top,
+      ).toBe(true);
+      await hoverCopy(toolbar, "Copy command");
+      await hoverCopy(toolbar, "Copy output");
+    },
+  );
+
   it("draws no line and dims nothing while the tab holds one pane", async () => {
     const { app } = await opened();
     const [only] = paneIds(tab(app).root);
     expect(section(only!).classList.contains("pane-dim")).toBe(false);
-    expect(getComputedStyle(container()).borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(container()).borderTopWidth).toBe("0px");
+    // The one pane is a card of its own.
+    expect(getComputedStyle(section(only!)).borderTopLeftRadius).toBe("10px");
     expect(document.querySelector('[role="separator"]')).toBeNull();
   });
 
@@ -203,12 +284,14 @@ describe("the look of a split", () => {
       expect(style.borderTopWidth).toBe("0px");
       expect(style.outlineStyle).toBe("none");
     }
-    // One rounded container with a 1 px line round it, square panes inside.
+    // No frame round the tab: every pane is a 10 px rounded card, 4 px apart.
     const outer = getComputedStyle(container());
-    expect(outer.borderTopWidth).toBe("1px");
-    expect(outer.borderTopLeftRadius).toBe("6px");
-    expect(outer.overflow).toBe("hidden");
-    expect(getComputedStyle(section(left!)).borderTopLeftRadius).toBe("0px");
+    expect(outer.borderTopWidth).toBe("0px");
+    expect(outer.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(section(left!)).borderTopLeftRadius).toBe("10px");
+    const gap =
+      section(right!).getBoundingClientRect().left - section(left!).getBoundingClientRect().right;
+    expect(gap).toBeCloseTo(4, 0);
 
     // Focus moves the dim.
     app.workspace.focusPane(left!);
@@ -216,9 +299,9 @@ describe("the look of a split", () => {
     expect(section(left!).classList.contains("pane-dim")).toBe(false);
   });
 
-  it("puts no frame and no bar on a guarded pane", async () => {
-    const { app, live } = await guardedSplit();
-    await expect.poll(() => section(live).dataset["guarded"]).toBe("true");
+  it("puts no frame and no bar on a production pane", async () => {
+    const { app, live } = await prodSplit();
+    await expect.poll(() => section(live).dataset["prodHost"]).toBe("true");
     expect(section(live).className).not.toMatch(/ring|border|outline/u);
     expect(getComputedStyle(section(live)).boxShadow).toBe("none");
     // Nothing is drawn into the terminal area (7.1-R6): the work area's line says it.
@@ -228,7 +311,7 @@ describe("the look of a split", () => {
   });
 
   it("draws the 2 px production line over the work area while a prod pane has focus", async () => {
-    const { app, live } = await guardedSplit();
+    const { app, live } = await prodSplit();
     // The new local pane has focus: no line.
     expect(prodLine()).toBeNull();
     app.workspace.focusPane(live);
@@ -335,6 +418,24 @@ describe("separators", () => {
     expect(section(bottom!).getBoundingClientRect().height).toBeGreaterThanOrEqual(
       MIN_PANE_HEIGHT - 0.5,
     );
+  });
+
+  it("paint nothing on hover, focus or drag; only the pointer changes", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const sep = document.querySelector<HTMLElement>('[role="separator"]')!;
+    const look = () => {
+      const style = getComputedStyle(sep);
+      return [style.backgroundColor, style.boxShadow, style.outlineStyle];
+    };
+    const quiet = ["rgba(0, 0, 0, 0)", "none", "none"];
+    expect(look()).toEqual(quiet);
+    expect(getComputedStyle(sep).cursor).toBe("col-resize");
+    expect(sep.getBoundingClientRect().width).toBe(4);
+    await userEvent.hover(sep);
+    expect(look()).toEqual(quiet);
+    sep.focus();
+    expect(look()).toEqual(quiet);
   });
 
   it("keep every pane of a nested split at its minimum", async () => {
@@ -493,6 +594,18 @@ async function maximisedSplit() {
 }
 
 describe("maximise and restore", () => {
+  it("keeps keyboard focus on the control that selects an inactive pane", async () => {
+    const { app, left } = await maximisedSplit();
+    const maximize = section(left).querySelector<HTMLButtonElement>(
+      '[aria-label="Maximize pane"]',
+    )!;
+    maximize.focus();
+    await expect.poll(() => tab(app).focused).toBe(left);
+    expect(document.activeElement).toBe(maximize);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => section(left).dataset["maximized"]).toBe("true");
+  });
+
   it("keeps the split ratio, the selected tab, the content and the focus", async () => {
     const { app, sessions, left, right } = await maximisedSplit();
     const tabId = tab(app).id;
@@ -508,7 +621,7 @@ describe("maximise and restore", () => {
     // The pane fills the tab; the other stays mounted, inert and hidden.
     await expect.poll(() => section(right).dataset["maximized"]).toBe("true");
     const box = container().getBoundingClientRect();
-    await expect.poll(() => section(right).getBoundingClientRect().width).toBe(box.width - 2);
+    await expect.poll(() => section(right).getBoundingClientRect().width).toBe(box.width);
     expect(section(left).hasAttribute("inert")).toBe(true);
     expect(getComputedStyle(section(left)).visibility).toBe("hidden");
     expect(section(right).hasAttribute("inert")).toBe(false);
@@ -642,22 +755,73 @@ describe("maximise and restore", () => {
     expect(document.querySelector("[data-hidden-mark]")).toBeNull();
   });
 
+  it("keeps both copy targets clear when a hidden pane rings during paused broadcast (#899)", async () => {
+    const { app, left, right } = await maximisedSplit();
+    app.terminalInput.broadcast.set([left, right]);
+    app.tabs.toggleMaximize();
+    const pane = section(right);
+    const grid = pane.querySelector(".xterm-screen")!;
+    const controller = app.workspace.terminal(right)!;
+    await document.fonts.ready;
+    container().style.width = "404px";
+    await expect
+      .poll(() => pane.querySelector('[data-testid="broadcast-badge"]')?.textContent)
+      .toBe("Broadcast paused");
+    await vi.waitFor(() =>
+      expect(Math.abs(404 - grid.getBoundingClientRect().width)).toBeLessThan(55),
+    );
+    const prompt = "\u001b]133;A\u0007$ \u001b]133;B\u0007";
+    await new Promise<void>((done) =>
+      controller.terminal.write(
+        "\u001bc" +
+          prompt +
+          "echo report\r\n\u001b]133;C\u0007report\r\n\u001b]133;D;0\u0007" +
+          prompt,
+        done,
+      ),
+    );
+    const cells = grid.getBoundingClientRect();
+    grid.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: cells.left + 5,
+        clientY: cells.top + controller.cellSize().height / 2,
+      }),
+    );
+    const toolbar = page.getByRole("toolbar", { name: /^Command/u });
+    await expect.element(toolbar).toBeVisible();
+    app.workspace.terminal(left)!.terminal.write("\u0007");
+    const mark = page.getByRole("button", { name: hiddenLabel("waiting", 1) });
+    await expect.element(mark).toBeVisible();
+    const badge = mark.element().getBoundingClientRect();
+    await vi.waitFor(() => {
+      const box = toolbar.element().getBoundingClientRect();
+      expect(box.right <= badge.left || box.left >= badge.right || box.top >= badge.bottom).toBe(
+        true,
+      );
+    });
+    await hoverCopy(toolbar, "Copy command");
+    await hoverCopy(toolbar, "Copy output");
+    await mark.click();
+    expect(app.getState().maximized).toBeUndefined();
+  });
+
   it("counts new output in hidden panes apart from what needs the user", () => {
     expect(hiddenLabel("unread", 2)).toBe("New output in 2 hidden panes");
     expect(hiddenLabel("error", 2)).toBe("2 hidden panes need you");
   });
 
-  it("shows every pane when a hidden one asks a production question", async () => {
-    const { app, live } = await guardedSplit();
+  it("shows every pane when a hidden one asks to paste", async () => {
+    const { app, live } = await prodSplit();
     app.tabs.toggleMaximize();
     expect(app.getState().maximized).toBe(tab(app).id);
     await expect.poll(() => section(live).hasAttribute("inert")).toBe(true);
-    // The hidden pane is on the production host: a broadcast or a trigger types a delete.
-    app.workspace.terminal(live)!.type("rm -rf /srv\r");
+    // The hidden pane gets a multi-line paste, as a broadcast would type it.
+    app.workspace.terminal(live)!.type("echo a\necho b\n", { paste: true });
     await expect.poll(() => app.getState().maximized).toBeUndefined();
     // The question is a modal over the app, named for the pane's host.
     const dialog = document.querySelector<HTMLElement>(
-      '[role="dialog"] [data-testid="guard-dialog"]',
+      '[role="dialog"] [data-testid="paste-dialog"]',
     );
     expect(dialog).not.toBeNull();
     await expect.element(dialog!).toBeVisible();
@@ -665,10 +829,10 @@ describe("maximise and restore", () => {
   });
 
   it("does not hide a pane that waits for an answer", async () => {
-    const { app, live } = await guardedSplit();
+    const { app, live } = await prodSplit();
     const [, local] = paneIds(tab(app).root);
-    app.workspace.terminal(live)!.type("rm -rf /srv\r");
-    await expect.poll(() => app.workspace.terminal(live)!.getGuardRequest()).toBeDefined();
+    app.workspace.terminal(live)!.type("echo a\necho b\n", { paste: true });
+    await expect.poll(() => app.workspace.terminal(live)!.getPasteRequest()).toBeDefined();
     // The question took focus; the user goes back to the local pane and maximises it.
     app.workspace.focusPane(local!);
     app.tabs.toggleMaximize();
@@ -676,34 +840,34 @@ describe("maximise and restore", () => {
     await expect.element(toast("Another pane in this tab is waiting for an answer")).toBeVisible();
   });
 
-  it("keeps the tab marked as production while the guarded pane is hidden", async () => {
-    const { app, live } = await guardedSplit();
+  it("keeps the tab marked as production while the production pane is hidden", async () => {
+    const { app, live } = await prodSplit();
     app.tabs.toggleMaximize();
     await expect.poll(() => section(live).hasAttribute("inert")).toBe(true);
     const wrap = document.querySelector<HTMLElement>(`[data-tab-wrap="${tab(app).id}"]`)!;
-    expect(wrap.dataset["guarded"]).toBe("true");
+    expect(wrap.dataset["prodHost"]).toBe("true");
   });
 });
 
-/** The text of the production question open now, or undefined. */
+/** Where the paste question open now says the paste lands, or undefined. */
 const question = () =>
-  document.querySelector<HTMLElement>('[role="dialog"] [data-testid="guard-dialog"]')
+  document.querySelector<HTMLElement>('[role="dialog"] [data-testid="paste-target"]')
     ?.textContent ?? undefined;
 
 /**
- * Sends a delete to `paneId`, as a broadcast or a trigger would, reads the
- * sentence that names where it lands, and cancels it.
+ * Pastes two lines into `paneId`, as a broadcast would, reads the line that
+ * names where they land, and cancels it.
  */
 async function asked(app: Workbench, paneId: string) {
-  app.workspace.terminal(paneId)!.type("rm -rf /srv\r");
-  await expect.poll(question).toContain("This can stop or remove live data");
+  app.workspace.terminal(paneId)!.type("echo a\necho b\n", { paste: true });
+  await expect.poll(question).toContain("Target:");
   const text = question()!;
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect.poll(question).toBeUndefined();
   return text;
 }
 
-describe("the production question in a split", () => {
+describe("the paste question in a split", () => {
   it("names the project of the pane that asks, never the tab's", async () => {
     const vault = sharedFakeVault();
     if (!vault.unlocked()) await vault.create("correct horse");
@@ -750,9 +914,7 @@ describe("the production question in a split", () => {
     );
     await running(app);
     const [first] = paneIds(tab(app).root);
-    const header = page.getByRole("banner");
     const status = page.getByRole("contentinfo", { name: "Status bar" });
-    await expect.element(header.getByText("app on live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("app", { exact: true })).toBeVisible();
     app.workspace.split("row", {
@@ -763,22 +925,21 @@ describe("the production question in a split", () => {
     });
     await running(app);
     const second = paneIds(tab(app).root).find((id) => id !== first)!;
-    await expect.element(header.getByText("app on live", { exact: true })).toBeVisible();
     await expect.element(status.getByText("edge", { exact: true })).toBeVisible();
     await expect.element(status.getByText("app", { exact: true })).not.toBeInTheDocument();
 
     const onLive = await asked(app, first!);
-    expect(onLive).toContain("into live (/srv/app).");
+    expect(onLive).toContain("Target: live / /srv/app");
     const onEdge = await asked(app, second);
     // edge's session runs in no project of this tab: no folder is named.
-    expect(onEdge).toContain("into edge.");
+    expect(onEdge).toContain("Target: edge");
     expect(onEdge).not.toContain("/srv/app");
   });
 
   it("names no folder for a production pane in a tab of This computer", async () => {
-    const { app, live } = await guardedSplit();
+    const { app, live } = await prodSplit();
     const text = await asked(app, live);
-    expect(text).toContain("into live.");
+    expect(text).toContain("Target: live");
     expect(text).not.toContain("/home/me");
   });
 });
@@ -876,7 +1037,14 @@ describe("a project with no tab", () => {
       .getByRole("button")
       .elements()
       .map((b) => b.textContent);
-    expect(buttons).toEqual(["Open terminal", "New tab"]);
+    expect(buttons).toEqual(["Open terminal", "New tab…"]);
+    // One row, the same size.
+    const [open, more] = state.getByRole("button").elements();
+    const a = open!.getBoundingClientRect();
+    const b = more!.getBoundingClientRect();
+    expect(b.top).toBe(a.top);
+    expect(b.width).toBe(a.width);
+    expect(b.height).toBe(a.height);
   });
 
   it("opens a terminal from the keyboard with Open terminal", async () => {
@@ -889,15 +1057,14 @@ describe("a project with no tab", () => {
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
   });
 
-  it("opens a tab from the keyboard with New tab, reached by Tab", async () => {
-    const { app, api } = await empty();
+  it("opens the launcher for the project from the keyboard with New tab…, reached by Tab", async () => {
+    const { app } = await empty();
     const state = page.getByRole("region", { name: "No open tabs in api" });
     focusOn(state.getByRole("button", { name: "Open terminal" }));
     await userEvent.tab();
-    expect(document.activeElement).toBe(state.getByRole("button", { name: "New tab" }).element());
+    expect(document.activeElement).toBe(state.getByRole("button", { name: "New tab…" }).element());
     await userEvent.keyboard(" ");
-    await expect.poll(() => app.workspace.activeTab?.project).toBe(api.id);
-    expect(app.workspace.activeTab?.host).toBeNull();
-    expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
+    await expect.element(page.getByRole("menu", { name: /new tab/i })).toBeVisible();
+    expect(app.workspace.getSnapshot().tabs).toHaveLength(0);
   });
 });

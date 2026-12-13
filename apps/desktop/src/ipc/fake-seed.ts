@@ -13,7 +13,7 @@ import type {
   AgentStartView,
   SessionInventoryView,
 } from "./bindings.ts";
-import type { FakeProjects } from "./fake-projects.ts";
+import type { FakeProjects, FakeRepo } from "./fake-projects.ts";
 
 export interface FakeWindow {
   index: number;
@@ -64,6 +64,8 @@ export interface Seed {
   files?: readonly { project: string; name: string; bytes: readonly number[] }[];
   /** Existing folders not already registered as projects; tests still add them through the UI. */
   folders?: readonly { host: string | null; path: string }[];
+  /** Folders that are Git repositories, for the project checks. */
+  repos?: readonly FakeRepo[];
   /** This computer's home folder; it writes Windows paths. */
   home?: string;
 }
@@ -118,6 +120,7 @@ async function seedProjects(seed: Seed | undefined): Promise<FakeProjects> {
       ...seed.projects.map((p) => ({ host: p.host, path: p.path })),
     ],
     hosts: hostIds,
+    ...(seed.repos ? { repos: seed.repos } : {}),
     ...(globalThis.sessionStorage ? { storage: globalThis.sessionStorage } : {}),
   });
   // Stable persisted IDs must win over a seed, including an intentionally empty list.

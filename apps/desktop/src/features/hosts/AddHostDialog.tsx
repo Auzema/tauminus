@@ -24,7 +24,15 @@ import { Button } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput, Textarea } from "@/design/Field.tsx";
-import { Check, ChevronDown, ChevronRight, Warning, WarningCircle } from "@/design/icons.tsx";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  KeyMark,
+  Server,
+  Warning,
+  WarningCircle,
+} from "@/design/icons.tsx";
 import { Select, type SelectOption } from "@/design/Select.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type {
@@ -126,6 +134,8 @@ interface AddHostDialogProps {
   onVerified?: () => void;
   /** Return to the picker with the new saved host selected. */
   onSaved?: (id: string) => void;
+  /** Reveal the new terminal after the wizard closes. */
+  onOpened?: () => void;
   inHostTools?: boolean;
   phone?: boolean;
   /** The mode a new host's dialog opens in; Create connection when absent. */
@@ -142,6 +152,7 @@ export function AddHostDialog({
   mode: opening = "create",
   onClose,
   onSaved,
+  onOpened,
   inHostTools = false,
   phone = false,
 }: AddHostDialogProps) {
@@ -211,7 +222,10 @@ export function AddHostDialog({
       setFailure(undefined);
       setStep("connection");
     },
-    onDone: () => (added && onSaved ? onSaved(added.id) : onClose()),
+    onDone: () => {
+      onClose();
+      onOpened?.();
+    },
   });
   const [advanced, setAdvanced] = useState(
     () => form.jump !== "" || form.options !== "" || importedCommand(host) !== undefined,
@@ -303,7 +317,7 @@ export function AddHostDialog({
   };
 
   const ask =
-    (mine: number): PromptHandler =>
+    (mine: number, from: "connection" | "ready"): PromptHandler =>
     (prompt, withdrawn) =>
       new Promise<AnswerSpec>((resolve) => {
         if (mine !== attempt.current) {
@@ -317,7 +331,7 @@ export function AddHostDialog({
         };
         open.current = respond;
         withdrawn?.addEventListener("abort", () => respond(CANCEL), { once: true });
-        if (prompt.kind === "unknownHostKey") {
+        if (from === "connection" && prompt.kind === "unknownHostKey") {
           setBusy(undefined);
           setVerify({ kind: "new", prompt, answer: respond });
           setStep("verify");
@@ -364,7 +378,7 @@ export function AddHostDialog({
     if (continuing && id !== undefined && mine === attempt.current) {
       setSavedId(id);
       setVerify(undefined);
-      setAdded({ id, label: name, target: checkAs });
+      setAdded({ id, label: name, target: checkAs, onPrompt: ask(mine, "ready") });
       return;
     }
     if (mine === attempt.current) {
@@ -401,7 +415,7 @@ export function AddHostDialog({
     sending(replace !== null);
     try {
       const result = await shell.hosts
-        .test(hostInput, limitsOf(form), replace, ask(mine))
+        .test(hostInput, limitsOf(form), replace, ask(mine, "connection"))
         .finally(() => sending(false));
       if (mine !== attempt.current) return;
       if (result.kind === "hostKeyChanged") {
@@ -702,7 +716,8 @@ function ModeTabs({
       ref={list}
       role="tablist"
       aria-label="Add host mode"
-      className="mb-3 flex gap-0.5 rounded-md border border-line p-0.5"
+      // The reference's segmented control: as wide as its choices, on the page colour.
+      className="mb-3 inline-flex gap-px self-start rounded-md border border-line bg-background p-0.5"
     >
       {ADD_HOST_MODES.map(([value, label]) => (
         <button
@@ -714,9 +729,9 @@ function ModeTabs({
           aria-disabled={disabled || undefined}
           tabIndex={mode === value ? 0 : -1}
           className={cx(
-            "min-h-6 flex-1 rounded-sm px-2 text-xs whitespace-nowrap",
+            "min-h-6 rounded-sm px-2 text-xs whitespace-nowrap",
             mode === value
-              ? "bg-select font-semibold text-foreground"
+              ? "bg-select font-medium text-foreground"
               : "text-muted hover:bg-hover hover:text-foreground",
           )}
           onClick={() => pick(value)}
@@ -1046,7 +1061,7 @@ function ConnectionStep({
             className="font-mono"
             spellCheck={false}
             autoComplete="off"
-            placeholder="vinh@build-01.internal:22"
+            placeholder="user@server.example.com:22"
             onBlur={touch("quick")}
             value={form.quick}
             onChange={(e) => {
@@ -1056,7 +1071,7 @@ function ConnectionStep({
           />
         )}
       </Field>
-      <Fieldset legend="Connection">
+      <Fieldset legend="Connection" icon={<Server aria-hidden />}>
         <div className="flex gap-3">
           <Field className="min-w-0 flex-1" label="Host name or IP" error={shown("host")}>
             {(control) => (
@@ -1124,7 +1139,7 @@ function ConnectionStep({
           </Field>
         </div>
       </Fieldset>
-      <Fieldset legend="Authentication">
+      <Fieldset legend="Authentication" icon={<KeyMark aria-hidden />}>
         <div className="flex gap-3">
           <div className="tm-field min-w-0 flex-1">
             <span id={methodId} className="tm-field-label">
@@ -1347,10 +1362,21 @@ function edited(form: HostForm, initial: HostForm) {
   return Object.entries(form).some(([field, value]) => was.get(field) !== value);
 }
 
-function Fieldset({ legend, children }: { legend: string; children: ReactNode }) {
+function Fieldset({
+  legend,
+  icon,
+  children,
+}: {
+  legend: string;
+  icon: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <fieldset className="m-0 mt-3 border-0 border-t border-line p-0 pt-2">
-      <legend className="pr-1 text-xs font-semibold text-muted">{legend}</legend>
+      <legend className="inline-flex items-center gap-1.5 pr-1 text-xs font-semibold text-muted [&>svg]:size-3.5 [&>svg]:text-[var(--tm-dim)]">
+        {icon}
+        {legend}
+      </legend>
       {children}
     </fieldset>
   );

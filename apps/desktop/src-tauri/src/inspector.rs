@@ -148,50 +148,47 @@ async fn preview_context(
     let context = match &scope.host {
         tauminus_domain::HostRef::Local => String::new(),
         tauminus_domain::HostRef::Saved(id) => {
-            let user = tauminus_domain::UserName::parse(&crate::ssh::local_user()?)
-                .map_err(unavailable)?;
-            let mut key = tauminus_app::LiveKey::resolve(hosts.book()?, id, &user)
+            let user = crate::ssh::local_login_name();
+            let mut saved = tauminus_app::LiveKey::saved(hosts.book()?, id, user.as_ref())
                 .await
                 .map_err(unavailable)?;
-            let revisions = gate.sign_in_changes(id, key.identity.as_ref());
-            key = key.with_sign_in_sources(revisions);
-            gate.check_with(hosts.book()?, id, key.identity.as_ref())
+            let revisions = gate.sign_in_changes(id, saved.identity.as_ref());
+            saved = saved.with_sign_in_sources(revisions);
+            gate.check_with(hosts.book()?, id, saved.identity.as_ref())
                 .await
                 .map_err(|error| unavailable(error.message))?;
             let epoch = connections.host_epoch(id);
             let live = connections
-                .authorized_live_target_by(&key, epoch)
+                .authorized_saved_target_by(&saved, epoch)
                 .map_err(unavailable)?;
-            let mut verified = true;
-            if let Some(live) = live {
+            let (target, verified) = if let Some((key, live)) = live {
                 lease = Some(PreviewLease {
-                    key: key.clone(),
+                    key,
                     epoch,
                     connection: live.connection,
                 });
-                key.target = live.target;
-            } else if let Some(identity) = &key.identity {
-                match vault.peek(identity.as_str()).await {
-                    Ok(Some(metadata)) => {
-                        if let Some(user) = metadata.user {
-                            key.target.destination = tauminus_domain::Endpoint::new(
-                                tauminus_domain::UserName::parse(&user).map_err(unavailable)?,
-                                key.target.destination.host.clone(),
-                                key.target.destination.port,
-                            )
-                            .map_err(unavailable)?;
-                        }
-                    }
-                    _ => verified = false,
-                }
-            }
+                (live.target, true)
+            } else {
+                let (user, verified) = match &saved.identity {
+                    Some(id) => match vault.peek(id.as_str()).await {
+                        Ok(Some(metadata)) => (metadata.user, true),
+                        _ => (None, false),
+                    },
+                    None => (None, true),
+                };
+                let user = user
+                    .as_deref()
+                    .map(tauminus_domain::UserName::parse)
+                    .transpose()
+                    .map_err(unavailable)?;
+                (
+                    saved.target.with_identity_user(user).map_err(unavailable)?,
+                    verified,
+                )
+            };
             format!(
                 "{verified}:{:?}:{:?}:{:?}:{:?}:{:?}",
-                key.target.destination,
-                key.target.jumps,
-                key.target.route,
-                key.target.auth,
-                key.identity
+                target.destination, target.jumps, target.route, target.auth, saved.identity
             )
         }
     };
@@ -389,7 +386,7 @@ struct InspectorWriteMeta {
     bom: bool,
     #[serde(default)]
     line_ending: Option<fs::LineEndingSpec>,
-    /// An automatic save, which the host's policy may refuse.
+    /// An automatic save, which a pending sync review may refuse.
     #[serde(default)]
     auto: bool,
     /// Absent for Save as, which never replaces a file.
@@ -464,10 +461,8 @@ pub(crate) enum InspectorSaveView {
     Gone,
 }
 
-/// Why an automatic save on a saved host does not run (ADR 0041, prod
-/// guard). Each ends in a sentence the editor shows before "Your edits are kept".
-const AUTO_PRODUCTION: &str = "Auto save is off on a production host. Save by hand";
-const AUTO_GUARDED: &str = "Auto save is off on a guarded host. Save by hand";
+/// Why an automatic save on a saved host does not run (ADR 0041). Each ends
+/// in a sentence the editor shows before "Your edits are kept".
 const AUTO_HELD: &str =
     "Auto save is off until you review this host's changes from another device. Save by hand";
 const AUTO_UNREADABLE: &str =
@@ -480,20 +475,14 @@ const AUTO_CHANGED: &str =
 const POLICY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Decides an automatic save (ADR 0041, steps 2 and 5). This computer has no
-/// policy. A saved host allows one only when its guard is off, it is not
-/// tagged production, no change from another device waits for review, and
-/// its policy could be read in time. The second check also needs the policy
-/// revision the first one saw, and the admission, the last word right before
-/// the rename, needs it again, read without awaiting.
+/// policy. A saved host allows one only when it is still saved, no change
+/// from another device waits for review, and both could be read in time. The
+/// admission, the last word right before the rename, checks the review the
+/// last check saw again, read without awaiting.
 pub(crate) struct AutoSaveGate<R: tauri::Runtime> {
     app: tauri::AppHandle<R>,
     host: tauminus_domain::HostRef,
-    first: std::sync::Mutex<Option<Arc<SaveEligibility>>>,
-}
-
-struct SaveEligibility {
-    policy: tauminus_domain::PolicyRevision,
-    review: crate::sync::SaveReview,
+    first: std::sync::Mutex<Option<Arc<crate::sync::SaveReview>>>,
 }
 
 impl<R: tauri::Runtime> AutoSaveGate<R> {
@@ -508,12 +497,8 @@ impl<R: tauri::Runtime> AutoSaveGate<R> {
     async fn decide(&self, id: &tauminus_domain::HostId) -> Result<(), &'static str> {
         let hosts = self.app.state::<crate::hosts::Hosts>();
         let book = hosts.book().map_err(|_| AUTO_UNREADABLE)?;
-        let policy = book.guard_policy(id).await.map_err(|_| AUTO_UNREADABLE)?;
-        if policy.prod {
-            return Err(AUTO_PRODUCTION);
-        }
-        if policy.active {
-            return Err(AUTO_GUARDED);
+        if book.label(id).is_none() {
+            return Err(AUTO_UNREADABLE);
         }
         let review = self
             .app
@@ -524,20 +509,10 @@ impl<R: tauri::Runtime> AutoSaveGate<R> {
         if !review.current(book, id) {
             return Err(AUTO_CHANGED);
         }
-        let mut first = self
+        *self
             .first
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if first
-            .as_ref()
-            .is_some_and(|seen| seen.policy != policy.revision)
-        {
-            return Err(AUTO_CHANGED);
-        }
-        *first = Some(Arc::new(SaveEligibility {
-            policy: policy.revision,
-            review,
-        }));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(review));
         Ok(())
     }
 }
@@ -558,9 +533,7 @@ impl<R: tauri::Runtime> tauminus_app::SaveGate for AutoSaveGate<R> {
             let hosts = app.state::<crate::hosts::Hosts>();
             let book = hosts.book().map_err(|_| AUTO_UNREADABLE.to_owned())?;
             let seen = seen.ok_or_else(|| AUTO_UNREADABLE.to_owned())?;
-            if book.policy_marks().revision(&id) == Some(seen.policy)
-                && seen.review.current(book, &id)
-            {
+            if seen.current(book, &id) {
                 Ok(())
             } else {
                 Err(AUTO_CHANGED.to_owned())
@@ -591,7 +564,7 @@ impl<R: tauri::Runtime> tauminus_app::SaveGate for AutoSaveGate<R> {
 ///
 /// With `expected`, the file is compared with it before staging and again
 /// before the rename (ADR 0041). Without it the save never replaces a file:
-/// Save as. An automatic save also passes the host's policy twice.
+/// Save as. An automatic save also passes the sync review twice.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn inspector_write<R: tauri::Runtime>(
@@ -814,10 +787,16 @@ pub(crate) async fn inspector_download<R: tauri::Runtime>(
     })
     .await?;
     let Some(into) = into else { return Ok(None) };
+    let directory = tauminus_pty::TransferDirectory::open(&into)
+        .map_err(|error| unavailable(error.to_string()))?;
+    let io = directory
+        .io_path()
+        .map_err(|error| unavailable(error.to_string()))?;
+    let into = tauminus_app::ports::TransferLocalPath::held(into, io, Arc::new(directory), None);
     let current = resolve_preview(&app, &project_id, RECONNECT_TO_PREVIEW).await?;
     scope.check(&current.scope, &current.context)?;
     let queue = app.state::<Arc<tauminus_app::Files>>();
-    let id = queue.download_project(current.files, current.scope, &path, &into)?;
+    let id = queue.download_project_selected(current.files, current.scope, &path, &into, None)?;
     u32::try_from(id)
         .map(Some)
         .map_err(|_| unavailable("Too many transfers"))

@@ -49,6 +49,88 @@ async fn only_identities_this_device_shares_go() {
 }
 
 #[tokio::test]
+async fn an_identity_kept_on_this_device_never_turns_sharing_on() {
+    let vault = open().await;
+    let id = vault.save_identity(input("token", false)).await.unwrap();
+    let kept = vault.keep_on_device(&id).await.unwrap();
+    assert!(kept.device_only && !kept.sync);
+    // The editor asks to share it: refused, and nothing changes.
+    let mut share = input("token", true);
+    share.id = Some(id.clone());
+    assert_eq!(
+        vault.save_identity(share.clone()).await,
+        Err(VaultError::DeviceOnly)
+    );
+    assert_eq!(
+        vault.save_identity_printed(share).await.map(|_| ()),
+        Err(VaultError::DeviceOnly)
+    );
+    // Any other edit keeps the mark.
+    let mut rename = input("renamed", false);
+    rename.id = Some(id.clone());
+    rename.sync = None;
+    vault.save_identity(rename).await.unwrap();
+    let summary = vault.peek(&id).await.unwrap().unwrap();
+    assert_eq!(summary.name, "renamed");
+    assert!(summary.device_only && !summary.sync);
+    assert_eq!(vault.synced_identities().await.unwrap(), Vec::new());
+    // Marking again changes nothing.
+    assert_eq!(vault.keep_on_device(&id).await.unwrap(), summary);
+}
+
+#[tokio::test]
+async fn a_shared_identity_is_not_marked_and_the_caller_sees_it_shared() {
+    let vault = open().await;
+    let id = vault.save_identity(input("shared", true)).await.unwrap();
+    let summary = vault.keep_on_device(&id).await.unwrap();
+    assert!(summary.sync && !summary.device_only);
+    assert!(!vault.peek(&id).await.unwrap().unwrap().device_only);
+    assert_eq!(vault.synced_identities().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_sharing_flag_from_older_data_never_exports_a_device_only_identity() {
+    let (memory, vault) = vault();
+    vault.create(secret("vault password")).await.unwrap();
+    let id = vault.save_identity(input("token", false)).await.unwrap();
+    vault.save_identity(input("shared", true)).await.unwrap();
+    // Storage that holds both flags, as older data or a hand edit could.
+    for identity in memory.identities.lock().unwrap().iter_mut() {
+        if identity.id == id {
+            identity.sync = true;
+            identity.device_only = true;
+        }
+    }
+    vault.lock().await;
+    vault.unlock(secret("vault password")).await.unwrap();
+    // The view never shows it shared.
+    let shown = vault.peek(&id).await.unwrap().unwrap();
+    assert!(shown.device_only && !shown.sync);
+    let synced = vault.synced_identities().await.unwrap();
+    assert_eq!(synced.len(), 1);
+    assert!(synced.iter().all(|identity| identity.id != id));
+    // Another device's record under its id is refused, and nothing about it changes.
+    let mut theirs = remote(&id, "planted", None);
+    theirs.password = Some(secret("other device"));
+    let applied = vault
+        .apply_synced(synced, vec![theirs], Arc::new(Derive))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(applied.refused.contains(&id), "{applied:?}");
+    let all = vault.identities().await.unwrap();
+    let kept = all.iter().find(|identity| identity.id == id).unwrap();
+    assert_eq!(kept.name, "token");
+    // The next edit drops the stale flag.
+    let mut edit = input("token", false);
+    edit.id = Some(id.clone());
+    edit.sync = None;
+    vault.save_identity(edit).await.unwrap();
+    let summary = vault.peek(&id).await.unwrap().unwrap();
+    assert!(summary.device_only && !summary.sync);
+}
+
+#[tokio::test]
 async fn what_comes_is_taken_with_its_key_derived_here_and_never_over_a_local_one() {
     let vault = open().await;
     let mine = vault.save_identity(input("mine", false)).await.unwrap();

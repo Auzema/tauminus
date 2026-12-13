@@ -15,12 +15,21 @@ import { type FakeFolder, type FakeProjects, fakeProjects } from "@/ipc/fake-pro
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
-import { type ProjectView, type ProjectsClient, SessionCommandError } from "@/ipc/index.ts";
+import type { ProjectView, ProjectsClient } from "@/ipc/index.ts";
 
 import { HostsPanel } from "./HostsPanel.tsx";
 import { ProjectDialog, type ProjectDialogMode, TELNET_NO_FOLDERS } from "./ProjectDialog.tsx";
 import { CHECK_DELAY_MS } from "./project-dialog.ts";
 import { hostKey } from "./tree-state.ts";
+
+/** A folder the system dialog answers with when the test says so. */
+function later() {
+  const settle: { resolve?: (path: string | null) => void } = {};
+  const promise = new Promise<string | null>((done) => {
+    settle.resolve = done;
+  });
+  return { promise, resolve: (path: string | null) => settle.resolve?.(path) };
+}
 
 const shells: Workbench[] = [];
 afterEach(() => {
@@ -230,16 +239,21 @@ function holdFieldCheck(path: string) {
 
 describe("ProjectDialog", () => {
   it("names a project after the folder it picks, and keeps a name the user typed", async () => {
-    const { app } = await setup();
-    await open(app, { kind: "add", host: null });
-    await expect.element(folders("/home/me")).toBeVisible();
+    const { app, web } = await setup({
+      folders: (host) => [
+        { host, path: "/srv/code/app" },
+        { host, path: "/srv/code/web" },
+      ],
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
     await option("code").dblClick();
     await option("app").click();
-    await expect.element(pathField()).toHaveValue("/home/me/code/app");
+    await expect.element(pathField()).toHaveValue("/srv/code/app");
     await expect.element(nameField()).toHaveValue("app");
     await nameField().fill("Shop");
     await option("web").click();
-    await expect.element(pathField()).toHaveValue("/home/me/code/web");
+    await expect.element(pathField()).toHaveValue("/srv/code/web");
     await expect.element(nameField()).toHaveValue("Shop");
   });
 
@@ -353,26 +367,13 @@ describe("ProjectDialog", () => {
     await expect.element(folders("/srv")).toBeVisible();
   });
 
-  it("offers Try again, not Reconnect, when This computer cannot be listed", async () => {
-    const { app } = await setup({
-      wrap: (client) => ({
-        ...client,
-        browse: async () => {
-          throw new SessionCommandError({ code: "unavailable", message: "no file system" });
-        },
-      }),
-    });
-    await open(app, { kind: "add", host: null });
-    await expect
-      .element(page.getByText("Cannot list folders on This computer: no file system"))
-      .toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Try again" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
-  });
-
   it("keeps a path typed while a folder was still opening", async () => {
     const held = new Map<string, () => void>();
-    const { app } = await setup({
+    const { app, web } = await setup({
+      folders: (host) => [
+        { host, path: "/srv/code/app" },
+        { host, path: "/srv/code/web" },
+      ],
       wrap: (client) => ({
         ...client,
         browse: async (host, path) => {
@@ -382,43 +383,45 @@ describe("ProjectDialog", () => {
         },
       }),
     });
-    await open(app, { kind: "add", host: null });
+    await open(app, { kind: "add", host: web });
     await option("code").dblClick();
     await expect.poll(() => held.size).toBe(1);
-    await pathField().fill("/home/me/code/web");
-    held.get("/home/me/code")?.();
-    await expect.element(folders("/home/me/code")).toBeVisible();
-    await expect.element(pathField()).toHaveValue("/home/me/code/web");
+    await pathField().fill("/srv/code/web");
+    held.get("/srv/code")?.();
+    await expect.element(folders("/srv/code")).toBeVisible();
+    await expect.element(pathField()).toHaveValue("/srv/code/web");
     // Focus stays where the user typed, past the frame a row would take it.
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 50)));
     await expect.element(pathField()).toHaveFocus();
     // Opening from the keyboard with focus still in the list keeps it there.
     option("app").element().focus();
     await userEvent.keyboard("{Enter}");
-    await expect.poll(() => held.has("/home/me/code/app")).toBe(true);
-    held.get("/home/me/code/app")?.();
-    await expect.element(folders("/home/me/code/app")).toBeVisible();
+    await expect.poll(() => held.has("/srv/code/app")).toBe(true);
+    held.get("/srv/code/app")?.();
+    await expect.element(folders("/srv/code/app")).toBeVisible();
     await expect.element(option("This folder")).toHaveFocus();
-    await expect.element(pathField()).toHaveValue("/home/me/code/app");
+    await expect.element(pathField()).toHaveValue("/srv/code/app");
   });
 
   it("keeps the next keyboard choice when a frame lands after going up a folder", async () => {
-    const { app } = await setup();
-    await open(app, { kind: "add", host: null });
+    const { app, web } = await setup({ folders: (host) => [{ host, path: "/srv/code/app" }] });
+    await open(app, { kind: "add", host: web });
     await option("code").dblClick();
-    await expect.element(folders("/home/me/code")).toBeVisible();
+    await expect.element(folders("/srv/code")).toBeVisible();
+    await option("app").dblClick();
+    await expect.element(folders("/srv/code/app")).toBeVisible();
     await expect.element(option("This folder")).toHaveFocus();
 
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     try {
       await userEvent.keyboard("{Backspace}");
-      await expect.element(folders("/home/me")).toBeVisible();
+      await expect.element(folders("/srv/code")).toBeVisible();
       await userEvent.keyboard("{ArrowDown}");
-      await expect.element(option("code")).toHaveFocus();
+      await expect.element(option("app")).toHaveFocus();
       vi.advanceTimersToNextFrame();
-      expect(document.activeElement).toBe(option("code").element());
+      expect(document.activeElement).toBe(option("app").element());
       await userEvent.keyboard(" ");
-      await expect.element(pathField()).toHaveValue("/home/me/code");
+      await expect.element(pathField()).toHaveValue("/srv/code/app");
     } finally {
       vi.useRealTimers();
     }
@@ -438,69 +441,73 @@ describe("ProjectDialog", () => {
   });
 
   it("shows hidden characters in a folder name as text", async () => {
-    const { app } = await setup({
-      folders: () => [{ host: null, path: "/home/me/invoice\u202Etxt.exe" }],
+    const { app, web } = await setup({
+      folders: (host) => [{ host, path: "/srv/invoice\u202Etxt.exe" }],
     });
-    await open(app, { kind: "add", host: null });
+    await open(app, { kind: "add", host: web });
     const row = option("invoice\\u{202E}txt.exe");
     await expect.element(row).toBeVisible();
     expect(row.element().textContent).not.toContain("\u202E");
   });
 
   it("counts the links a listing did not follow", async () => {
-    const { app, projects } = await setup();
-    projects.setLinksSkipped(null, "/home/me", 3);
-    await open(app, { kind: "add", host: null });
+    const { app, projects, web } = await setup();
+    projects.setLinksSkipped(web, "/srv", 3);
+    await open(app, { kind: "add", host: web });
     await expect
       .element(page.getByText("3 links were not followed. Type the path to use one."))
       .toBeVisible();
   });
 
   it("picks on click or Space, opens on double click or Enter, and goes up on Backspace", async () => {
-    const { app, projects } = await setup();
-    await open(app, { kind: "add", host: null });
-    await expect.element(folders("/home/me")).toBeVisible();
+    const { app, projects, web } = await setup({
+      folders: (host) => [{ host, path: "/srv/code/app" }],
+    });
+    await open(app, { kind: "add", host: web });
+    await expect.element(folders("/srv")).toBeVisible();
     await expect.element(pathField()).toHaveFocus();
     await option("code").click();
-    await expect.element(pathField()).toHaveValue("/home/me/code");
+    await expect.element(pathField()).toHaveValue("/srv/code");
     await expect.element(option("code")).toHaveAttribute("aria-selected", "true");
     await option("code").dblClick();
-    await expect.element(folders("/home/me/code")).toBeVisible();
-    await expect.element(pathField()).toHaveValue("/home/me/code");
+    await expect.element(folders("/srv/code")).toBeVisible();
+    await expect.element(pathField()).toHaveValue("/srv/code");
     await expect.element(option("This folder")).toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(option("app")).toHaveFocus();
     await userEvent.keyboard(" ");
-    await expect.element(pathField()).toHaveValue("/home/me/code/app");
+    await expect.element(pathField()).toHaveValue("/srv/code/app");
     await userEvent.keyboard("{Enter}");
-    await expect.element(folders("/home/me/code/app")).toBeVisible();
+    await expect.element(folders("/srv/code/app")).toBeVisible();
     await expect
       .element(page.getByText("No folders inside. Choose This folder, or go up."))
       .toBeVisible();
     await userEvent.keyboard("{Backspace}");
-    await expect.element(folders("/home/me/code")).toBeVisible();
+    await expect.element(folders("/srv/code")).toBeVisible();
     await userEvent.keyboard("{Backspace}");
-    await expect.element(folders("/home/me")).toBeVisible();
+    await expect.element(folders("/srv")).toBeVisible();
     await page.getByRole("button", { name: "Up one folder" }).click();
-    await expect.element(folders("/home")).toBeVisible();
+    await expect.element(folders("/")).toBeVisible();
     expect(projects.browsed()).toEqual([
-      ":/home/me",
-      ":/home/me/code",
-      ":/home/me/code/app",
-      ":/home/me/code",
-      ":/home/me",
-      ":/home",
+      `${web}:/srv`,
+      `${web}:/srv/code`,
+      `${web}:/srv/code/app`,
+      `${web}:/srv/code`,
+      `${web}:/srv`,
+      `${web}:/`,
     ]);
   });
 
   it("will not pick or open a denied folder, and says why", async () => {
-    const { app, projects } = await setup({
-      folders: () => [{ host: null, path: "/home/me/locked", problem: "unreadable" }],
+    const { app, projects, web } = await setup({
+      folders: (host) => [{ host, path: "/srv/locked", problem: "unreadable" }],
     });
-    await open(app, { kind: "add", host: null });
+    await open(app, { kind: "add", host: web });
     const locked = option("locked");
+    // A saved host's listing only hints; picking the row asks the host, which refuses.
+    await locked.click();
     await expect.element(locked).toHaveAttribute("aria-disabled", "true");
-    await expect.element(locked).toHaveAccessibleDescription("permission denied");
+    await expect.element(locked).toHaveAccessibleDescription(/cannot be read/u);
     // Forced: the pointer still reaches a row marked disabled.
     await locked.click({ force: true });
     await locked.dblClick({ force: true });
@@ -509,7 +516,7 @@ describe("ProjectDialog", () => {
     await userEvent.keyboard("{Enter}");
     await userEvent.keyboard(" ");
     await expect.element(pathField()).toHaveValue("");
-    expect(projects.browsed()).toEqual([":/home/me"]);
+    expect(projects.browsed()).toEqual([`${web}:/srv`]);
   });
 
   it("asks a Windows host to open a folder before picking it, and marks one it refuses", async () => {
@@ -613,7 +620,7 @@ describe("ProjectDialog", () => {
       await expect.poll(() => hold.waiting.length).toBe(1);
       await page.getByRole("button", { name: "Host" }).click();
       await page.getByRole("option", { name: "This computer" }).click();
-      await expect.element(folders("/home/me")).toBeVisible();
+      await expect.element(page.getByRole("button", { name: "Browse…" })).toBeVisible();
       hold.waiting[0]?.();
       await new Promise((resolve) => setTimeout(resolve, 100));
       // Nothing was picked on this computer: the other host's folder did not arrive.
@@ -1460,48 +1467,50 @@ describe("ProjectDialog", () => {
   });
 
   it("marks a folder the host refused to open as denied, with the host's reason", async () => {
-    const { app } = await setup({
+    const { app, web } = await setup({
+      folders: (host) => [{ host, path: "/srv/code/app" }],
       wrap: (client) => ({
         ...client,
         browse: async (host, path) => {
-          if (path === "/home/me/code") throw new Error("path: permission denied");
+          if (path === "/srv/code") throw new Error("path: permission denied");
           return client.browse(host, path);
         },
       }),
     });
-    await open(app, { kind: "add", host: null });
+    await open(app, { kind: "add", host: web });
     // From the keyboard: a click would select the folder before it opens.
     option("code").element().focus();
     await userEvent.keyboard("{Enter}");
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent("Cannot open /home/me/code: permission denied");
-    await expect.element(folders("/home/me")).toBeVisible();
+      .toHaveTextContent("Cannot open /srv/code: permission denied");
+    await expect.element(folders("/srv")).toBeVisible();
     await expect.element(option("code")).toHaveAttribute("aria-disabled", "true");
     // The folder that was refused is not left in the field.
     await expect.element(pathField()).toHaveValue("");
   });
 
   it("shows the first 5 000 folders of a huge folder and counts the rest", async () => {
-    const many = Array.from({ length: 5003 }, (_, i) => ({
-      host: null,
-      path: `/home/me/big/d${String(i).padStart(4, "0")}`,
-    }));
-    const { app } = await setup({ folders: () => many });
-    await open(app, { kind: "add", host: null });
+    const { app, web } = await setup({
+      folders: (host) =>
+        Array.from({ length: 5003 }, (_, i) => ({
+          host,
+          path: `/srv/big/d${String(i).padStart(4, "0")}`,
+        })),
+    });
+    await open(app, { kind: "add", host: web });
     await option("big").dblClick();
-    await expect.element(folders("/home/me/big")).toBeVisible();
+    await expect.element(folders("/srv/big")).toBeVisible();
     await expect
       .element(page.getByText("3 more folders are not shown. Type the path to use one."))
       .toBeVisible();
-    expect(folders("/home/me/big").element().querySelectorAll('[role="option"]')).toHaveLength(
-      5001,
-    );
+    expect(folders("/srv/big").element().querySelectorAll('[role="option"]')).toHaveLength(5001);
   });
 
   it("lands only the last listing asked for", async () => {
     const held = new Map<string, () => void>();
-    const { app } = await setup({
+    const { app, web } = await setup({
+      folders: (host) => [{ host, path: "/srv/code/app" }],
       wrap: (client) => ({
         ...client,
         browse: async (host, path) => {
@@ -1511,16 +1520,16 @@ describe("ProjectDialog", () => {
         },
       }),
     });
-    await open(app, { kind: "add", host: null });
+    await open(app, { kind: "add", host: web });
     await option("code").dblClick();
     await page.getByRole("button", { name: "Up one folder" }).click();
     await expect.poll(() => held.size).toBe(2);
-    held.get("/home")?.();
-    await expect.element(folders("/home")).toBeVisible();
-    held.get("/home/me/code")?.();
+    held.get("/")?.();
+    await expect.element(folders("/")).toBeVisible();
+    held.get("/srv/code")?.();
     await new Promise((resolve) => setTimeout(resolve, 50));
-    await expect.element(folders("/home")).toBeVisible();
-    await expect.element(pathField()).toHaveValue("/home");
+    await expect.element(folders("/")).toBeVisible();
+    await expect.element(pathField()).toHaveValue("/");
   });
 
   it("picks the host with the shared Select and disables Telnet hosts with a reason", async () => {
@@ -1535,7 +1544,8 @@ describe("ProjectDialog", () => {
     expect(telnet.element().textContent).toBe(`switch${TELNET_NO_FOLDERS}`);
     await page.getByRole("option", { name: "web" }).click();
     await expect.element(folders("/srv")).toBeVisible();
-    expect(projects.browsed()).toEqual([":/home/me", `${web}:/srv`]);
+    // This computer lists nothing in the dialog: only web was asked.
+    expect(projects.browsed()).toEqual([`${web}:/srv`]);
   });
 
   it("does not list or check folders of a Telnet host", async () => {
@@ -1581,6 +1591,74 @@ describe("ProjectDialog", () => {
     await expect.element(add()).not.toHaveAttribute("aria-disabled");
   });
 
+  it("offers the system's folder dialog on This computer instead of listing its folders", async () => {
+    const { app, projects } = await setup();
+    await open(app, { kind: "add", host: null });
+    await expect.element(page.getByRole("button", { name: "Browse…" })).toBeVisible();
+    await expect
+      .element(page.getByRole("listbox", { name: /^Folders in /u }))
+      .not.toBeInTheDocument();
+    expect(projects.browsed()).toEqual([]);
+  });
+
+  it("fills the field and the name from the folder the system dialog returns", async () => {
+    const { app, projects } = await setup();
+    await open(app, { kind: "add", host: null });
+    await expect.element(pathField()).toHaveValue("");
+    projects.setLocalChoice("/home/me/code/app");
+    await page.getByRole("button", { name: "Browse…" }).click();
+    await expect.element(pathField()).toHaveValue("/home/me/code/app");
+    await expect.element(nameField()).toHaveValue("app");
+    await expect
+      .element(pathField())
+      .toHaveAccessibleDescription("Folder found on This computer and readable");
+    await expect.element(add()).not.toHaveAttribute("aria-disabled");
+    // An empty field opens the dialog where the system chooses.
+    expect(projects.localChoices()).toEqual([null]);
+  });
+
+  it("leaves the field as it was when the system dialog is closed", async () => {
+    const { app, projects } = await setup();
+    await open(app, { kind: "add", host: null });
+    await pathField().fill("/home/me/code");
+    projects.setLocalChoice(null);
+    const browse = page.getByRole("button", { name: "Browse…" });
+    await browse.click();
+    // The dialog opened at the typed folder.
+    await expect.poll(() => projects.localChoices()).toEqual(["/home/me/code"]);
+    await expect.element(browse).toBeEnabled();
+    await expect.element(pathField()).toHaveValue("/home/me/code");
+    await expect.element(nameField()).toHaveValue("code");
+  });
+
+  it("says why a chosen folder cannot be used and keeps the field", async () => {
+    const { app, projects } = await setup();
+    await open(app, { kind: "add", host: null });
+    await pathField().fill("/home/me/code");
+    const why =
+      "the chosen folder's name is not valid text, so it cannot be used as a project folder";
+    const refused = Promise.reject(new Error(why));
+    // Held until the click awaits it, so it is not reported as unhandled first.
+    refused.catch(() => undefined);
+    projects.setLocalChoice(refused);
+    await page.getByRole("button", { name: "Browse…" }).click();
+    await expect.element(page.getByRole("dialog").getByText(why)).toBeVisible();
+    await expect.element(pathField()).toHaveValue("/home/me/code");
+  });
+
+  it("drops the system dialog's folder when the field was typed in meanwhile", async () => {
+    const { app, projects } = await setup();
+    await open(app, { kind: "add", host: null });
+    const late = later();
+    projects.setLocalChoice(late.promise);
+    await page.getByRole("button", { name: "Browse…" }).click();
+    await expect.poll(() => projects.localChoices()).toEqual([null]);
+    await pathField().fill("/home/me/code");
+    late.resolve("/home/me/other");
+    await expect.element(page.getByRole("button", { name: "Browse…" })).toBeEnabled();
+    await expect.element(pathField()).toHaveValue("/home/me/code");
+  });
+
   it("changes a project's path and leaves its open tabs running", async () => {
     const closes = { count: 0 };
     const { app, api } = await setup({ closes });
@@ -1608,7 +1686,7 @@ describe("ProjectDialog", () => {
   it("changes the path of a project with a shell open, which stays in its folder", async () => {
     const started: (string | null)[] = [];
     const closes = { count: 0 };
-    const { app } = await setup({ started, closes });
+    const { app, projects } = await setup({ started, closes });
     const { added: local } = await app.projects.add({
       host: null,
       path: "/home/me/code/app",
@@ -1627,8 +1705,12 @@ describe("ProjectDialog", () => {
     await expect.poll(() => terminal.getStatus().kind).toBe("running");
     expect(started).toEqual(["/home/me/code/app"]);
     await open(app, { kind: "path", project });
-    await option("web").click();
-    await page.getByRole("button", { name: "Save" }).click();
+    projects.setLocalChoice("/home/me/code/web");
+    await page.getByRole("button", { name: "Browse…" }).click();
+    await expect.element(pathField()).toHaveValue("/home/me/code/web");
+    const save = page.getByRole("button", { name: "Save" });
+    await expect.element(save).not.toHaveAttribute("aria-disabled");
+    await save.click();
     expect(app.projects.getSnapshot().projects.find((p) => p.id === local.id)?.path).toBe(
       "/home/me/code/web",
     );

@@ -3,6 +3,8 @@
 
 import { useState, type FormEvent } from "react";
 import type { SnippetView } from "@/ipc/index.ts";
+import { Button } from "@/design/Button.tsx";
+import { ArrowDown, Play } from "@/design/icons.tsx";
 import { snippetTitle } from "./snippets-store.ts";
 
 /** A blank variable keeps both Paste and Run disabled until every value is present. */
@@ -33,10 +35,10 @@ export function SnippetForm({
     <form
       aria-label={action + " " + snippetTitle(snippet)}
       onSubmit={submit}
-      className="grid gap-2"
+      className="tm-tt-form"
     >
       {snippet.variables.map((v) => (
-        <label className="grid gap-1" key={v.name}>
+        <label className="tm-tt-label" key={v.name}>
           {v.name}
           <input
             className="tm-input"
@@ -47,13 +49,19 @@ export function SnippetForm({
           />
         </label>
       ))}
-      <div className="flex gap-2">
-        <button type="button" className="tm-btn" onClick={onCancel}>
+      <div className="tm-tt-acts">
+        <Button size="sm" onClick={onCancel}>
           Cancel
-        </button>
-        <button type="submit" className="tm-btn" disabled={!ready}>
+        </Button>
+        <Button
+          size="sm"
+          type="submit"
+          variant="primary"
+          icon={action === "Paste" ? <ArrowDown /> : <Play />}
+          disabled={!ready}
+        >
           {action}
-        </button>
+        </Button>
       </div>
     </form>
   );

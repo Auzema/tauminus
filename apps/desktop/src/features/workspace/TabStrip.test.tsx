@@ -18,8 +18,10 @@ import { ProjectsStore } from "@/features/hosts/projects-store.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault, sharedFakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import {
   agentKeyId,
+  SessionCommandError,
   type AgentStartView,
   type LocalShellView,
   type ProjectView,
@@ -30,8 +32,7 @@ import {
 
 import { NO_AGENTS } from "./Launcher.tsx";
 import { paneIds } from "./layout.ts";
-import { NO_RELAY } from "./TabActions.tsx";
-import { PROD_LABEL } from "./TabStrip.tsx";
+import { type FileTabView, type FileTabsView, PROD_LABEL, TabStrip } from "./TabStrip.tsx";
 import { HOME_TERMINAL } from "./workspace.ts";
 
 const shells: Workbench[] = [];
@@ -66,7 +67,7 @@ async function setup({
   // The fake signs in to vault.test with the shared vault.
   await hosts.saveHost({ label: "secure", address: "vault.test", tags: [] });
   await hosts.saveHost({ label: "router", address: "10.0.0.1", tags: [], protocol: "telnet" });
-  // Guarded by its prod tag.
+  // Marked by its prod tag.
   await hosts.saveHost({ label: "live", address: "web.test", tags: ["prod"] });
   // Holds a tmux session that is attached by its key.
   await hosts.saveHost({ label: "jobs", address: "jobs.test", tags: [] });
@@ -198,7 +199,8 @@ function attach(app: Workbench, label: string, runtimeId = "$1"): string {
   if (!id) throw new Error("no tab");
   return id;
 }
-const stripEl = () => document.querySelector<HTMLElement>("[role=tablist]")!;
+// The strip scrolls in the element around its tab list, which also holds New tab.
+const stripEl = () => document.querySelector<HTMLElement>("[role=tablist]")!.parentElement!;
 /** The origin mark of `id`'s tab, if it shows one. */
 const origin = (id: string) => tabEl(id)?.querySelector<HTMLElement>("[data-origin]");
 const tabIds = (app: Workbench) => app.workspace.getSnapshot().tabs.map((t) => t.id);
@@ -228,12 +230,28 @@ describe("TabStrip", () => {
     await expect.poll(tabNames).toHaveLength(3);
   });
 
+  it("marks a PowerShell tab with the PowerShell icon and leaves other shells generic", async () => {
+    const { app, home } = await setup();
+    const [ps, bash] = open(app, home, 2);
+    app.workspace.renameTab(ps!, "pwsh");
+    app.workspace.renameTab(bash!, "bash");
+    await show(app);
+    await vi.waitFor(() =>
+      expect(
+        strip().getByRole("tab", { name: "pwsh" }).element().querySelector("[data-mark]"),
+      ).toHaveAttribute("data-mark", "PowerShell"),
+    );
+    expect(
+      strip().getByRole("tab", { name: "bash" }).element().querySelector("[data-mark]"),
+    ).toBeNull();
+  });
+
   it("scrolls sideways under a vertical wheel, and the page never does", async () => {
     const { app, home } = await setup();
     const ids = open(app, home, 14);
     app.workspace.activateTab(ids[0]!);
     await show(app);
-    const list = document.querySelector<HTMLElement>("[role=tablist]")!;
+    const list = stripEl();
     await expect.poll(() => list.scrollWidth > list.clientWidth).toBe(true);
     const before = list.scrollLeft;
     list.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
@@ -257,7 +275,7 @@ describe("TabStrip", () => {
 
     const last = ids.at(-1)!;
     app.workspace.activateTab(last);
-    const list = document.querySelector<HTMLElement>("[role=tablist]")!;
+    const list = stripEl();
     await expect
       .poll(() => {
         const box = wrap(last)!.getBoundingClientRect();
@@ -310,6 +328,46 @@ describe("TabStrip", () => {
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(app.workspace.getSnapshot().tabs.map((t) => t.id)).toEqual([a]);
+  });
+
+  it("asks once before Close other tabs ends their shells, and keeps them all on Cancel", async () => {
+    const { app, home } = await setup();
+    const [a, b, c] = open(app, home, 3);
+    await show(app);
+    await running(app, c!);
+    const closeOthers = async () => {
+      tabEl(a!)!.focus();
+      await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+      await page.getByRole("menuitem", { name: "Close Other Tabs" }).click();
+    };
+    await closeOthers();
+    const dialog = page.getByRole("dialog", { name: "Close 2 tabs?" });
+    await expect.element(dialog).toBeVisible();
+    await expect
+      .element(dialog.getByText("This is a local shell. Closing the tab ends its process."))
+      .toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(tabIds(app)).toEqual([a, b, c]);
+
+    await closeOthers();
+    await dialog.getByRole("button", { name: "End process" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(tabIds(app)).toEqual([a]);
+  });
+
+  it("gives a tmux tab's Split entries its reason even when another tab is shown", async () => {
+    const { app } = await setup();
+    const jobs = attach(app, "jobs", "$0");
+    // A plain terminal on the same host, shown in the same strip.
+    connect(app, "jobs");
+    await show(app);
+    tabEl(jobs)!.focus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    const split = page.getByRole("menuitem", { name: /^Split Right/u });
+    await expect.element(split).toHaveAttribute("aria-disabled", "true");
+    await expect.element(split).toHaveAccessibleDescription(/A tmux tab shows its windows itself/u);
+    await userEvent.keyboard("{Escape}");
   });
 
   it("keeps a running plain agent when its close is cancelled, and ends it on End process", async () => {
@@ -466,7 +524,7 @@ describe("TabStrip", () => {
     await expect.poll(() => tabEl(waiting!)!.getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("opens the menu from the keyboard, with Share session disabled and why", async () => {
+  it("opens the menu from the keyboard with the reference's items in its order", async () => {
     const { app, home } = await setup();
     const [a] = open(app, home, 1);
     await show(app);
@@ -477,19 +535,226 @@ describe("TabStrip", () => {
     const labels = menu
       .getByRole("menuitem")
       .elements()
-      .map((el) => el.querySelector(".truncate, span")?.textContent ?? el.textContent);
-    expect(labels.join("|")).toMatch(
-      /Maximise pane.*Close pane.*Share session….*Session info.*Rename tab.*Close tab…/u,
-    );
-    const share = menu.getByRole("menuitem", { name: /Share session/u });
-    await expect.element(share).toHaveAttribute("aria-disabled", "true");
-    await expect.element(share).toHaveAccessibleDescription(NO_RELAY);
+      .map((el) => el.querySelector("span")?.textContent ?? "");
+    expect(labels.filter((l) => !/Recording|Captured|Upload|Cancel/u.test(l))).toEqual([
+      "Maximize Pane",
+      "Close Pane",
+      "Share Session Preview…",
+      "Session Info",
+      "Close",
+      "Close Other Tabs",
+      "Close All Tabs",
+      "Close Tabs to the Left",
+      "Close Tabs to the Right",
+      "Copy Path/Reference…",
+      "Split Right",
+      "Split and Move Right",
+      "Split Down",
+      "Split and Move Down",
+      "Pin Tab",
+      "Rename Tab…",
+      "Rename Pane…",
+    ]);
     await expect
-      .element(menu.getByRole("menuitem", { name: /Maximise pane/u }))
+      .element(menu.getByRole("menuitem", { name: /Maximize Pane/u }))
       .toHaveAttribute("aria-disabled", "true");
+    await expect
+      .element(menu.getByRole("menuitem", { name: /Split and Move Right/u }))
+      .toHaveAttribute("data-reason", "Already the active tab");
     await userEvent.keyboard("{Escape}");
     await expect.element(menu).not.toBeInTheDocument();
     expect(document.activeElement).toBe(tabEl(a!));
+  });
+
+  it("copies the working directory and tab name from Copy Path/Reference…", async () => {
+    const { app, home } = await setup();
+    const [a] = open(app, home, 1);
+    const copied: string[] = [];
+    vi.spyOn(app.terminalTools, "copyText").mockImplementation((text) => void copied.push(text));
+    await show(app);
+    await strip().getByRole("button", { name: "More actions for Terminal" }).click();
+    await page.getByRole("menuitem", { name: "Copy Path/Reference…" }).click();
+    const sub = page.getByRole("menu", { name: "Copy Path/Reference" });
+    await expect.element(sub.getByRole("menuitem", { name: /Back/u })).toBeVisible();
+    await expect
+      .element(sub.getByRole("menuitem", { name: /Copy session name/u }))
+      .toHaveAttribute("data-reason", "Not a tmux or Herdr session");
+    await sub.getByRole("menuitem", { name: /Copy working directory/u }).click();
+    expect(copied).toEqual(["/home/me"]);
+    await strip().getByRole("button", { name: "More actions for Terminal" }).click();
+    // Closing left the copy level: the menu opens at its own items again.
+    await page.getByRole("menuitem", { name: "Copy Path/Reference…" }).click();
+    await page.getByRole("menuitem", { name: /Copy tab name/u }).click();
+    expect(copied).toEqual(["/home/me", "Terminal"]);
+    expect(tabIds(app)).toEqual([a]);
+  });
+
+  it("pins a tab first in the strip, without a Close button, and bulk closes leave it", async () => {
+    const { app, home } = await setup();
+    const [a, b, c] = open(app, home, 3);
+    for (const [id, n] of [
+      [a, "one"],
+      [b, "two"],
+      [c, "three"],
+    ] as const)
+      app.workspace.renameTab(id!, n);
+    await show(app);
+    await strip().getByRole("button", { name: "More actions for three" }).click();
+    await page.getByRole("menuitem", { name: "Pin Tab" }).click();
+    await expect.poll(tabNames).toEqual(["three", "one", "two"]);
+    expect(app.workspace.getSnapshot().tabs[0]?.pinned).toBe(true);
+    await expect.element(strip().getByRole("img", { name: "Pinned" })).toBeVisible();
+    expect(wrap(c!)!.querySelector('[aria-label="Close three"]')).toBeNull();
+    await strip().getByRole("button", { name: "More actions for one" }).click();
+    await expect
+      .element(page.getByRole("menuitem", { name: /Close Tabs to the Left/u }))
+      .toHaveAttribute("data-reason", "Only pinned tabs to the left");
+    await page.getByRole("menuitem", { name: "Close All Tabs" }).click();
+    // Running shells ask first; ending them leaves the pinned tab alone.
+    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
+    await expect.poll(() => tabIds(app)).toEqual([c]);
+    await strip().getByRole("button", { name: "More actions for three" }).click();
+    await page.getByRole("menuitem", { name: "Unpin Tab" }).click();
+    expect(app.workspace.getSnapshot().tabs[0]?.pinned).toBeUndefined();
+  });
+
+  it("moves a tab's panes into the active tab with Split and Move Right", async () => {
+    const { app, home } = await setup();
+    const [a, b] = open(app, home, 2);
+    app.workspace.renameTab(a!, "one");
+    app.workspace.renameTab(b!, "two");
+    await show(app, WIDE);
+    const moved = app.workspace.getSnapshot().tabs[0]!.focused;
+    await strip().getByRole("button", { name: "More actions for one" }).click();
+    await page.getByRole("menuitem", { name: "Split and Move Right" }).click();
+    await expect.poll(() => tabIds(app)).toEqual([b]);
+    const root = app.workspace.activeTab!.root;
+    expect(root.kind === "split" && root.direction).toBe("row");
+    expect(paneIds(root)).toHaveLength(2);
+    expect(paneIds(root)[1]).toBe(moved);
+    // No session ended.
+    expect(app.workspace.terminal(moved)?.getStatus().kind).not.toBe("exited");
+  });
+
+  it.each(["untouched", "after undo", "with surrounding spaces"])(
+    "keeps following the shell title when Rename Pane is submitted %s (#913)",
+    async (edit) => {
+      const { app } = await setup();
+      const store = fakeWorkspace();
+      await app.savedWorkspaces.restoreWorkspace(store);
+      const { id } = app.workspace.activeTab!;
+      await show(app);
+      await running(app, id);
+      const terminal = focusedOf(app, id);
+      terminal.terminal.write("\u001b]0;vim notes\u0007");
+      await expect.poll(tabNames).toEqual(["vim notes"]);
+      await strip().getByRole("button", { name: "More actions for vim notes" }).click();
+      await page.getByRole("menuitem", { name: "Rename Pane…" }).click();
+      const field = page.getByRole("textbox", { name: "Pane name" });
+      await expect.element(field).toHaveValue("vim notes");
+      if (edit === "after undo") await userEvent.keyboard("{End}x");
+      await expect.element(field).toHaveValue(edit === "after undo" ? "vim notesx" : "vim notes");
+      if (edit === "after undo") await userEvent.keyboard("{Backspace}");
+      if (edit === "with surrounding spaces") await field.fill("  vim notes  ");
+      await expect
+        .element(field)
+        .toHaveValue(edit === "with surrounding spaces" ? "  vim notes  " : "vim notes");
+      terminal.terminal.write("\u001b]0;less log\u0007");
+      await expect.poll(() => terminal.title).toBe("less log");
+      await userEvent.keyboard("{Enter}");
+      await expect.element(field).not.toBeInTheDocument();
+      expect(app.workspace.paneName(app.workspace.activeTab!.focused)).toBeUndefined();
+      await expect.element(page.getByRole("region", { name: "less log" })).toBeVisible();
+      await app.savedWorkspaces.saveNamedWorkspace("Notes");
+      await store.close();
+      const [named] = await store.listNamed();
+      expect(store.saved!.tabs[0]!.tree).not.toHaveProperty("name");
+      expect((await store.loadNamed(named!.id)).workspace.tabs[0]!.tree).not.toHaveProperty("name");
+    },
+  );
+
+  it("renames a pane from Rename Pane…", async () => {
+    const { app, home } = await setup();
+    open(app, home, 1);
+    await show(app);
+    await strip().getByRole("button", { name: "More actions for Terminal" }).click();
+    await page.getByRole("menuitem", { name: "Rename Pane…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Rename pane" });
+    await dialog.getByRole("textbox", { name: "Pane name" }).fill("build");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    const pane = app.workspace.activeTab!.focused;
+    expect(app.workspace.paneName(pane)).toBe("build");
+    await expect.element(page.getByRole("region", { name: "build" })).toBeInTheDocument();
+    await strip().getByRole("button", { name: "More actions for Terminal" }).click();
+    await page.getByRole("menuitem", { name: "Rename Pane…" }).click();
+    await dialog.getByRole("textbox", { name: "Pane name" }).fill("   ");
+    await dialog.getByRole("button", { name: "Rename", exact: true }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(app.workspace.paneName(pane)).toBeUndefined();
+  });
+
+  it("previews session sharing without publishing links, sending invitations or reporting viewers", async () => {
+    const { app, home } = await setup();
+    const [a] = open(app, home, 1);
+    await show(app);
+    await strip().getByRole("button", { name: "More actions for Terminal" }).click();
+    await page.getByRole("menuitem", { name: /Share Session/u }).click();
+    const dialog = page.getByRole("dialog", { name: "Session sharing preview" });
+    await expect.element(dialog.getByRole("radio", { name: /From now on/u })).toBeChecked();
+    await dialog.getByRole("radio", { name: /From the start of the session/u }).click();
+    await expect.element(dialog.getByText(/Earlier output can contain secrets/u)).toBeVisible();
+    const terminal = focusedOf(app, a!);
+    const screen = () => {
+      const buffer = terminal.terminal.buffer.active;
+      return Array.from({ length: buffer.length }, (_, i) =>
+        buffer.getLine(i)?.translateToString(true),
+      ).join("\n");
+    };
+    await expect
+      .element(
+        dialog.getByText(/Live viewing, share links and invitations require a connected relay/u),
+      )
+      .toBeVisible();
+    await dialog.getByRole("button", { name: "Start preview" }).click();
+    await expect
+      .element(dialog.getByTestId("share-scope"))
+      .toHaveTextContent("Output scope: Whole session");
+
+    // Invite: accents ignored, chips, and an email outside the team is refused.
+    const invite = dialog.getByRole("combobox", { name: "Example contacts" });
+    await invite.fill("thao");
+    await expect.element(dialog.getByRole("option", { name: /Thảo/u })).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(dialog.getByRole("button", { name: "Remove Thảo" })).toBeVisible();
+    await invite.fill("someone@else.org");
+    await userEvent.keyboard(",");
+    await expect
+      .element(dialog.getByRole("alert"))
+      .toHaveTextContent("Choose an example team member for this preview.");
+    await invite.fill("");
+    await dialog.getByRole("button", { name: "Add to preview", exact: true }).click();
+    await expect.element(dialog.getByText("Added Thảo to the preview.")).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Copy link" }).query()).toBeNull();
+    expect(dialog.element().textContent).not.toMatch(/https:\/\/|is viewing|joined as/u);
+    await expect.element(dialog.getByText("Example contact", { exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Done" }).click();
+
+    // The pane, tab and status bar all identify the local preview.
+    const bar = page.getByRole("region", { name: "Session sharing preview" });
+    await expect.element(bar).toBeVisible();
+    await expect.element(bar.getByText("Sharing preview", { exact: true })).toBeVisible();
+    expect(document.querySelector('[data-pane-id][data-share-preview="true"]')).not.toBeNull();
+    await expect
+      .element(strip().getByTestId("share-mark"))
+      .toHaveAccessibleName("Local sharing preview");
+    await expect.element(page.getByRole("button", { name: "1 sharing preview" })).toBeVisible();
+    // Nothing was written into the terminal.
+    expect(screen()).not.toMatch(/shar/iu);
+
+    await bar.getByRole("button", { name: "End preview" }).click();
+    await expect.element(bar).not.toBeInTheDocument();
+    expect(page.getByRole("button", { name: "1 sharing preview" }).query()).toBeNull();
   });
 
   it("maximises the focused pane from the menu and restores the panes", async () => {
@@ -499,7 +764,7 @@ describe("TabStrip", () => {
     app.tabs.splitPane("row");
     await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
-    await page.getByRole("menuitem", { name: /Maximise pane/u }).click();
+    await page.getByRole("menuitem", { name: /Maximize Pane/u }).click();
     // The other pane stays mounted, inert and hidden.
     await expect
       .poll(() => document.querySelectorAll("[data-pane-id]:not([inert])").length)
@@ -508,10 +773,198 @@ describe("TabStrip", () => {
     expect(document.querySelector('[data-pane-id][data-maximized="true"]')).not.toBeNull();
     expect(app.workspace.getSnapshot().tabs[0]?.root.kind).toBe("split");
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
-    await page.getByRole("menuitem", { name: /Restore panes/u }).click();
+    await page.getByRole("menuitem", { name: /Restore Panes/u }).click();
     await expect
       .poll(() => document.querySelectorAll("[data-pane-id]:not([inert])").length)
       .toBe(2);
+  });
+
+  it("draws the selected tab as a pill with no outline, and lines it up with the panes", async () => {
+    const { app, home } = await setup();
+    const [first, second] = open(app, home, 2);
+    await show(app, WIDE);
+    await expect.poll(tabNames).toHaveLength(2);
+    const on = getComputedStyle(wrap(second!)!);
+    const off = getComputedStyle(wrap(first!)!);
+    expect(on.boxShadow).toBe("none");
+    expect(on.borderTopLeftRadius).toBe(on.borderBottomLeftRadius);
+    expect(on.backgroundColor).not.toBe(off.backgroundColor);
+    // "+" right after the last tab; the strip and the pane card share the left edge.
+    const plus = strip().element().parentElement!.querySelector('[aria-label="New tab"]')!;
+    expect(plus.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      wrap(second!)!.getBoundingClientRect().right,
+    );
+    expect(
+      plus.getBoundingClientRect().left - wrap(second!)!.getBoundingClientRect().right,
+    ).toBeLessThan(8);
+    const pane = document.querySelector<HTMLElement>("[data-pane-id]")!;
+    await vi.waitFor(() =>
+      expect(Math.round(pane.getBoundingClientRect().left)).toBe(
+        Math.round(wrap(first!)!.getBoundingClientRect().left),
+      ),
+    );
+    expect(getComputedStyle(pane).borderTopLeftRadius).toBe("10px");
+  });
+
+  it("lays the panes out from the Pane layout menu, dims what does not fit and equalizes", async () => {
+    const { app, home } = await setup();
+    open(app, home, 1);
+    await show(app, WIDE);
+    const button = page.getByRole("button", { name: "Pane layout", exact: true });
+    await button.click();
+    const menu = page.getByRole("menu", { name: "Pane layout" });
+    const radios = () =>
+      menu
+        .getByRole("menuitemradio")
+        .elements()
+        .map((el) => [el.textContent, el.getAttribute("aria-checked"), el.dataset["reason"] ?? ""]);
+    expect(radios()).toEqual([
+      ["Single", "true", ""],
+      ["Side by SideNeeds 2 or more panes", "false", "Needs 2 or more panes"],
+      ["StackedNeeds 2 or more panes", "false", "Needs 2 or more panes"],
+      ["GridNeeds 3 or more panes", "false", "Needs 3 or more panes"],
+      ["Main and SideNeeds 3 or more panes", "false", "Needs 3 or more panes"],
+    ]);
+    await expect
+      .element(menu.getByRole("menuitem", { name: "Equalize Sizes" }))
+      .toHaveAttribute("data-reason", "Only one pane in this tab");
+    await menu.getByRole("menuitem", { name: "Split Right" }).click();
+    await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
+    app.tabs.splitPane("column");
+    await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(3);
+    await button.click();
+    await menu.getByRole("menuitemradio", { name: "Main and Side" }).click();
+    const root = app.workspace.activeTab!.root;
+    expect(root.kind === "split" && root.direction).toBe("row");
+    expect(root.kind === "split" && root.sizes).toEqual([60, 40]);
+    await button.click();
+    await expect
+      .element(menu.getByRole("menuitemradio", { name: "Main and Side" }))
+      .toHaveAttribute("aria-checked", "true");
+    await menu.getByRole("menuitemradio", { name: "Single" }).click();
+    expect(app.getState().maximized).toBe(app.workspace.activeTab!.id);
+    await button.click();
+    await menu.getByRole("menuitemradio", { name: "Grid" }).click();
+    expect(app.getState().maximized).toBeUndefined();
+    expect(paneIds(app.workspace.activeTab!.root)).toHaveLength(3);
+  });
+
+  it.each([
+    { action: "Split Right", picked: false },
+    { action: "Split Down", picked: true },
+  ])(
+    "retries $action in the failed local pane with its shell and project",
+    async ({ action, picked }) => {
+      const { app, projectsClient } = await setup();
+      const project = (await projectsClient.add({ path: "/home/me/notes" })).added;
+      await app.projects.load();
+      const cmd = String.raw`C:\Windows\System32\cmd.exe`;
+      const backend = fakeSessionsOver(projectsClient);
+      const launch = vi
+        .spyOn(app.tabs.sessionClient, "open")
+        .mockImplementation((spec, size, events) =>
+          backend.open(
+            spec.kind === "local" ? { ...spec, shell: spec.shell ?? cmd } : spec,
+            size,
+            events,
+          ),
+        );
+      expect(app.tabs.newTerminalIn(project, picked ? cmd : undefined).ok).toBe(true);
+      await show(app, WIDE);
+      const tab = app.workspace.activeTab!;
+      await running(app, tab.id);
+      const original = app.workspace.terminal(tab.focused)!;
+      const originalSession = original.sessionId;
+
+      launch.mockRejectedValueOnce(
+        new SessionCommandError({
+          code: "unavailable",
+          message: "The local shell preference could not be read. Try again.",
+        }),
+      );
+      await page.getByRole("button", { name: "Pane layout", exact: true }).click();
+      await page.getByRole("menuitem", { name: action }).click();
+      const siblingId = app.workspace.activeTab!.focused;
+      const sibling = app.workspace.terminal(siblingId)!;
+      await expect.poll(() => sibling.status.kind).toBe("failed");
+      expect(sibling.sessionId).toBeUndefined();
+      const pane = page.elementLocator(
+        document.querySelector<HTMLElement>(`[data-pane-id="${siblingId}"]`)!,
+      );
+      await pane.getByRole("button", { name: "Retry" }).click();
+
+      await expect.poll(() => sibling.status.kind).toBe("running");
+      expect(app.workspace.activeTab!.focused).toBe(siblingId);
+      expect(paneIds(app.workspace.activeTab!.root)).toEqual([tab.focused, siblingId]);
+      expect(app.workspace.terminal(tab.focused)?.sessionId).toBe(originalSession);
+      expect(original.status.kind).toBe("running");
+      expect(sibling.sessionId).not.toBe(originalSession);
+      expect(launch.mock.calls.map(([spec]) => spec)).toEqual(Array(3).fill(original.spec));
+      expect(sibling.spec).toMatchObject({ kind: "local", project: project.id });
+      await expect
+        .poll(() => {
+          const screen = sibling.terminal.buffer.active;
+          return Array.from({ length: screen.length }, (_, index) =>
+            screen.getLine(index)?.translateToString(true),
+          ).join("\n");
+        })
+        .toContain(`Started ${cmd}`);
+    },
+  );
+
+  it("splits a single pane with Ctrl+Shift+\\, then steps through the layouts", async () => {
+    const { app, home } = await setup();
+    open(app, home, 1);
+    await show(app, WIDE);
+    app.commands.run("pane.nextLayout");
+    await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(2);
+    let root = app.workspace.activeTab!.root;
+    expect(root.kind === "split" && root.direction).toBe("row");
+    app.commands.run("pane.nextLayout");
+    root = app.workspace.activeTab!.root;
+    expect(root.kind === "split" && root.direction).toBe("column");
+    expect(app.keymap.chords("pane.nextLayout")).toEqual([
+      app.platform === "mac" ? "meta+backslash" : "ctrl+shift+backslash",
+    ]);
+  });
+
+  it("shows Maximize and Close in a pane's corner on hover, only with two or more panes", async () => {
+    const { app, home } = await setup();
+    open(app, home, 1);
+    await show(app, WIDE);
+    await expect.poll(() => document.querySelectorAll("[data-pane-id]").length).toBe(1);
+    expect(document.querySelector("[data-pane-controls]")).toBeNull();
+    app.tabs.splitPane("row");
+    await expect.poll(() => document.querySelectorAll("[data-pane-controls]").length).toBe(2);
+    const [left] = paneIds(app.workspace.activeTab!.root);
+    const leftPane = page.elementLocator(document.querySelector(`[data-pane-id="${left!}"]`)!);
+    const controls = leftPane.element().querySelector<HTMLElement>("[data-pane-controls]")!;
+    expect(getComputedStyle(controls).opacity).toBe("0");
+    await leftPane.hover();
+    await vi.waitFor(() => expect(getComputedStyle(controls).opacity).toBe("1"));
+    await leftPane.getByRole("button", { name: "Maximize pane" }).click();
+    expect(app.getState().maximized).toBe(app.workspace.activeTab!.id);
+    expect(app.workspace.activeTab!.focused).toBe(left);
+    await leftPane.getByRole("button", { name: "Restore panes" }).click();
+    expect(app.getState().maximized).toBeUndefined();
+    await leftPane.hover();
+    await leftPane.getByRole("button", { name: "Close pane" }).click();
+    // A shell that is still running asks first, about the pane whose button it was.
+    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
+    await expect.poll(() => paneIds(app.workspace.activeTab!.root)).toHaveLength(1);
+    expect(paneIds(app.workspace.activeTab!.root)).not.toContain(left);
+  });
+
+  it("lists a project's open files for the Files tree, the preview last, the same list until they change", async () => {
+    const { app, home } = await setup();
+    expect(app.tabs.openFiles(home.id)).toEqual([]);
+    app.tabs.fileTab(home.id, "src/a.ts", "keep");
+    app.tabs.fileTab(home.id, "src/b.ts", "preview");
+    const first = app.tabs.openFiles(home.id);
+    expect(first).toEqual(["src/a.ts", "src/b.ts"]);
+    expect(app.tabs.openFiles(home.id)).toBe(first);
+    app.tabs.fileTab(home.id, "src/a.ts", "drop");
+    expect(app.tabs.openFiles(home.id)).toEqual(["src/b.ts"]);
   });
 
   it("shows Session info from the menu", async () => {
@@ -520,7 +973,7 @@ describe("TabStrip", () => {
     await show(app);
     await running(app, a!);
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
-    await page.getByRole("menuitem", { name: /Session info/u }).click();
+    await page.getByRole("menuitem", { name: /Session Info/u }).click();
     const dialog = page.getByRole("dialog", { name: "Terminal", exact: true });
     await expect.element(dialog.getByText("This computer", { exact: true })).toBeVisible();
     await expect.element(dialog.getByText("Home (/home/me)")).toBeVisible();
@@ -539,8 +992,11 @@ describe("TabStrip", () => {
     await userEvent.keyboard("{Shift>}{F10}{/Shift}");
     const menu = page.getByRole("menu", { name: "Actions for Terminal" });
     await expect.element(menu).toBeVisible();
-    const infoItem = menu.getByRole("menuitem", { name: /Session info/u });
-    await expect.element(menu.getByRole("menuitem", { name: "Captured lines" })).toHaveFocus();
+    const infoItem = menu.getByRole("menuitem", { name: /Session Info/u });
+    // The first item that can run takes focus; Session Info is the one after it.
+    await expect
+      .element(menu.getByRole("menuitem", { name: "Share Session Preview…" }))
+      .toHaveFocus();
     await userEvent.keyboard("{ArrowDown}");
     await expect.element(infoItem).toHaveFocus();
     await userEvent.keyboard("{Enter}");
@@ -563,7 +1019,7 @@ describe("TabStrip", () => {
       expect(app.runtimeTabs.runtimeInfo(tab.focused)?.attachState).toBe("Attached");
     });
     await strip().getByRole("button", { name: "More actions for jobs" }).click();
-    await page.getByRole("menuitem", { name: /Session info/u }).click();
+    await page.getByRole("menuitem", { name: /Session Info/u }).click();
     const runtimeDialog = page.getByRole("dialog", { name: "build", exact: true });
     await expect.element(runtimeDialog.getByText("tmux", { exact: true })).toBeVisible();
     await expect.element(runtimeDialog.getByText("3.4")).toBeVisible();
@@ -875,7 +1331,14 @@ describe("TabStrip", () => {
     await expect
       .element(page.getByRole("heading", { name: /New host: prompt\.test/u }))
       .toBeVisible();
-    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Trust once" }).click();
+    const password = page.getByLabelText("Password", { exact: true });
+    await expect.element(password).toHaveFocus();
+    await page.getByRole("button", { name: "Maximize", exact: true }).click();
+    await expect.element(password).toHaveFocus();
+    await userEvent.keyboard("draft");
+    await expect.element(password).toHaveValue("draft");
+    await userEvent.keyboard("{Escape}");
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     expect(tabIds(app)).toEqual([tabId]);
 
@@ -976,7 +1439,7 @@ describe("TabStrip", () => {
     const focused = tab().focused;
 
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
-    await page.getByRole("menuitem", { name: /Close pane/u }).click();
+    await page.getByRole("menuitem", { name: /Close Pane/u }).click();
     const dialog = page.getByRole("dialog", { name: "Close the Terminal pane?" });
     await expect
       .element(dialog.getByText("This is a local shell. Closing the pane ends its process."))
@@ -1028,7 +1491,7 @@ describe("TabStrip", () => {
     const live = connect(app, "live");
     await show(app);
     await expect.element(tabEl(live)!).toHaveAccessibleDescription(PROD_LABEL);
-    expect(wrap(live)!.getAttribute("data-guarded")).toBe("true");
+    expect(wrap(live)!.getAttribute("data-prod-host")).toBe("true");
     await expect.element(tabEl(live)!.querySelector<HTMLElement>("[data-prod]")!).toBeVisible();
     expect(tabEl(live)!.querySelector("[data-prod] .tm-pill")?.textContent).toBe("prod");
     // Any pane counts: a local split does not hide it. The tab now shows
@@ -1036,7 +1499,7 @@ describe("TabStrip", () => {
     app.workspace.split("row", { kind: "local", project: "home" });
     await expect.element(tabEl(live)!).toHaveAccessibleDescription(`SSH to live ${PROD_LABEL}`);
     app.workspace.activateTab(plain!);
-    await expect.poll(() => wrap(plain!)?.getAttribute("data-guarded")).toBe("false");
+    await expect.poll(() => wrap(plain!)?.getAttribute("data-prod-host")).toBe("false");
     expect(tabEl(plain!)!.getAttribute("aria-describedby")).toBeNull();
   });
 
@@ -1307,7 +1770,9 @@ describe("New tab launcher", () => {
     await otherWindow.load();
     open(app, notes, 1);
     await show(app);
+    const list = vi.spyOn(projectsClient, "list");
     await openLauncher();
+    expect(list).toHaveBeenCalledWith({ refresh: true });
     await otherWindow.setPath(notes.id, "/home/me/moved");
     expect(app.projects.getSnapshot().projects.find((p) => p.id === notes.id)?.path).toBe(
       notes.path,
@@ -1324,7 +1789,10 @@ describe("New tab launcher", () => {
     await dialog.getByRole("button", { name: "Create worktree" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(await otherWindow.taskWorktrees(notes.id)).toEqual([
-      { branch: "task/other-window", path: "/home/me/moved-task-other-window" },
+      expect.objectContaining({
+        branch: "task/other-window",
+        path: "/home/me/moved-task-other-window",
+      }),
     ]);
     await otherWindow.remove(notes.id);
     await openLauncher();
@@ -1462,7 +1930,10 @@ describe("New tab launcher", () => {
       .element(page.getByRole("treeitem", { name: "task/from-new-tab", exact: true }))
       .toBeVisible();
     expect(await app.projects.taskWorktrees(notes.id)).toEqual([
-      { branch: "task/from-new-tab", path: "/home/me/notes-task-from-new-tab" },
+      expect.objectContaining({
+        branch: "task/from-new-tab",
+        path: "/home/me/notes-task-from-new-tab",
+      }),
     ]);
     expect(await app.projects.taskWorktrees(archive.id)).toEqual([]);
     expect(app.workspace.getSnapshot().tabs).toHaveLength(2);
@@ -1492,20 +1963,18 @@ describe("New tab launcher", () => {
     await dialog.getByRole("button", { name: "Create worktree" }).click();
     await expect.element(dialog).not.toBeInTheDocument();
     expect(await app.projects.taskWorktrees(added.id)).toEqual([
-      { branch: "task/fresh", path: "/home/me/moved-task-fresh" },
+      expect.objectContaining({ branch: "task/fresh", path: "/home/me/moved-task-fresh" }),
     ]);
   });
 
-  it("explains why a remote project's New tab cannot create a worktree", async () => {
+  it("opens the selected saved host project from New tab", async () => {
     const { app, api } = await setup();
     open(app, api, 1);
     await show(app);
     await openLauncher();
-    const action = page.getByRole("menuitem", { name: "Create task worktree…" });
-    await expect.element(action).toHaveAttribute("aria-disabled", "true");
-    expect(rowDescription(action.element())).toBe(
-      "Select a saved local project other than Home to create a task worktree.",
-    );
+    const action = page.getByRole("menuitem", { name: /Create task worktree/ });
+    await action.click();
+    expect(app.getState().launcherWorktree).toEqual(api);
     expect(await app.projects.taskWorktrees(api.id)).toEqual([]);
   });
 
@@ -1517,6 +1986,8 @@ describe("New tab launcher", () => {
       <div style={{ position: "fixed", bottom: 0, left: 0, zIndex: 50 }}>Outside surface</div>,
     );
     const menu = await openLauncher();
+    // The opening animation moves and scales the box: measure where it lands.
+    await Promise.all(menu.getAnimations().map((a) => a.finished));
     const button = newTabButton().element().getBoundingClientRect();
     const box = menu.getBoundingClientRect();
     expect(box.top).toBeGreaterThanOrEqual(button.bottom);
@@ -1583,7 +2054,7 @@ describe("New tab launcher", () => {
     await userEvent.keyboard("{ArrowDown}");
     expect(focusedRow()).toBe("Create task worktree…");
     expect(rowDescription(document.activeElement!)).toBe(
-      "Select a saved local project other than Home to create a task worktree.",
+      "Select a saved project other than Home to create a task worktree.",
     );
     await userEvent.keyboard("{Enter}");
     expect(launcher()).not.toBeNull();
@@ -1622,31 +2093,44 @@ describe("New tab launcher", () => {
     expect(app.settings.controller.request).toEqual({ group: "terminal" });
   });
 
-  it("opens the picked shell for the new tab only, in the project's folder", async () => {
-    const { app, home } = await setup();
-    open(app, home, 1);
-    await show(app);
+  it("keeps the launcher's shell and project in both split directions", async () => {
+    const { app } = await setup();
+    const { added: project } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    open(app, project, 1);
+    await show(app, WIDE);
     await openLauncher();
     await page.getByRole("menuitem", { name: "zsh", exact: true }).click();
     await expect.poll(() => app.workspace.getSnapshot().tabs).toHaveLength(2);
     await expect.poll(launcher).toBeNull();
     const picked = app.workspace.activeTab!;
-    expect(app.tabs.tabPlace(picked)).toEqual({ host: null, project: "home" });
+    expect(app.tabs.tabPlace(picked)).toEqual({ host: null, project: project.id });
     expect(focusedOf(app, picked.id).spec).toEqual({
       kind: "local",
-      project: "home",
+      project: project.id,
       shell: "/bin/zsh",
     });
-    await running(app, picked.id);
 
-    // The default row starts the default shell, as before: nothing picked.
+    async function checkSplit(tabId: string, command: "pane.splitRight" | "pane.splitDown") {
+      await running(app, tabId);
+      const original = focusedOf(app, tabId);
+      const session = original.sessionId;
+      app.commands.run(command);
+      await running(app, tabId);
+      const sibling = focusedOf(app, tabId);
+      expect(sibling.sessionId).not.toBe(session);
+      expect(sibling.spec).toEqual(original.spec);
+      expect(original.sessionId).toBe(session);
+    }
+    await checkSplit(picked.id, "pane.splitRight");
+    await checkSplit(picked.id, "pane.splitDown");
+
     await openLauncher();
     await page.getByRole("menuitem", { name: "bash", exact: true }).click();
     await expect.poll(() => app.workspace.getSnapshot().tabs).toHaveLength(3);
-    expect(focusedOf(app, app.workspace.activeTab!.id).spec).toEqual({
-      kind: "local",
-      project: "home",
-    });
+    const defaultTab = app.workspace.activeTab!.id;
+    expect(focusedOf(app, defaultTab).spec).toEqual({ kind: "local", project: project.id });
+    await checkSplit(defaultTab, "pane.splitDown");
+    await checkSplit(defaultTab, "pane.splitRight");
   });
 
   it("marks the default shell with the word default, also on a saved host", async () => {
@@ -1775,6 +2259,78 @@ describe("New tab launcher", () => {
     expect(app.settings.controller.request).toEqual({ group: "terminal" });
     await expect
       .element(page.getByRole("button", { name: "Settings scope" }))
-      .toHaveTextContent("App: this computer and synced devices");
+      .toHaveTextContent("App: This computer and synced devices");
+  });
+});
+
+describe("file tabs", () => {
+  it("follow the terminal tabs, select in their place, and close their files", async () => {
+    const { app, home } = await setup();
+    const [first, second] = open(app, home, 2);
+    const onShow = vi.fn<(path: string) => void>();
+    const onHide = vi.fn<() => void>();
+    const onClose = vi.fn<(path: string) => void>();
+    const onKeep = vi.fn<(path: string) => void>();
+    const files = (tabs: FileTabView[]): FileTabsView => ({
+      tabs,
+      onShow,
+      onHide,
+      onClose,
+      onKeep,
+    });
+    const kept: FileTabView = { path: "src/app.ts", preview: false, dirty: false, selected: false };
+    const preview: FileTabView = {
+      path: "docs/notes.md",
+      preview: true,
+      dirty: false,
+      selected: true,
+    };
+    const view = await render(<TabStrip shell={app} files={files([kept, preview])} />);
+    expect(tabNames()).toEqual([
+      "Terminal",
+      "Terminal (2)",
+      "app.ts, file",
+      "notes.md, file, preview",
+    ]);
+    const tab = strip().getByRole("tab", { name: "notes.md, file, preview" });
+    // While a file covers the work area, its tab is the one selected tab.
+    await expect.element(tab).toHaveAttribute("aria-selected", "true");
+    expect(strip().getByRole("tab", { selected: true }).elements()).toHaveLength(1);
+    expect(tab.element().querySelector(".italic")?.textContent).toBe("notes.md");
+    await expect.element(tab).toHaveAttribute("data-tip", "docs/notes.md");
+    // A double click keeps a preview.
+    await tab.dblClick();
+    expect(onKeep).toHaveBeenCalledWith("docs/notes.md");
+    // Another file's tab opens it.
+    await strip().getByRole("tab", { name: "app.ts, file" }).click();
+    expect(onShow).toHaveBeenCalledWith("src/app.ts");
+
+    // Picking a terminal tab sends the file behind it.
+    tabEl(first!)?.click();
+    expect(onHide).toHaveBeenCalledOnce();
+    await view.rerender(
+      <TabStrip
+        shell={app}
+        files={files([kept, { ...preview, preview: false, dirty: true, selected: false }])}
+      />,
+    );
+    const dirty = strip().getByRole("tab", { name: "notes.md, file, unsaved changes" });
+    await expect.element(dirty).toHaveAttribute("aria-selected", "false");
+    expect(dirty.element().querySelector(".italic")).toBeNull();
+    await expect
+      .element(strip().getByRole("tab", { selected: true }))
+      .toHaveAttribute("data-tab-id", first);
+
+    // Arrow keys reach the file tabs after the last terminal tab, and Enter shows one.
+    tabEl(first!)?.focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.element(dirty).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(onShow).toHaveBeenLastCalledWith("docs/notes.md");
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+    expect(document.activeElement).toBe(tabEl(second!));
+
+    await page.getByRole("button", { name: "Close notes.md, unsaved changes" }).click();
+    expect(onClose).toHaveBeenCalledWith("docs/notes.md");
   });
 });

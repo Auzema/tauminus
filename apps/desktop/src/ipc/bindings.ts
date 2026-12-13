@@ -20,15 +20,14 @@ export const commands = {
 	 */
 	sessionOpen: (project: string, size: GridSize, shell: string | null, folder: string | null, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("session_open", { project, size, shell, folder, onOutput, onExit })),
 	/**
-	 *  The shells a new terminal on This computer may start, the default
-	 *  first: the known shells found on `PATH` until the inventory lists them
-	 *  (spec 7.2-R2). Nothing is run to find them.
+	 *  The shells a new terminal on This computer may start, the default first
+	 *  (spec 7.2-R2). Windows also offers native shells absent from preflight.
 	 */
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
 	deviceViewList: () => typedError<LocalDeviceViewTarget[], CommandError>(__TAURI_INVOKE("device_view_list")),
 	deviceViewCapture: (platform: LocalDeviceViewPlatform, id: string) => typedError<string, CommandError>(__TAURI_INVOKE("device_view_capture", { platform, id })),
-	preflightRun: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
-	inventoryGet: (hostId: string | null) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
+	preflightRun: (hostId: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("preflight_run", { hostId })),
+	inventoryGet: (hostId: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_get", { hostId })),
 	inventoryScan: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_scan", { hostId })),
 	/**
 	 *  Space IDs from the Core layout of one restored project's host. No window,
@@ -37,17 +36,14 @@ export const commands = {
 	inventoryHerdrSpaces: (hostId: string) => typedError<string[] | null, CommandError>(__TAURI_INVOKE("inventory_herdr_spaces", { hostId })),
 	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
 	inventorySetMapping: (hostId: string, key: SessionKeyView, projectId: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("inventory_set_mapping", { hostId, key, projectId })),
-	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
+	hostDefaultShellSet: (hostId: string | null, path: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
 	hostDependenciesGet: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_get", { hostId })),
 	hostDependenciesCheck: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_check", { hostId })),
 	runtimeUpdatePlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_update_plan", { hostId, runtime })),
 	/**  Reads the host and offers one plan. Nothing on the host changes. */
 	runtimeInstallPlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_install_plan", { hostId, runtime })),
-	/**
-	 *  Runs the plan the user confirmed. `typed_name` is what the person typed on a guarded host;
-	 *  the backend compares it with the host's own name. The log streams on `on_event`.
-	 */
-	runtimeInstall: (hostId: string | null, planId: string, typedName: string | null, onEvent: Channel<InstallEvent>) => typedError<RunReply, CommandError>(__TAURI_INVOKE("runtime_install", { hostId, planId, typedName, onEvent })),
+	/**  Runs the plan the user confirmed. The log streams on `on_event`. */
+	runtimeInstall: (hostId: string | null, planId: string, onEvent: Channel<InstallEvent>) => typedError<RunReply, CommandError>(__TAURI_INVOKE("runtime_install", { hostId, planId, onEvent })),
 	/**  The slot of a host: what is on offer, what runs, how the last install ended. */
 	runtimeInstallStatus: (hostId: string | null) => typedError<InstallStatusView, CommandError>(__TAURI_INVOKE("runtime_install_status", { hostId })),
 	/**  Postpones the reviewed operation only while the same offer is still open. */
@@ -193,6 +189,8 @@ export const commands = {
 	/**  Reports bytes the terminal view has finished parsing, for flow control. */
 	sessionAcknowledge: (id: SessionHandle, bytes: number) => typedError<null, CommandError>(__TAURI_INVOKE("session_acknowledge", { id, bytes })),
 	sessionClose: (id: SessionHandle) => typedError<null, CommandError>(__TAURI_INVOKE("session_close", { id })),
+	/**  Whether a local shell has foreground work and which known agent, if any, to mark. */
+	sessionForeground: (id: SessionHandle) => typedError<ForegroundView, CommandError>(__TAURI_INVOKE("session_foreground", { id })),
 	/**  Answers a prompt. Returns false when the prompt is no longer waiting. */
 	sshPromptReply: (id: number, answer: AnswerSpec) => __TAURI_INVOKE<boolean>("ssh_prompt_reply", { id, answer }),
 	hostOpenBegin: (hostId: string, kind: HostOpenKind) => typedError<number, CommandError>(__TAURI_INVOKE("host_open_begin", { hostId, kind })),
@@ -276,7 +274,8 @@ export const commands = {
 	triggerSetSave: (set: TriggerSetInput) => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_set_save", { set })),
 	/**  Removes a set. Hosts and groups that name it skip it from then on. */
 	triggerSetDelete: (id: string) => typedError<TriggerSetView[], CommandError>(__TAURI_INVOKE("trigger_set_delete", { id })),
-	projectsList: () => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("projects_list")),
+	projectsList: (refresh: boolean | null) => typedError<ProjectView[], CommandError>(__TAURI_INVOKE("projects_list", { refresh })),
+	localTerminalProjectIds: () => typedError<string[], CommandError>(__TAURI_INVOKE("local_terminal_project_ids")),
 	/**
 	 *  Adds a project after checking that the folder exists and can be listed,
 	 *  and reads its Git root and branch. A folder that fails the check is an
@@ -302,11 +301,26 @@ export const commands = {
 	 *  cannot misplace it.
 	 */
 	projectMoveRelative: (id: string, target: ProjectMoveTargetSpec) => typedError<ProjectMoveResult, CommandError>(__TAURI_INVOKE("project_move_relative", { id, target })),
+	/**  Opens the saved local project directory in the desktop file manager. */
+	projectOpenFolder: (id: string) => typedError<null, CommandError>(__TAURI_INVOKE("project_open_folder", { id })),
 	/**  Whether the project's folder works now, and its Git root and branch. */
 	projectCheck: (id: string) => typedError<ProjectCheck, CommandError>(__TAURI_INVOKE("project_check", { id })),
-	projectTaskWorktrees: (id: string) => typedError<TaskWorktreeView[], CommandError>(__TAURI_INVOKE("project_task_worktrees", { id })),
-	projectCreateWorktree: (id: string, expectedPath: string, name: string) => typedError<TaskWorktreeView, CommandError>(__TAURI_INVOKE("project_create_worktree", { id, expectedPath, name })),
+	projectTaskWorktrees: (id: string) => typedError<TaskWorktreeView_Serialize[], CommandError>(__TAURI_INVOKE("project_task_worktrees", { id })),
+	projectCreateWorktree: (id: string, expectedPath: string, name: string, reviewedOrigin: string | null, expectedHost: string | null) => typedError<TaskWorktreeView_Serialize, CommandError>(__TAURI_INVOKE("project_create_worktree", { id, expectedPath, name, reviewedOrigin, expectedHost })),
+	projectWorktreeSetup: (id: string, expectedPath: string, expectedHost: string | null) => typedError<[string, string[][] | null], CommandError>(__TAURI_INVOKE("project_worktree_setup", { id, expectedPath, expectedHost })),
+	projectCreateWorktreeWithSetup: (id: string, expectedPath: string, name: string, reviewed: [string, string[][]], expectedHost: string | null) => typedError<[TaskWorktreeView_Serialize, string | null], CommandError>(__TAURI_INVOKE("project_create_worktree_with_setup", { id, expectedPath, name, reviewed, expectedHost })),
+	/**  Only the authenticated run receiver may request a grant-backed checkout. */
+	projectOrchestratedCreateWorktree: (parentSession: AgentKeyView, id: string, expectedPath: string, name: string, runSetupCommands: boolean) => typedError<OrchestratedTaskWorktreeView_Serialize, CommandError>(__TAURI_INVOKE("project_orchestrated_create_worktree", { parentSession, id, expectedPath, name, runSetupCommands })),
 	projectRemoveWorktree: (id: string, expectedPath: string, branch: string, path: string) => typedError<string, CommandError>(__TAURI_INVOKE("project_remove_worktree", { id, expectedPath, branch, path })),
+	projectTaskStatus: (selection: TaskCheckoutSelection) => typedError<GitStatusView_Serialize, CommandError>(__TAURI_INVOKE("project_task_status", { selection })),
+	projectTaskPortInUse: (selection: TaskCheckoutSelection, port: number) => typedError<boolean, CommandError>(__TAURI_INVOKE("project_task_port_in_use", { selection, port })),
+	projectTaskDiff: (selection: TaskCheckoutSelection, path: string, scope: GitDiffScopeSpec) => typedError<GitDiffView_Serialize, CommandError>(__TAURI_INVOKE("project_task_diff", { selection, path, scope })),
+	projectTaskCommittedDiff: (selection: TaskCheckoutSelection, base: string) => typedError<GitCommittedComparisonView, CommandError>(__TAURI_INVOKE("project_task_committed_diff", { selection, base })),
+	/**  One committed file of the comparison, read on demand with the 2 MiB per-file limit. */
+	projectTaskCommittedFile: (selection: TaskCheckoutSelection, base: string, path: string) => typedError<GitCommittedFileView_Serialize, CommandError>(__TAURI_INVOKE("project_task_committed_file", { selection, base, path })),
+	projectTaskBranchAction: (selection: TaskCheckoutSelection, destination: string | null, approved: string | null) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_branch_action", { selection, destination, approved })),
+	projectTaskConflictResolution: (selection: TaskCheckoutSelection, path: string, approved: string | null) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_conflict_resolution", { selection, path, approved })),
+	projectTaskPullRequestText: (selection: TaskCheckoutSelection, base: string) => typedError<string, CommandError>(__TAURI_INVOKE("project_task_pull_request_text", { selection, base })),
 	/**
 	 *  The forge of the project's `origin` remote, and the owner for GitHub.
 	 *  On a saved host it asks only over a connection already open. A GitHub
@@ -326,6 +340,19 @@ export const commands = {
 	 *  host that cannot be reached is `unavailable`.
 	 */
 	projectBrowse: (host: string | null, path: string | null) => typedError<BrowseView, CommandError>(__TAURI_INVOKE("project_browse", { host, path })),
+	/**
+	 *  Opens the system's own folder dialog on This computer (Explorer on Windows,
+	 *  Finder on macOS, the desktop portal on Linux). It opens at `start` only
+	 *  when the guarded folder check reads it, so a typed share is never
+	 *  touched; otherwise the system chooses. `None` when it is closed without
+	 *  a choice. A saved host's folders are not on this computer, so they are
+	 *  browsed with `project_browse`. The dialog belongs to the window that
+	 *  asked, so that window waits for it.
+	 * 
+	 *  The dialog library answers a dialog that could not open as it answers
+	 *  one closed without a choice, so both come back as `None`.
+	 */
+	projectChooseLocalFolder: (start: string | null) => typedError<string | null, CommandError>(__TAURI_INVOKE("project_choose_local_folder", { start })),
 	/**
 	 *  Checks a typed folder without saving anything: valid for the host, not
 	 *  another project's, and a folder the host lists.
@@ -350,7 +377,23 @@ export const commands = {
 	 *  session opens without agent forwarding and gets no password fill or
 	 *  vault secret (27-R8).
 	 */
-	agentStart: (request: AgentStartView) => typedError<AgentKeyView, CommandError>(__TAURI_INVOKE("agent_start", { request })),
+	agentStart: (request: AgentStartView) => typedError<AgentStartResultView_Serialize, CommandError>(__TAURI_INVOKE("agent_start", { request })),
+	/**  Whether this session can still start workers and create task worktrees. */
+	agentOrchestrationActive: (parentSession: AgentKeyView) => typedError<boolean, CommandError>(__TAURI_INVOKE("agent_orchestration_active", { parentSession })),
+	/**  Returns the active orchestration grant for `parent_session`, if any. */
+	agentOrchestrationGrant: (parentSession: AgentKeyView) => typedError<{
+	parentSession: AgentKeyView,
+	projectId: string,
+	hostId: string | null,
+	parentMode: LaunchModeView,
+	setupCommands: string[],
+} | null, CommandError>(__TAURI_INVOKE("agent_orchestration_grant", { parentSession })),
+	/**  Explicitly revokes an active orchestration grant (spec 26-R5). */
+	agentOrchestrationRevoke: (parentSession: AgentKeyView) => typedError<boolean, CommandError>(__TAURI_INVOKE("agent_orchestration_revoke", { parentSession })),
+	/**  Ends a run's orchestration grant. Only the runtime can confirm a worker's exit. */
+	agentOrchestrationEndRun: (key: AgentKeyView) => typedError<null, CommandError>(__TAURI_INVOKE("agent_orchestration_end_run", { key })),
+	/**  Webview commands carry no authenticated calling run. */
+	agentOrchestrationSpawnWorker: (request: WorkerSpawnView) => typedError<AgentKeyView, CommandError>(__TAURI_INVOKE("agent_orchestration_spawn_worker", { request })),
 	/**
 	 *  Reads the local launch default, reporting unreadable settings. Saved hosts
 	 *  always use supervised mode.
@@ -358,7 +401,7 @@ export const commands = {
 	agentHostMode: (hostId: string | null) => typedError<LaunchModeView, CommandError>(__TAURI_INVOKE("agent_host_mode", { hostId })),
 	/**
 	 *  Sets the device-local default agent launch mode for a host. Enabling
-	 *  `fullAccess` is refused on guarded or unknown hosts and requires an explicit
+	 *  `fullAccess` is refused on saved or unknown hosts and requires an explicit
 	 *  native confirmation dialog naming the host.
 	 */
 	agentSetHostMode: (hostId: string | null, mode: LaunchModeView) => typedError<LaunchModeView, CommandError>(__TAURI_INVOKE("agent_set_host_mode", { hostId, mode })),
@@ -433,8 +476,8 @@ export const commands = {
 	/**  Read this session's mute state, optionally changing it on this device. */
 	agentNoticeMute: (key: AgentKeyView, muted: boolean | null) => typedError<boolean, CommandError>(__TAURI_INVOKE("agent_notice_mute", { key, muted })),
 	/**
-	 *  What the host has of the guard helper and of its broker. Reads the host and
-	 *  changes nothing on it.
+	 *  What the host has of the guard helper. Reads the host and changes nothing
+	 *  on it.
 	 */
 	guardHelperStatus: (hostId: string) => typedError<GuardHelperStatusView, CommandError>(__TAURI_INVOKE("guard_helper_status", { hostId })),
 	/**
@@ -453,17 +496,6 @@ export const commands = {
 	 *  install runs only if they are what the user saw.
 	 */
 	guardHelperInstall: (request: InstallRequestView) => typedError<GuardInstallResultView, CommandError>(__TAURI_INVOKE("guard_helper_install", { request })),
-	/**
-	 *  Answers a call that waits for the user. The reply is written only if the
-	 *  request names a call of the live run under the revision it was held under.
-	 */
-	guardReply: (reply: GuardReplyView) => typedError<null, CommandError>(__TAURI_INVOKE("guard_reply", { reply })),
-	/**
-	 *  Streams the calls that wait for the user: those waiting now, then each new
-	 *  one once, and the end of each. A subscription that falls behind, or is
-	 *  replaced by a newer one, gets a `closed` event and the view subscribes again.
-	 */
-	guardApprovals: (onEvent: Channel<GuardApprovalEventView>) => typedError<null, CommandError>(__TAURI_INVOKE("guard_approvals", { onEvent })),
 	/**  The current workspace; empty when none was saved. */
 	workspaceLoad: () => typedError<LoadedWorkspaceView_Serialize, CommandError>(__TAURI_INVOKE("workspace_load")),
 	/**  Named snapshots, including previously imported workspaces, in saved order. */
@@ -636,7 +668,7 @@ export const commands = {
 	 */
 	recordingCheckpoints: (id: string, onCheckpoints: Channel<ArrayBuffer>) => typedError<boolean, CommandError>(__TAURI_INVOKE("recording_checkpoints", { id, onCheckpoints })),
 	/**  Replaces the player's checkpoints for recording `id`. Needs no unlock. */
-	recordingSaveCheckpoints: (id: string, checkpoints: string) => typedError<null, CommandError>(__TAURI_INVOKE("recording_save_checkpoints", { id, checkpoints })),
+	recordingSaveCheckpoints: (request: TAURI_REQUEST) => typedError<null, CommandError>(__TAURI_INVOKE("recording_save_checkpoints", { request })),
 	recordingBookmarks: (id: string) => typedError<BookmarkSpec[], CommandError>(__TAURI_INVOKE("recording_bookmarks", { id })),
 	/**  Replaces recording `id`'s bookmarks. */
 	recordingSaveBookmarks: (id: string, bookmarks: BookmarkSpec[]) => typedError<null, CommandError>(__TAURI_INVOKE("recording_save_bookmarks", { id, bookmarks })),
@@ -668,12 +700,7 @@ export const commands = {
 	preview: SshConfigPreview,
 	durabilityWarning: string | null,
 } | null, CommandError>(__TAURI_INVOKE("hosts_import_ssh_config_chosen", { token, chosen, onSettled })),
-	/**
-	 *  Imports hosts from `kind`: from the file or folder the user picks, or
-	 *  for [`ImportKind::Putty`] from PuTTY's own store. `None` when the user
-	 *  picked nothing. The read and the save after the pick take at most
-	 *  [`IMPORT_LIMIT`] (see [`import_read`]).
-	 */
+	/**  Imports a picked PuTTY registry export or SecureCRT folder. */
 	hostsImportFrom: (kind: ImportKind) => typedError<{
 	added: number,
 	/**
@@ -691,6 +718,26 @@ export const commands = {
 	 */
 	durabilityWarning: string | null,
 } | null, CommandError>(__TAURI_INVOKE("hosts_import_from", { kind })),
+	csvPreview: () => typedError<{
+	previewId: number,
+	columns: CsvColumn[],
+	rows: CsvRow[],
+	changedIdentities?: string[],
+	omittedRows: number,
+	omittedColumns: number,
+} | null, CommandError>(__TAURI_INVOKE("csv_preview")),
+	mobaPreview: () => typedError<{
+	previewId: number,
+	columns: CsvColumn[],
+	rows: CsvRow[],
+	changedIdentities?: string[],
+	omittedRows: number,
+	omittedColumns: number,
+} | null, CommandError>(__TAURI_INVOKE("moba_preview")),
+	puttyPreview: () => typedError<CsvPreview_Serialize, CommandError>(__TAURI_INVOKE("putty_preview")),
+	csvRemap: (token: number, fields: (CsvField | null)[]) => typedError<CsvPreview_Serialize, CommandError>(__TAURI_INVOKE("csv_remap", { token, fields })),
+	csvImportChosen: (token: number, chosen: number[]) => typedError<CsvImported, CommandError>(__TAURI_INVOKE("csv_import_chosen", { token, chosen })),
+	csvDiscard: (token: number) => typedError<null, CommandError>(__TAURI_INVOKE("csv_discard", { token })),
 	/**
 	 *  Lists a cloud account through its CLI and shows what an import would
 	 *  do. Nothing is saved.
@@ -698,12 +745,25 @@ export const commands = {
 	cloudPreview: (ask: CloudAsk) => typedError<CloudPreview, CommandError>(__TAURI_INVOKE("cloud_preview", { ask })),
 	/**  Imports the listing preview `token` showed. */
 	cloudImport: (token: number) => typedError<CloudResult, CommandError>(__TAURI_INVOKE("cloud_import", { token })),
+	cloudMachineProviders: () => typedError<CloudMachineProvider[], CommandError>(__TAURI_INVOKE("cloud_machine_providers")),
 	cloudMachineScopes: () => typedError<CloudMachineScope[], CommandError>(__TAURI_INVOKE("cloud_machine_scopes")),
-	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
+	cloudMachineList: (scope: CloudMachineScope) => typedError<CloudMachineInventory_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_list", { scope })),
 	cloudMachineForget: (scope: CloudMachineScope) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_forget", { scope })),
-	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
-	cloudMachineTerminate: (machine: CloudMachineView) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
-	cloudMachineSsh: (machine: CloudMachineView) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine })),
+	cloudMachineCreate: (ask: CloudMachineAsk_Deserialize) => typedError<CloudMachineView_Serialize, CommandError>(__TAURI_INVOKE("cloud_machine_create", { ask })),
+	cloudMachineTerminate: (machine: CloudMachineView_Deserialize) => typedError<null, CommandError>(__TAURI_INVOKE("cloud_machine_terminate", { machine })),
+	cloudMachineSsh: (machine: CloudMachineView_Deserialize, consoleLine: string | null) => typedError<CloudMachineSshView, CommandError>(__TAURI_INVOKE("cloud_machine_ssh", { machine, consoleLine })),
+	managedMachineSettings: () => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_settings")),
+	managedMachineSetEndpoint: (endpoint: string | null) => typedError<ManagedSettings, CommandError>(__TAURI_INVOKE("managed_machine_set_endpoint", { endpoint })),
+	managedMachineList: (endpoint: string) => typedError<ManagedLease[], CommandError>(__TAURI_INVOKE("managed_machine_list", { endpoint })),
+	managedMachinePreviousLeases: () => typedError<ManagedStartupInventory, CommandError>(__TAURI_INVOKE("managed_machine_previous_leases")),
+	managedMachineCreate: (endpoint: string, ask: ManagedAsk) => typedError<ManagedLease, CommandError>(__TAURI_INVOKE("managed_machine_create", { endpoint, ask })),
+	managedMachineSsh: (endpoint: string, leaseId: string, checkoutId: string) => typedError<ManagedSsh, CommandError>(__TAURI_INVOKE("managed_machine_ssh", { endpoint, leaseId, checkoutId })),
+	managedMachineRemove: (endpoint: string, leaseId: string, checkoutId: string) => typedError<null, CommandError>(__TAURI_INVOKE("managed_machine_remove", { endpoint, leaseId, checkoutId })),
+	azureMachineScopes: () => typedError<AzureScope[], CommandError>(__TAURI_INVOKE("azure_machine_scopes")),
+	azureMachineList: (scope: AzureScope) => typedError<AzureInventory, CommandError>(__TAURI_INVOKE("azure_machine_list", { scope })),
+	azureMachineCreate: (ask: AzureAsk) => typedError<AzureMachine, CommandError>(__TAURI_INVOKE("azure_machine_create", { ask })),
+	azureMachineSsh: (machine: AzureMachine) => typedError<AzureSsh, CommandError>(__TAURI_INVOKE("azure_machine_ssh", { machine })),
+	azureMachineCleanupPage: (machine: AzureMachine) => typedError<string, CommandError>(__TAURI_INVOKE("azure_machine_cleanup_page", { machine })),
 	/**
 	 *  Returns the running application's version string and any staged update
 	 *  recovered on startup that can be retried offline. Only re-inspects the
@@ -809,37 +869,40 @@ export const commands = {
 	/**  A remote folder's entries, at most 100 000. */
 	sftpList: (id: number, path: string) => typedError<Listing_Serialize, CommandError>(__TAURI_INVOKE("sftp_list", { id, path })),
 	/**  One change to the server's files. */
-	sftpChange: (id: number, change: ChangeSpec) => typedError<{
+	sftpChange: (id: number, change: ChangeSpec, plan: number, operation: number | null) => typedError<{
 	id: number,
 	workPath: string,
-} | null, CommandError>(__TAURI_INVOKE("sftp_change", { id, change })),
+} | null, CommandError>(__TAURI_INVOKE("sftp_change", { id, change, plan, operation })),
 	/**  Local changes initiated in a file pane. Removing a directory requires it to be empty. */
-	localChange: (change: ChangeSpec) => typedError<{
+	localChange: (change: ChangeSpec, plan: number, operation: number | null) => typedError<{
 	id: number,
 	workPath: string,
-} | null, CommandError>(__TAURI_INVOKE("local_change", { change })),
+} | null, CommandError>(__TAURI_INVOKE("local_change", { change, plan, operation })),
 	/**  Opens the native multi-file or folder picker for a local transfer source. */
 	transferPick: (folder: boolean) => typedError<string[], CommandError>(__TAURI_INVOKE("transfer_pick", { folder })),
+	transferAuthorize: (id: number | null, paths: string[], access: TransferAccess, plan: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_authorize", { id, paths, access, plan })),
+	/**  Reads or acknowledges an existing enqueue receipt; this command never starts work. */
+	transferReceipt: (plan: number, operation: number, acknowledge: boolean) => typedError<{ kind: "file"; id: number } | { kind: "directory"; work: DirectoryWork } | { kind: "sealed" } | { kind: "failed"; error: CommandError } | null, CommandError>(__TAURI_INVOKE("transfer_receipt", { plan, operation, acknowledge })),
 	/**  Queues a local file through the same anchored reader used for project downloads. */
-	transferLocal: (path: string, into: string) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_local", { path, into })),
+	transferLocal: (path: string, into: string, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_local", { path, into, plan, operation })),
 	/**  A folder on this machine. Links are listed as links, not followed. */
 	localList: (path: string) => typedError<Listing_Serialize, CommandError>(__TAURI_INVOKE("local_list", { path })),
 	/**  Checks candidate basenames using the destination's own lookup rules. */
-	transferExistingEntries: (id: number | null, folder: string, names: string[], fingerprint: boolean) => typedError<EntryView_Serialize[], CommandError>(__TAURI_INVOKE("transfer_existing_entries", { id, folder, names, fingerprint })),
+	transferExistingEntries: (id: number | null, folder: string, names: string[], fingerprint: boolean, plan: number) => typedError<EntryView_Serialize[], CommandError>(__TAURI_INVOKE("transfer_existing_entries", { id, folder, names, fingerprint, plan })),
 	/**  Inspects only the selected local path without following its final symlink. */
 	localEntry: (path: string) => typedError<EntryView_Serialize, CommandError>(__TAURI_INVOKE("local_entry", { path })),
 	/**  The user's home folder, where the local side starts. */
 	localHome: () => typedError<string, CommandError>(__TAURI_INVOKE("local_home")),
 	/**  Copies a remote file into a local folder under its checked name. */
-	transferDownload: (id: number, remote: string, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_download", { id, remote, into, overwrite })),
+	transferDownload: (id: number, remote: string, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_download", { id, remote, into, overwrite, plan, operation })),
 	/**  Copies a local file into a remote folder under its name. */
-	transferUpload: (id: number, local: string, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_upload", { id, local, into, overwrite })),
+	transferUpload: (id: number, local: string, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_upload", { id, local, into, overwrite, plan, operation })),
 	/**
 	 *  Copies a file of one host into a folder of another (or the same) host.
 	 *  The bytes stream through this machine and touch no file on it.
 	 */
-	transferCopy: (from: number, path: string, to: number, into: string, overwrite: boolean) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_copy", { from, path, to, into, overwrite })),
-	transferSftpFile: (spec: SftpCopySpec) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_sftp_file", { spec })),
+	transferCopy: (from: number, path: string, to: number, into: string, overwrite: boolean, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_copy", { from, path, to, into, overwrite, plan, operation })),
+	transferSftpFile: (spec: SftpCopySpec, plan: number, operation: number | null) => typedError<number, CommandError>(__TAURI_INVOKE("transfer_sftp_file", { spec, plan, operation })),
 	transferResolve: (id: number, revision: number, choice: ConflictChoiceSpec, prompts: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("transfer_resolve", { id, revision, choice, prompts })),
 	transfersStatus: () => __TAURI_INVOKE<TransferView[]>("transfers_status"),
 	/**
@@ -873,12 +936,6 @@ export const commands = {
 	transfersAck: (acks: AckSpec[]) => __TAURI_INVOKE<void>("transfers_ack", { acks }),
 	/**  Sends each later drop of files on the window to `on_drop`. */
 	fileDrops: (onDrop: Channel<DroppedFiles_Deserialize>) => __TAURI_INVOKE<void>("file_drops", { onDrop }),
-	/**
-	 *  Checks the readings of a command line about to run on a saved host
-	 *  against its prod guard. Lines are never logged: they may hold a secret
-	 *  typed on the command line.
-	 */
-	guardCheck: (id: string, lines: string[]) => typedError<GuardVerdict, CommandError>(__TAURI_INVOKE("guard_check", { id, lines })),
 	/**  Opens an `http` or `https` link in the default browser. */
 	openLink: (url: string) => typedError<null, CommandError>(__TAURI_INVOKE("open_link", { url })),
 	/**  The clipboard's text, or "" when it holds none. */
@@ -926,7 +983,7 @@ export const commands = {
 	vaultSetPresence: (on: boolean) => typedError<null, CommandError>(__TAURI_INVOKE("vault_set_presence", { on })),
 	knownHostsList: () => typedError<KnownHostView[], CommandError>(__TAURI_INVOKE("known_hosts_list")),
 	knownHostRemove: (line: number, token: string) => typedError<null, CommandError>(__TAURI_INVOKE("known_host_remove", { line, token })),
-	identitiesList: () => typedError<IdentityView[], CommandError>(__TAURI_INVOKE("identities_list")),
+	identitiesList: (previewToken: number | null) => typedError<IdentityView[], CommandError>(__TAURI_INVOKE("identities_list", { previewToken })),
 	/**  Adds or edits an identity. Returns its id. */
 	identitySave: (identity: IdentityEdit) => typedError<string, CommandError>(__TAURI_INVOKE("identity_save", { identity })),
 	identityDelete: (id: string, expectedHosts: ([string, string])[]) => typedError<null, CommandError>(__TAURI_INVOKE("identity_delete", { id, expectedHosts })),
@@ -935,6 +992,15 @@ export const commands = {
 	 *  host, signing in as a connect to that host would, prompts included.
 	 */
 	identityInstall: (identity: string, host: string, onPrompt: Channel<PromptRequest>) => typedError<null, CommandError>(__TAURI_INVOKE("identity_install", { identity, host, onPrompt })),
+	/**
+	 *  What copying the vault record's token to `host` (`null` for This
+	 *  computer) for `agent` would do. Writes nothing.
+	 */
+	agentTokenReview: (host: string | null, agent: string, credentialRecord: string) => typedError<AgentTokenReviewView, CommandError>(__TAURI_INVOKE("agent_token_review", { host, agent, credentialRecord })),
+	/**  Runs a reviewed copy once, after the person's yes in the system dialog. */
+	agentTokenCopy: (review: string, host: string | null, agent: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_token_copy", { review, host, agent })),
+	/**  Drops a review, writing nothing. `false` when no such review waits. */
+	agentTokenCancel: (review: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("agent_token_cancel", { review })),
 	/**  Keeps a command, unless its host has history turned off. */
 	historyRecord: (entry: HistoryRecordSpec) => typedError<RecordedSpec, CommandError>(__TAURI_INVOKE("history_record", { entry })),
 	/**  Commands only, newest first. Local shell history excludes ad hoc connections. */
@@ -1041,7 +1107,7 @@ export const commands = {
 	 * 
 	 *  With `expected`, the file is compared with it before staging and again
 	 *  before the rename (ADR 0041). Without it the save never replaces a file:
-	 *  Save as. An automatic save also passes the host's policy twice.
+	 *  Save as. An automatic save also passes the sync review twice.
 	 */
 	inspectorWrite: (request: TAURI_REQUEST) => typedError<InspectorSaveView, CommandError>(__TAURI_INVOKE("inspector_write", { request })),
 	inspectorRead: (projectId: string, scope: InspectorReadScope, path: string, onData: Channel<ArrayBuffer>) => typedError<FsReadView, CommandError>(__TAURI_INVOKE("inspector_read", { projectId, scope, path, onData })),
@@ -1101,9 +1167,28 @@ export const commands = {
 	notes: DiffNoteVersionSpec[],
 } | null, CommandError>(__TAURI_INVOKE("git_diff_notes_prepare_send", { projectId })),
 	gitDiffNotesConsume: (projectId: string, notes: DiffNoteVersionSpec[]) => typedError<number, CommandError>(__TAURI_INVOKE("git_diff_notes_consume", { projectId, notes })),
-	gitStage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_stage", { projectId, paths })),
-	gitUnstage: (projectId: string, paths: string[]) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths })),
-	gitCommit: (projectId: string, message: string) => typedError<GitCommitView, CommandError>(__TAURI_INVOKE("git_commit", { projectId, message })),
+	gitStage: (projectId: string, paths: string[], review: GitBranchView) => typedError<null, CommandError>(__TAURI_INVOKE("git_stage", { projectId, paths, review })),
+	gitUnstage: (projectId: string, paths: string[], review: GitBranchView) => typedError<null, CommandError>(__TAURI_INVOKE("git_unstage", { projectId, paths, review })),
+	gitSelectCommitTree: (projectId: string, review: GitBranchView, selection: GitCommitSelection) => typedError<GitCommitTrees, CommandError>(__TAURI_INVOKE("git_select_commit_tree", { projectId, review, selection })),
+	gitCommit: (projectId: string, message: string, amend: boolean | null, review: GitBranchView, expectedTree: string | null) => typedError<GitCommitView, CommandError>(__TAURI_INVOKE("git_commit", { projectId, message, amend, review, expectedTree })),
+	/**
+	 *  The files a commit of `tree` (from `git_select_commit_tree`) changes
+	 *  against `parent`, the reviewed HEAD (`null` on an unborn branch), for the
+	 *  commit draft to name. Fails when HEAD moved since. Read only.
+	 */
+	gitCommitTreeChanges: (projectId: string, tree: string, parent: string | null) => typedError<GitStatusEntryView_Serialize[], CommandError>(__TAURI_INVOKE("git_commit_tree_changes", { projectId, tree, parent })),
+	/**  Pushes the current branch to its upstream, never forced. */
+	gitPush: (projectId: string, review: GitBranchView) => typedError<GitPushView, CommandError>(__TAURI_INVOKE("git_push", { projectId, review })),
+	/**  Returns tracked files to HEAD; their local changes are lost. */
+	gitRollback: (projectId: string, paths: string[], review: GitBranchView) => typedError<null, CommandError>(__TAURI_INVOKE("git_rollback", { projectId, paths, review })),
+	/**  The last commit's message, for an amend to start from. */
+	gitHeadMessage: (projectId: string) => typedError<string | null, CommandError>(__TAURI_INVOKE("git_head_message", { projectId })),
+	/**
+	 *  Which of `paths` (repository-relative) Git ignores, so the Files tree
+	 *  dims them. The entries of one listed folder at a time.
+	 */
+	gitIgnored: (projectId: string, paths: string[]) => typedError<string[], CommandError>(__TAURI_INVOKE("git_ignored", { projectId, paths })),
+	gitPullRequestText: (projectId: string, base: string) => typedError<string, CommandError>(__TAURI_INVOKE("git_pull_request_text", { projectId, base })),
 	appLifecycleStatus: () => __TAURI_INVOKE<LifecycleStatus>("app_lifecycle_status"),
 	appLifecycleWatch: (events: Channel<LifecycleEvent>) => __TAURI_INVOKE<void>("app_lifecycle_watch", { events }),
 	appWindowMinimize: () => typedError<null, CommandError>(__TAURI_INVOKE("app_window_minimize")),
@@ -1178,7 +1263,6 @@ export type AgentCapabilitiesView = {
 	id: string,
 	name: string,
 	launch: SupportView,
-	guardedLaunch: SupportView,
 	status: StatusSourceView,
 	/**  What limits the status source. */
 	statusNote: string | null,
@@ -1261,11 +1345,7 @@ export type AgentRowView = AgentRowView_Serialize | AgentRowView_Deserialize;
 /**  One agent session of the Agents list. */
 export type AgentRowView_Deserialize = {
 	agent?: string | null,
-	guardHeld?: boolean | null,
 	launchMode?: LaunchModeView | null,
-	guardedFullAccess?: boolean,
-	/**  The helper acknowledged this exact launch on its original broker run. */
-	guardRegistrationConfirmed?: boolean | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
@@ -1318,11 +1398,7 @@ export type AgentRowView_Deserialize = {
 /**  One agent session of the Agents list. */
 export type AgentRowView_Serialize = {
 	agent?: string | null,
-	guardHeld?: boolean | null,
 	launchMode?: LaunchModeView | null,
-	guardedFullAccess?: boolean,
-	/**  The helper acknowledged this exact launch on its original broker run. */
-	guardRegistrationConfirmed?: boolean | null,
 	key: AgentKeyView,
 	/**  The agent CLI's id; `null` for a session found without a launch. */
 	cli: string | null,
@@ -1372,8 +1448,22 @@ export type AgentRowView_Serialize = {
 	startOrder: string,
 };
 
+/**  The session the caller can attach and its current access when orchestration was requested. */
+export type AgentStartResultView = AgentStartResultView_Serialize | AgentStartResultView_Deserialize;
+
+/**  The session the caller can attach and its current access when orchestration was requested. */
+export type AgentStartResultView_Deserialize = {
+	orchestrationActive?: boolean | null,
+} & AgentKeyView;
+
+/**  The session the caller can attach and its current access when orchestration was requested. */
+export type AgentStartResultView_Serialize = {
+	orchestrationActive?: boolean | null,
+} & AgentKeyView;
+
 /**  What to start. */
 export type AgentStartView = {
+	taskCheckout?: TaskCheckoutSelection | null,
 	/**  The saved host; `null` for this computer. */
 	hostId: string | null,
 	/**  `claude-code`, `codex`, `opencode`, `gemini-cli` or `custom`. */
@@ -1383,6 +1473,23 @@ export type AgentStartView = {
 	folder: string | null,
 	/**  The executable of a custom command. */
 	executable: string | null,
+	/**  Optional orchestration authorization for this run (spec 26-R5). */
+	orchestration?: OrchestrationStartView | null,
+};
+
+/**  A reviewed copy. Names the vault record; never holds its secret. */
+export type AgentTokenReviewView = {
+	review: string,
+	host: string | null,
+	hostLabel: string,
+	agent: string,
+	agentName: string,
+	/**  The vault record's name, never its id or secret. */
+	credentialRecordName: string,
+	destination: string,
+	otherUsers: OtherUsersView,
+	/**  The confirmation warns: other accounts or sessions, or none known. */
+	shared: boolean,
 };
 
 /**  The user's reply to a prompt. */
@@ -1390,27 +1497,48 @@ export type AnswerSpec = { kind: "trustHostKey"; remember: boolean } | { kind: "
 
 export type ApplyModeSpec = "now" | "apply" | "newSessions" | "reconnect" | "restart";
 
-/**  A call that waits for the user, once. */
-export type ApprovalView = {
-	hostId: string,
-	/**
-	 *  The channel run and the broker's request id: a call is named by the two,
-	 *  and a run number is never used twice.
-	 */
-	run: string,
-	id: string,
-	/**  The policy revision the call was held under. */
-	revision: string,
-	/**  An Allow needs the typed host name; the name is not here. */
-	confirmRequired: boolean,
-	agent: string,
-	session: string | null,
-	cwd: string,
-	command: string,
-	findings: FindingView[],
+export type AuthMethodSpec = "agent" | "publicKey" | "keyboardInteractive" | "password";
+
+export type AzureAsk = {
+	scope: AzureScope,
+	project: string,
+	checkout: string | null,
+	image: string,
+	size: string,
+	network: string,
+	subnet: string,
+	login: string,
+	publicKey: string,
+	ttlHours: number,
 };
 
-export type AuthMethodSpec = "agent" | "publicKey" | "keyboardInteractive" | "password";
+export type AzureInventory = {
+	machines: AzureMachine[],
+	incomplete: boolean,
+};
+
+/**  A provider-verified lab VM receipt. */
+export type AzureMachine = {
+	scope: AzureScope,
+	name: string,
+	identity: string,
+	launchToken: string,
+	checkout: string,
+	expiry: number,
+};
+
+/**  An existing `DevTest` Lab in a specific subscription. */
+export type AzureScope = {
+	subscription: string,
+	group: string,
+	lab: string,
+};
+
+export type AzureSsh = {
+	address: string,
+	configPath: string,
+	hostKey: string,
+};
 
 /**
  *  A file's identity as a save compares it: size, modification time (seconds
@@ -1434,16 +1562,6 @@ export type BranchSnapshot = {
 	maxPathBytes: number,
 	maxPathsBytes: number,
 };
-
-export type BrokerStateView = 
-/**  No broker runs for the host. */
-{ state: "none" } | { state: "starting" } | { state: "live" } | 
-/**  The channel ended; the next try is after a wait. */
-{ state: "waiting"; reason: string } | 
-/**  A retry cannot cure it. */
-{ state: "needsAttention"; reason: string } | 
-/**  The host cannot run a broker until the user acts. */
-{ state: "blocked"; reason: string };
 
 /**  One opened folder of the folder browser. */
 export type BrowseView = {
@@ -1577,36 +1695,34 @@ export type CloudMachineAsk_Deserialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	checkout?: string | null,
-	imageId: string,
-	instanceType: string,
-	subnetId: string,
-	securityGroupId: string,
-	keyName: string,
 	ttlHours: number,
-};
+} & CloudMachineSettings;
 
 export type CloudMachineAsk_Serialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	checkout?: string | null,
-	imageId: string,
-	instanceType: string,
-	subnetId: string,
-	securityGroupId: string,
-	keyName: string,
 	ttlHours: number,
-};
+} & CloudMachineSettings;
 
-export type CloudMachineInventory = {
-	machines: CloudMachineView[],
+export type CloudMachineInventory = CloudMachineInventory_Serialize | CloudMachineInventory_Deserialize;
+
+export type CloudMachineInventory_Deserialize = {
+	machines: CloudMachineView_Deserialize[],
 	incomplete: boolean,
 };
 
-export type CloudMachineScope = {
-	profile: string,
-	account: string,
-	region: string,
+export type CloudMachineInventory_Serialize = {
+	machines: CloudMachineView_Serialize[],
+	incomplete: boolean,
 };
+
+export type CloudMachineProvider = "ec2" | "google" | "digitalocean";
+
+/**  The original AWS object remains valid in saved reservations and IPC requests. */
+export type CloudMachineScope = Ec2Scope | GceScope | DigitalOceanScope;
+
+export type CloudMachineSettings = ({ imageId: string; instanceType: string; subnetId: string; securityGroupId: string; keyName: string }) & { dropletSize?: never; machineType?: never; sshKeyId?: never; subnet?: never } | ({ dropletSize: string; sshKeyId: string }) & { imageId?: never; instanceType?: never; keyName?: never; machineType?: never; securityGroupId?: never; subnet?: never; subnetId?: never } | ({ machineType: string; subnet: string }) & { dropletSize?: never; imageId?: never; instanceType?: never; keyName?: never; securityGroupId?: never; sshKeyId?: never; subnetId?: never };
 
 export type CloudMachineSshView = {
 	address: string,
@@ -1614,7 +1730,9 @@ export type CloudMachineSshView = {
 	configPath: string,
 };
 
-export type CloudMachineView = {
+export type CloudMachineView = CloudMachineView_Serialize | CloudMachineView_Deserialize;
+
+export type CloudMachineView_Deserialize = {
 	scope: CloudMachineScope,
 	worktree: string,
 	projectId?: string | null,
@@ -1623,6 +1741,23 @@ export type CloudMachineView = {
 	clientToken: string,
 	expiresAt: number,
 	address: string | null,
+	cleanupReason?: string | null,
+	originalInstanceId?: string | null,
+	localReceiptOnly?: boolean,
+};
+
+export type CloudMachineView_Serialize = {
+	scope: CloudMachineScope,
+	worktree: string,
+	projectId: string | null,
+	checkout: string | null,
+	instanceId: string,
+	clientToken: string,
+	expiresAt: number,
+	address: string | null,
+	cleanupReason?: string | null,
+	originalInstanceId?: string | null,
+	localReceiptOnly?: boolean,
 };
 
 export type CloudMoved = {
@@ -1715,6 +1850,61 @@ export type CrumbView = {
 	path: string,
 };
 
+export type CsvColumn = {
+	name: string,
+	field: CsvField | null,
+	locked: boolean,
+};
+
+/**  CSV field names exposed by desktop IPC. */
+export type CsvField = "name" | "host" | "port" | "user" | "group" | "protocol" | "id" | "parent" | "nodeType";
+
+export type CsvImported = {
+	folderChangeCount: number,
+	folderChanges: string[],
+	result: ImportResult,
+	ignoredFields: string[],
+	omittedColumns: number,
+	omittedRows: number,
+};
+
+export type CsvPreview = CsvPreview_Serialize | CsvPreview_Deserialize;
+
+export type CsvPreview_Deserialize = {
+	previewId: number,
+	columns: CsvColumn[],
+	rows: CsvRow[],
+	changedIdentities?: string[],
+	omittedRows: number,
+	omittedColumns: number,
+};
+
+export type CsvPreview_Serialize = {
+	previewId: number,
+	columns: CsvColumn[],
+	rows: CsvRow[],
+	changedIdentities?: string[],
+	omittedRows: number,
+	omittedColumns: number,
+};
+
+export type CsvRow = {
+	sourceItem: number,
+	name: string,
+	address: string,
+	user: string | null,
+	identity: string | null,
+	port: number,
+	jumps: string[],
+	transport: string | null,
+	group: string[],
+	folderAvailable: boolean,
+	folderShortened: boolean,
+	keyOmitted: boolean,
+	proxyPasswordOmitted: boolean,
+	problem: string | null,
+};
+
 export type DependencyActionView = "install" | "update";
 
 export type DependencyStatusView = "notInstalled" | "upToDate" | "updateAvailable" | "unsupported" | "unknown" | "checkFailed";
@@ -1739,6 +1929,12 @@ export type DiffNoteView = {
 	revision: number,
 };
 
+export type DigitalOceanScope = {
+	context: string,
+	team: string,
+	region: string,
+};
+
 /**  Which way an offer's files go. */
 export type Direction = 
 /**  The host sends (`sz`): the user receives. */
@@ -1756,10 +1952,24 @@ export type DirectoryWork = {
 	workPath: string,
 };
 
-export type DiscoveryView = {
+export type DiscoveryView = DiscoveryView_Serialize | DiscoveryView_Deserialize;
+
+export type DiscoveryView_Deserialize = {
 	name: string,
 	path: string,
 	version: string | null,
+	distroId?: string | null,
+	signedIn: string,
+	login: boolean,
+	args: string[],
+	observedMs: number | null,
+};
+
+export type DiscoveryView_Serialize = {
+	name: string,
+	path: string,
+	version: string | null,
+	distroId?: string | null,
 	signedIn: string,
 	login: boolean,
 	args: string[],
@@ -1782,6 +1992,12 @@ export type DroppedFiles_Serialize = {
 	/**  Where they were dropped, in CSS pixels from the window's top left. */
 	x: number | null,
 	y: number | null,
+};
+
+export type Ec2Scope = {
+	profile: string,
+	account: string,
+	region: string,
 };
 
 /**  A character set a host's shell may speak, by its WHATWG name. */
@@ -2008,11 +2224,6 @@ export type FillOfferView = {
 	login: string,
 };
 
-export type FindingView = {
-	rule: string,
-	command: string,
-};
-
 /**
  *  A trigger that fired: rule `rule` matched line `line` first from
  *  `start` to `end`. `text` is the line with secrets of a known shape
@@ -2045,6 +2256,15 @@ export type FolderView = {
 	 */
 	likelyDenied: string | null,
 	project: ProjectMarkView | null,
+};
+
+/**  Fixed identifiers for the agent marks a local terminal can show. */
+export type ForegroundAgentView = "claude-code" | "codex" | "opencode" | "gemini-cli" | "hermes" | "omp" | "pi" | "cursor";
+
+/**  The activity needed for polling and the optional badge for a known agent. */
+export type ForegroundView = {
+	running: boolean,
+	agent: ForegroundAgentView | null,
 };
 
 /**
@@ -2198,6 +2418,11 @@ export type FsWriteView = {
 	bytesWritten: number | null,
 };
 
+export type GceScope = {
+	project: string,
+	zone: string,
+};
+
 export type GitBranchView = {
 	name: string | null,
 	oid: string | null,
@@ -2207,11 +2432,75 @@ export type GitBranchView = {
 	behind: number,
 };
 
+export type GitCommitSelection = {
+	stage: string[],
+	unstage: string[],
+	statusId: string,
+	expected: GitCommitTrees | null,
+};
+
+/**  Content-addressed index before the operation and the exact selected tree afterward. */
+export type GitCommitTrees = {
+	before: string,
+	after: string,
+};
+
 export type GitCommitView = {
+	oid: string,
 	summary: string,
 	branch: string | null,
 	fileCount: number | null,
 };
+
+/**  Committed task changes from one listing read. Previews load one file at a time. */
+export type GitCommittedComparisonView = {
+	mergeBase: string,
+	head: string,
+	files: GitCommittedEntryView[],
+	/**
+	 *  Changed files Git listed, including those omitted from `files`. A lower bound when
+	 *  `total_known` is false.
+	 */
+	totalFiles: number,
+	/**  False when the listing reached its byte limit: more changed files exist than counted. */
+	totalKnown: boolean,
+	/**  `files` omits changed files past the listing limit. */
+	truncated: boolean,
+};
+
+/**  One changed file of a committed comparison. The listing carries no file content. */
+export type GitCommittedEntryView = {
+	path: string,
+	stats: GitDiffStatsView,
+	/**  Why the file has no preview, such as a protected name or a name that is not UTF-8. */
+	unavailable: string | null,
+};
+
+/**  One committed file with the merge base and head it was read against. */
+export type GitCommittedFileView = GitCommittedFileView_Serialize | GitCommittedFileView_Deserialize;
+
+/**  One committed file with the merge base and head it was read against. */
+export type GitCommittedFileView_Deserialize = {
+	mergeBase: string,
+	head: string,
+	preview: GitCommittedPreviewView_Deserialize,
+};
+
+/**  One committed file with the merge base and head it was read against. */
+export type GitCommittedFileView_Serialize = {
+	mergeBase: string,
+	head: string,
+	preview: GitCommittedPreviewView_Serialize,
+};
+
+/**  The preview of one committed file. */
+export type GitCommittedPreviewView = GitCommittedPreviewView_Serialize | GitCommittedPreviewView_Deserialize;
+
+/**  The preview of one committed file. */
+export type GitCommittedPreviewView_Deserialize = ({ kind: "diff"; file: GitDiffView_Deserialize }) & { reason?: never } | ({ kind: "unavailable"; reason: string }) & { file?: never };
+
+/**  The preview of one committed file. */
+export type GitCommittedPreviewView_Serialize = ({ kind: "diff"; file: GitDiffView_Serialize }) & { reason?: never } | ({ kind: "unavailable"; reason: string }) & { file?: never };
 
 export type GitDiffContentView = { kind: "empty" } | { kind: "conflicted" } | { kind: "patch"; hunks: GitDiffHunkView[]; stats: GitDiffStatsView } | { kind: "binary"; stats: GitDiffStatsView } | { kind: "tooLarge"; limitBytes: number; stats: GitDiffStatsView | null };
 
@@ -2260,6 +2549,12 @@ export type GitDiffView_Serialize = {
 
 export type GitFileStateSpec = "modified" | "added" | "deleted" | "renamed" | "untracked" | "conflicted";
 
+export type GitPushView = {
+	branch: string,
+	upstream: string,
+	commits: number,
+};
+
 export type GitRefreshTriggerSpec = "openChanges" | "editorSaved" | "commandEnded" | "agentTurnEnded" | "manual";
 
 export type GitStatusEntryView = GitStatusEntryView_Serialize | GitStatusEntryView_Deserialize;
@@ -2285,6 +2580,7 @@ export type GitStatusEntryView_Serialize = {
 export type GitStatusView = GitStatusView_Serialize | GitStatusView_Deserialize;
 
 export type GitStatusView_Deserialize = {
+	reviewId: string,
 	repoRoot: string,
 	branch: GitBranchView,
 	entries: GitStatusEntryView_Deserialize[],
@@ -2293,6 +2589,7 @@ export type GitStatusView_Deserialize = {
 };
 
 export type GitStatusView_Serialize = {
+	reviewId: string,
 	repoRoot: string,
 	branch: GitBranchView,
 	entries: GitStatusEntryView_Serialize[],
@@ -2331,46 +2628,13 @@ export type GroupView = {
 	settings: SettingsSpec,
 };
 
-export type GuardActionView = "install" | "update" | "retry";
-
-export type GuardApprovalEventView = { kind: "request"; approval: ApprovalView } | 
-/**  A call the view showed is over, with the sentence for the dialog. */
-{ kind: "withdrawn"; hostId: string; run: string; id: string; reason: string } | 
-/**
- *  The subscription ended: the backend dropped it because the view fell
- *  behind, or a newer subscription took its place. Subscribing again gives
- *  the calls that wait, once more.
- */
-{ kind: "closed" } | 
-/**
- *  Nothing happened: sent now and then so a channel whose window is gone is
- *  noticed and its subscription released.
- */
-{ kind: "alive" };
-
-/**
- *  What a verdict asks of the user, from least to most. On a host tagged
- *  `prod`, `highImpact` and `unread` ask for the typed host name; the
- *  others ask with the confirm dialog, or not at all for `clean`.
- */
-export type GuardClass = "clean" | "ask" | "unread" | "highImpact";
-
-export type GuardDecisionView = "allow" | "deny";
-
-export type GuardFinding = {
-	/**  A stable rule name such as `recursive-delete`. */
-	rule: string,
-	reason: string,
-	/**  The command as the shell would run it, at most 200 characters. */
-	command: string,
-};
+export type GuardActionView = "install" | "update";
 
 export type GuardHelperStatusView = {
 	hostId: string,
 	/**  `null` when the host could not be reached: no advice is given then. */
 	login: CheckedLoginView | null,
 	helper: HelperStateView,
-	broker: BrokerStateView,
 };
 
 export type GuardInstallResultView = {
@@ -2385,52 +2649,10 @@ export type GuardInstallResultView = {
 	message: string,
 };
 
-/**  The reply of the user to one call that waits. */
-export type GuardReplyView = {
-	hostId: string,
-	/**  The run and request id the approval named, as it gave them. */
-	run: string,
-	id: string,
-	/**  The policy revision the approval named. */
-	revision: string,
-	decision: GuardDecisionView,
-	/**
-	 *  The host name the user typed. An Allow on a host that asks for it
-	 *  (`ApprovalView::confirm_required`) is refused without the right one; a
-	 *  Deny never needs it.
-	 */
-	confirmName: string | null,
-};
-
-/**  The prod guard's settings on a host or group. */
-export type GuardSpec = {
-	/**
-	 *  `null` inherits; with no level setting it, hosts tagged `prod` are
-	 *  guarded.
-	 */
-	enabled?: boolean | null,
-	/**  Command globs the built-in rules never ask about. */
-	allow?: string[],
-	/**  Command globs that always ask. */
-	deny?: string[],
-};
-
-/**  Why a command line needs confirmation, empty when it may run. */
-export type GuardVerdict = {
-	findings: GuardFinding[],
-	/**  The shell waits for another line before running this one. */
-	incomplete: boolean,
-	/**
-	 *  Which question the pane asks, as the domain decides it for this
-	 *  host (`pane_decision`).
-	 */
-	class: GuardClass,
-};
-
 export type HelperStateView = { state: "installed"; path: string; version: string } | 
 /**
- *  Agents are unavailable on the host: `reason` says why in words and `code`
- *  is a fixed id. `action` is what the user can do, and `offer` is the
+ *  The helper is not usable on the host: `reason` says why in words and
+ *  `code` is a fixed id. `action` is what the user can do, and `offer` is the
  *  install that action confirms. `remove` is the step the user takes by
  *  hand when a file that fails its check is at the helper's path: the app
  *  never replaces it.
@@ -2638,13 +2860,11 @@ export type HostView = {
 	tags: string[],
 	settings: SettingsSpec,
 	/**
-	 *  What a connect would use, with the group settings applied, or `null`
-	 *  when the settings cannot connect; `problem` then says why.
+	 *  The resolved SSH display target. A saved identity may still supply the user
+	 *  when this is null. A problem prevents opening the terminal.
 	 */
 	target: SshTargetSpec | null,
 	problem: string | null,
-	/**  Commands typed into this host are checked by the prod guard. */
-	guarded: boolean,
 	/**  The agent is forwarded, by the host's setting or a group's. */
 	forwardsAgent: boolean,
 	forwards: ForwardSpec[],
@@ -2697,6 +2917,11 @@ export type IdentityView = {
 	certificateValidity: [string, string] | null,
 	/**  This device shares it through sync. */
 	sync: boolean,
+	/**
+	 *  It held an agent token copied to a host: it stays on this device, and
+	 *  sharing through sync cannot be turned on.
+	 */
+	deviceOnly: boolean,
 	/**  Where a password manager holds a secret: names only. */
 	references: SecretRefsView,
 };
@@ -2802,16 +3027,10 @@ export type InstallOfferView = {
 	/**  The read-only lookups, in summary. */
 	lookups: HostActionView[],
 	/**
-	 *  The guard is on for the host: the install asks for its typed name. The
-	 *  name is not here, so a caller has nothing to echo: the backend compares
-	 *  what was typed with the host's own name.
-	 */
-	confirmRequired: boolean,
-	/**
 	 *  The digest of this offer (host, version, bundled digest, size, account,
-	 *  path, folders, the host's policy revision and the steps). The install must carry it
-	 *  back and the backend recomputes it, so an install is bound to the offer
-	 *  the user was shown.
+	 *  path, folders and the steps). The install must carry it back and the
+	 *  backend recomputes it, so an install is bound to the offer the user was
+	 *  shown.
 	 */
 	digest: string,
 	update: boolean,
@@ -2828,18 +3047,16 @@ export type InstallPlanView = {
 	permission: string,
 	changes: string,
 	commands: string[],
-	confirmName: string | null,
 	expiresMs: number | null,
 };
 
 /**
  *  What the user confirmed in the dialog: the digest of the offer as it was
- *  shown, and the host name typed when the offer asks for it.
+ *  shown.
  */
 export type InstallRequestView = {
 	hostId: string,
 	digest: string,
-	confirmName: string | null,
 };
 
 export type InstallStatusView = {
@@ -2885,8 +3102,17 @@ export type InterruptedView = {
 	current: boolean,
 };
 
-export type InventoryView = {
-	probes: ProbeView[],
+export type InventoryView = InventoryView_Serialize | InventoryView_Deserialize;
+
+export type InventoryView_Deserialize = {
+	probes: ProbeView_Deserialize[],
+	defaultShell: string | null,
+	tmuxControl: CapabilityView,
+	herdrBackgroundSessions: CapabilityView,
+};
+
+export type InventoryView_Serialize = {
+	probes: ProbeView_Serialize[],
 	defaultShell: string | null,
 	tmuxControl: CapabilityView,
 	herdrBackgroundSessions: CapabilityView,
@@ -3121,6 +3347,38 @@ export type LoginIdentityView = {
 	locked: boolean,
 };
 
+export type ManagedAsk = {
+	projectId: string,
+	checkout: string | null,
+	ttlHours: number,
+};
+
+export type ManagedLease = {
+	leaseId: string,
+	checkoutId: string,
+	expiresAt: number,
+	status: ManagedStatus,
+};
+
+export type ManagedSettings = {
+	endpoint: string | null,
+};
+
+export type ManagedSsh = {
+	address: string,
+	hostKey: string,
+	configPath: string,
+};
+
+export type ManagedStartupInventory = {
+	selectedCount: number,
+	selectedIncomplete: boolean,
+	count: number,
+	incomplete: boolean,
+};
+
+export type ManagedStatus = "pending" | "unverified" | "active" | "terminating";
+
 export type MetadataReasonSpec = "tooLarge" | "binary" | "privateKey" | "notRegularFile";
 
 export type NamedWorkspaceView = {
@@ -3159,11 +3417,45 @@ export type OpenBranchesSpec = {
 	flipped: TreeNodeSpec[],
 };
 
+export type OrchestratedTaskWorktreeView = OrchestratedTaskWorktreeView_Serialize | OrchestratedTaskWorktreeView_Deserialize;
+
+export type OrchestratedTaskWorktreeView_Deserialize = {
+	worktree: TaskWorktreeView_Deserialize,
+	authorizedSetupCommands: string[],
+};
+
+export type OrchestratedTaskWorktreeView_Serialize = {
+	worktree: TaskWorktreeView_Serialize,
+	authorizedSetupCommands: string[],
+};
+
+/**  Active orchestration grant for a parent agent session. */
+export type OrchestrationGrantView = {
+	parentSession: AgentKeyView,
+	projectId: string,
+	hostId: string | null,
+	parentMode: LaunchModeView,
+	setupCommands: string[],
+};
+
+/**  Opt in to the project's backend-owned orchestration policy for this run. */
+export type OrchestrationStartView = Record<string, never>;
+
 /**  Result of an OSC 52 read query from a session. */
 export type Osc52ReadOutcomeSpec = { kind: "allowed"; payload: string } | { kind: "denied"; hostId: string | null };
 
 /**  Result of an OSC 52 write attempt from a session. */
 export type Osc52WriteOutcomeSpec = { kind: "allowed" } | { kind: "denied"; hostId: string | null };
+
+/**  The host's other login accounts, as the confirmation shows them. */
+export type OtherUsersView = 
+/**
+ *  `names` lists at most 20 of the `count` other accounts; `sessions`
+ *  counts the other logins of the copy's own account.
+ */
+{ kind: "known"; count: number; names: string[]; sessions: number } | 
+/**  The host did not say, or keeps accounts in a directory Tauminus cannot list. */
+{ kind: "unknown" };
 
 export type OutcomeView = {
 	/**  A fixed code: `succeeded`, `tooOld`, `checkFailed`, `failed`, `interrupted`, `rejected`. */
@@ -3234,13 +3526,13 @@ export type PaneTreeSpec = PaneTreeSpec_Serialize | PaneTreeSpec_Deserialize;
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
  *  split, one per child.
  */
-export type PaneTreeSpec_Deserialize = ({ kind: "pane"; launch: PaneLaunchSpec_Deserialize }) & { children?: never; direction?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec_Deserialize[] }) & { launch?: never };
+export type PaneTreeSpec_Deserialize = ({ kind: "pane"; launch: PaneLaunchSpec_Deserialize; name?: string | null }) & { children?: never; direction?: never; focusedChild?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; focusedChild?: number; sizes: (number | null)[]; children: PaneTreeSpec_Deserialize[] }) & { launch?: never; name?: never };
 
 /**
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
  *  split, one per child.
  */
-export type PaneTreeSpec_Serialize = ({ kind: "pane"; launch: PaneLaunchSpec_Serialize }) & { children?: never; direction?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec_Serialize[] }) & { launch?: never };
+export type PaneTreeSpec_Serialize = ({ kind: "pane"; launch: PaneLaunchSpec_Serialize; name?: string | null }) & { children?: never; direction?: never; focusedChild?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; focusedChild: number; sizes: (number | null)[]; children: PaneTreeSpec_Serialize[] }) & { launch?: never; name?: never };
 
 export type ParitySpec = "none" | "odd" | "even";
 
@@ -3355,13 +3647,24 @@ export type PreviewOpenedSpec = {
 	origin: string,
 };
 
-export type ProbeView = {
+export type ProbeView = ProbeView_Serialize | ProbeView_Deserialize;
+
+export type ProbeView_Deserialize = {
 	group: string,
 	status: string,
 	reason: string | null,
 	checkedMs: number | null,
 	observedMs: number | null,
-	data: DiscoveryView[],
+	data: DiscoveryView_Deserialize[],
+};
+
+export type ProbeView_Serialize = {
+	group: string,
+	status: string,
+	reason: string | null,
+	checkedMs: number | null,
+	observedMs: number | null,
+	data: DiscoveryView_Serialize[],
 };
 
 export type ProblemKind = "missing" | "notADirectory" | "unreadable" | "unreachable" | "timedOut";
@@ -3784,7 +4087,7 @@ export type SecretRefsSpec = {
 	passphrase?: SecretRefSpec | null,
 };
 
-/**  The locations returned by identities_list. Write requests keep their existing slot names. */
+/**  The locations returned by `identities_list`. Write requests keep their existing slot names. */
 export type SecretRefsView = {
 	passwordRef: SecretRefSpec | null,
 	privateKeyRef: SecretRefSpec | null,
@@ -4011,7 +4314,6 @@ export type SettingsSpec = {
 	 *  or empty inherits.
 	 */
 	identityAgent?: string | null,
-	guard?: GuardSpec | null,
 	/**  `ssh -A`; `null` inherits. */
 	forwardAgent?: boolean | null,
 	/**  Record commands in the history; `null` inherits (on at the root). */
@@ -4287,9 +4589,26 @@ export type TargetInput = {
 
 export type TargetKind = "folder" | "git" | "s3";
 
-export type TaskWorktreeView = {
+export type TaskCheckoutSelection = {
+	projectId: string,
+	projectPath: string,
 	branch: string,
 	path: string,
+	identity: string,
+};
+
+export type TaskWorktreeView = TaskWorktreeView_Serialize | TaskWorktreeView_Deserialize;
+
+export type TaskWorktreeView_Deserialize = {
+	branch: string,
+	path: string,
+	identity: string | null,
+};
+
+export type TaskWorktreeView_Serialize = {
+	branch: string,
+	path: string,
+	identity?: string | null,
 };
 
 /**  What changes in a session attached through control mode. */
@@ -4311,10 +4630,15 @@ export type TopologyView = {
 /**  Detached, the session gone, or the link lost. */
 ({ kind: "ended"; reason: string | null; lost: boolean }) & { name?: never; panes?: never; shown?: never; total?: never; window?: never };
 
+export type TransferAccess = "read" | "write";
+
 /**  Which protocol an offer came in. */
 export type TransferProtocolView = "zmodem" | 
 /**  trzsz (ADR 0031). */
 "trzsz";
+
+/**  A completed mutation. Lookup failures remain errors of the receipt command. */
+export type TransferReceipt = { kind: "file"; id: number } | { kind: "directory"; work: DirectoryWork } | { kind: "sealed" } | { kind: "failed"; error: CommandError };
 
 export type TransferRecoveryView = { kind: "local"; record: string; destination: string; original: string; published: boolean } | { kind: "remote"; record: string; host: string; destination: string; original: string; published: boolean } | { kind: "unavailableHost"; host: string | null; destination: string; original: string; record: string; published: boolean } | { kind: "unreadable"; record: string } | { kind: "more"; directory: string };
 
@@ -4472,6 +4796,18 @@ export type WindowView = {
 	panes: number,
 	startDir: string | null,
 	currentDir: string | null,
+};
+
+/**  Request from an authorized parent session to start a worker agent. */
+export type WorkerSpawnView = {
+	parentSession: AgentKeyView,
+	hostId: string | null,
+	projectId: string,
+	cli: string,
+	mode?: LaunchModeView | null,
+	args?: string[],
+	folder?: string | null,
+	executable?: string | null,
 };
 
 /**

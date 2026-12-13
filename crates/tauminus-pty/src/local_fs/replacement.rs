@@ -176,7 +176,7 @@ fn publish_new_local_with(
             ) => {}
         Err(e) => return Err(e.into()),
     }
-    let mut input = fs::File::open(stage)?;
+    let mut input = crate::open_regular_transfer_file(stage)?;
     if !FileVersion::same_local_file(staged, &input.metadata()?) {
         return Err(SftpError::Changed);
     }
@@ -437,7 +437,8 @@ fn publish_captured_original(
     let result = (|| {
         let moved = replacement_metadata(original, destination)?;
         if !approved_replacement(&moved, baseline, approval)
-            || FileVersion::read_local(original)? != Some(approval)
+            || FileVersion::read_local_with(original, crate::open_regular_transfer_file)?
+                != Some(approval)
         {
             return Err(exists());
         }
@@ -752,7 +753,7 @@ mod tests {
     #[test]
     fn a_restarted_reader_finds_the_interrupted_original_without_touching_a_late_file() {
         let folder = tempfile::tempdir().unwrap();
-        let state = tempfile::tempdir().unwrap();
+        let recovery = tempfile::tempdir().unwrap();
         let destination = folder.path().join("notes");
         let mut stage = stage_in(folder.path());
         fs::write(&destination, b"original").unwrap();
@@ -766,7 +767,7 @@ mod tests {
                 &destination,
                 approved,
                 &baseline,
-                Some(state.path()),
+                Some(recovery.path()),
                 || {
                     assert!(!destination.exists());
                     panic!("stop after capture");
@@ -774,7 +775,7 @@ mod tests {
             )
         }));
         assert!(result.is_err());
-        let journal = fs::read_dir(state.path())
+        let journal = fs::read_dir(recovery.path())
             .unwrap()
             .next()
             .unwrap()

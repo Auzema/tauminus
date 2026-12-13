@@ -36,20 +36,22 @@ describe("autoSave", () => {
 
   test("is off without a reason when the setting is off or the file is read-only", () => {
     expect(autoSave({ ...on, setting: false })).toEqual({ on: false });
-    expect(autoSave({ ...on, readOnly: true, hostManual: "Guarded" })).toEqual({ on: false });
+    expect(autoSave({ ...on, readOnly: true, hostManual: "Unknown host" })).toEqual({ on: false });
   });
 
-  test("a guarded or production host saves by hand, and says why", () => {
-    expect(autoSave({ ...on, hostManual: "Production hosts never auto save." })).toEqual({
+  test("a host the list does not know saves by hand, and says why", () => {
+    expect(autoSave({ ...on, hostManual: "This host is not known here." })).toEqual({
       on: false,
-      manual: "Production hosts never auto save.",
+      manual: "This host is not known here.",
     });
   });
 
   test("a failed save turns it off until a save by hand succeeds", () => {
     expect(autoSave({ ...on, failed: true })).toEqual({ on: false, manual: FAILED_SAVE });
     // The host's reason comes first: it stays after the failure is gone.
-    expect(autoSave({ ...on, failed: true, hostManual: "Guarded" }).manual).toBe("Guarded");
+    expect(autoSave({ ...on, failed: true, hostManual: "Unknown host" }).manual).toBe(
+      "Unknown host",
+    );
   });
 });
 

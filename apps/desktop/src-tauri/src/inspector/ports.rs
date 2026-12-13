@@ -111,7 +111,7 @@ pub(crate) async fn inspector_scan_ports(
             (&remote, remote.family)
         }
     };
-    let request = tauminus_app::listeners::request(family);
+    let request = tauminus_app::listeners::request(host, family);
     let result = exec.run(host, request).await.map_err(super::unavailable)?;
     if result.truncated || result.stopped_at_cap {
         return Err(super::unavailable("The listener list exceeded 1 MiB"));
@@ -154,7 +154,7 @@ mod tests {
         } else {
             OsFamily::Posix
         };
-        let request = tauminus_app::listeners::request(family);
+        let request = tauminus_app::listeners::request(&HostRef::Local, family);
         assert!(request.live_only);
         assert_eq!(request.max_output, 1024 * 1024);
         let output = tauminus_pty::LocalHost::new()

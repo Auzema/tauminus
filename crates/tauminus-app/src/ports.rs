@@ -520,6 +520,28 @@ pub trait HandoffChild: Send + Sync + 'static {
     fn end_if(&self, verify: &mut dyn FnMut(u32) -> bool) -> bool;
 }
 
+/// What the view needs to show an agent badge and decide whether to poll again.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Foreground {
+    #[default]
+    Idle,
+    Running,
+    Agent(ForegroundAgent),
+}
+
+/// Agent programs recognized by the local PTY. Process names and arguments stay in the adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForegroundAgent {
+    ClaudeCode,
+    Codex,
+    OpenCode,
+    GeminiCli,
+    Hermes,
+    Omp,
+    Pi,
+    Cursor,
+}
+
 /// Ends a terminal stream from outside its input queue.
 ///
 /// Termination cannot wait behind queued input: when the remote process stops
@@ -548,6 +570,12 @@ pub trait Terminator: Send + Sync + 'static {
     /// Ends the remote side forcibly, for when `terminate` was ignored.
     fn kill(&self) {
         self.terminate();
+    }
+
+    /// Reads the local foreground state off the async runtime's workers.
+    /// Streams without a foreground probe, including remote ones, report idle.
+    fn foreground(&self) -> Foreground {
+        Foreground::Idle
     }
 }
 
@@ -610,6 +638,11 @@ pub struct FoundShell {
 pub trait ShellFinder: Send + Sync + 'static {
     /// The default shell first, then the others, each once.
     fn shells(&self) -> Vec<FoundShell>;
+
+    /// Reports each verified shell as it becomes available, the default first.
+    fn visit_shells(&self, found: &mut dyn FnMut(FoundShell)) {
+        self.shells().into_iter().for_each(found);
+    }
 }
 
 /// The view closed its end of the output stream.
@@ -1561,6 +1594,15 @@ impl ImportPublicationUncertain {
 pub struct ImportDeadline {
     pub at: tokio::time::Instant,
     pub finalizing: Arc<tokio::sync::Notify>,
+    pub(crate) identities: Arc<[crate::connections::SignInSource]>,
+}
+
+impl ImportDeadline {
+    /// Hold the reviewed vault revisions only while publishing the staged inventory.
+    /// Acquire these after the writer lock and release them before the durability flush.
+    pub fn identity_guards(&self) -> std::io::Result<Vec<watch::Ref<'_, u64>>> {
+        crate::connections::sign_in_guards(&self.identities).map_err(std::io::Error::other)
+    }
 }
 
 impl From<tokio::time::Instant> for ImportDeadline {
@@ -1568,6 +1610,7 @@ impl From<tokio::time::Instant> for ImportDeadline {
         Self {
             at,
             finalizing: Arc::default(),
+            identities: Arc::default(),
         }
     }
 }
@@ -1597,7 +1640,8 @@ pub trait HostStore: Send + Sync + 'static {
         read: StoreVersion,
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>>;
     /// A timed save may expire only before publication. Stores whose writes
-    /// outlive the future must fence their commit and await any admitted rename.
+    /// outlive the future must hold the deadline's identity guards at commit and await
+    /// any admitted rename. The default guards each poll of a cancellation-safe save.
     fn save_by<'a>(
         &'a self,
         inventory: &'a tauminus_domain::Inventory,
@@ -1605,7 +1649,12 @@ pub trait HostStore: Send + Sync + 'static {
         deadline: ImportDeadline,
     ) -> BoxFuture<'a, Result<StoreVersion, StoreError>> {
         Box::pin(async move {
-            tokio::time::timeout_at(deadline.at, self.save(inventory, read))
+            let mut save = std::pin::pin!(async { self.save(inventory, read).await });
+            let guarded = std::future::poll_fn(|cx| {
+                let _reviewed = deadline.identity_guards()?;
+                save.as_mut().poll(cx)
+            });
+            tokio::time::timeout_at(deadline.at, guarded)
                 .await
                 .map_err(|_| ImportExpired::error())?
         })
@@ -1966,6 +2015,10 @@ pub trait TriggerStore: Send + Sync + 'static {
 
 /// A host as `~/.ssh/config` describes it, before validation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "main's imported options are independent flags read from each client"
+)]
 pub struct ConfigHost {
     /// The `Host` alias, which becomes the label.
     pub alias: String,
@@ -1977,6 +2030,10 @@ pub struct ConfigHost {
     pub proxy_jump: Option<String>,
     pub proxy_command: Option<String>,
     pub identity_files: Vec<std::path::PathBuf>,
+    /// A file import discarded an unsupported private key format.
+    pub key_omitted: bool,
+    /// A local PuTTY session had a configured proxy password. Only its presence is imported.
+    pub proxy_password_omitted: bool,
     pub identities_only: bool,
     /// `ForwardAgent`; a socket path counts as yes.
     pub forward_agent: Option<bool>,
@@ -1992,6 +2049,8 @@ pub struct ConfigHost {
     /// The folder the other client kept it in, outermost first: it becomes
     /// groups inside the import's group.
     pub folder: Vec<String>,
+    /// A file importer kept only part of the source folder.
+    pub folder_truncated: bool,
     /// What the config resolved, for showing. [`Self::user`] and
     /// [`Self::identity_files`] leave out what equals a default, so the
     /// saved host inherits it; this keeps it.
@@ -2166,7 +2225,7 @@ pub struct Download {
     /// App-private directory for reporting an interrupted approved replacement.
     pub recovery: Option<std::path::PathBuf>,
     pub remote: String,
-    pub local: std::path::PathBuf,
+    pub local: TransferLocalPath,
     /// The saved host, recorded with a partial copy so it only resumes
     /// against the same file.
     pub host: String,
@@ -2186,7 +2245,7 @@ pub struct Download {
 /// directory that keeps what a resume needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upload {
-    pub local: std::path::PathBuf,
+    pub local: TransferLocalPath,
     pub remote: String,
     pub host: String,
     /// The destination login fingerprint for recovery of an interactive replacement.
@@ -2237,6 +2296,97 @@ pub struct HostCopy {
     pub resume: bool,
     /// The queue item that owns the part file; see [`Download::owner`].
     pub owner: u64,
+}
+
+/// A queue pathname and its native authority. The display name remains stable
+/// across restarts. Filesystem operations use the held parent until job cleanup.
+#[derive(Clone)]
+pub struct TransferLocalPath {
+    name: std::path::PathBuf,
+    io: std::path::PathBuf,
+    lease: Option<Arc<dyn Send + Sync>>,
+    pub selected_file: Option<DirIdentity>,
+}
+
+impl TransferLocalPath {
+    #[must_use]
+    pub fn held(
+        name: std::path::PathBuf,
+        io: std::path::PathBuf,
+        lease: Arc<dyn Send + Sync>,
+        selected_file: Option<DirIdentity>,
+    ) -> Self {
+        Self {
+            name,
+            io,
+            lease: Some(lease),
+            selected_file,
+        }
+    }
+
+    #[must_use]
+    pub fn held_by_selection(&self) -> bool {
+        self.lease.is_some()
+    }
+
+    #[must_use]
+    pub fn named(&self) -> &std::path::Path {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn display(&self) -> std::path::Display<'_> {
+        self.name.display()
+    }
+
+    #[must_use]
+    pub fn child(&self, name: &str) -> Self {
+        Self {
+            name: self.name.join(name),
+            io: self.io.join(name),
+            lease: self.lease.clone(),
+            selected_file: None,
+        }
+    }
+
+    pub fn set_file_name(&mut self, name: &str) {
+        self.name.set_file_name(name);
+        self.io.set_file_name(name);
+    }
+}
+
+impl fmt::Debug for TransferLocalPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.name.fmt(f)
+    }
+}
+impl PartialEq for TransferLocalPath {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.io == other.io && self.selected_file == other.selected_file
+    }
+}
+impl Eq for TransferLocalPath {}
+impl<T: Into<std::path::PathBuf>> From<T> for TransferLocalPath {
+    fn from(path: T) -> Self {
+        let path = path.into();
+        Self {
+            name: path.clone(),
+            io: path,
+            lease: None,
+            selected_file: None,
+        }
+    }
+}
+impl AsRef<std::path::Path> for TransferLocalPath {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.io
+    }
+}
+impl std::ops::Deref for TransferLocalPath {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.io
+    }
 }
 
 /// A transfer as the queue keeps it, to plan, run or discard.
@@ -2756,6 +2906,8 @@ pub trait ProjectStore: Send + Sync + 'static {
     }
     /// An empty list when nothing was saved yet.
     fn load(&self) -> BoxFuture<'_, Result<tauminus_domain::ProjectList, StoreError>>;
+    /// Reads the last committed list without changing the version used by a pending save.
+    fn read_committed(&self) -> BoxFuture<'_, Result<tauminus_domain::ProjectList, StoreError>>;
     fn save<'a>(
         &'a self,
         projects: &'a tauminus_domain::ProjectList,
@@ -2796,12 +2948,21 @@ pub enum PathPin {
         id: DirIdentity,
         sha256: String,
     },
+    /// Full config digest computed on the selected SSH connection.
+    RemoteGitConfig {
+        path: String,
+        id: DirIdentity,
+        sha256: String,
+    },
 }
 
 /// Identity and contents obtained from a bounded regular-file read.
 #[derive(Debug)]
 pub struct PinnedFile {
     pub id: DirIdentity,
+    /// Local file creation time (or modification time when birth time is unavailable).
+    /// Distinguishes a recreated Git link when the filesystem recycles an inode.
+    pub generation: Option<std::time::SystemTime>,
     pub bytes: Vec<u8>,
 }
 
@@ -2843,13 +3004,55 @@ pub struct GitBlobComparison {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitIndexFingerprint {
+    pub id: DirIdentity,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitIndexTransaction {
+    pub reviewed_index: Option<GitIndexFingerprint>,
     pub git_dir: String,
     pub common_dir: String,
     pub symbolic_ref: Option<String>,
+    pub selection: Option<GitIndexSelection>,
+}
+
+/// A reviewed index transaction runs its optional working-tree stage after index-info.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitIndexSelection {
+    pub before: String,
+    /// Absent while preparing the review. A preview never publishes its private index.
+    pub after: Option<String>,
+    pub stage_paths: Vec<u8>,
+    pub stage_removals: bool,
+}
+
+impl GitIndexSelection {
+    /// All reviewed updates start with the same index-info operation on the private index.
+    pub const INDEX_INFO: [&'static str; 3] = ["update-index", "-z", "--index-info"];
+
+    /// Preserve the exact executable, Git options and repository arguments for every step.
+    #[must_use]
+    pub fn git_prefix_len(argv: &[String]) -> Option<usize> {
+        let end = argv.len().checked_sub(Self::INDEX_INFO.len())?;
+        (argv[end..] == Self::INDEX_INFO).then_some(end)
+    }
 }
 
 impl GitReadSnapshot {
+    /// Configuration queries do not read the index. Comparisons build their own.
+    #[must_use]
+    pub fn copies_source_index(&self, argv: &[String]) -> bool {
+        self.blob_comparison.is_none()
+            && !self.untracked_comparison
+            && argv
+                .iter()
+                .position(|word| word == "-C")
+                .and_then(|at| argv.get(at + 2))
+                .is_none_or(|command| command != "config")
+    }
+
     #[must_use]
     pub fn untracked_setup(argv: &[String]) -> Option<(usize, usize)> {
         let command = argv.iter().position(|arg| arg == "-C")? + 2;
@@ -2920,7 +3123,12 @@ impl GitBlobComparison {
 
 /// A command to run on a host: an argv, never a shell line, so nothing in an
 /// argument is interpreted. The adapter quotes per the host's OS family.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints the names of the variables and the size of stdin, never
+/// their values: either may carry a token for the command. Dropping a request
+/// wipes both, in every clone of it; an adapter that takes stdin out of a
+/// request owns the wiping of what it took.
+#[derive(Clone, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "atomic input, live connection, trusted launch and PATH forwarding are independent request options"
@@ -2946,6 +3154,11 @@ pub struct ExecRequest {
     /// The adapter owns the live index lock while checking the dispatch pins
     /// and publishes the temporary index only if the pins still hold.
     pub git_index_transaction: Option<GitIndexTransaction>,
+    /// A worktree file, as (checkout root, path relative to it), that the SSH adapter
+    /// checks inside the index transaction's shell each time it checks the pins: every
+    /// parent below the root is a real directory, and the file stays inside the root.
+    /// The local adapter opens files relative to a directory handle instead.
+    pub contained_file: Option<(String, String)>,
     /// The call is stopped and reported [`ExecError::TimedOut`] after this.
     pub timeout: std::time::Duration,
     /// Variables set for the command.
@@ -2966,6 +3179,53 @@ pub struct ExecRequest {
     /// The account's own `PATH` is handed to the command as the plain data word
     /// [`FORWARD_PATH_WORD`] stands for, never as the command's `PATH`.
     pub forward_path: bool,
+}
+
+impl ExecRequest {
+    /// Zeroes the variables' values and stdin in place, then empties them.
+    /// O(n) in their bytes.
+    fn wipe_secrets(&mut self) {
+        use zeroize::Zeroize as _;
+        for (_, value) in &mut self.env {
+            value.zeroize();
+        }
+        if let Some(stdin) = &mut self.stdin {
+            stdin.zeroize();
+        }
+    }
+}
+
+impl Drop for ExecRequest {
+    fn drop(&mut self) {
+        self.wipe_secrets();
+    }
+}
+
+impl fmt::Debug for ExecRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecRequest")
+            .field("argv", &self.argv)
+            .field("pins", &self.pins)
+            .field("dispatch_pins", &self.dispatch_pins)
+            .field("max_output", &self.max_output)
+            .field("stdout_limit", &self.stdout_limit)
+            .field("max_stderr", &self.max_stderr)
+            .field("stdin_bytes", &self.stdin.as_ref().map(Vec::len))
+            .field("atomic_stdin", &self.atomic_stdin)
+            .field("git_snapshot", &self.git_snapshot)
+            .field("git_index_transaction", &self.git_index_transaction)
+            .field("contained_file", &self.contained_file)
+            .field("timeout", &self.timeout)
+            .field(
+                "env",
+                &self.env.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            )
+            .field("env_remove", &self.env_remove)
+            .field("live_only", &self.live_only)
+            .field("trusted_launch", &self.trusted_launch)
+            .field("forward_path", &self.forward_path)
+            .finish()
+    }
 }
 
 /// The argv word of a request with `forward_path`: the adapter replaces it with
@@ -2994,6 +3254,7 @@ impl ExecRequest {
             atomic_stdin: false,
             git_snapshot: None,
             git_index_transaction: None,
+            contained_file: None,
             timeout: EXEC_TIMEOUT,
             env: Vec::new(),
             env_remove: Vec::new(),
@@ -3072,8 +3333,57 @@ pub enum ExecError {
     Cancelled,
 }
 
+/// An SSH connection refused a command because all of its exec channels are in use.
+pub const EXEC_CHANNELS_BUSY: &str = "too many active exec channels on this connection";
+/// An SSH connection refused a command because too many channel opens are waiting.
+pub const EXEC_OPENS_BUSY: &str = "too many channel opens are waiting on this host";
+
+impl ExecError {
+    /// The connection refused the command before opening its channel, so the host ran nothing.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Unreachable(text) if text == EXEC_CHANNELS_BUSY || text == EXEC_OPENS_BUSY)
+    }
+}
+
+/// Recheck the durable project at launch admission. Keep its guard until the native child
+/// starts or the authenticated SSH channel queues the command.
+pub type LocalSetupDispatch =
+    Box<dyn FnOnce() -> BoxFuture<'static, Result<StoreLock, ExecError>> + Send>;
+
 /// An execution lease pinned to the same machine or SSH connection.
 pub trait BoundHostExec: Send + Sync + 'static {
+    /// Identifies one authenticated SSH connection across bindings in this app process.
+    fn ssh_connection_generation(&self) -> Option<u64> {
+        None
+    }
+
+    /// Run an approved setup command inside the identified checkout on this binding.
+    /// Adapters without a pinned working directory cannot dispatch it.
+    fn run_worktree_setup_guarded(
+        &self,
+        _request: ExecRequest,
+        _directory: String,
+        _identity: DirIdentity,
+        _dispatch: LocalSetupDispatch,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "Worktree setup is unavailable on this host.".into(),
+            ))
+        })
+    }
+
+    /// Connection whose filesystem supplied this binding's directory and file identities.
+    fn ssh_connection(&self) -> Option<Arc<dyn SshConnection>> {
+        None
+    }
+
+    /// Effective SSH login and route used to open this filesystem lease.
+    fn ssh_binding(&self) -> Option<&str> {
+        None
+    }
+
     /// Host environment fallback for Git versions without the global config path query.
     fn default_git_ignore(&self) -> BoxFuture<'_, Result<Option<String>, ExecError>> {
         Box::pin(async { Ok(None) })
@@ -3092,6 +3402,27 @@ pub trait BoundHostExec: Send + Sync + 'static {
         Box::pin(async { Ok(None) })
     }
 
+    /// Fingerprint the selected local Git index for the reviewed operation.
+    fn fingerprint_git_index<'a>(
+        &'a self,
+        _path: &'a str,
+    ) -> BoxFuture<'a, Result<GitIndexFingerprint, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "Git index fingerprinting is unavailable.".into(),
+            ))
+        })
+    }
+
+    /// Fingerprint a Git configuration file without transferring its contents.
+    fn git_config_pin<'a>(&'a self, _path: &'a str) -> BoxFuture<'a, Result<PathPin, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::ScopeChanged(
+                "Git configuration cannot be verified on this host.".into(),
+            ))
+        })
+    }
+
     fn inspect_file<'a>(
         &'a self,
         _path: &'a str,
@@ -3108,6 +3439,109 @@ pub trait BoundHostExec: Send + Sync + 'static {
         request: ExecRequest,
         cancel: Option<watch::Receiver<bool>>,
     ) -> BoxFuture<'_, Result<ExecOutput, ExecError>>;
+
+    /// As [`Self::run_cancellable`], for a caller that does not hold the project: `dispatch`
+    /// takes it after the channel opens and keeps it until the command is queued, so a project
+    /// removed or moved since the caller's review runs nothing.
+    fn run_cancellable_guarded(
+        &self,
+        _request: ExecRequest,
+        _cancel: Option<watch::Receiver<bool>>,
+        _dispatch: LocalSetupDispatch,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "A guarded write is unavailable on this host.".into(),
+            ))
+        })
+    }
+
+    /// Reserve the integration branch with Git while applying its approved compare-and-swap.
+    fn run_git_branch_merge(
+        &self,
+        _request: ExecRequest,
+        _common: String,
+        _destination: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "Reviewed merge is unavailable.".into(),
+            ))
+        })
+    }
+
+    /// As [`Self::run_git_branch_merge`], for a caller that does not hold the project:
+    /// `dispatch` takes it after the channel opens and keeps it until the update is queued.
+    fn run_git_branch_merge_guarded(
+        &self,
+        _request: ExecRequest,
+        _common: String,
+        _destination: String,
+        _dispatch: LocalSetupDispatch,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "Reviewed merge is unavailable.".into(),
+            ))
+        })
+    }
+
+    /// Run a Git network operation with a private bare Git directory. Only the selected
+    /// source's object database is available; repository transport configuration is excluded.
+    fn run_git_transport(
+        &self,
+        _request: ExecRequest,
+        _common: String,
+        _sha256: bool,
+        _dispatch: Option<LocalSetupDispatch>,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unreachable(
+                "Reviewed Git transport is unavailable on this host.".into(),
+            ))
+        })
+    }
+
+    /// Hold this local checkout's Git index and HEAD locks through dispatch
+    /// pin verification, relocation and child exit.
+    fn run_worktree_move(
+        &self,
+        _request: ExecRequest,
+        _git_dir: String,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::Unresolved(
+                "guarded Git worktree move unavailable".into(),
+            ))
+        })
+    }
+
+    /// Run one reviewed argv in a pinned directory on the same admitted SSH lease.
+    fn run_worktree_setup(
+        &self,
+        _request: ExecRequest,
+        _directory: String,
+        _identity: DirIdentity,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::ScopeChanged(
+                "Cannot verify the setup checkout.".into(),
+            ))
+        })
+    }
+
+    /// Dispatches a checkout mutation only while its parent run retains its grant.
+    fn run_orchestrated(
+        &self,
+        _request: ExecRequest,
+        _permit: crate::agents::OrchestrationPermit,
+    ) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::ScopeChanged(
+                "This host cannot verify the run at Git dispatch.".into(),
+            ))
+        })
+    }
 
     fn run(&self, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput, ExecError>> {
         self.run_cancellable(request, None)
@@ -3160,6 +3594,20 @@ pub enum Run {
 }
 
 pub trait HostExec: Send + Sync + 'static {
+    /// Bind a registered run's mutations to the admitted checkout and original SSH connection.
+    fn bind_orchestrated<'a>(
+        &'a self,
+        _host: &'a HostRef,
+        _checkout: &'a CheckedAgentCheckout,
+        _permit: crate::agents::OrchestrationPermit,
+    ) -> BoxFuture<'a, Result<Arc<dyn BoundHostExec>, ExecError>> {
+        Box::pin(async {
+            Err(ExecError::ScopeChanged(
+                "Cannot verify the parent at SSH dispatch.".into(),
+            ))
+        })
+    }
+
     fn run<'a>(
         &'a self,
         host: &'a HostRef,
@@ -3885,6 +4333,13 @@ pub trait ProcessCheck: Send + Sync + 'static {
 /// bounded at [`tauminus_domain::agent_journal::EVIDENCE_CAPACITY`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JournalItem {
+    /// A named tool from a validated `PreToolUse` hook. Its host report is advisory.
+    ToolCall {
+        agent: tauminus_domain::agent_launch::LaunchToken,
+        name: String,
+        observed: std::time::Instant,
+        restart: u64,
+    },
     /// A hook event of a watched agent, and the position after its line.
     Evidence {
         agent: tauminus_domain::agent_launch::LaunchToken,
@@ -3949,8 +4404,12 @@ pub enum AgentRuntimeError {
     /// The host has as many unconfirmed starts as the runtime keeps, so no
     /// start is sent: nothing was done. Not [`AgentRuntimeError::MayExist`],
     /// which is about this start.
-    #[error("too many agent starts on this host are unconfirmed: {0}")]
-    Full(String),
+    #[error("too many agent starts on this host are unconfirmed: {reason}")]
+    Full {
+        reason: String,
+        /// Capacity recovery and the ensuing retry belong to this login.
+        host_binding: Option<String>,
+    },
 }
 
 /// A session an unconfirmed start made, found by its own token: what the use
@@ -3967,7 +4426,96 @@ pub struct Reconciled {
 /// A saved host link for an agent launch. Reconnects keep the channel;
 /// removing and restoring the host creates a different one, even for the same ID.
 #[derive(Debug, Clone)]
-pub struct AgentLink(pub watch::Receiver<()>);
+pub struct AgentLink(pub watch::Receiver<()>, pub Option<TaskAgentPin>);
+
+/// Native identity verified for the checkout where a user chose to start an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskAgentPin {
+    /// Git selected on the bound POSIX host before the task process enters its checkout.
+    pub posix_git: Option<String>,
+    pub symbolic_head: String,
+    pub directory: DirIdentity,
+    pub git_link: DirIdentity,
+    pub git_dir: DirIdentity,
+    pub common_dir: DirIdentity,
+    pub connection: Option<u64>,
+    /// The selected worktree's registration and symbolic HEAD, captured from the bound host.
+    pub registration: Vec<PathPin>,
+}
+
+impl TaskAgentPin {
+    pub(crate) fn valid_posix_git(path: &str) -> bool {
+        path.strip_prefix('/').is_some_and(|absolute| {
+            absolute
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | ".."))
+                && !absolute.chars().any(char::is_control)
+        })
+    }
+
+    /// Native identities in the order checked by both platform launchers.
+    #[must_use]
+    pub fn file_ids(&self) -> [String; 4] {
+        [self.directory, self.git_link, self.git_dir, self.common_dir]
+            .map(|id| format!("{}:{}", id.device, id.inode))
+    }
+
+    /// Recheck the actual cwd and registration in the foreground or tmux pane process.
+    /// Paths, expectations and the user's argv remain separate shell arguments.
+    #[must_use]
+    pub fn posix_argv(&self, argv: &[String]) -> Vec<String> {
+        const CHECK: &str = concat!(
+            r#"git=$1; shift; "#,
+            r#"stat=/usr/bin/stat; test -x "$stat" || stat=/bin/stat; "#,
+            r#"ident() { "$stat" -Lc '%d:%i' -- "$1" 2>/dev/null || "$stat" -Lf '%d:%i' "$1"; }; "#,
+            r#"n=$1; shift; "#,
+            r#"while test "$n" -gt 0; do k=$1; p=$2; id=$3; sum=$4; shift 4; "#,
+            r#"test "$(ident "$p")" = "$id" || exit 97; "#,
+            r#"if test "$k" = f; then test -f "$p" && ! test -L "$p" || exit 97; "#,
+            r#"v=$(/usr/bin/head -c 65537 <"$p" | { if test -x /usr/bin/sha256sum; then /usr/bin/sha256sum; else /usr/bin/shasum -a 256; fi; }) && test "${v%% *}" = "$sum" && test "$(ident "$p")" = "$id" || exit 97; "#,
+            r#"else test "$k" = d && test -d "$p" || exit 97; fi; n=$((n-1)); done; "#,
+            r#"test "$(ident .)" = "$1" && test -f .git && test ! -L .git && test "$(ident .git)" = "$2" || exit 97; "#,
+            r#"m=$("$git" rev-parse --path-format=absolute --show-toplevel --absolute-git-dir --git-common-dir --symbolic-full-name HEAD 2>/dev/null) || exit 97; "#,
+            r#"printf '%s\n' "$m" | { IFS= read -r w && IFS= read -r a && IFS= read -r c && IFS= read -r b && test "$b" = "$5" && test "$(ident "$w")" = "$1" && test "$(ident "$a")" = "$3" && test "$(ident "$c")" = "$4"; } || exit 97; "#,
+            r#"shift 5; exec "$@""#,
+        );
+        let Some(git) = self
+            .posix_git
+            .as_deref()
+            .filter(|p| Self::valid_posix_git(p))
+        else {
+            return vec!["/bin/sh".into(), "-c".into(), "exit 97".into()];
+        };
+        let identity = |id: &DirIdentity| format!("{}:{}", id.device, id.inode);
+        let mut result = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                "unset {} || exit 97; {CHECK}",
+                crate::project_git::REPOSITORY_SELECTORS.join(" ")
+            ),
+            "tauminus-worktree".into(),
+            git.into(),
+            self.registration.len().to_string(),
+        ];
+        for pin in &self.registration {
+            let words = match pin {
+                PathPin::Dir { path, id } => ["d".into(), path.clone(), identity(id), "-".into()],
+                PathPin::FileSnapshot { path, id, sha256 } => {
+                    ["f".into(), path.clone(), identity(id), sha256.clone()]
+                }
+                PathPin::Absent { .. } | PathPin::RemoteGitConfig { .. } => {
+                    return vec!["/bin/sh".into(), "-c".into(), "exit 97".into()];
+                }
+            };
+            result.extend(words);
+        }
+        result.extend(self.file_ids());
+        result.push(self.symbolic_head.clone());
+        result.extend_from_slice(argv);
+        result
+    }
+}
 
 impl AgentLink {
     #[must_use]
@@ -3978,24 +4526,136 @@ impl AgentLink {
 
 impl PartialEq for AgentLink {
     fn eq(&self, other: &Self) -> bool {
-        self.0.same_channel(&other.0)
+        self.0.same_channel(&other.0) && self.1 == other.1
     }
 }
 
 impl Eq for AgentLink {}
 
-/// The broker paths for this guarded launch.
+/// The authority attached to the original launch, also used when settling a lost reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GuardSession {
-    pub socket: String,
-    pub spool: String,
+pub enum AgentOrchestration {
+    Parent(crate::agents::OrchestrationStart),
+    Worker(tauminus_domain::SessionKey),
 }
+
+/// The receiver uses the same SSH connection that supplied these filesystem identities.
+#[derive(Clone)]
+pub struct CheckedAgentCheckout {
+    pub(crate) run_capture: Option<Arc<crate::agents::run_requests::RunCapture>>,
+    pub pins: Vec<PathPin>,
+    pub(crate) project: Option<Arc<crate::projects::SavedProjectBinding>>,
+    pub(crate) root_directories: Vec<tauminus_domain::agent_orchestration::OrchestrationDirectory>,
+    host_binding: Option<String>,
+    connection: Option<Arc<dyn SshConnection>>,
+}
+
+impl CheckedAgentCheckout {
+    pub(crate) fn new(
+        pins: Vec<PathPin>,
+        connection: Option<Arc<dyn SshConnection>>,
+        host_binding: Option<String>,
+        project: Arc<crate::projects::SavedProjectBinding>,
+        root_directories: Vec<tauminus_domain::agent_orchestration::OrchestrationDirectory>,
+    ) -> Self {
+        Self {
+            run_capture: None,
+            pins,
+            connection,
+            host_binding,
+            project: Some(project),
+            root_directories,
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn for_test_directory(path: &str) -> Self {
+        Self {
+            run_capture: None,
+            pins: vec![PathPin::Dir {
+                path: path.to_owned(),
+                id: DirIdentity {
+                    device: 1,
+                    inode: 1,
+                },
+            }],
+            connection: None,
+            host_binding: None,
+            project: None,
+            root_directories: vec![
+                tauminus_domain::agent_orchestration::OrchestrationDirectory {
+                    path: path.to_owned(),
+                    device: 1,
+                    inode: 1,
+                },
+            ],
+        }
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn with_test_binding(mut self, binding: &str) -> Self {
+        self.host_binding = Some(binding.to_owned());
+        self
+    }
+
+    /// Stable across reconnects to the same saved login.
+    #[must_use]
+    pub fn host_binding(&self) -> Option<&str> {
+        self.host_binding.as_deref()
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn for_test_connection(
+        mut self,
+        connection: Arc<dyn SshConnection>,
+        binding: &str,
+    ) -> Self {
+        self.connection = Some(connection);
+        self.host_binding = Some(binding.to_owned());
+        self
+    }
+
+    pub(crate) fn uses_connection(&self, actual: &Arc<dyn SshConnection>) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|validated| Arc::ptr_eq(validated, actual))
+    }
+}
+
+impl fmt::Debug for CheckedAgentCheckout {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CheckedAgentCheckout")
+            .field("pins", &self.pins)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for CheckedAgentCheckout {
+    fn eq(&self, other: &Self) -> bool {
+        self.pins == other.pins
+            && self.project == other.project
+            && self.root_directories == other.root_directories
+            && self.host_binding == other.host_binding
+            && match (&self.connection, &other.connection) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for CheckedAgentCheckout {}
 
 /// What to start: one agent CLI in a new runtime session (spec 9.1-R1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStart {
-    pub guard: Option<GuardSession>,
     pub host: HostRef,
+    /// The login of the first dispatch when retrying after capacity recovery.
+    pub retry_binding: Option<String>,
     /// The saved link this request was made on, when managed by the host monitor.
     pub link: Option<AgentLink>,
     pub cli: tauminus_domain::agent_launch::AgentCli,
@@ -4010,15 +4670,20 @@ pub struct AgentStart {
     pub executable: Option<String>,
     /// The conversation to resume (1-R15), `None` for a new one.
     pub resume: Option<tauminus_domain::AgentRef>,
-    /// The project the start is for. The runtime does not use it to launch or
-    /// to match a retry: it keeps it with an unconfirmed start so the row of a
-    /// session found later ([`Reconciled`]) is still the project's.
+    /// A recovered process belongs to its original project and grant decision.
     pub project: Option<tauminus_domain::ProjectId>,
+    pub orchestration: Option<AgentOrchestration>,
+    pub worker_dispatch: Option<crate::agents::WorkerDispatch>,
+    /// Project and working-directory identities checked when the worker actually runs.
+    pub checked_checkout: Option<CheckedAgentCheckout>,
 }
 
 /// A started agent session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentStarted {
+    /// The runtime found this process after an earlier start lost its reply.
+    /// Recovery preserves its identity and cannot authorize a new receiver.
+    pub recovered: bool,
     /// The approval mode carried by the launched process's arguments.
     pub mode: Option<tauminus_domain::agent_launch::AgentMode>,
     /// The runtime launch token exported as `TAUMINUS_SESSION`.
@@ -4086,6 +4751,7 @@ pub trait AgentRuntime: Send + Sync + 'static {
     fn reconcile_one<'a>(
         &'a self,
         host: &'a HostRef,
+        host_binding: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>>;
 
     /// A link of the host was removed. Forget its pending attempts while
@@ -4146,6 +4812,9 @@ pub struct AgentTmuxStart {
     pub cli: tauminus_domain::agent_launch::AgentCli,
     /// The executable first, then its arguments, as words.
     pub argv: Vec<String>,
+    /// Authority and checkout evidence for a project worker.
+    pub worker_dispatch: Option<crate::agents::WorkerDispatch>,
+    pub checked_checkout: Option<CheckedAgentCheckout>,
 }
 
 /// A tmux session the host made for an agent: the key and the creation
@@ -4168,8 +4837,8 @@ pub struct AgentTmuxCreated {
 /// start, and a start that has not been sent when it goes stale is not sent.
 pub trait AgentAdmission: Send + Sync + 'static {
     /// Decides now. `Ok` carries the fence of the decision. `Err` is the
-    /// reason the host takes no agent now, such as a guard that is on; a host
-    /// whose state cannot be read is refused too.
+    /// reason the host takes no agent now, such as a host that was removed; a
+    /// host whose state cannot be read is refused too.
     fn admit<'a>(
         &'a self,
         host: &'a tauminus_domain::HostId,
@@ -4193,14 +4862,15 @@ pub enum Withheld {
 /// step relative to every change. The list publishes a change (it becomes the
 /// list in force and the revision moves) while holding `order`; a start holds
 /// `order` from its check of the revision to the end of the single poll that
-/// queues its command, a poll that never waits. So a guard turned on is
-/// either published before the check, and the command is not queued, or after
-/// the command was queued, which is a start that was admitted. No lock is held
+/// queues its command, a poll that never waits. So a host removed or changed
+/// is either published before the check, and the command is not queued, or
+/// after the command was queued, which is a start that was admitted. No lock is held
 /// across an await, and none across any I/O.
 #[derive(Debug, Clone)]
 pub struct AdmissionFence {
     revision: watch::Receiver<u64>,
     order: Arc<std::sync::Mutex<()>>,
+    pub(crate) orchestration: Option<crate::agents::OrchestrationPermit>,
 }
 
 impl AdmissionFence {
@@ -4208,7 +4878,11 @@ impl AdmissionFence {
     /// `order` lock the list publishes its changes under.
     #[must_use]
     pub const fn new(revision: watch::Receiver<u64>, order: Arc<std::sync::Mutex<()>>) -> Self {
-        Self { revision, order }
+        Self {
+            revision,
+            order,
+            orchestration: None,
+        }
     }
 
     /// Resolves when the decision may no longer hold.
@@ -4238,6 +4912,9 @@ impl QueueFence for AdmissionFence {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.revision.has_changed().unwrap_or(true) {
             return Err(Withheld::Stale);
+        }
+        if let Some(permit) = &self.orchestration {
+            return permit.dispatch(queue);
         }
         queue();
         Ok(())
@@ -4311,11 +4988,19 @@ pub async fn submit<F: std::future::Future>(
 /// an agent, and send a key to one by its verified key. Never attaches and
 /// never opens a shell channel, so no agent forwarding is asked for.
 pub trait AgentTmux: Send + Sync + 'static {
-    /// Makes a detached session that runs `start.argv`.
+    /// Resolves the SSH route, account and identity used by this saved host.
+    fn login_binding<'a>(
+        &'a self,
+        host: &'a tauminus_domain::HostId,
+    ) -> BoxFuture<'a, Result<String, AgentRuntimeError>>;
+
+    /// Makes a detached session that runs `start.argv`. A saved-host lease must
+    /// match `host_binding` before the create is queued.
     fn start<'a>(
         &'a self,
         host: &'a HostRef,
         link: Option<&'a AgentLink>,
+        host_binding: Option<&'a str>,
         start: &'a AgentTmuxStart,
     ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>>;
 
@@ -4339,11 +5024,14 @@ pub trait AgentTmux: Send + Sync + 'static {
     /// is that session, alive; `None` is a host that listed its sessions and
     /// none carries the token; an error is a host that could not be asked,
     /// which settles nothing. The pane of a session found is the one that
-    /// carries `agent`, the start's launch key.
+    /// carries `agent`, the start's launch key. A saved-host lookup must use the
+    /// original login. Only a checked launch also requires proof of its final exec.
     fn find<'a>(
         &'a self,
         host: &'a HostRef,
         link: Option<&'a AgentLink>,
+        host_binding: Option<&'a str>,
+        checked_exec: bool,
         session: &'a tauminus_domain::agent_launch::LaunchToken,
         agent: &'a tauminus_domain::agent_launch::LaunchToken,
     ) -> BoxFuture<'a, Result<Option<AgentTmuxCreated>, AgentRuntimeError>>;
@@ -4356,4 +5044,32 @@ pub trait AgentTmux: Send + Sync + 'static {
         session: &'a tauminus_domain::SessionKey,
         launch: &'a tauminus_domain::agent_launch::LaunchToken,
     ) -> BoxFuture<'a, Result<Option<tauminus_domain::LaunchPane>, AgentRuntimeError>>;
+}
+
+#[cfg(test)]
+mod exec_request_tests {
+    use super::ExecRequest;
+
+    #[test]
+    fn debug_names_the_variables_and_never_prints_their_values_or_stdin() {
+        const SECRET: &str = "fixture-exec-secret-1";
+        let mut request = ExecRequest::new(vec!["gh".into()]).with_stdin(SECRET.into());
+        request.env.push(("GH_TOKEN".into(), SECRET.into()));
+        let printed = format!("{request:?}");
+        assert!(printed.contains("GH_TOKEN"), "{printed}");
+        assert!(printed.contains("stdin_bytes: Some(21)"), "{printed}");
+        assert!(!printed.contains(SECRET));
+    }
+
+    #[test]
+    fn a_dropped_request_wipes_its_variables_and_stdin() {
+        const SECRET: &str = "fixture-exec-secret-2";
+        let mut request = ExecRequest::new(vec!["gh".into()]).with_stdin(SECRET.into());
+        request.env.push(("GH_TOKEN".into(), SECRET.into()));
+        // The wipe Drop runs, on a request still in hand.
+        request.wipe_secrets();
+        assert_eq!(request.env, [("GH_TOKEN".to_owned(), String::new())]);
+        assert_eq!(request.stdin.as_deref(), Some(&[][..]));
+        assert_eq!(request.argv, ["gh"], "only the secrets are wiped");
+    }
 }

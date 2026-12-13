@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bind unguarded turns and human decisions to the thread the server verified.
+//! Bind turns and human decisions to the thread the server verified.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -189,7 +189,7 @@ mod tests {
         json!({"result":{
             "approvalPolicy":"on-request", "approvalsReviewer":"user",
             "sandbox":{"type":"readOnly","networkAccess":false},
-            "thread":{"id":"fixture"}, "cwd":"/work"
+            "thread":{"id":"fixture"}, "cwd":std::env::temp_dir().join("work")
         }})
     }
 

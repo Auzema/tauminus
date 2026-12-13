@@ -206,12 +206,12 @@ describe("buildSessionInfo", () => {
 
   it("describes a plain agent as a plain PTY that keeps nothing on the host", () => {
     expect(plainAgentInfo(null)).toMatchObject({
-      runtime: "Plain PTY",
+      runtime: "Foreground terminal",
       lifecycle: "Ends with its process",
       survival: survivalRows("plain-local"),
     });
     expect(plainAgentInfo("box")).toMatchObject({
-      runtime: "Plain PTY over SSH",
+      runtime: "Foreground terminal over SSH",
       lifecycle: "Ends with its connection",
       survival: survivalRows("plain-ssh"),
     });

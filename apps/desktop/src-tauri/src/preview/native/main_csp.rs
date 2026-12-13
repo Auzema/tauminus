@@ -103,3 +103,47 @@ fn packaged_main_blocks_an_http_fetch() {
         },
     );
 }
+
+/// Both supported desktop transports deliver an ordinary read, including the
+/// first independent invoke after the engine reports an unavailable protocol.
+#[test]
+#[ignore = "needs packaged assets, WebKitGTK and Xvfb"]
+fn packaged_main_completes_protocol_and_fallback_invokes() {
+    on_private_display(
+        "preview::native::main_csp::packaged_main_completes_protocol_and_fallback_invokes",
+        |dir| {
+            let mut app = native_app(dir);
+            let main = app.get_webview("main").unwrap();
+            wait_for_value(
+                &mut app,
+                "document.readyState === 'complete' && document.getElementById('root') ? location.href : null",
+            );
+            main.eval(
+                r"
+              (async () => {
+                const invoke = window.__TAURI_INTERNALS__.invoke;
+                const before = await invoke('local_home');
+                const fetch = window.fetch.bind(window);
+                let lost = 0;
+                window.fetch = (input, init) => {
+                  if (String(input).endsWith('/local_home') && init?.method === 'POST') {
+                    lost += 1;
+                    return Promise.reject(new TypeError('fixture transport unavailable'));
+                  }
+                  return fetch(input, init);
+                };
+                let rejected = false;
+                try { await invoke('local_home'); } catch { rejected = true; }
+                const after = await invoke('local_home');
+                window.fetch = fetch;
+                window.__transportResult = [before === after, rejected, lost];
+              })().catch(() => { window.__transportResult = false; });",
+            )
+            .unwrap();
+            assert_eq!(
+                wait_for_value(&mut app, "window.__transportResult ?? null"),
+                serde_json::json!([true, true, 1])
+            );
+        },
+    );
+}

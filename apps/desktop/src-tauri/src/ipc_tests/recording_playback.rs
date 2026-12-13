@@ -16,6 +16,8 @@ use tauri::{App, Manager as _};
 use super::{Scratch, SecretFlowCanaries, app_with_builder, attach_terminal, call};
 
 #[cfg(unix)]
+mod agent_timeline;
+#[cfg(unix)]
 mod snippet;
 
 const PRIVATE: &str = "fixture-228-private-playback-input";
@@ -47,10 +49,15 @@ fn recording_app_with(
 
 fn cast_output(app: &App<MockRuntime>, chunks: &Chunks, callback: u32) -> String {
     let mut bytes = Vec::new();
+    let mut ended = false;
     for (id, chunk) in chunks.try_iter() {
         assert_eq!(id, callback);
-        bytes.extend(chunk.expect("recording_read must send raw bytes"));
+        assert!(!ended, "recording data followed the end marker");
+        let chunk = chunk.expect("recording_read must send raw bytes");
+        ended = chunk.is_empty();
+        bytes.extend(chunk);
     }
+    assert!(ended, "recording_read must end the ordered channel");
     app.state::<SecretFlowCanaries>()
         .check("recording_read", &bytes);
     let cast = std::str::from_utf8(&bytes).unwrap();
@@ -171,6 +178,27 @@ fn recording_read_streams_only_output_and_sends_no_chunks_when_locked() {
         [(45, Some(VISIBLE.as_bytes().to_vec()))]
     );
     assert_eq!(bookmarks().unwrap(), marks);
+
+    let command = "recording_save_checkpoints";
+    let header = "x-tauminus-recording-id";
+    let snapshot = vec![b'r'; 10 * 1024 * 1024 + 1];
+    let save = |id: &str, bytes| {
+        super::call_raw_header(
+            &app,
+            command,
+            header,
+            id,
+            tauri::ipc::InvokeBody::Raw(bytes),
+        )
+    };
+    assert!(save("invalid", b"sample".to_vec()).is_err());
+    assert!(save(&id, vec![0xff]).is_err());
+    save(&id, snapshot.clone()).unwrap();
+    assert_eq!(checkpoints(46).unwrap(), json!(true));
+    assert_eq!(
+        chunks.try_iter().collect::<Vec<_>>(),
+        [(46, Some(snapshot))]
+    );
 }
 
 mod import;

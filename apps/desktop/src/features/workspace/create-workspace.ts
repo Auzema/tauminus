@@ -125,6 +125,10 @@ export function createWorkspace(
             list: options.listCompletionDirectory,
           },
         }),
+        ...(spec?.kind === "local" &&
+          spec.project && {
+            taskPortChecker: (folder: string) => app.projects.taskPortChecker(spec.project, folder),
+          }),
         onCommandEnded: () => {
           const owner = app.workspace
             .getSnapshot()
@@ -163,6 +167,7 @@ export function createWorkspace(
         // The Terminal settings for this pane's host, and what they act through.
         config: app.settings.terminalFeed(savedHostId(spec) ?? null),
         copy: (text: string) => app.terminalTools.copyText(text),
+        writeBlockText: (text) => app.terminalTools.writeBlockClipboardText(text),
         ring: ringBell,
         ...(options.clipboardGate
           ? {
@@ -171,7 +176,7 @@ export function createWorkspace(
             }
           : {}),
         ...(spec ? { spec } : {}),
-        ...(savedHostId(spec) ? { guard: app.hosts.guardFor(savedHostId(spec) ?? "") } : {}),
+        ...(savedHostId(spec) ? { prod: app.hosts.prodMarkFor(savedHostId(spec) ?? "") } : {}),
         ...(app.terminalTools.historyClient
           ? { beginRecord: () => app.terminalTools.recorderFor(paneId, spec) }
           : {}),

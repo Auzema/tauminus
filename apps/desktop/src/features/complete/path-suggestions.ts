@@ -4,7 +4,7 @@
 import type { Suggestion } from "./match.ts";
 import type { TypedLine } from "./tokenize.ts";
 
-export interface PathScope {
+interface PathScope {
   project: string;
   root: string;
   /** The SSH destination, or null on This computer. */

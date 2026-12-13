@@ -405,7 +405,7 @@ impl ProjectFs for FakeFs {
                     guard.stage_wait.take(),
                 )
             };
-            let stage = Box::new(FakeStage {
+            let staged_file = Box::new(FakeStage {
                 fs: FakeFs {
                     state: Arc::clone(&state),
                 },
@@ -426,7 +426,7 @@ impl ProjectFs for FakeFs {
                 started.notify_one();
                 release.notified().await;
             }
-            Ok(stage as Box<dyn ProjectStage>)
+            Ok(staged_file as Box<dyn ProjectStage>)
         })
     }
 
@@ -2323,31 +2323,24 @@ async fn project_downloads_use_the_transfer_queue_and_confined_handle() {
     let retry = queue
         .download_project(files.clone(), scope(), "test.png", retry_dir.path())
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !queue
-            .transfers()
-            .iter()
-            .any(|r| r.id == retry && r.status == TransferStatus::Failed)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let wait_for_retry = async |status| {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !queue
+                .transfers()
+                .iter()
+                .any(|r| r.id == retry && r.status == status)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait_for_retry(TransferStatus::Failed).await;
     assert_eq!(std::fs::read_dir(retry_dir.path()).unwrap().count(), 0);
     state.lock().unwrap().close_error = None;
     queue.retry(retry).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !queue
-            .transfers()
-            .iter()
-            .any(|r| r.id == retry && r.status == TransferStatus::Completed)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_retry(TransferStatus::Completed).await;
     assert_eq!(
         std::fs::read(retry_dir.path().join("test.png")).unwrap(),
         bytes

@@ -58,18 +58,27 @@ fn key_path(text: &str, home: &Path) -> Option<PathBuf> {
 /// `.mxtsessions`; `home` stands for `_ProfileDir_` in key paths. O(n).
 #[must_use]
 pub fn bookmarks(text: &str, home: &Path) -> Vec<ConfigHost> {
+    bookmarks_with_omissions(text, home).0
+}
+
+/// The same bookmarks plus the number of further sessions beyond the import limit.
+#[must_use]
+pub fn bookmarks_with_omissions(text: &str, home: &Path) -> (Vec<ConfigHost>, usize) {
     let mut hosts = Vec::new();
+    let mut omitted = 0;
     let mut in_bookmarks = false;
     let mut folder: Vec<String> = Vec::new();
+    let mut folder_truncated = false;
     for line in text.lines() {
         let line = line.trim_end_matches('\r').trim();
         if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             let section = section.to_ascii_lowercase();
             in_bookmarks = section == "bookmarks" || section.starts_with("bookmarks_");
             folder.clear();
+            folder_truncated = false;
             continue;
         }
-        if !in_bookmarks {
+        if !in_bookmarks || line.starts_with(';') {
             continue;
         }
         let Some((name, value)) = line.split_once('=') else {
@@ -77,34 +86,59 @@ pub fn bookmarks(text: &str, home: &Path) -> Vec<ConfigHost> {
         };
         match name {
             "SubRep" => {
-                folder = crate::folder(
+                (folder, folder_truncated) = crate::folder(
                     value
                         .split('\\')
                         .filter(|s| !s.trim().is_empty())
-                        .take(crate::MAX_FOLDERS)
                         .map(unescape),
                 );
             }
             "ImgNum" => {}
             name => {
-                if hosts.len() >= MAX_SESSIONS {
-                    break;
+                let mut parts = value.split('#');
+                let prefix = parts.next().unwrap_or_default();
+                let (Some(icon), Some(fields)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                let kind = fields.split('%').next().and_then(|s| s.trim().parse().ok());
+                // Disabling the reconnection message puts ";  logout" before the icon.
+                if kind.is_none()
+                    && (!matches!(prefix.trim(), "" | ";  logout") || icon.parse::<u32>().is_err())
+                {
+                    continue;
                 }
-                if let Some(mut session) = session(name, value, home) {
-                    session.folder.clone_from(&folder);
-                    hosts.push(session.into_config());
+                if hosts.len() == MAX_SESSIONS {
+                    omitted += 1;
+                    continue;
                 }
+                let mut host = session(name, kind, fields, home).into_config();
+                host.folder.clone_from(&folder);
+                host.folder_truncated = folder_truncated;
+                hosts.push(host);
             }
         }
     }
-    hosts
+    (hosts, omitted)
 }
 
-/// One session line; `None` if it is not one.
-fn session(name: &str, value: &str, home: &Path) -> Option<Session> {
-    let parts: Vec<&str> = value.split('#').collect();
-    let fields: Vec<&str> = parts.get(2)?.split('%').collect();
-    let kind: usize = fields.first()?.trim().parse().ok()?;
+/// The numbered fields of a recognized session line.
+fn session(name: &str, kind: Option<usize>, fields: &str, home: &Path) -> Session {
+    let Some(kind) = kind else {
+        return Session {
+            name: unescape(name),
+            problem: Some("the bookmark has an invalid session type".to_owned()),
+            ..Session::default()
+        };
+    };
+    if kind != 0 {
+        let what = TYPES.get(kind).copied().unwrap_or("another kind of");
+        return Session {
+            name: unescape(name),
+            problem: Some(format!("a {what} session, not SSH")),
+            ..Session::default()
+        };
+    }
+    let fields: Vec<&str> = fields.split('%').collect();
     let field = |i: usize| fields.get(i).copied().unwrap_or_default();
     let text = |i: usize| Some(unescape(field(i))).filter(|v| !v.is_empty());
     let (port, port_problem) = match crate::port(field(2)) {
@@ -119,12 +153,6 @@ fn session(name: &str, value: &str, home: &Path) -> Option<Session> {
         problem: port_problem,
         ..Session::default()
     };
-    if kind != 0 {
-        let what = TYPES.get(kind).copied().unwrap_or("another kind of");
-        session.problem = Some(format!("a {what} session, not SSH"));
-        session.port = None;
-        return Some(session);
-    }
     session.key = key_path(field(14), home);
     // Jump hosts, ports and users: parallel lists for a chain of hops.
     let hops: Vec<&str> = field(8).split("__PIPE__").collect();
@@ -135,9 +163,21 @@ fn session(name: &str, value: &str, home: &Path) -> Option<Session> {
         if host.trim().is_empty() {
             continue;
         }
+        let port = match crate::port(hop_ports.get(i).copied().unwrap_or_default()) {
+            Ok(Some(0)) | Err(_) => {
+                session.problem.get_or_insert_with(|| {
+                    format!(
+                        "the port for jump host {} must be between 1 and 65535",
+                        i + 1
+                    )
+                });
+                break;
+            }
+            Ok(port) => port,
+        };
         session.jumps.push(Jump {
             host,
-            port: hop_ports.get(i).and_then(|p| p.trim().parse().ok()),
+            port,
             user: hop_users
                 .get(i)
                 .map(|u| unescape(u))
@@ -159,7 +199,7 @@ fn session(name: &str, value: &str, home: &Path) -> Option<Session> {
             ));
         }
     }
-    Some(session)
+    session
 }
 
 #[cfg(test)]

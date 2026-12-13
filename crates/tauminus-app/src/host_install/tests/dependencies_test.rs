@@ -213,7 +213,7 @@ async fn postpone_releases_only_the_same_unclaimed_offer() {
     r.installs.postpone(&r.web, &latest.id).unwrap();
     assert_eq!(r.installs.status(&r.web).phase, PhaseName::Idle);
     let offered = r.plan().await.unwrap();
-    let _claimed = r.installs.claim(&r.web, &offered.id, None).unwrap();
+    let _claimed = r.installs.claim(&r.web, &offered.id).unwrap();
     assert_eq!(
         r.installs.postpone(&r.web, &offered.id),
         Err(Refusal::PlanGone)
@@ -248,7 +248,7 @@ async fn a_check_retires_only_an_unclaimed_offer_on_the_old_endpoint_or_past_its
         Err(Refusal::PlanGone)
     );
     let offered = r.plan().await.unwrap();
-    let _run = r.installs.claim(&r.web, &offered.id, None).unwrap();
+    let _run = r.installs.claim(&r.web, &offered.id).unwrap();
     *locked(&r.bind.0) = Some("b2".into());
     *locked(&r.leases.binding) = Some("b2".into());
     assert_eq!(

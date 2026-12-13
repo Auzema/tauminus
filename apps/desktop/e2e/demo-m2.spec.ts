@@ -129,11 +129,11 @@ test("M2 demo: add, split, maximise, flyout, reorder and restart", async ({ page
     await page.keyboard.press("Enter");
     await expect(f.focusedScreen).toContainText("m2-session-survives-collapse");
     await f.tabList.getByRole("button", { name: "More actions for Build" }).click();
-    await page.getByRole("menuitem", { name: /Maximise pane/u }).click();
+    await page.getByRole("menuitem", { name: /Maximize Pane/u }).click();
     await expect(f.panes.and(page.locator(":not([inert])"))).toHaveCount(1);
     await expect(f.panes).toHaveCount(2);
     await f.tabList.getByRole("button", { name: "More actions for Build" }).click();
-    await page.getByRole("menuitem", { name: /Restore panes/u }).click();
+    await page.getByRole("menuitem", { name: /Restore Panes/u }).click();
     await expect(separator).toHaveAttribute("aria-valuenow", "40");
     await expect(f.focusedScreen).toContainText("m2-session-survives-collapse");
   });

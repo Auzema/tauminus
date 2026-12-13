@@ -231,7 +231,7 @@ describe("isShellKey", () => {
     expect(chords.filter(isShellKey)).toEqual([]);
   });
 
-  it("is never true for a default binding", () => {
+  it("is true for no default binding, so Ctrl+\\ still reaches the shell as SIGQUIT", () => {
     for (const platform of PLATFORMS) {
       for (const chords of Object.values(defaultBindings(platform))) {
         expect(chords.filter(isShellKey)).toEqual([]);

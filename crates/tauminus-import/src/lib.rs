@@ -134,21 +134,24 @@ fn is_bidi_control(c: char) -> bool {
 }
 
 /// The first `MAX_FOLDERS` levels of `folder`, each name kept as [`name`]
-/// keeps it, up to 512 characters in all.
-pub(crate) fn folder(levels: impl IntoIterator<Item = String>) -> Vec<String> {
+/// keeps it, up to 512 characters in all. Report when that changed the path.
+pub(crate) fn folder(levels: impl IntoIterator<Item = String>) -> (Vec<String>, bool) {
     let mut total = 0;
-    let mut kept: Vec<String> = levels
-        .into_iter()
-        .take(MAX_FOLDERS)
-        .map(|level| name(&level))
-        .take_while(|level| {
-            total += level.chars().count();
-            total <= MAX_FOLDER_CHARS
-        })
-        .collect();
-    // Collecting from a long Vec reuses its buffer: give the rest back.
-    kept.shrink_to_fit();
-    kept
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    for level in levels {
+        if kept.len() == MAX_FOLDERS {
+            return (kept, true);
+        }
+        let part = name(&level);
+        total += part.chars().count();
+        if total > MAX_FOLDER_CHARS {
+            return (kept, true);
+        }
+        truncated |= part != level;
+        kept.push(part);
+    }
+    (kept, truncated)
 }
 
 impl Session {
@@ -176,6 +179,8 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(",")
         });
+        let (folder, folder_truncated) = folder(self.folder);
+        let key_omitted = self.key.as_deref().is_some_and(|path| !usable_key(path));
         ConfigHost {
             // Not cut: two long names cut alike would read as one; the
             // label check reports a name too long.
@@ -190,7 +195,9 @@ impl Session {
             port: self.port.filter(|&p| p != 0),
             proxy_jump,
             identity_files: self.key.into_iter().filter(|k| usable_key(k)).collect(),
-            folder: folder(self.folder),
+            key_omitted,
+            folder,
+            folder_truncated,
             problem,
             ..ConfigHost::default()
         }

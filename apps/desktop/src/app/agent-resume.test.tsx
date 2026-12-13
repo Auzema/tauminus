@@ -120,7 +120,7 @@ async function restored({
               ? {
                   kind: "unavailable",
                   label: "Codex",
-                  reason: plainRemote ?? "plainAgent",
+                  reason: plainRemote ?? (retained ? "plainAgent" : "notRestorable"),
                   ...conversation,
                 }
               : {
@@ -160,6 +160,20 @@ async function restored({
     },
   };
 }
+
+it("explains a non-restorable local Codex pane without offering a connection retry", async () => {
+  const { view, resume, opened } = await restored({ local: true, cli: "codex", retained: false });
+  await expect
+    .element(view.getByText("This pane cannot be restored. Choose New tab to start a new session."))
+    .toBeVisible();
+  expect(view.getByText("Could not connect to Codex").query()).toBeNull();
+  expect(view.getByText(/server or a proxy/i).query()).toBeNull();
+  expect(view.getByRole("button", { name: "Try again" }).query()).toBeNull();
+  expect(resume.query()).toBeNull();
+  await expect.element(view.getByRole("button", { name: "New tab", exact: true })).toBeEnabled();
+  expect(opened()).toEqual(["unavailable"]);
+  expect(fakeAgents.starts).toEqual([]);
+});
 
 it("reattaches only the saved runtime on restore, then sends Claude's argv to a plain agent on click", async () => {
   const { resume, opened, host, project, tab } = await restored();

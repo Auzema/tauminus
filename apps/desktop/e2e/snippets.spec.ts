@@ -74,7 +74,8 @@ test("a target without an open session offers to open one", async ({ page }) => 
   await frame(page).addHost({ name: "db", address: "prompt.test", user: "ops" });
   const panel = await open(page);
   const hostTools = page.getByRole("dialog", { name: "Host tools" });
-  await hostTools.getByRole("combobox", { name: /target/i }).selectOption({ label: "db" });
+  await hostTools.getByRole("button", { name: "Target host", exact: true }).click();
+  await page.getByRole("option", { name: /^db/u }).click();
   await expect(panel.getByRole("button", { name: "Open terminal on db" })).toBeVisible();
 });
 
@@ -84,7 +85,8 @@ test("the selected host runs its startup snippet when its first terminal opens",
   await frame(page).addHost({ name: "db", address: "prompt.test", user: "ops" });
   const panel = await create(page, "Startup", "echo started");
   const hostTools = page.getByRole("dialog", { name: "Host tools" });
-  await hostTools.getByRole("combobox", { name: /target/i }).selectOption({ label: "db" });
+  await hostTools.getByRole("button", { name: "Target host", exact: true }).click();
+  await page.getByRole("option", { name: /^db/u }).click();
   await panel.getByRole("checkbox", { name: "On startup for db" }).check();
   await panel.getByRole("button", { name: "Open terminal on db" }).click();
   await dialogs(page).trustOnce.click();
@@ -94,13 +96,11 @@ test("the selected host runs its startup snippet when its first terminal opens",
   await expect(frame(page).focusedScreen).toContainText("started");
 });
 
-test("even a routine production snippet needs the typed target host name", async ({ page }) => {
+test("a production snippet runs without a typed host name", async ({ page }) => {
   const app = frame(page);
   await app.addHost({ name: "prod-web", address: "prompt.test", user: "ops" });
   const edit = await app.editHost("prod-web");
-  await edit.getByLabel("Tags (comma-separated)").fill("prod");
-  await edit.getByText("Prod guard", { exact: true }).click();
-  await edit.getByRole("combobox", { name: "Check commands before they run" }).selectOption("off");
+  await edit.getByLabel(/^Tags/u).fill("prod");
   await edit.getByRole("button", { name: "Save" }).click();
   await app.closeHostTools();
   await app.connectHost("prod-web");
@@ -109,26 +109,10 @@ test("even a routine production snippet needs the typed target host name", async
   await password.getByLabel("Password", { exact: true }).fill("secret");
   await password.getByLabel("Password", { exact: true }).press("Enter");
   await expect(app.focusedScreen).toContainText("Welcome to prompt.test");
-  await app.terminalInput.pressSequentially("echo prefix; ");
   const panel = await create(page, "Working directory", "pwd");
   await panel.getByRole("button", { name: "Run on prod-web" }).click();
-  const results = panel.getByRole("region", { name: "Snippet results" });
-  await expect(results).toContainText("skipped");
-  await expect(results).toContainText("Clear the current input with Ctrl+C");
-  await expect(dialogs(page).named("Confirm production command")).toHaveCount(0);
-  await dialogs(page)
-    .named("Host tools")
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
-  await app.terminalInput.press("Control+c");
-  await open(page);
-  await panel.getByRole("button", { name: "Run on prod-web" }).click();
-  const guard = dialogs(page).named("Confirm production command");
-  const approve = guard.getByRole("button", { name: "Run on prod-web" });
-  await expect(approve).toBeDisabled();
-  await guard.getByRole("textbox", { name: "Type the host name to confirm" }).fill("prod-web");
-  await approve.click();
   await expect(panel.getByRole("region", { name: "Snippet results" })).toContainText("sent");
+  await expect(dialogs(page).named("Confirm production command")).toHaveCount(0);
 });
 
 test("selecting three open sessions reports each one and never opens a tab", async ({ page }) => {

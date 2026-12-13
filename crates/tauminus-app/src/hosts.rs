@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError};
 use tauminus_domain::{
     EnvVar, Forward, ForwardError, ForwardId, ForwardRule, Group, GroupId, Hop, Host, HostId,
     HostMoveTarget, HostName, HostsError, IdentityAgent, IdentityId, Inventory, Label,
-    LinkSettings, MAX_GROUP_DEPTH, MAX_GROUPS, MAX_HOSTS, Policy, PolicyRevision, Route, Settings,
-    SnippetId, SshTarget, TelnetTarget, TriggerSetId, UserName, env_list,
+    LinkSettings, MAX_GROUP_DEPTH, MAX_GROUPS, MAX_HOSTS, Route, Settings, SnippetId, SshTarget,
+    TelnetTarget, TriggerSetId, UserName, env_list,
 };
 use thiserror::Error;
 use tokio::sync::{Mutex, watch};
@@ -189,7 +189,7 @@ fn members_held<T: PartialEq>(old: &[T], intended: &[T], now: &[T]) -> bool {
 /// Every change `intended` made to `old` holds in `now`. Scalar fields and
 /// ordered lists, whose order is part of the value (jump hosts, auth
 /// methods, identity files, trigger sets, startup snippets), compare the
-/// value written. Sets (tags, forwards, env, guard patterns) compare the
+/// value written. Sets (tags, forwards, env) compare the
 /// members added and removed.
 fn fields_held(old: &Host, intended: &Host, now: &Host) -> bool {
     held(&old.label, &intended.label, &now.label)
@@ -215,7 +215,6 @@ fn settings_held(old: &Settings, intended: &Settings, now: &Settings) -> bool {
         identity_files,
         identities_only,
         identity_agent,
-        guard,
         forward_agent,
         env,
         identity,
@@ -231,9 +230,6 @@ fn settings_held(old: &Settings, intended: &Settings, now: &Settings) -> bool {
         && held(&old.identity_files, identity_files, &now.identity_files)
         && held(&old.identities_only, identities_only, &now.identities_only)
         && held(&old.identity_agent, identity_agent, &now.identity_agent)
-        && held(&old.guard.enabled, &guard.enabled, &now.guard.enabled)
-        && members_held(old.guard.allow(), guard.allow(), now.guard.allow())
-        && members_held(old.guard.deny(), guard.deny(), now.guard.deny())
         && held(&old.forward_agent, forward_agent, &now.forward_agent)
         && members_held(&old.env, env, &now.env)
         && held(&old.identity, identity, &now.identity)
@@ -300,6 +296,111 @@ pub enum ConfigState {
     Added(String),
     /// Why it cannot be saved. An import skips it with this reason.
     Problem(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FileImportPath {
+    jumps: Vec<Hop>,
+    transport: Option<Route>,
+}
+
+impl FileImportPath {
+    fn resolve(path: Option<&Settings>, defaults: &[Hop]) -> Self {
+        Self {
+            jumps: path
+                .map_or(defaults, |s| s.jumps.as_deref().unwrap_or_default())
+                .to_vec(),
+            transport: path
+                .and_then(|s| s.route.as_ref())
+                .filter(|r| **r != Route::Direct)
+                .cloned(),
+        }
+    }
+}
+
+/// Host settings and import outcome for one mapped file record.
+#[derive(Clone, Debug)]
+pub struct FileImportRow {
+    pub state: ConfigState,
+    pub user: Option<UserName>,
+    pub port: u16,
+    pub identity: Option<IdentityId>,
+    pub folder_available: bool,
+    path: FileImportPath,
+    check_path: bool,
+    identity_sources: Option<[crate::connections::SignInSource; 2]>,
+}
+
+impl FileImportRow {
+    /// Ordered jump hosts after applying host, group and Connections settings.
+    #[must_use]
+    pub fn jumps(&self) -> &[Hop] {
+        &self.path.jumps
+    }
+
+    /// Credential-free description of the transport to the first hop or destination.
+    #[must_use]
+    pub fn transport_label(&self) -> Option<String> {
+        let (kind, host, port) = match self.path.transport.as_ref()? {
+            Route::Direct => return None,
+            Route::ProxyCommand(_) => return Some("Proxy command".into()),
+            Route::Socks5 { host, port } => ("SOCKS5", host, port),
+            Route::HttpConnect { host, port } => ("HTTP CONNECT", host, port),
+        };
+        Some(if host.as_str().contains(':') {
+            format!("{kind} [{host}]:{port}")
+        } else {
+            format!("{kind} {host}:{port}")
+        })
+    }
+
+    /// Retain the effective path as a condition of saving this reviewed row.
+    pub fn require_reviewed_path(&mut self) {
+        self.check_path = true;
+    }
+
+    #[must_use]
+    pub fn reviewed_path_changed(&self, current: &Self) -> bool {
+        self.check_path && self.path != current.path
+    }
+
+    /// Keep the reviewed vault identity revision without reading its credentials.
+    pub fn watch_identity(&mut self, vault: &crate::vault::Vault) {
+        self.identity_sources = self.identity.as_ref().map(|id| {
+            vault
+                .identity_changes(id)
+                .map(crate::connections::SignInSource::approval)
+        });
+    }
+
+    #[must_use]
+    pub fn identity_changed(&self) -> bool {
+        self.identity_sources
+            .as_ref()
+            .is_some_and(|sources| crate::connections::sign_in_guards(sources).is_err())
+    }
+
+    /// Checks the reviewed login and reports whether it depends on the Connections default.
+    fn check_login(
+        &self,
+        inventory: &Inventory,
+        host: &Host,
+        fallback: Option<&IdentityId>,
+    ) -> Result<bool, HostsError> {
+        let (user, port) = inventory.login_for(host);
+        let configured = inventory.effective_identity_for(host, None);
+        if self.user != user
+            || self.port != port
+            || self.identity.as_ref() != configured.as_ref().or(fallback)
+            || self.identity_changed()
+        {
+            return Err(HostsError::Target(format!(
+                "the SSH login for {} changed; refresh the preview and select the host again",
+                host.label.as_str()
+            )));
+        }
+        Ok(configured.is_none())
+    }
 }
 
 /// What importing each of `entries` would do to `inventory`, in their order
@@ -393,72 +494,13 @@ impl<T> std::ops::Deref for Reading<'_, T> {
     }
 }
 
-/// Each saved host's policy revision as of the list last published, read
-/// without awaiting and without the list's lock. The last word of an
-/// automatic save asks it, as nothing may be awaited between that word and
-/// the rename. A change is visible from the moment it is published.
-#[derive(Clone, Default)]
-pub struct PolicyMarks(Arc<StdMutex<HashMap<HostId, PolicyRevision>>>);
-
-impl std::fmt::Debug for PolicyMarks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PolicyMarks").finish_non_exhaustive()
-    }
-}
-
-impl PolicyMarks {
-    fn of(inventory: &Inventory) -> HashMap<HostId, PolicyRevision> {
-        inventory
-            .hosts()
-            .filter_map(|host| {
-                let revision = inventory.policy_revision(&host.id).ok()?;
-                Some((host.id.clone(), revision))
-            })
-            .collect()
-    }
-
-    fn set(&self, inventory: &Inventory) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Self::of(inventory);
-    }
-
-    /// The revision of the host's policy, or `None` for a host not saved.
-    /// O(1).
-    pub fn revision(&self, id: &HostId) -> Option<PolicyRevision> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(id)
-            .copied()
-    }
-}
-
-/// See [`HostBook::policy_fence`].
-struct PolicyFence {
-    order: Arc<StdMutex<()>>,
-    marks: PolicyMarks,
-    id: HostId,
-    revision: u64,
-}
-
-impl crate::ports::QueueFence for PolicyFence {
-    fn hold(&self, queue: &mut dyn FnMut()) -> Result<(), crate::ports::Withheld> {
-        // The order lock, then the marks' lock: the order a change publishes in.
-        let _order = self.order.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.marks.revision(&self.id).map(PolicyRevision::get) != Some(self.revision) {
-            return Err(crate::ports::Withheld::Stale);
-        }
-        queue();
-        Ok(())
-    }
-}
-
 #[derive(Default)]
 struct LoginRevision {
     transport: watch::Sender<u64>,
     session: watch::Sender<u64>,
 }
 
-type LoginRevisions = HashMap<(HostId, UserName), LoginRevision>;
+type LoginRevisions = HashMap<(HostId, Option<UserName>), LoginRevision>;
 
 type PublicationObserver = Box<dyn Fn(&Inventory, &Inventory) + Send + Sync>;
 
@@ -487,7 +529,6 @@ pub struct HostBook {
     /// and by an agent start from its check of the revision to the queueing
     /// of its command ([`crate::ports::AdmissionFence`]).
     order: Arc<StdMutex<()>>,
-    marks: PolicyMarks,
     login_revisions: StdMutex<LoginRevisions>,
     observer: OnceLock<PublicationObserver>,
     /// Where the Connections settings are read; the defaults until set.
@@ -503,12 +544,9 @@ impl std::fmt::Debug for HostBook {
 impl HostBook {
     pub async fn open(store: Arc<dyn HostStore>) -> Result<Self, StoreError> {
         let (inventory, version) = store.load().await?;
-        let marks = PolicyMarks::default();
-        marks.set(&inventory);
         let shown = StdMutex::new(Revised::new(&inventory, 0));
         Ok(Self {
             store,
-            marks,
             inventory: Mutex::new(inventory),
             version: StdMutex::new(version),
             revision: watch::Sender::new(0),
@@ -541,7 +579,6 @@ impl HostBook {
             let before = std::mem::replace(current, inventory);
             *self.version.lock().unwrap_or_else(PoisonError::into_inner) = version;
             // O(H): a list is copied whole to change, so this costs no more.
-            self.marks.set(current);
             self.revision.send_modify(|revision| *revision += 1);
             *self.shown.lock().unwrap_or_else(PoisonError::into_inner) =
                 Revised::new(current, *self.revision.borrow());
@@ -552,63 +589,17 @@ impl HostBook {
     }
 
     /// Takes the other window's list after a save lost to it, so the next
-    /// try builds on it. A revision the file holds above this window's
-    /// stays, and one this window must add goes on from the ones it handed
-    /// out; it is saved before it is published, so the other window
-    /// cannot hand it out for another policy.
-    ///
-    /// The list and its version change only at the end, together. A load,
-    /// reconciliation or save that fails leaves both as they were, so the
-    /// next save conflicts again and runs this again: no edit saves until
-    /// a reload has been reconciled and saved. O(H + G) plus the
-    /// reconciliation's cost.
+    /// try builds on it. A load that fails leaves the list and its version
+    /// as they were, so the next save conflicts and runs this again.
+    /// O(H + G).
     async fn reload(&self, current: &mut Inventory) -> Result<(), HostBookError> {
         let (loaded, version) = self.store.load().await?;
-        self.adopt_loaded(current, loaded, version, None).await
-    }
-
-    /// Takes `loaded` in as [`HostBook::reload`] does. The repair save it
-    /// may need goes by `deadline` when an import gives one: the store
-    /// admits its rename only before the deadline, so past it the repair
-    /// is never written and this fails with [`HostBookError::TimedOut`].
-    async fn adopt_loaded(
-        &self,
-        current: &mut Inventory,
-        mut loaded: Inventory,
-        mut version: StoreVersion,
-        deadline: Option<&ImportDeadline>,
-    ) -> Result<(), HostBookError> {
-        let as_read = loaded.clone();
-        loaded.adopt_policy_revisions(current)?;
-        if loaded != as_read {
-            version = match deadline {
-                None => self.store.save(&loaded, version).await?,
-                Some(deadline) => self
-                    .store
-                    .save_by(&loaded, version, deadline.clone())
-                    .await
-                    .map_err(|error| match error {
-                        StoreError::Io(error) if ImportExpired::matches(&error) => {
-                            HostBookError::TimedOut
-                        }
-                        StoreError::Io(error) if ImportPublicationUncertain::matches(&error) => {
-                            StoreError::Io(std::io::Error::other(format!(
-                                "the host list was reloaded, and the save of its reconciled policy revisions may have landed: {error}"
-                            )))
-                            .into()
-                        }
-                        other => other.into(),
-                    })?,
-            };
-        }
         self.hold(current, loaded, version);
         Ok(())
     }
 
     /// [`HostBook::reload`] for a timed import: the load is cut off at the
-    /// deadline, which is safe as it writes nothing, and a repair save
-    /// goes through the store's rename admission (see
-    /// [`HostBook::adopt_loaded`]), never cut off once admitted.
+    /// deadline, which is safe as it writes nothing.
     async fn reload_by(
         &self,
         current: &mut Inventory,
@@ -620,8 +611,8 @@ impl HostBook {
         let (loaded, version) = tokio::time::timeout_at(deadline.at, self.store.load())
             .await
             .map_err(|_| HostBookError::TimedOut)??;
-        self.adopt_loaded(current, loaded, version, Some(deadline))
-            .await
+        self.hold(current, loaded, version);
+        Ok(())
     }
 
     pub async fn snapshot(&self) -> Inventory {
@@ -663,45 +654,33 @@ impl HostBook {
         &self,
     ) -> Result<(Reading<'_, Inventory>, StoreLock), HostBookError> {
         let mut current = self.inventory.lock().await;
-        for _ in 0..3 {
-            let writers = self.store.hold_writers().await?;
-            let (loaded, version) = self.store.load().await?;
-            if version == self.version() {
-                return Ok((Reading::new(current), writers));
-            }
-            // Reconciliation may itself save policy revisions. Release the file
-            // lock for that version-checked save, then verify under the lock again.
-            drop(writers);
-            self.adopt_loaded(&mut current, loaded, version, None)
-                .await?;
+        let writers = self.store.hold_writers().await?;
+        let (loaded, version) = self.store.load().await?;
+        if version != self.version() {
+            self.hold(&mut current, loaded, version);
         }
-        Err(StoreError::Conflict.into())
+        Ok((Reading::new(current), writers))
     }
 
-    /// The decision whether an agent may start on `host` (ADR 0006, ADR 0038):
-    /// not where the prod guard is on, nor where its state cannot be read. The
-    /// fence is the list's revision read under the same lock as the guard: an
-    /// edit after it, a guard edit among them, bumps the revision and the
-    /// decision is stale, so a guard turned on while a start is under way is
-    /// seen before the start is sent. The fence also carries the lock a change
-    /// is published under (`order`), so the check at the moment the command
-    /// is queued and the publication of a change are ordered, not racing.
-    ///
-    /// Remove with the guard that is not yet part of the launch plan (M6-06).
+    /// The decision whether an agent may start on `host`: only on a host that
+    /// is in the list. The fence is the list's revision read under the same
+    /// lock as the host: an edit after it bumps the revision and the decision
+    /// is stale, so a host removed while a start is under way is seen before
+    /// the start is sent. The fence also carries the lock a change is
+    /// published under (`order`), so the check at the moment the command is
+    /// queued and the publication of a change are ordered, not racing.
     async fn admit_agent(&self, host: &HostId) -> Result<crate::ports::AdmissionFence, String> {
         let reading = self.reading().await;
-        let guarded = reading.guarded(host).map_err(|error| error.to_string())?;
+        if reading.host(host).is_none() {
+            return Err(HostsError::NoSuchHost(host.clone()).to_string());
+        }
         let mut revision = self.changes();
         revision.borrow_and_update();
         drop(reading);
-        if guarded {
-            Err("agents wait for the guard on guarded hosts".to_owned())
-        } else {
-            Ok(crate::ports::AdmissionFence::new(
-                revision,
-                Arc::clone(&self.order),
-            ))
-        }
+        Ok(crate::ports::AdmissionFence::new(
+            revision,
+            Arc::clone(&self.order),
+        ))
     }
 
     /// A read of the list that does not wait: `None` while another task holds it.
@@ -714,46 +693,35 @@ impl HostBook {
         self.revision.subscribe()
     }
 
-    /// Where each host's policy revision is read without awaiting, from
-    /// whatever holds the handle. O(1).
-    pub fn policy_marks(&self) -> PolicyMarks {
-        self.marks.clone()
-    }
-
-    /// A fence over the policy of `id` at `revision`: a request sent under it
-    /// is queued only while the host's policy is still at `revision`, checked
-    /// under the lock a saved change takes to move the revision. A host no
-    /// longer saved withholds everything.
-    pub fn policy_fence(&self, id: &HostId, revision: u64) -> Arc<dyn crate::ports::QueueFence> {
-        Arc::new(PolicyFence {
-            order: Arc::clone(&self.order),
-            marks: self.marks.clone(),
-            id: id.clone(),
-            revision,
-        })
-    }
-
     /// Follows transport and channel settings for a saved shell or tmux open.
-    pub fn login_changes(&self, id: &HostId, user: &UserName) -> watch::Receiver<u64> {
-        self.subscribe_login(id, user, |revision| &revision.session)
+    pub fn login_changes<'a>(
+        &self,
+        id: &HostId,
+        user: impl Into<Option<&'a UserName>>,
+    ) -> watch::Receiver<u64> {
+        self.subscribe_login(id, user.into(), |revision| &revision.session)
     }
 
     /// Follows the effective route, authentication, identity, and protocol.
-    pub fn transport_changes(&self, id: &HostId, user: &UserName) -> watch::Receiver<u64> {
-        self.subscribe_login(id, user, |revision| &revision.transport)
+    pub fn transport_changes<'a>(
+        &self,
+        id: &HostId,
+        user: impl Into<Option<&'a UserName>>,
+    ) -> watch::Receiver<u64> {
+        self.subscribe_login(id, user.into(), |revision| &revision.transport)
     }
 
     fn subscribe_login(
         &self,
         id: &HostId,
-        user: &UserName,
+        user: Option<&UserName>,
         sender: impl FnOnce(&LoginRevision) -> &watch::Sender<u64>,
     ) -> watch::Receiver<u64> {
         let mut revisions = self
             .login_revisions
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        sender(revisions.entry((id.clone(), user.clone())).or_default()).subscribe()
+        sender(revisions.entry((id.clone(), user.cloned())).or_default()).subscribe()
     }
 
     /// Observes each published inventory under the book lock. The observer
@@ -784,8 +752,8 @@ impl HostBook {
                 }
                 let transport_changed = old.map(|host| host.protocol)
                     != new.map(|host| host.protocol)
-                    || before.resolve_route(id, user).ok()
-                        != inventory.resolve_route(id, user).ok()
+                    || before.saved_route(id, user.as_ref()).ok()
+                        != inventory.saved_route(id, user.as_ref()).ok()
                     || before.identity(id).ok() != inventory.identity(id).ok();
                 if transport_watched && transport_changed {
                     revision
@@ -932,7 +900,7 @@ impl HostBook {
         let mut current = self.inventory.lock().await;
         let existed = current.host(id).is_some();
         let result = self
-            .edit_locked(&mut current, None, false, |inventory| {
+            .edit_locked(&mut current, None, false, |inventory, _| {
                 inventory.remove_host(id).map(|_| true)
             })
             .await
@@ -945,8 +913,7 @@ impl HostBook {
     }
 
     /// Applies `change` to a copy, saves it, then publishes it. Returns the
-    /// new inventory. Every host whose effective guard policy the change
-    /// alters takes its next policy revision in the same save.
+    /// new inventory.
     pub async fn edit(
         &self,
         change: impl FnOnce(&mut Inventory) -> Result<(), HostsError>,
@@ -1014,8 +981,10 @@ impl HostBook {
     ) -> Result<HostEdit, HostBookError> {
         let at = deadline.as_ref().map(|d| d.at);
         let mut current = self.lock_by(at).await?;
-        self.edit_locked(&mut current, deadline, verify_unchanged, change)
-            .await
+        self.edit_locked(&mut current, deadline, verify_unchanged, |inventory, _| {
+            change(inventory)
+        })
+        .await
     }
 
     async fn edit_locked(
@@ -1023,11 +992,15 @@ impl HostBook {
         current: &mut Inventory,
         deadline: Option<ImportDeadline>,
         verify_unchanged: bool,
-        change: impl FnOnce(&mut Inventory) -> Result<bool, HostsError>,
+        change: impl FnOnce(
+            &mut Inventory,
+            &mut Vec<crate::connections::SignInSource>,
+        ) -> Result<bool, HostsError>,
     ) -> Result<HostEdit, HostBookError> {
         let at = deadline.as_ref().map(|d| d.at);
         let mut next = current.clone();
-        if !change(&mut next)? {
+        let mut identities = Vec::new();
+        if !change(&mut next, &mut identities)? {
             if verify_unchanged {
                 // Duplicate and capacity decisions come from the cached inventory.
                 // A read witnesses a no-op import without publishing a new file.
@@ -1040,10 +1013,7 @@ impl HostBook {
                     None => load.await?,
                 };
                 if version != self.version() {
-                    // A repair save here is the import's write: it goes
-                    // by the import's deadline, never after it.
-                    self.adopt_loaded(current, loaded, version, deadline.as_ref())
-                        .await?;
+                    self.hold(current, loaded, version);
                     return Err(HostBookError::Store(StoreError::Conflict));
                 }
             }
@@ -1054,23 +1024,39 @@ impl HostBook {
                 unconfirmed: Vec::new(),
             });
         }
-        next.carry_policy_revisions(current)?;
         if at.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
             return Err(HostBookError::TimedOut);
         }
         let save = match &deadline {
-            Some(until) => self.store.save_by(&next, self.version(), until.clone()),
+            Some(until) => self.store.save_by(
+                &next,
+                self.version(),
+                ImportDeadline {
+                    identities: identities.into(),
+                    ..until.clone()
+                },
+            ),
             None => self.store.save(&next, self.version()),
         };
         let version = match save.await {
             Ok(version) => version,
             Err(StoreError::Conflict) => {
-                // Its repair save, if any, by the import's deadline.
                 self.reload_by(current, deadline.as_ref()).await?;
                 return Err(StoreError::Conflict.into());
             }
             Err(StoreError::Io(error)) if ImportExpired::matches(&error) => {
                 return Err(HostBookError::TimedOut);
+            }
+            Err(StoreError::Io(error))
+                if matches!(
+                    error.get_ref().and_then(|cause| cause.downcast_ref()),
+                    Some(crate::ports::ConnectError::LoginChanged)
+                ) =>
+            {
+                return Err(HostsError::Target(
+                    "the SSH login changed; refresh the preview and select the hosts again".into(),
+                )
+                .into());
             }
             Err(StoreError::Io(error))
                 if at.is_some() && ImportPublicationUncertain::matches(&error) =>
@@ -1129,8 +1115,8 @@ impl HostBook {
         let reconciled = {
             let check = async {
                 let (loaded, version) = self.store.load().await?;
-                self.adopt_loaded(current, loaded, version, Some(deadline))
-                    .await
+                self.hold(current, loaded, version);
+                Ok::<_, HostBookError>(())
             };
             tokio::pin!(check);
             tokio::select! {
@@ -1142,12 +1128,7 @@ impl HostBook {
                 }
             }
         }
-        .map_err(|why| match why {
-            HostBookError::TimedOut => {
-                "its policy revisions needed a save, which the import's deadline refused".to_owned()
-            }
-            other => other.to_string(),
-        });
+        .map_err(|why| why.to_string());
         let published = ImportPublicationUncertain::published_version(&error);
         if let Err(why) = reconciled {
             if let Some(version) = published {
@@ -1204,19 +1185,16 @@ impl HostBook {
 
     /// Replaces the inventory with `next` if it is still `expected`, and
     /// saves it: a sync's merge, which must not overwrite an edit made
-    /// while it ran. `false` when the inventory changed meanwhile. `next`
-    /// needs no policy revisions: they carry on from the current list, and
-    /// a host whose policy the merge changed takes its next one.
+    /// while it ran. `false` when the inventory changed meanwhile.
     pub async fn replace_if(
         &self,
         expected: &Inventory,
-        mut next: Inventory,
+        next: Inventory,
     ) -> Result<bool, HostBookError> {
         let mut current = self.inventory.lock().await;
         if *current != *expected {
             return Ok(false);
         }
-        next.carry_policy_revisions(&current)?;
         if *current != next {
             let version = match self.store.save(&next, self.version()).await {
                 Ok(version) => version,
@@ -1246,9 +1224,7 @@ impl HostBook {
         if version == self.version() {
             return;
         }
-        // A failed repair save leaves the list and version as they were,
-        // which the next save's conflict reloads again.
-        let _ = self.adopt_loaded(current, loaded, version, None).await;
+        self.hold(current, loaded, version);
     }
 
     pub async fn resolve(
@@ -1297,7 +1273,9 @@ impl HostBook {
     pub fn link_settings(&self, id: &HostId) -> LinkSettings {
         self.link_settings
             .get()
-            .map_or_else(LinkSettings::default, |source| source.link_settings(id))
+            .map_or_else(LinkSettings::default, |source| {
+                source.link_settings(Some(id))
+            })
     }
 
     /// The identity of `id` in `inventory`: its own or a group's, else the
@@ -1318,43 +1296,15 @@ impl HostBook {
     ///
     /// # Errors
     /// [`HostsError`] for an unknown host or an unusable default jump hop.
-    pub(crate) fn tune(
+    pub(crate) fn tune<'a, D>(
         &self,
         inventory: &Inventory,
-        target: &mut SshTarget,
+        target: &mut SshTarget<D>,
         id: &HostId,
-        local_user: &UserName,
+        local_user: impl Into<Option<&'a UserName>>,
     ) -> Result<(), HostsError> {
         let path_set = inventory.sets_path(id)?;
         self.link_settings(id).apply(target, path_set, local_user)
-    }
-
-    /// The prod guard for a host, read from the list as it is now, so a
-    /// rule saved a moment ago applies to the next command. A snapshot: it
-    /// carries the policy revision it was read at, as do its verdicts.
-    /// O(d·p).
-    pub async fn guard_policy(&self, id: &HostId) -> Result<Policy, HostsError> {
-        self.inventory.lock().await.guard_policy(id)
-    }
-
-    /// The guard policy of a host and its label, read under one lock: both
-    /// belong to the same saved list, so the label is the name a `prod`
-    /// policy of that revision asks for. O(log H + d·p).
-    pub async fn guard_policy_named(&self, id: &HostId) -> Result<(Policy, String), HostsError> {
-        let inventory = self.inventory.lock().await;
-        let policy = inventory.guard_policy(id)?;
-        let label = inventory
-            .host(id)
-            .map(|host| host.label.as_str().to_owned())
-            .ok_or_else(|| HostsError::NoSuchHost(id.clone()))?;
-        Ok((policy, label))
-    }
-
-    /// The current revision of a host's guard policy, for a verdict made
-    /// with an older snapshot to be told apart (`agent_decision`).
-    /// O(log H).
-    pub async fn policy_revision(&self, id: &HostId) -> Result<PolicyRevision, HostsError> {
-        self.inventory.lock().await.policy_revision(id)
     }
 
     /// Adds the hosts `source` defines to its group (`source.group()`), in
@@ -1373,7 +1323,7 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, None)
+        self.add_entries(source.group(), entries, Repeats::Name, None, None, None)
             .await
     }
 
@@ -1393,8 +1343,15 @@ impl HostBook {
                 what: source.what().to_owned(),
                 error,
             })?;
-        self.add_entries(source.group(), entries, Repeats::Name, Some(deadline))
-            .await
+        self.add_entries(
+            source.group(),
+            entries,
+            Repeats::Name,
+            Some(deadline),
+            None,
+            None,
+        )
+        .await
     }
 
     /// What importing each of `entries` would do, in their order (spec
@@ -1411,29 +1368,124 @@ impl HostBook {
         Ok(config_states_in(&self.saved_now().await?, entries))
     }
 
+    /// Each file row as it would be saved. Groups that would be created have
+    /// default settings and inherit from the deepest existing ancestor.
+    pub async fn file_import_rows(
+        &self,
+        root: &str,
+        entries: &[ConfigHost],
+    ) -> Result<Vec<FileImportRow>, HostBookError> {
+        Ok(self.versioned_file_import_rows(root, entries).await?.0)
+    }
+
+    /// Pairs file-import decisions with the exact stored inventory that produced them.
+    pub async fn versioned_file_import_rows<'a>(
+        &self,
+        root: &str,
+        entries: impl IntoIterator<Item = &'a ConfigHost>,
+    ) -> Result<(Vec<FileImportRow>, StoreVersion), HostBookError> {
+        let (inventory, version) = self.saved_with_version().await?;
+        // Saving takes the first matching group in inventory order, even when names repeat.
+        let mut groups = HashMap::new();
+        for group in inventory.groups() {
+            groups
+                .entry((group.parent.as_ref(), group.name.as_str()))
+                .or_insert(group);
+        }
+        let labels: std::collections::HashSet<_> =
+            inventory.hosts().map(|h| h.label.as_str()).collect();
+        let free = MAX_GROUPS.saturating_sub(inventory.groups().count());
+        let defaults = self
+            .link_settings
+            .get()
+            .map_or_else(LinkSettings::default, |source| source.link_settings(None));
+        let root = groups.get(&(None, root)).copied();
+        let rows = entries
+            .into_iter()
+            .map(|entry| {
+                let mut group = root;
+                let mut missing = usize::from(root.is_none());
+                let mut fits = true;
+                for part in &entry.folder {
+                    let Ok(label) = Label::parse(part) else {
+                        fits = false;
+                        break;
+                    };
+                    if missing == 0
+                        && let Some(child) = groups.get(&(group.map(|g| &g.id), label.as_str()))
+                    {
+                        group = Some(*child);
+                        continue;
+                    }
+                    missing += 1;
+                }
+                let checked = entry.problem.clone().map_or_else(
+                    || {
+                        HostId::parse("preview")
+                            .and_then(|id| host_from_config(id, entry.clone()))
+                            .map_err(|e| e.to_string())
+                    },
+                    Err,
+                );
+                match checked {
+                    Ok(mut host) => {
+                        host.group = group.map(|g| g.id.clone());
+                        let (user, port) = inventory.login_for(&host);
+                        let state = if labels.contains(host.label.as_str()) {
+                            ConfigState::Added(host.label.as_str().to_owned())
+                        } else if root.is_none() && free == 0 {
+                            ConfigState::Problem("the group list is full".to_owned())
+                        } else {
+                            ConfigState::New
+                        };
+                        FileImportRow {
+                            state,
+                            user,
+                            port,
+                            path: FileImportPath::resolve(
+                                inventory.path_settings_for(&host),
+                                &defaults.jumps,
+                            ),
+                            check_path: false,
+                            identity: inventory
+                                .effective_identity_for(&host, defaults.identity.as_ref()),
+                            folder_available: fits && missing <= free,
+                            identity_sources: None,
+                        }
+                    }
+                    Err(reason) => FileImportRow {
+                        state: ConfigState::Problem(reason),
+                        user: None,
+                        port: entry.port.unwrap_or(22),
+                        path: FileImportPath::default(),
+                        check_path: false,
+                        identity: None,
+                        identity_sources: None,
+                        folder_available: fits && missing <= free,
+                    },
+                }
+            })
+            .collect();
+        Ok((rows, version))
+    }
+
     /// The list as the store holds it now, for a preview: the file is
-    /// loaded again and nothing is saved. When another window saved since
-    /// and its list needs no repair, the book takes it in, in memory, as a
-    /// reload would. When it would need one (policy revisions this window
-    /// handed out above the file's), the book keeps its own list and
-    /// version, and the next edit reloads and repairs as it does after a
-    /// conflict. O(H + G) for the load and the comparison.
+    /// loaded again and nothing is saved. When another window saved since,
+    /// the book takes it in, in memory, as a reload would. O(H + G).
     ///
     /// # Errors
     /// The store cannot be read; the book is left as it was.
     pub async fn saved_now(&self) -> Result<Inventory, HostBookError> {
+        Ok(self.saved_with_version().await?.0)
+    }
+
+    async fn saved_with_version(&self) -> Result<(Inventory, StoreVersion), HostBookError> {
         let mut current = self.inventory.lock().await;
         let (loaded, version) = self.store.load().await?;
         if version != self.version() {
-            let mut adopted = loaded.clone();
-            let clean = adopted
-                .adopt_policy_revisions(&current)
-                .is_ok_and(|_| adopted == loaded);
-            if clean {
-                self.hold(&mut current, adopted, version);
-            }
+            self.hold(&mut current, loaded.clone(), version);
         }
-        Ok(loaded)
+        Ok((loaded, version))
     }
 
     /// Adds `entries`, aliases of `~/.ssh/config`, to the group named
@@ -1447,7 +1499,7 @@ impl HostBook {
         group: &str,
         entries: Vec<ConfigHost>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
-        self.add_entries(group, entries, Repeats::NameOrAddress, None)
+        self.add_entries(group, entries, Repeats::NameOrAddress, None, None, None)
             .await
     }
 
@@ -1466,29 +1518,45 @@ impl HostBook {
             entries,
             Repeats::NameOrAddress,
             Some(deadline.into()),
+            None,
+            None,
         )
         .await
     }
 
-    async fn add_entries(
+    /// Saves selected file records only if their effective login still matches the preview.
+    /// A changed login aborts the edit. A supplied version also guards a preceding row-by-row check.
+    pub async fn import_file_rows_by(
         &self,
         group: &str,
-        entries: Vec<ConfigHost>,
-        repeats: Repeats,
-        deadline: Option<ImportDeadline>,
+        rows: Vec<(ConfigHost, FileImportRow)>,
+        checked_version: Option<StoreVersion>,
+        deadline: impl Into<ImportDeadline>,
     ) -> Result<(ImportReport, Inventory), HostBookError> {
+        let (entries, expected): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        self.add_entries(
+            group,
+            entries,
+            Repeats::Name,
+            Some(deadline.into()),
+            Some(&expected),
+            checked_version,
+        )
+        .await
+    }
+
+    async fn import_ids(
+        &self,
+        entries: &[ConfigHost],
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<(Vec<HostId>, Vec<GroupId>), HostBookError> {
         let mut ids = Vec::with_capacity(entries.len() + 1);
         for _ in 0..=entries.len() {
             ids.push(self.new_host_id()?);
         }
         // One id for the import's group and each folder it might make, no
         // more than the group list has room for.
-        let free_groups = MAX_GROUPS.saturating_sub(
-            self.lock_by(deadline.as_ref().map(|d| d.at))
-                .await?
-                .groups()
-                .count(),
-        );
+        let free_groups = MAX_GROUPS.saturating_sub(self.lock_by(deadline).await?.groups().count());
         let folders: usize = entries
             .iter()
             .map(|e| e.folder.len().min(MAX_FOLDERS))
@@ -1498,10 +1566,45 @@ impl HostBook {
         for _ in 0..=folders {
             group_ids.push(self.new_group_id()?);
         }
+        Ok((ids, group_ids))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "main's import admission, from the folder checks to the saved inventory"
+    )]
+    async fn add_entries(
+        &self,
+        group: &str,
+        entries: Vec<ConfigHost>,
+        repeats: Repeats,
+        deadline: Option<ImportDeadline>,
+        expected: Option<&[FileImportRow]>,
+        checked_version: Option<StoreVersion>,
+    ) -> Result<(ImportReport, Inventory), HostBookError> {
+        let lock_deadline = deadline.as_ref().map(|d| d.at);
+        let (ids, group_ids) = self.import_ids(&entries, lock_deadline).await?;
         let name = group.to_owned();
         let mut report = ImportReport::default();
+        let mut current = self.lock_by(lock_deadline).await?;
+        if checked_version.is_some_and(|version| version != self.version()) {
+            // Another window saved after the preview was read.
+            self.reload_by(&mut current, deadline.as_ref()).await?;
+            return Err(StoreError::Conflict.into());
+        }
         let edit = self
-            .edit_when_by(deadline, true, |inventory| {
+            .edit_locked(&mut current, deadline, true, |inventory, identities| {
+                let mut reviewed = std::collections::HashSet::new();
+                // Subscribe before reading any default that the selected rows resolve through.
+                let mut default_identity = expected
+                    .and(self.link_settings.get())
+                    .and_then(|source| source.default_identity_changes())
+                    .map(crate::connections::SignInSource::approval);
+                let mut default_jumps = expected
+                    .filter(|rows| rows.iter().any(|row| row.check_path))
+                    .and(self.link_settings.get())
+                    .and_then(|source| source.default_jump_changes())
+                    .map(crate::connections::SignInSource::approval);
                 let mut fresh = group_ids.into_iter();
                 let name = Label::parse(&name)?;
                 // The import's own group is a top-level one: a folder of the
@@ -1516,30 +1619,16 @@ impl HostBook {
                     .map(|h| h.label.as_str().to_owned())
                     .collect();
                 let saved = (repeats == Repeats::NameOrAddress).then(|| Saved::of(inventory));
-                for (mut entry, id) in entries.into_iter().zip(ids) {
+                for (at, (mut entry, id)) in entries.into_iter().zip(ids).enumerate() {
                     let alias = entry.alias.clone();
-                    if let Some(problem) = entry.problem {
-                        report.skipped.push((alias, problem));
-                        continue;
-                    }
                     let folder = std::mem::take(&mut entry.folder);
-                    let mut host = match host_from_config(id, entry) {
+                    let mut host = match host_to_import(id, entry, &labels, saved.as_ref()) {
                         Ok(host) => host,
                         Err(reason) => {
-                            report.skipped.push((alias, reason.to_string()));
+                            report.skipped.push((alias, reason));
                             continue;
                         }
                     };
-                    if labels.contains(host.label.as_str()) {
-                        report.skipped.push((alias, "already saved".into()));
-                        continue;
-                    }
-                    if let Some(label) = saved.as_ref().and_then(|saved| saved.find(&host)) {
-                        report
-                            .skipped
-                            .push((alias, format!("already added as {label}")));
-                        continue;
-                    }
                     labels.insert(host.label.as_str().to_owned());
                     // Groups are made for a host that is saved, not before.
                     if inventory.hosts().count() >= MAX_HOSTS {
@@ -1562,9 +1651,42 @@ impl HostBook {
                     host.group = Some(folder_group(
                         inventory, &top, &folder, &mut made, &mut fresh,
                     )?);
+                    if let Some(rows) = expected {
+                        let row = &rows[at];
+                        let defaults = self.link_settings(&host.id);
+                        if row.check_path {
+                            let path = inventory.path_settings_for(&host);
+                            if row.path != FileImportPath::resolve(path, &defaults.jumps) {
+                                return Err(HostsError::Target(
+                                    "the SSH jump route changed since preview; review the selected hosts again".into(),
+                                ));
+                            }
+                            if path.is_none() && let Some(source) = default_jumps.take() {
+                                identities.push(source);
+                            }
+                        }
+                        if row.check_login(inventory, &host, defaults.identity.as_ref())?
+                            && let Some(source) = default_identity.take()
+                        {
+                            identities.push(source);
+                        }
+                    }
                     let id = host.id.clone();
                     match inventory.put_host(host) {
-                        Ok(()) => report.added.push(id),
+                        Ok(()) => {
+                            report.added.push(id);
+                            if let Some(row) = expected.map(|rows| &rows[at])
+                                && let (Some(identity), Some([availability, revision])) =
+                                    (&row.identity, &row.identity_sources)
+                                && reviewed.insert(identity)
+                            {
+                                // Every selected identity shares this vault's availability watch.
+                                if reviewed.len() == 1 {
+                                    identities.push(availability.clone());
+                                }
+                                identities.push(revision.clone());
+                            }
+                        }
                         // A full list keeps what fit and reports the rest.
                         Err(HostsError::TooMany) => {
                             report.skipped.push((alias, "the host list is full".into()));
@@ -1717,6 +1839,25 @@ fn folder_group(
         made.insert(path.to_vec(), group.clone());
     }
     Ok(group)
+}
+
+fn host_to_import(
+    id: HostId,
+    entry: ConfigHost,
+    labels: &std::collections::HashSet<String>,
+    saved: Option<&Saved>,
+) -> Result<Host, String> {
+    if let Some(problem) = entry.problem {
+        return Err(problem);
+    }
+    let host = host_from_config(id, entry).map_err(|reason| reason.to_string())?;
+    if labels.contains(host.label.as_str()) {
+        return Err("already saved".into());
+    }
+    if let Some(label) = saved.and_then(|saved| saved.find(&host)) {
+        return Err(format!("already added as {label}"));
+    }
+    Ok(host)
 }
 
 /// A host from an entry, in no group yet.

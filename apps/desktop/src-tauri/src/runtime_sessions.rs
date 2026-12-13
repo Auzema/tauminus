@@ -1036,6 +1036,11 @@ pub(crate) async fn runtime_end<R: tauri::Runtime>(
             &access,
         )
         .await?;
+    if matches!(outcome, EndOutcome::Requested | EndOutcome::AlreadyGone)
+        && let Some(agents) = app.try_state::<crate::agents::AgentsState>()
+    {
+        let _ = agents.sessions.end_run(&key);
+    }
     Ok(match outcome {
         EndOutcome::Requested => EndView::Requested,
         EndOutcome::AlreadyGone => EndView::AlreadyGone,

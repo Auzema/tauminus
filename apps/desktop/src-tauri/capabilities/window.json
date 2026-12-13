@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "window",
+  "description": "The main window has no native title bar: its header is the drag region, which Tauri's drag script serves with these two window commands (drag on press, maximise or restore on double click). Matched by webview label, as main.json is, so a preview matches nothing.",
+  "webviews": ["main"],
+  "platforms": ["linux", "macOS", "windows"],
+  "permissions": ["core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize"]
+}

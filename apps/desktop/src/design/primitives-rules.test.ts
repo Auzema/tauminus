@@ -220,14 +220,33 @@ describe("motion", () => {
     expect(css).toMatch(
       /\.tm-btn:active:not\(:disabled, \[aria-disabled="true"\]\) \{\s*background: var\(--tm-pressed\)/u,
     );
+    // Focus without colour, as the reference does: a focused item or
+    // option is its fill alone, a focused field darkens its border.
     expect(css).toMatch(
-      /\.tm-menu-item:focus-visible,\s*\.tm-menu:focus-visible \{\s*outline: var\(--tm-focus-ring\);\s*outline-offset: -1px/u,
+      /\.tm-menu-item:focus-visible,\s*\.tm-menu:focus-visible \{\s*outline: none/u,
     );
-    expect(css).toMatch(/\.tm-select-opt\.tm-hi \{[^}]*outline: var\(--tm-focus-ring\)/u);
+    expect(css).toMatch(/\.tm-select-opt\.tm-hi \{\s*background: var\(--tm-hover\)/u);
+    // Minimal focus: a faint edge at rest steps up one shade; no ring, no glow.
+    expect(css).toMatch(
+      /\.tm-input:focus \{\s*border-color: var\(--tm-line-strong\);\s*outline: none/u,
+    );
+    expect(css).toMatch(
+      /\.tm-select\[aria-expanded="true"\] \{\s*border-color: var\(--tm-line-strong\)/u,
+    );
     expect(css).toMatch(/\.tm-switch:not\(\.tm-on\) \{\s*border-color: var\(--tm-dim\)/u);
   });
 
-  test("focus in the primitives is the neutral ring", () => {
+  test("search fields are a tinted fill, not an outline, as the reference draws them", () => {
+    const css = read(join(design, "primitives.css"));
+    expect(css).toMatch(
+      /\.tm-input\[type="search"\] \{\s*border-color: transparent;\s*background: var\(--tm-fill\)/u,
+    );
+    expect(read(join(design, "tokens.css"))).toMatch(
+      /--tm-fill: color-mix\(in oklch, var\(--tm-text\) 7%, transparent\)/u,
+    );
+  });
+
+  test("focus in the primitives is the ring token, never an ad hoc color", () => {
     const css = read(join(design, "primitives.css"));
     expect(css).toContain("outline: var(--tm-focus-ring);");
     expect(css).not.toMatch(/outline[^;]*(?:accent|primary|blue)/u);

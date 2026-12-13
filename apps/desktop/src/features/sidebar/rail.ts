@@ -47,7 +47,7 @@ export function railLabel(host: HostNode): string {
   if (!saved) return `${host.label}, ${hostState(host)}`;
   const user = saved.target?.destination.user || saved.settings.user;
   const at = `${user ? `${user}@` : ""}${saved.address}`;
-  return `${host.label}, ${at}, ${hostState(host)}${host.guarded ? ", production" : ""}`;
+  return `${host.label}, ${at}, ${hostState(host)}${host.prod ? ", production" : ""}`;
 }
 
 export type FlyoutEntry =

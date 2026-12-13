@@ -45,6 +45,18 @@ impl Drop for Scratch {
     }
 }
 
+/// Whether a fixture whose name is not UTF-8 was made. APFS and HFS+ refuse
+/// such a name with `EILSEQ`, so no local file on macOS has one and the test
+/// checks the rest without it. Any other failure fails the test.
+#[cfg(unix)]
+pub(crate) fn made_non_utf8(result: std::io::Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) if error.raw_os_error() == Some(nix::libc::EILSEQ) => false,
+        Err(error) => panic!("{error}"),
+    }
+}
+
 pub(crate) fn keygen(dir: &Path, args: &[&str]) {
     let status = Command::new("ssh-keygen")
         .args(args)

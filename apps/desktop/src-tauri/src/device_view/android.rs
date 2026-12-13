@@ -368,10 +368,9 @@ mod tests {
             "192.0.2.1:5555 device transport_id:3",
             "emulator-5554 device usb:1 transport_id:12",
         ] {
-            assert!(
-                candidates(format!("{listing}{extra}\n").as_bytes())
-                    .unwrap()
-                    .is_empty()
+            assert_eq!(
+                candidates(format!("{listing}{extra}\n").as_bytes()).unwrap(),
+                Vec::<(u16, u64)>::new()
             );
         }
         assert!(candidates(b"invalid header").is_err());

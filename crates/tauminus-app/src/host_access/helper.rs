@@ -10,7 +10,7 @@
 //! that an install put in the one place the ADR names, and only after it
 //! checked it:
 //!
-//! - **Where.** `<home>/.local/share/tauminus/guard/<version>/tauminus-guard`,
+//! - **Where.** `<home>/.local/share/tauminus/guard/<version>/tauminus`,
 //!   with `<home>` read by SFTP `realpath` and `<version>` the helper version
 //!   this app is built with. Nothing is looked up on a `PATH` (`command -v`
 //!   would find what a project folder puts there), and `~` is never expanded:
@@ -484,7 +484,7 @@ impl SshHosts {
             Ok(Place::Unreported) => return Probe::Inconclusive,
             Err(()) => return Probe::Failed,
         };
-        let request =
+        let mut request =
             ExecRequest::new(vec![path, "version".into()]).limited(VERSION_OUTPUT, PROBE_TIMEOUT);
         let Ok(command) = super::remote_command(&request) else {
             return Probe::Inconclusive;
@@ -494,7 +494,7 @@ impl SshHosts {
             OpenClass::Regular,
             &link.connection,
             &command,
-            &request,
+            &mut request,
             None,
             None,
         )
@@ -512,29 +512,6 @@ impl SshHosts {
             Probe::Found(found)
         } else {
             Probe::Unusable
-        }
-    }
-
-    /// Whether a file stands where the helper belongs, by one `lstat` over SFTP,
-    /// for a caller that found no verified helper and must tell a host that has
-    /// none from a probe that failed.
-    async fn helper_presence(&self, link: &AgentLink) -> Presence {
-        let channels = self.exec_channels(&link.host, &link.connection);
-        let look = async {
-            let sftp = super::open_sftp(&channels.opens, OpenClass::Regular, &link.connection)
-                .await
-                .ok()?;
-            let home = sftp.canonicalize(".").await.ok()?;
-            // A home that is no plain path has no helper: none is run from it.
-            let Some(path) = helper_path(&home) else {
-                return Some(Ok(None));
-            };
-            Some(sftp.snapshot_metadata(&path).await)
-        };
-        match tokio::time::timeout(PROBE_TIMEOUT, look).await {
-            Ok(Some(Ok(None))) => Presence::Absent,
-            Ok(Some(Ok(Some(_)))) => Presence::Present,
-            _ => Presence::Unknown,
         }
     }
 
@@ -614,16 +591,6 @@ impl SshHosts {
             _slot: slot,
         }))
     }
-}
-
-/// What one `lstat` of the helper's place found.
-enum Presence {
-    /// The server said the file is not there.
-    Absent,
-    /// Something is there and was not verified.
-    Present,
-    /// The look failed or timed out: nothing is known.
-    Unknown,
 }
 
 /// The helper's absolute path under `home`, or `None` when it is not plain: a
@@ -735,177 +702,20 @@ impl Drop for SshJournal {
     }
 }
 
-/// The broker's exec channel over the saved hosts (ADR 0045, "When a broker
-/// runs"): the verified helper's `broker --socket <path>` on one channel with no
-/// PTY, stdin left open, which the helper reads for as long as it lives.
-///
-/// The socket is `<base>/tauminus/guard/<device>-<host>.sock`. `<base>` is
-/// `$XDG_RUNTIME_DIR` when the host's login sets it to an absolute path, else
-/// `<home>/.local/state`. `<device>` and `<host>` are the first 16 hex digits of
-/// the SHA-256 of this device's id and of the saved host's id, so two devices,
-/// or two saved hosts that reach one account, get separate sockets.
-pub struct SshBroker {
-    hosts: Arc<SshHosts>,
-    device: String,
-}
-
-impl SshBroker {
-    /// `device` is this desktop's stable id; only its digest reaches a host.
-    #[must_use]
-    pub fn new(hosts: Arc<SshHosts>, device: &str) -> Self {
-        Self {
-            hosts,
-            device: digest16(device),
+impl SshHosts {
+    pub(super) async fn run_helper_on(
+        &self,
+        host: &HostId,
+        original: &Arc<dyn SshConnection>,
+    ) -> Option<String> {
+        let link = self.agent_link(&HostRef::Saved(host.clone())).await.ok()?;
+        if !Arc::ptr_eq(&link.connection, original) {
+            return None;
         }
-    }
-
-    /// The socket path for `host`, `None` when it would not be a plain path.
-    fn socket(&self, base: &str, host: &HostId) -> Option<String> {
-        let socket = format!(
-            "{}/tauminus/guard/{}-{}.sock",
-            base.trim_end_matches('/'),
-            self.device,
-            digest16(host.as_str())
-        );
-        is_plain_path(&socket).then_some(socket)
-    }
-}
-
-impl std::fmt::Debug for SshBroker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SshBroker").finish_non_exhaustive()
-    }
-}
-
-/// The first 16 lower-case hex digits of the SHA-256 of `text`. O(n).
-fn digest16(text: &str) -> String {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .take(8)
-        .fold(String::new(), |mut out, byte| {
-            use std::fmt::Write as _;
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
-}
-
-/// Ends the channel when the host is disabled or its sign-in changes, and
-/// when the stream is dropped: the helper's stdin closes, so its broker denies
-/// every call and exits.
-struct BrokerEnd {
-    inner: Arc<dyn crate::ports::Terminator>,
-    watcher: tokio::task::AbortHandle,
-}
-
-impl crate::ports::Terminator for BrokerEnd {
-    fn terminate(&self) {
-        self.inner.terminate();
-    }
-
-    fn kill(&self) {
-        self.inner.kill();
-    }
-}
-
-impl Drop for BrokerEnd {
-    fn drop(&mut self) {
-        self.watcher.abort();
-        self.inner.terminate();
-    }
-}
-
-impl crate::guard_broker::BrokerTransport for SshBroker {
-    fn open<'a>(
-        &'a self,
-        host: &'a HostId,
-    ) -> BoxFuture<'a, Result<crate::guard_broker::Opened, crate::guard_broker::OpenError>> {
-        use crate::guard_broker::OpenError;
-        Box::pin(async move {
-            let at = HostRef::Saved(host.clone());
-            let link = self
-                .hosts
-                .agent_link(&at)
-                .await
-                .map_err(|_| OpenError::NoLink)?;
-            let found = match self.hosts.look_for_helper(&link).await {
-                Probe::Found(found) => found,
-                // A probe that failed, or a file it could not verify, is tried
-                // again: neither is a verdict on the file.
-                Probe::Failed | Probe::Inconclusive => {
-                    return Err(OpenError::Failed("the helper could not be checked"));
-                }
-                // A look made for this call ruled the file out.
-                Probe::Unusable => return Err(OpenError::Unusable),
-                // No file, perhaps a verdict kept from before another desktop
-                // installed one: only a host that still has no file is parked
-                // as having none. A file there makes the kept verdict stale; it
-                // is dropped and the next try looks afresh.
-                Probe::Absent => {
-                    return Err(match self.hosts.helper_presence(&link).await {
-                        Presence::Absent => OpenError::NoHelper,
-                        Presence::Present => {
-                            self.hosts.helpers.forget(&link.host);
-                            OpenError::Failed("the helper could not be checked")
-                        }
-                        Presence::Unknown => OpenError::Failed("the helper could not be checked"),
-                    });
-                }
-            };
-            // The file is looked at again right before it is run.
-            if !self.hosts.still_the_same(&link, &found).await {
-                return Err(OpenError::Failed("the helper changed while it was checked"));
-            }
-            let channels = self.hosts.exec_channels(&link.host, &link.connection);
-            let (_sftp, env) =
-                tokio::time::timeout(PROBE_TIMEOUT, snapshot_env(&channels, &link.connection))
-                    .await
-                    .map_err(|_| OpenError::Failed("the host did not answer in time"))?
-                    .map_err(|_| OpenError::Failed("the host's state paths could not be read"))?;
-            let base = match env.runtime_dir.as_deref() {
-                Some(dir) if dir.starts_with('/') => dir.to_owned(),
-                _ => format!("{}/.local/state", found.home.trim_end_matches('/')),
-            };
-            let socket = self
-                .socket(&base, host)
-                .ok_or(OpenError::Failed("the socket path is not a plain path"))?;
-            let asked = socket.clone();
-            let command = super::remote_command(&ExecRequest::new(vec![
-                found.path,
-                "broker".to_owned(),
-                "--socket".to_owned(),
-                asked,
-            ]))
-            .map_err(|_| OpenError::Failed("the command could not be built"))?;
-            let mut stream =
-                tokio::time::timeout(PROBE_TIMEOUT, link.connection.open_stdout_control(&command))
-                    .await
-                    .map_err(|_| OpenError::Failed("the guard channel did not open in time"))?
-                    .map_err(|_| OpenError::Failed("the guard channel could not be opened"))?;
-            // Raced against the host being disabled and its sign-in changing,
-            // as the journal stream is.
-            let inner: Arc<dyn crate::ports::Terminator> = Arc::from(stream.terminator);
-            let ended = Arc::clone(&inner);
-            let revoked = link.revoked();
-            let signed = link.sign_in.clone();
-            let watcher = tokio::spawn(async move {
-                tokio::select! {
-                    () = revoked => {}
-                    () = async {
-                        match signed {
-                            Some(key) => key.sign_in_changed().await,
-                            None => std::future::pending().await,
-                        }
-                    } => {}
-                }
-                ended.terminate();
-            });
-            stream.terminator = Box::new(BrokerEnd {
-                inner,
-                watcher: watcher.abort_handle(),
-            });
-            Ok(crate::guard_broker::Opened { stream, socket })
-        })
+        let found = self.verified_helper(&link).await?;
+        self.still_the_same(&link, &found)
+            .await
+            .then_some(found.path)
     }
 }
 

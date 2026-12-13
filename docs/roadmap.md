@@ -12,8 +12,12 @@ technical risks are in [feature-parity.md](feature-parity.md).
 The rebuild turns Tauminus into a terminal and coding-agent workspace across
 hosts ([ADR 0036](adr/0036-agent-workspace.md)). Each milestone ends in an app
 a user can use. Code the new design does not need is deleted along the way
-(deletion map: [plan/epic.md](plan/epic.md#311-deletion-map)). The M6 and M11
-issue counts were checked on 2026-12-09. The other counts are from 2026-12-08.
+(deletion map: [plan/epic.md](plan/epic.md#311-deletion-map)). The table counts the
+140 plan issues as of 2026-12-13.
+
+[Tauminus v0.1.0](https://github.com/KKloudTarus/tauminus/releases/tag/v0.1.0)
+shipped on 2026-12-13. Two M11 issues stayed open for final cleanup and
+verification across platforms.
 
 - Plan, decisions log D1 to D61, target architecture and coverage: [plan/epic.md](plan/epic.md).
 - Plan ids (`M3-06`) mapped to issue numbers: [plan/issues.md](plan/issues.md).
@@ -31,29 +35,38 @@ issue counts were checked on 2026-12-09. The other counts are from 2026-12-08.
 | [M3 Hosts and connections](plan/epic.md#m3-hosts-and-connections) | [#123](https://github.com/KKloudTarus/tauminus/issues/123) to [#135](https://github.com/KKloudTarus/tauminus/issues/135) | 13 of 13 plan issues completed. | add an SSH host through the five steps, see what the host has, pick its default shell, watch its connection on three axes, and keep working through a network drop with cached panes and locked input. |
 | [M4 Runtimes and session discovery](plan/epic.md#m4-runtimes-and-session-discovery) | [#136](https://github.com/KKloudTarus/tauminus/issues/136) to [#147](https://github.com/KKloudTarus/tauminus/issues/147) | 12 of 12 plan issues completed. | see the tmux and Herdr sessions of a host, attach them as tabs in the right project, detach without ending them, quit to the tray, and find live sessions attached again at the next launch. |
 | [M5 Agents and the Agents list](plan/epic.md#m5-agents-and-the-agents-list) | [#148](https://github.com/KKloudTarus/tauminus/issues/148) to [#161](https://github.com/KKloudTarus/tauminus/issues/161) | 14 of 14 plan issues completed. | start an agent CLI from New tab on any host, see every agent session of every host in one list with its true status, get a notification when one needs input, and resume a conversation after its session is gone. |
-| [M6 Guarded hosts and agent safety](plan/epic.md#m6-guarded-hosts-and-agent-safety) | [#162](https://github.com/KKloudTarus/tauminus/issues/162) to [#172](https://github.com/KKloudTarus/tauminus/issues/172) | 11 of 11 plan issues completed. | run an agent on a production host knowing every shell command it tries is checked, and that a dangerous one waits for the typed host name. |
-| [M7 Files, editor and Git](plan/epic.md#m7-files-editor-and-git) | [#173](https://github.com/KKloudTarus/tauminus/issues/173) to [#185](https://github.com/KKloudTarus/tauminus/issues/185) | 13 of 13 plan issues completed. | browse a project's files on any host, edit a file with auto save off production hosts, stage and commit changes, read a diff in its own tab and send line notes to an agent. |
+| [M6 Guarded hosts and agent safety](plan/epic.md#m6-guarded-hosts-and-agent-safety) | [#162](https://github.com/KKloudTarus/tauminus/issues/162) to [#172](https://github.com/KKloudTarus/tauminus/issues/172) | 11 of 11 plan issues completed. | run agents on saved SSH hosts in supervised mode only. New launches on This computer use the local default. Changing it to full access requires confirmation in a native dialog that names the host. The guard on agent tool calls and the typed host name are deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814). |
+| [M7 Files, editor and Git](plan/epic.md#m7-files-editor-and-git) | [#173](https://github.com/KKloudTarus/tauminus/issues/173) to [#185](https://github.com/KKloudTarus/tauminus/issues/185) | 13 of 13 plan issues completed. | browse a project's files on any host, edit a file with auto save, stage and commit changes, read a diff in its own tab and send line notes to an agent. |
 | [M8 Transfers, tunnels and preview](plan/epic.md#m8-transfers-tunnels-and-preview) | [#186](https://github.com/KKloudTarus/tauminus/issues/186) to [#197](https://github.com/KKloudTarus/tauminus/issues/197) | 12 of 12 plan issues completed. | copy files between any two hosts with conflicts resolved per file, follow the queue from the status bar, forward a port with a clear view of tunnel and service state, and open the service as a preview tab. |
 | [M9 Host tools, Settings and updates](plan/epic.md#m9-host-tools-settings-and-updates) | [#198](https://github.com/KKloudTarus/tauminus/issues/198) to [#210](https://github.com/KKloudTarus/tauminus/issues/210) | 13 of 13 plan issues completed. | manage keys, snippets and session logs in Host tools, change any setting in one dialog with App and Host scopes, rebind shortcuts, update the app in two steps and update a host's dependencies, with no old dialog left. |
 | [M10 Phone layout](plan/epic.md#m10-phone-layout) | [#211](https://github.com/KKloudTarus/tauminus/issues/211) to [#220](https://github.com/KKloudTarus/tauminus/issues/220) | 10 of 10 plan issues completed. | use every surface of the app at phone width: four bottom tabs, a terminal with a key row, agent answers as keys, hosts as cards, and Files, Changes, Ports, Transfers and Preview under More. |
-| [M11 Security and performance](plan/epic.md#m11-security-and-performance) | [#221](https://github.com/KKloudTarus/tauminus/issues/221) to [#231](https://github.com/KKloudTarus/tauminus/issues/231) | 4 of 11 plan issues completed. | rely on published budgets and a reviewed security posture: the terminal, editor and lists meet their gates in CI, the guard, vault, IPC and agent paths have a written threat review with fixes, and dependencies are audited. |
+| [M11 Security and performance](plan/epic.md#m11-security-and-performance) | [#221](https://github.com/KKloudTarus/tauminus/issues/221) to [#231](https://github.com/KKloudTarus/tauminus/issues/231) | 9 of 11 plan issues completed. | rely on published budgets and a reviewed security posture: the terminal, editor and lists meet their gates in CI, the guard, vault, IPC and agent paths have a written threat review with fixes, and dependencies are audited. |
+
+The [deletion-map check](https://github.com/KKloudTarus/tauminus/actions/runs/49042212159/job/150851075760#step:8:1)
+passed on the release commit. [Final cleanup](https://github.com/KKloudTarus/tauminus/issues/230)
+still needs the comparison audit. The [three-platform demo and mixed-load
+report](https://github.com/KKloudTarus/tauminus/issues/231) remain open.
 
 Requirements deferred on purpose are tracked in
 [#233](https://github.com/KKloudTarus/tauminus/issues/233) and listed in
-[plan/epic.md](plan/epic.md#requirements-deferred-on-purpose).
+[plan/epic.md](plan/epic.md#requirements-deferred-on-purpose). Issue
+[#815](https://github.com/KKloudTarus/tauminus/issues/815) takes the prod guard
+out of the first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back.
 
 ## After the EPIC
 
-Five later epics, described in [plan/epic.md section 5](plan/epic.md#5-roadmap-after-the-epic).
-Plan decision D45 lists the ADRs each one owes.
+The plan describes five follow-on epics, and decision D45 lists their outstanding
+ADRs. The post-release issues can start once all work outside that
+backlog is complete. [Worker concurrency](https://github.com/KKloudTarus/tauminus/issues/807)
+comes last. [EPIC plan, section 5](plan/epic.md#5-roadmap-after-the-epic)
 
-| Epic | What it adds | State |
+| Epic | What it adds | Release status |
 |---|---|---|
-| Always-on daemon, relay and native phone apps | A daemon on the host that keeps work going with no client attached, an end-to-end encrypted relay with pairing by QR code, iOS and Android apps, several devices in one session, agent sleep, phone approvals | Needs ADRs for the daemon, the relay protocol and the mobile composition root. [ADR 0039](adr/0039-hosted-services.md) covers hosting |
-| Worktrees and the task loop | A Git worktree per task on any host, fan-out of one prompt to several agents, the `tauminus` command for agents, drafted commits and pull requests, GitHub and Linear issues | Needs an ADR for forge integrations |
-| Chat view and the in-app browser | A chat view per agent session as a second process, a browser with Design Mode, an emulator view, PDF preview | Needs an ADR for chat sanitising |
-| Hub, teams and automations | Team vaults served by the Hub, roles, SSO, provisioning, team session logs, admin-enforced guard rules, live sharing, supervised automations, export and backup | The protocol is shipped as `tauminus-team` ([ADR 0034](adr/0034-team-vaults.md)). Nothing serves it yet. [ADR 0002](adr/0002-hub-server.md) covers the Hub. Needs an ADR for automations |
-| Cloud machines and the hosted offering | A cloud VM per worktree through the user's own cloud tools, the hosted relay, Hub and managed VMs | Needs an ADR for cloud machines |
+| Always-on daemon, relay and native phone apps | A daemon on the host that keeps work going with no client attached, an end-to-end encrypted relay with pairing by QR code, iOS and Android apps, several devices in one session, agent sleep, phone approvals | The daemon, relay, native phone apps and live terminal sharing are scheduled after the first release. [Device workflows](https://github.com/KKloudTarus/tauminus/issues/810) · [Hosting decision](adr/0039-hosted-services.md) |
+| Worktrees and the task loop | A Git worktree per task on any host, fan-out of one prompt to several agents, the `tauminus` command for agents, drafted commits and pull requests, GitHub and Linear issues | You can create task worktrees and review fast-forward merges, pushes and conflict resolutions on this computer or a saved SSH host. [Worker prompt delivery](https://github.com/KKloudTarus/tauminus/issues/851) and comparison remain open. Manual GitHub and Linear integration follows the release. [Task loop](https://github.com/KKloudTarus/tauminus/issues/689) · [Forge follow-up](https://github.com/KKloudTarus/tauminus/issues/809) |
+| Chat view and the in-app browser | A chat view per agent session as a second process, a browser with Design Mode, an emulator view, PDF preview | PDF preview is on `main`. The remaining CLI/Chat, Design Mode and emulator work follows the release. [Workbench follow-up](https://github.com/KKloudTarus/tauminus/issues/811) |
+| Hub, teams and automations | Team vaults served by the Hub, roles, SSO, provisioning, team session logs, live sharing, supervised automations, export and backup | The team protocol is on `main`. The team Hub and its independent deployment check remain open. External events and scheduled agent runs follow the release. [Team protocol](adr/0034-team-vaults.md) · [Hub checklist](https://github.com/KKloudTarus/tauminus/issues/692) · [Automations](https://github.com/KKloudTarus/tauminus/issues/808) |
+| Cloud machines and the hosted offering | A cloud VM per worktree through the user's own cloud tools, the hosted relay, Hub and managed VMs | Worktree VM provisioning and managed VM support have merged. The Hub and relay track their own encryption checks. [Cloud implementation](https://github.com/KKloudTarus/tauminus/pull/766) · [Scope decision](https://github.com/KKloudTarus/tauminus/issues/694#issuecomment-7596623983) |
 
 Rules that apply to every epic and version:
 
@@ -145,7 +158,7 @@ Release
 
 ### v0.2: Prod guard and memory
 
-Goal: guard production hosts and keep an encrypted, searchable memory of what ran. Shipped.
+Goal: guard production hosts and keep an encrypted, searchable memory of what ran. Shipped. The rebuild takes the guard out of its first release (#815) and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back.
 
 #### Scope
 

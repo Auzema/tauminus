@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import type { LinkView, SessionInventoryView } from "@/ipc/index.ts";
 
-import { hostAxes, observedAt } from "./host-axes.ts";
+import { type HostSessions, connectionState, hostAxes, observedAt } from "./host-axes.ts";
 import type { HostInventory } from "./inventory-store.ts";
 import {
   connectedLink,
@@ -318,5 +318,47 @@ describe("hostAxes", () => {
 
   it("dates a time from another day", () => {
     expect(observedAt(new Date(2026, 11, 5, 23, 59).getTime(), nowMs)).toBe("2026-12-05 23:59");
+  });
+});
+
+const ssh = (link: LinkView | undefined) =>
+  connectionState(hostAxes({ protocol: "ssh", link, nowMs }).connection);
+const NO_SESSIONS: HostSessions = { live: 0, opening: 0, lost: false, failed: false, retryable: 0 };
+const session = (sessions: Partial<HostSessions>, protocol = "telnet") =>
+  connectionState(
+    hostAxes({ protocol, link: undefined, sessions: { ...NO_SESSIONS, ...sessions }, nowMs })
+      .connection,
+  );
+
+describe("connectionState", () => {
+  it("names every SSH link state, so a host that is down never reads as idle", () => {
+    expect(ssh(connectedLink())).toEqual({ word: "connected", tone: "on" });
+    expect(ssh(connectingLink())).toEqual({ word: "connecting", tone: "busy" });
+    expect(ssh(reconnectingLink(2, at(15, 5)))).toEqual({ word: "reconnecting", tone: "busy" });
+    expect(ssh(unreachableLink(at(14, 0), "refused"))).toEqual({
+      word: "unreachable",
+      tone: "bad",
+    });
+    expect(ssh(undefined)).toEqual({ word: "status unknown", tone: "off" });
+    const removed: LinkView = { kind: "removed" };
+    expect(ssh(removed)).toEqual({ word: "removed", tone: "bad" });
+  });
+
+  it("names every terminal-only state and This computer", () => {
+    expect(session({ live: 1 })).toEqual({ word: "connected", tone: "on" });
+    expect(session({ live: 1 }, "mosh")).toEqual({ word: "running", tone: "on" });
+    expect(session({ opening: 1 })).toEqual({ word: "connecting", tone: "busy" });
+    expect(session({ lost: true })).toEqual({ word: "disconnected", tone: "bad" });
+    expect(session({ failed: true })).toEqual({ word: "not connected", tone: "bad" });
+    expect(session({})).toEqual({ word: "idle", tone: "off" });
+    expect(
+      connectionState(hostAxes({ protocol: null, link: undefined, nowMs }).connection),
+    ).toEqual({ word: "local", tone: "on" });
+    expect(connectionState("Saved host unavailable")).toEqual({ word: "unavailable", tone: "bad" });
+    expect(connectionState("Disabled")).toEqual({ word: "disabled", tone: "off" });
+    expect(connectionState("Needs attention: sign in")).toEqual({
+      word: "needs attention",
+      tone: "bad",
+    });
   });
 });

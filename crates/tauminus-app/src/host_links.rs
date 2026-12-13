@@ -474,7 +474,7 @@ impl HostLinks {
     /// Captures the lifetime of this saved host entry for dispatch and token recovery.
     pub fn agent_link(&self, host: &HostId) -> crate::ports::AgentLink {
         self.entry(host, |link| {
-            crate::ports::AgentLink(link.lifetime.subscribe())
+            crate::ports::AgentLink(link.lifetime.subscribe(), None)
         })
     }
 

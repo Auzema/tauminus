@@ -11,9 +11,12 @@ import {
 } from "@/ipc/index.ts";
 import {
   type ConfigFeed,
+  SIZE_RANGE,
   type TerminalConfig,
   readTerminalConfig,
 } from "@/features/terminal/config.ts";
+
+import { type OwnTag, TAG_COLOR_SETTING, TAG_SETTING } from "@/features/hosts/host-tag.ts";
 
 import { applyAppearance, osPrefersReducedMotion, readAppearance } from "./appearance.ts";
 import { SettingsController } from "./controller.tsx";
@@ -48,6 +51,11 @@ interface Watch {
 const sameConfig = (a: TerminalConfig, b: TerminalConfig): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
 
+export interface ConnectionDefaults {
+  identity: string;
+  jump: string;
+}
+
 export class SettingsHub {
   readonly controller = new SettingsController();
   readonly client: SettingsClient | undefined;
@@ -70,14 +78,20 @@ export class SettingsHub {
   /** Counts changes of a host scope, and the count each host last changed at. */
   #tick = 0;
   readonly #changedAt = new Map<string, number>();
+  #zoomQueue: Promise<void> = Promise.resolve();
   readonly #watches = new Set<Watch>();
   /** Told after every change of the App scope, its first read included. */
   readonly #appChanged = new Set<() => void>();
   /** null marks an unread scope; undefined is a successfully read, empty identity. */
   #appIdentity: string | null | undefined = null;
+  #appJump = "";
+  readonly #connectionsChanged = new Set<() => void>();
   #identityLookup: (host: string) => string | null | undefined = () =>
     this.client ? null : undefined;
   readonly #identityListeners = new Set<() => void>();
+  /** Each host's own tag settings, for its row in the tree; a new function on each change. */
+  #tagLookup: (host: string) => OwnTag | undefined = () => undefined;
+  readonly #tagListeners = new Set<() => void>();
   readonly #connectionWatches = new Set<{
     host: string | null;
     last: string;
@@ -185,6 +199,7 @@ export class SettingsHub {
     this.#overrides = next;
     this.#overridesRead = true;
     this.#refreshIdentityLookup();
+    this.#refreshTags();
     this.#tellTerminals(undefined);
   }
 
@@ -241,14 +256,51 @@ export class SettingsHub {
     for (const listener of this.#identityListeners) listener();
   }
 
+  connectionDefaults(host: string | null): ConnectionDefaults {
+    const overrides = host === null ? undefined : this.#overrides.get(host);
+    const identity = overrides?.get("connections.identity");
+    const jump = overrides?.get("connections.jump");
+    return {
+      identity: typeof identity === "string" ? identity : (this.#appIdentity ?? ""),
+      jump: typeof jump === "string" ? jump : this.#appJump,
+    };
+  }
+
+  onConnectionsChange(listener: () => void): () => void {
+    this.#connectionsChanged.add(listener);
+    return () => this.#connectionsChanged.delete(listener);
+  }
+
+  /**
+   * Each host's own tag text and colour (`connections.tag`,
+   * `connections.tagColor`); only a host's own values count, never the
+   * App's. Stable until a host scope changes.
+   */
+  getTagLookup = () => this.#tagLookup;
+
+  subscribeTags = (listener: () => void) => {
+    this.#tagListeners.add(listener);
+    return () => this.#tagListeners.delete(listener);
+  };
+
+  #refreshTags(): void {
+    const byHost = new Map<string, OwnTag>();
+    for (const [host, settings] of this.#overrides) {
+      const text = settings.get(TAG_SETTING);
+      const color = settings.get(TAG_COLOR_SETTING);
+      if (typeof text !== "string" && typeof color !== "string") continue;
+      byHost.set(host, {
+        text: typeof text === "string" ? text : undefined,
+        color: typeof color === "string" ? color : undefined,
+      });
+    }
+    this.#tagLookup = (host) => byHost.get(host);
+    for (const listener of this.#tagListeners) listener();
+  }
+
   /** Metadata-only invalidation for consumers of the effective next connection. */
   connectionScope(host: string | null) {
-    const current = () =>
-      JSON.stringify(
-        this.#resolved(host)
-          .filter((v) => v.id === "connections.identity" || v.id === "connections.jump")
-          .map((v) => [v.id, v.value]),
-      );
+    const current = () => JSON.stringify(this.connectionDefaults(host));
     return {
       current,
       subscribe: (listener: () => void) => {
@@ -259,8 +311,12 @@ export class SettingsHub {
     };
   }
 
-  /** Tells the terminals whose settings now differ from what they were last told. */
-  #tellTerminals(host: string | undefined): void {
+  /** Notify a single changed scope, or all scopes after loading host overrides. */
+  #tellTerminals(host: string | undefined, previous?: ConnectionDefaults): void {
+    const current = this.connectionDefaults(host ?? null);
+    if (!previous || current.jump !== previous.jump || current.identity !== previous.identity) {
+      for (const listener of this.#connectionsChanged) listener();
+    }
     for (const watch of this.#connectionWatches) {
       if (host !== undefined && watch.host !== host) continue;
       const next = this.connectionScope(watch.host).current();
@@ -283,8 +339,11 @@ export class SettingsHub {
    * readers; a host scope feeds that host's overrides.
    */
   take(views: readonly SettingView[], host?: string): void {
+    const previousConnection = this.connectionDefaults(host ?? null);
     if (host !== undefined) {
-      const previousIdentity = this.#overrides.get(host)?.get("connections.identity");
+      const previous = this.#overrides.get(host);
+      const previousIdentity = previous?.get("connections.identity");
+      const previousTag = [previous?.get(TAG_SETTING), previous?.get(TAG_COLOR_SETTING)];
       this.#changedAt.set(host, ++this.#tick);
       this.#overrides.set(
         host,
@@ -297,10 +356,18 @@ export class SettingsHub {
       if (this.#overrides.get(host)?.get("connections.identity") !== previousIdentity) {
         this.#refreshIdentityLookup();
       }
-      this.#tellTerminals(host);
+      const now = this.#overrides.get(host);
+      if (
+        now?.get(TAG_SETTING) !== previousTag[0] ||
+        now?.get(TAG_COLOR_SETTING) !== previousTag[1]
+      ) {
+        this.#refreshTags();
+      }
+      this.#tellTerminals(host, previousConnection);
       return;
     }
     this.#views = views;
+    this.#appJump = views.find((view) => view.id === "connections.jump")?.value.text ?? "";
     const identity = views.find((view) => view.id === "connections.identity")?.value.text;
     if (this.#appIdentity !== identity) {
       this.#appIdentity = identity;
@@ -315,8 +382,33 @@ export class SettingsHub {
       this.#keymapText = keymap;
       this.#keymapChanged(keymap);
     }
-    this.#tellTerminals(undefined);
+    this.#tellTerminals(undefined, previousConnection);
     for (const changed of this.#appChanged) changed();
+  }
+
+  /**
+   * Steps the App terminal font size by one pixel within its range, or sets
+   * it back to its default with 0, as other terminals do with Ctrl+=, Ctrl+-
+   * and Ctrl+0. Open terminals resize at once.
+   */
+  zoomTerminal(step: -1 | 0 | 1): Promise<void> {
+    const client = this.client;
+    if (!client) return Promise.resolve();
+    // One step at a time, a reset included: each reads the size the last one
+    // wrote, so quick presses add up and a reset is never undone by a step
+    // that was still on its way. A failed step leaves the queue usable.
+    const run = async () => {
+      if (step === 0) {
+        this.take(await client.reset("terminal.size"));
+        return;
+      }
+      const now = readTerminalConfig(this.#views).size;
+      const next = Math.min(SIZE_RANGE.max, Math.max(SIZE_RANGE.min, now + step));
+      if (next !== now) this.take(await client.set("terminal.size", next));
+    };
+    const done = this.#zoomQueue.then(run);
+    this.#zoomQueue = done.catch(() => {});
+    return done;
   }
 
   /**

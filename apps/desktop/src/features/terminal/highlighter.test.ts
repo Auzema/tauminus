@@ -101,6 +101,36 @@ function source(overrides: Partial<HighlightSource> = {}) {
   return { calls, source: { ...base, ...overrides } };
 }
 
+it("leaves no scan timer for empty styles and resumes after rules change", async () => {
+  const { term, view, live, write } = counted();
+  let styles: PreparedView["styles"] = [];
+  const { source: rules } = source({
+    prepare: async () => ({ handle: 1, styles, triggers: [] }),
+  });
+  const highlighter = new Highlighter(view, rules);
+  try {
+    await settle();
+    const schedule = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await write("ERROR while disabled\r\n");
+      expect(schedule.mock.calls.filter(([, ms]) => ms === 100)).toHaveLength(0);
+    } finally {
+      schedule.mockRestore();
+    }
+    styles = [STYLE];
+    highlighter.refresh();
+    await settle();
+    expect(live.decorations).toBeGreaterThan(0);
+    styles = [];
+    highlighter.refresh();
+    await settle();
+    expect(live.decorations).toBe(0);
+  } finally {
+    highlighter.dispose();
+    term.dispose();
+  }
+});
+
 describe("Highlighter", () => {
   it("draws what matches and gives back every decoration and marker", async () => {
     const { view, live, write } = counted();

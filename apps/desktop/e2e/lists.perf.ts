@@ -54,6 +54,10 @@ test("host search and scrolling with 10,000 hosts and 2,000 projects", async ({ 
   await seed(page, 10_000, 2000);
   await open(page);
   await page.getByRole("treeitem", { name: "host-00000", exact: true }).waitFor();
+  const sidebar = page.getByRole("complementary", { name: "Hosts" });
+  await sidebar.getByRole("button", { name: "More host actions" }).click();
+  await page.getByRole("menuitem", { name: "Search hosts" }).click();
+  await sidebar.getByRole("searchbox", { name: "Search hosts" }).waitFor();
   await check(page, "hosts");
 });
 

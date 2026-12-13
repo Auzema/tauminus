@@ -31,7 +31,8 @@ test("M9 demo: use a key and snippet, export the log, customise the workspace an
     await vault.getByRole("button", { name: "Generate key" }).click();
     const editor = vault.getByRole("form", { name: "New identity" });
     await editor.getByLabel("Name").fill("M9 key");
-    await editor.getByRole("combobox", { name: "Key", exact: true }).selectOption("ed25519");
+    await editor.getByRole("button", { name: "Key", exact: true }).click();
+    await page.getByRole("listbox").locator('[role=option][data-value="ed25519"]').click();
     await editor.getByRole("button", { name: "Save" }).click();
     await vault
       .getByRole("list", { name: "Identities" })
@@ -133,13 +134,16 @@ test("M9 demo: use a key and snippet, export the log, customise the workspace an
     await expect(prefs.shortcutKey("Split pane right")).toHaveText(splitHint);
     await expect(prefs.shortcutKey("Maximise pane")).toHaveText(maximizeHint);
     await prefs.dialog.getByRole("button", { name: "Close", exact: true }).click();
-    await page.getByRole("button", { name: "Split pane", exact: true }).hover();
-    await expect(page.getByRole("tooltip").locator("kbd")).toHaveText(splitHint);
+    // The tab menu shows the chord beside Split Right.
+    await app.tabList.getByRole("button", { name: /^More actions for /u }).click();
+    const splitItem = page.getByRole("menuitem", { name: /^Split Right/u });
+    await expect(splitItem).toHaveAccessibleDescription(splitHint);
+    await splitItem.press("Escape");
     await app.focusedPane.click();
     await page.keyboard.press("Control+Alt+J");
     await expect(app.panes).toHaveCount(2);
     await app.tabList.getByRole("button", { name: /^More actions for /u }).click();
-    const menuItem = page.getByRole("menuitem", { name: /Maximise pane/u });
+    const menuItem = page.getByRole("menuitem", { name: /Maximize Pane/u });
     await expect(menuItem).toHaveAccessibleDescription(maximizeHint);
     await menuItem.press("Escape");
     await app.focusedPane.click();

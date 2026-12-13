@@ -77,6 +77,10 @@ fn open_project(app: &App<MockRuntime>, dir: &Path) -> Value {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one project followed from worktree creation to removal"
+)]
 fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     let (app, scratch) = super::app("project-task-worktree");
     let root = scratch.0.join("notes");
@@ -100,7 +104,10 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     std::fs::write(path.join("keep.txt"), b"user file").unwrap();
     assert!(create("release-notes").is_err());
     assert_eq!(std::fs::read(path.join("keep.txt")).unwrap(), b"user file");
-    assert!(run_test_git(&root, &["branch", "--list", "task/release-notes"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["branch", "--list", "task/release-notes"]),
+        Vec::<u8>::new()
+    );
     assert_eq!(list(), json!([]));
     std::fs::rename(&path, scratch.0.join("preserved")).unwrap();
     let tree = create("release-notes").unwrap();
@@ -139,7 +146,7 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     for checkout in [&tree, &second] {
         let selected = checkout["path"].as_str().unwrap();
         assert_eq!(
-            resolve(selected).unwrap(),
+            resolve(selected).unwrap().folder,
             Path::new(selected).canonicalize().unwrap()
         );
     }
@@ -167,7 +174,10 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
             .contains("Reopen Task worktrees")
     );
     for folder in [&root, &replacement] {
-        assert!(run_test_git(folder, &["branch", "--list", "task/review"]).is_empty());
+        assert_eq!(
+            run_test_git(folder, &["branch", "--list", "task/review"]),
+            Vec::<u8>::new()
+        );
     }
     assert!(!scratch.0.join("notes-task-review").exists());
     assert!(!scratch.0.join("archive-task-review").exists());
@@ -189,7 +199,71 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
         scratch.0.join("archive-task-review")
     );
     assert_eq!(list(), json!([created]));
-    assert!(run_test_git(&root, &["branch", "--list", "task/review"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["branch", "--list", "task/review"]),
+        Vec::<u8>::new()
+    );
+}
+
+#[test]
+fn cloud_checkout_identity_covers_plain_projects_and_linked_git_directories() {
+    let (app, scratch) = super::app("cloud-checkout-directories");
+    let root = scratch.0.join("notes");
+    std::fs::create_dir(&root).unwrap();
+    let added = call(&app, "project_add", json!({"input":{"path":root}})).unwrap();
+    let project = added["added"]["id"].as_str().unwrap();
+    let projects = app.state::<crate::projects::ProjectsState>();
+    let resolve = |checkout: Option<&str>| {
+        tauri::async_runtime::block_on(crate::cloud::machines::project_folder(
+            &projects, project, checkout,
+        ))
+        .unwrap()
+    };
+    let plain = resolve(None);
+    assert_eq!(plain, resolve(None));
+    init_test_git(&root);
+    run_test_git(&root, &["commit", "--allow-empty", "-m", "fixture"]);
+    let main = resolve(None);
+    assert_ne!(plain, main);
+    assert_eq!(main, resolve(None));
+    drop((plain, main));
+
+    let linked = call(
+        &app,
+        "project_create_worktree",
+        json!({"id":project,"expectedPath":added["added"]["path"],"name":"one"}),
+    )
+    .unwrap();
+    let selected = Some(linked["path"].as_str().unwrap());
+    let common = root.join(".git");
+    let admin = common.join("worktrees").join("notes-task-one");
+    for (directory, archive) in [(admin, "old-admin"), (common, "old-common")] {
+        let approved = resolve(selected);
+        assert_eq!(approved, resolve(selected));
+        let archive = scratch.0.join(archive);
+        if let Err(error) = std::fs::rename(&directory, &archive) {
+            assert!(
+                cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)),
+                "renaming {}: {error}",
+                directory.display()
+            );
+            assert_eq!(approved, resolve(selected));
+            drop(approved);
+            std::fs::rename(&directory, &archive).unwrap();
+            std::fs::rename(&archive, &directory).unwrap();
+            continue;
+        }
+        std::fs::create_dir(&directory).unwrap();
+        // Preserve every child, including the linked admin directory when moving the common one.
+        let entries = std::fs::read_dir(&archive)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for entry in entries {
+            std::fs::rename(entry.path(), directory.join(entry.file_name())).unwrap();
+        }
+        assert_ne!(approved, resolve(selected));
+    }
 }
 
 fn check_identity_settings(app: &App<MockRuntime>, identity: &Value) {
@@ -270,7 +344,7 @@ fn import_split(app: &App<MockRuntime>) -> (String, Value) {
     assert_eq!(
         tab["tree"],
         json!({
-            "kind": "split", "direction": "row", "sizes": [40.0, 60.0], "children": [
+            "kind": "split", "direction": "row", "focusedChild": 0, "sizes": [40.0, 60.0], "children": [
                 {"kind": "pane", "launch": {"kind": "local", "folder": null}},
                 {"kind": "pane", "launch": {"kind": "unavailable", "reason": "connectionNotSaved",
                     "label": CONNECTION_NOT_SAVED, "conversation": null}}

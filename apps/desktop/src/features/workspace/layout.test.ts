@@ -21,6 +21,13 @@ import {
   paneRects,
   resizeSplit,
   splitPane,
+  swapPanes,
+  flipSplit,
+  arrange,
+  layoutChoiceOf,
+  layoutReason,
+  nextLayout,
+  MAIN_SHARE,
 } from "./layout.ts";
 
 /** Builds a layout with ids p1, p2, ... and s1, s2, ... from a list of splits. */
@@ -287,8 +294,8 @@ describe("minSpan", () => {
     ]);
     // p1 | (p2 | p4) over p3: p1, then a column whose top row holds two panes.
     expect(paneIds(root)).toEqual(["p1", "p2", "p4", "p3"]);
-    expect(minSpan(root, "row")).toBe(260 + 1 + (260 + 1 + 260));
-    expect(minSpan(root, "column")).toBe(120 + 1 + 120);
+    expect(minSpan(root, "row")).toBe(260 + 4 + (260 + 4 + 260));
+    expect(minSpan(root, "column")).toBe(120 + 4 + 120);
   });
 
   it("needs as much along a split as its children and lines need", () => {
@@ -296,7 +303,7 @@ describe("minSpan", () => {
       ["p1", "column"],
       ["p2", "column"],
     ]);
-    expect(minSpan(root, "column")).toBe(3 * 120 + 2);
+    expect(minSpan(root, "column")).toBe(3 * 120 + 2 * 4);
     expect(minSpan(root, "row")).toBe(260);
   });
 });
@@ -445,5 +452,132 @@ describe("balanced", () => {
     expect(rects.get("a")?.height).toBeCloseTo(0.5);
     expect(rects.get("b")?.width).toBeCloseTo(1 / 3);
     expect(paneIds(even)).toEqual(paneIds(root));
+  });
+});
+
+describe("swapPanes", () => {
+  it("puts two panes in each other's place and keeps the shape and sizes", () => {
+    const root = resizeSplit(
+      build([
+        ["p1", "row"],
+        ["p2", "column"],
+      ]),
+      "s1",
+      [30, 70],
+    );
+    const swapped = swapPanes(root, "p1", "p3");
+    assertValid(swapped);
+    expect(paneIds(swapped)).toEqual(["p3", "p2", "p1"]);
+    expect(swapped.kind === "split" && swapped.sizes).toEqual(root.kind === "split" && root.sizes);
+    expect(swapPanes(swapped, "p1", "p3")).toEqual(root);
+  });
+
+  it("leaves the tree alone for a missing pane or the same pane twice", () => {
+    const root = build([["p1", "row"]]);
+    expect(swapPanes(root, "p1", "nope")).toBe(root);
+    expect(swapPanes(root, "p1", "p1")).toBe(root);
+  });
+});
+
+describe("flipSplit", () => {
+  it("turns side by side panes into stacked ones and back, as Change split layout does", () => {
+    const root = build([["p1", "row"]]);
+    const stacked = flipSplit(root, "p2");
+    assertValid(stacked);
+    expect(stacked.kind === "split" && stacked.direction).toBe("column");
+    expect(paneIds(stacked)).toEqual(["p1", "p2"]);
+    expect(flipSplit(stacked, "p1")).toEqual(root);
+  });
+
+  it("turns only the split that holds the pane, joining its parent when they now agree", () => {
+    // p1 | (p2 over p3): turning p3's split makes p1 | p2 | p3.
+    const root = build([
+      ["p1", "row"],
+      ["p2", "column"],
+    ]);
+    const flat = flipSplit(root, "p3");
+    assertValid(flat);
+    expect(flat.kind === "split" && flat.direction).toBe("row");
+    expect(flat.kind === "split" && flat.children.map((c) => c.kind)).toEqual([
+      "pane",
+      "pane",
+      "pane",
+    ]);
+    expect(paneIds(flat)).toEqual(["p1", "p2", "p3"]);
+  });
+
+  it("leaves a single pane and a missing pane alone", () => {
+    const one = pane("p1");
+    expect(flipSplit(one, "p1")).toBe(one);
+    const root = build([["p1", "row"]]);
+    expect(flipSplit(root, "nope")).toBe(root);
+  });
+});
+
+/** A fresh id maker: g0, g1, ... */
+function idMaker() {
+  let next = 0;
+  return () => `g${String(next++)}`;
+}
+
+describe("pane layouts", () => {
+  const four = build([
+    ["p1", "row"],
+    ["p2", "column"],
+    ["p3", "row"],
+  ]);
+  const shape = (node: LayoutNode): unknown =>
+    node.kind === "pane" ? node.id : { [node.direction]: node.children.map(shape) };
+
+  it("arranges every pane, in reading order, as each choice of the menu", () => {
+    expect(shape(arrange(four, "cols", idMaker()))).toEqual({ row: ["p1", "p2", "p3", "p4"] });
+    expect(shape(arrange(four, "rows", idMaker()))).toEqual({ column: ["p1", "p2", "p3", "p4"] });
+    expect(shape(arrange(four, "grid", idMaker()))).toEqual({
+      column: [{ row: ["p1", "p2"] }, { row: ["p3", "p4"] }],
+    });
+    const main = arrange(four, "main", idMaker());
+    expect(shape(main)).toEqual({ row: ["p1", { column: ["p2", "p3", "p4"] }] });
+    expect(main.kind === "split" && main.sizes).toEqual([MAIN_SHARE, 100 - MAIN_SHARE]);
+    for (const choice of ["cols", "rows", "grid", "main"] as const) {
+      assertValid(arrange(four, choice, idMaker()));
+    }
+  });
+
+  it("fills a grid's last row with what is left, and keeps a tree the choice does not fit", () => {
+    const three = build([
+      ["p1", "row"],
+      ["p2", "row"],
+    ]);
+    expect(shape(arrange(three, "grid", idMaker()))).toEqual({
+      column: [{ row: ["p1", "p2"] }, "p3"],
+    });
+    const two = build([["p1", "row"]]);
+    expect(arrange(two, "grid", idMaker())).toBe(two);
+    expect(layoutReason("grid", 2)).toBe("Needs 3 or more panes");
+    expect(layoutReason("main", 3)).toBeUndefined();
+    expect(layoutReason("cols", 1)).toBe("Needs 2 or more panes");
+    expect(layoutReason("single", 1)).toBeUndefined();
+  });
+
+  it("names the choice a tree shows, and Single while maximised", () => {
+    expect(layoutChoiceOf(pane("p1"))).toBe("single");
+    expect(layoutChoiceOf(four, true)).toBe("single");
+    for (const choice of ["cols", "rows", "grid", "main"] as const) {
+      expect(layoutChoiceOf(resizeSplit(arrange(four, choice, idMaker()), "g0", [30, 70]))).toBe(
+        choice,
+      );
+    }
+    // p1 | (p2 over (p3 | p4)) is no choice of the menu.
+    expect(layoutChoiceOf(four)).toBeUndefined();
+  });
+
+  it("steps through the layouts that fit, then around", () => {
+    const two = build([["p1", "row"]]);
+    expect(nextLayout(two)).toBe("rows");
+    expect(nextLayout(arrange(two, "rows", idMaker()))).toBe("cols");
+    expect(nextLayout(arrange(four, "grid", idMaker()))).toBe("main");
+    expect(nextLayout(arrange(four, "main", idMaker()))).toBe("cols");
+    expect(nextLayout(four)).toBe("cols");
+    expect(nextLayout(pane("p1"))).toBeUndefined();
   });
 });

@@ -66,6 +66,7 @@ windows-sys = { version = "0.101", features = [
 testing = []
 
 [dev-dependencies]
+serde_json.workspace = true
 tauminus-runtime.workspace = true
 tauminus-store.workspace = true
 # The integration tests use the `testing` seams.

@@ -209,7 +209,6 @@ it("reloads the active diff after a commit and preserves unstaged changes", asyn
         projectRoot="/demo"
         toast={noop}
         open={noop}
-        reveal={noop}
         onUnavailable={noop}
       />
     </>,
@@ -218,7 +217,7 @@ it("reloads the active diff after a commit and preserves unstaged changes", asyn
     expect(document.querySelectorAll(".cm-editor").length).toBeGreaterThanOrEqual(2),
   );
   await view.getByRole("textbox", { name: /Commit message/ }).fill("Publish staged change");
-  await view.getByRole("button", { name: /^Commit/ }).click();
+  await view.getByRole("button", { name: "Commit", exact: true }).click();
   await expect
     .element(
       view
@@ -635,7 +634,6 @@ it("refreshes an open staged deletion after an external commit and keeps connect
         projectRoot="/demo"
         toast={noop}
         open={noop}
-        reveal={noop}
         onUnavailable={noop}
       />
       <GitDiffTab git={git} project="p" path={path} scope="staged" />

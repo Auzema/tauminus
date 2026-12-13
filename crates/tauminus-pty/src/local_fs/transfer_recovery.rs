@@ -142,6 +142,37 @@ pub fn sync_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The path of a folder named by volume and file ID, as `/.vol/<device>/<id>`
+/// names a held transfer folder. `realpath` cannot resolve one: it looks up
+/// the name a part at a time, and `/.vol/<device>` alone names nothing. The
+/// open folder reports its own path. Called directly rather than through
+/// nix, whose `F_GETPATH` panics on a path that is not UTF-8.
+#[cfg(target_os = "macos")]
+#[expect(
+    unsafe_code,
+    reason = "nix's F_GETPATH wrapper panics on a path that is not UTF-8"
+)]
+fn held_folder_path(folder: &Path) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::ffi::OsStringExt as _;
+    let folder = fs::File::open(folder)?;
+    let size = usize::try_from(nix::libc::PATH_MAX).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let mut path = vec![0_u8; size];
+    // SAFETY: the descriptor stays open for the call, and F_GETPATH writes
+    // at most PATH_MAX bytes, its NUL included, into the buffer.
+    if unsafe { nix::libc::fcntl(folder.as_raw_fd(), nix::libc::F_GETPATH, path.as_mut_ptr()) }
+        == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let end = path
+        .iter()
+        .position(|&byte| byte == 0)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    path.truncate(end);
+    Ok(PathBuf::from(std::ffi::OsString::from_vec(path)))
+}
+
 /// A retained journal is the evidence available after a crash or failed cleanup.
 /// Dropping this handle never deletes the record.
 #[derive(Debug)]
@@ -152,8 +183,23 @@ pub struct LocalJournal {
 
 impl LocalJournal {
     pub fn begin(state: &Path, destination: &Path, original: &Path) -> io::Result<Self> {
-        let destination = std::path::absolute(destination)?;
-        let original = std::path::absolute(original)?;
+        let display_path = |path: &Path| -> io::Result<PathBuf> {
+            let path = std::path::absolute(path)?;
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            #[cfg(target_os = "linux")]
+            if parent.starts_with("/proc/self/fd") {
+                return Ok(parent.canonicalize()?.join(name));
+            }
+            #[cfg(target_os = "macos")]
+            if parent.starts_with("/.vol") {
+                return Ok(held_folder_path(parent)?.join(name));
+            }
+            let _ = (parent, name);
+            Ok(path)
+        };
+        let destination = display_path(destination)?;
+        let original = display_path(original)?;
         let path = state.join(local_record_name(&original));
         let swap = LocalSwap {
             version: 1,
@@ -205,5 +251,26 @@ mod tests {
         assert!(LocalSwap::read(&wrong).is_err());
         journal.clear().unwrap();
         assert!(!journal.path.exists());
+    }
+
+    /// A transfer into a held folder names it as its I/O path does
+    /// (`/proc/self/fd/<n>` on Linux, `/.vol/<device>/<id>` on macOS). The
+    /// record keeps the folder's own path, which a later start can open.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_journal_through_a_held_folder_records_the_folders_own_path() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().canonicalize().unwrap();
+        let held = crate::TransferDirectory::open(&real).unwrap();
+        let io = held.io_path().unwrap();
+        assert_ne!(io, real);
+        let original = Path::new(".tauminus-replace-abc123/original/report");
+        fs::create_dir_all(io.join(original).parent().unwrap()).unwrap();
+        let journal =
+            LocalJournal::begin(&real.join("state"), &io.join("report"), &io.join(original))
+                .unwrap();
+        let found = LocalSwap::read(&journal.path).unwrap();
+        assert_eq!(found.destination, real.join("report"));
+        assert_eq!(found.original, real.join(original));
     }
 }

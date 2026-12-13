@@ -1,8 +1,11 @@
 # ADR 0006: The prod guard reads the screen and over-approximates the shell
 
-- Status: accepted, amended 2026-12-02 (high impact and the typed host name;
-  a failed pane check asks, a failed agent check denies; the production line;
-  the `guard-tamper` rule)
+- Status: deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814)
+  on 2026-12-11. Issue #815 takes the guard out of the first release; a
+  `prod` host keeps its tag as a visual cue only. Before that: accepted,
+  amended 2026-12-02 (high impact and the typed host name; a failed pane
+  check asks, a failed agent check denies; the production line; the
+  `guard-tamper` rule)
 - Date: 2026-10-22
 
 ## Context

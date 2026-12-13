@@ -91,13 +91,19 @@ tl() {
 # `resolve PATH` sets `RES` to the canonical path of PATH, with no link left in it: `readlink -f`, and
 # `realpath` when there is no `readlink -f`. It is the one resolver of the facts read and of every
 # guard (the privileged `PATH`, the tools, the manager), so a host with only `realpath` answers the
-# same at the plan and at each write. It fails when neither answers. Only one newline, the one the
-# tool adds, is taken off the end.
+# same at the plan and at each write. It fails when neither answers. `readlink` is asked for no
+# newline at all (`-n`): a BSD one adds its newline only when the path does not already end in one,
+# so taking one off could take the name's own. `realpath` always adds exactly one, which is taken
+# off. The answer counts only when it is the very file that was asked about (`-ef`).
 resolve() {
-  _rv=$(tl readlink -f -- "$1" 2>/dev/null && printf x) ||
+  if _rv=$(tl readlink -n -f -- "$1" 2>/dev/null && printf x); then
+    _rv=${_rv%x}
+  else
     _rv=$(tl realpath -- "$1" 2>/dev/null && printf x) || return 1
-  _rv=${_rv%x}
-  case "$_rv" in *"$NL") _rv=${_rv%"$NL"};; esac
+    _rv=${_rv%x}
+    case "$_rv" in *"$NL") _rv=${_rv%"$NL"};; *) return 1;; esac
+  fi
+  [ "$_rv" -ef "$1" ] || return 1
   RES=$_rv
 }
 # `closed` and `lsclosed` succeed when `$1` is `$U`'s and closed to a group and to anyone: the first
@@ -171,9 +177,10 @@ pathalias_ok() {
     _h=$((_h + 1))
     [ "$_h" -le 8 ] || return 1
     case "${_p%/*}" in "$T"|"") ;; *) chain "${_p%/*}" || return 1;; esac
-    _t=$(tl readlink -- "$_p" 2>/dev/null && printf x) || return 1
+    # The target exactly as the link holds it: no newline asked for, none taken off (see
+    # `resolve`).
+    _t=$(tl readlink -n -- "$_p" 2>/dev/null && printf x) || return 1
     _t=${_t%x}
-    case "$_t" in *"$NL") _t=${_t%"$NL"};; esac
     case "$_t" in ""|*[[:cntrl:]]*) return 1;; esac
     case "$_t" in "$T"/*) _p=$_t;; /*) _p=$T$_t;; *) _p=${_p%/*}/$_t;; esac
   done
@@ -1712,7 +1719,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::ports::ExecRequest;
+    use std::collections::BTreeSet;
     use std::fmt::Write as _;
 
     type Chosen = Result<(PackageManager, Privilege), Refusal>;
@@ -1758,13 +1765,49 @@ mod tests {
         }
     }
 
+    fn write_in_probe(script: &str) -> Option<&str> {
+        for line in script
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+        {
+            // An installed status and a read-only list-updates query are data the probe reads.
+            let mut words = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            if let Some(word) = words.find(|word| {
+                matches!(*word, "add" | "tee")
+                    || ["install", "update", "upgrade"]
+                        .iter()
+                        .any(|verb| word.ends_with(verb))
+            }) {
+                return Some(word);
+            }
+            if let Some(write) = ["rm -f", "> /", ">>"]
+                .into_iter()
+                .find(|s| line.contains(s))
+            {
+                return Some(write);
+            }
+        }
+        None
+    }
+
     #[test]
     fn the_script_holds_no_host_text_and_changes_nothing() {
         let text = script();
-        for banned in [
-            "install", "update", "upgrade", " add ", "rm -f", "> /", ">>", "tee",
+        assert_eq!(write_in_probe(&text), None);
+        assert_eq!(
+            write_in_probe(
+                "# update the cache\ninstalled=$(query --installed)\nmanager list-updates"
+            ),
+            None
+        );
+        for (command, word) in [
+            ("apt-get install tmux", "install"),
+            ("/usr/bin/install file /usr/bin/file", "install"),
+            ("apt-get dist-upgrade", "upgrade"),
+            ("port selfupdate", "selfupdate"),
+            ("/usr/bin/tee log", "tee"),
         ] {
-            assert!(!text.contains(banned), "{banned}");
+            assert_eq!(write_in_probe(command), Some(word), "{command}");
         }
         // The one command that asks the host to act is the sudo check, in the form the steps run,
         // `sudo -n <env> -i PATH=<fixed> <true>`, which runs nothing.
@@ -1983,6 +2026,17 @@ mod tests {
         );
     }
 
+    /// The machine's own copy of `tool`, from the read's fixed directories: where a system keeps it
+    /// differs (macOS has `realpath` in `/bin`, and `md5sum` and `sha256sum` in `/sbin`).
+    #[cfg(unix)]
+    fn system_tool(tool: &str) -> std::path::PathBuf {
+        ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            .iter()
+            .map(|d| std::path::Path::new(d).join(tool))
+            .find(|p| p.exists())
+            .unwrap_or_else(|| panic!("{tool} is missing on this machine"))
+    }
+
     /// Runs the real scripts against stub programs, with only the stubs and a few plain tools
     /// on `PATH`. Nothing here reads or changes the machine's own package database.
     #[cfg(unix)]
@@ -1998,7 +2052,10 @@ mod tests {
         fn new(name: &str) -> Self {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let dir = std::env::temp_dir().join(format!(
+            // The read resolves each directory and keeps it only under the root prefix, so the
+            // sandbox is under the canonical temporary directory: macOS's is below the `/var`
+            // link.
+            let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
                 "tauminus-facts-{}-{unique}-{name}",
                 std::process::id()
             ));
@@ -2008,7 +2065,6 @@ mod tests {
             std::fs::create_dir_all(dir.join("home")).unwrap();
             for tool in [
                 "id",
-                "uname",
                 "grep",
                 "awk",
                 "cut",
@@ -2023,15 +2079,14 @@ mod tests {
                 "rm",
                 "env",
             ] {
-                let found = ["/usr/bin", "/bin"]
-                    .iter()
-                    .map(|d| std::path::Path::new(d).join(tool))
-                    .find(|p| p.exists())
-                    .unwrap_or_else(|| panic!("{tool} is missing on this machine"));
                 // A copy, not a link: the read takes a tool only as a real file in a fixed place.
-                std::fs::copy(found, dir.join("bt/bin").join(tool)).unwrap();
+                std::fs::copy(system_tool(tool), dir.join("bt/bin").join(tool)).unwrap();
             }
-            Self { dir, fixed: false }
+            let box_ = Self { dir, fixed: false };
+            // The hosts the tests model are Linux whatever machine runs them: the read takes the
+            // system from `uname -s`, and a test of another system stubs its own.
+            box_.stub("uname", "echo Linux");
+            box_
         }
 
         /// A sandbox whose tools are in the fixed system directories of the script, as on a host:
@@ -2078,6 +2133,11 @@ mod tests {
             self.run_with(script, &[])
         }
 
+        /// Where the pid of the script a run started is.
+        fn pid_file(&self) -> std::path::PathBuf {
+            self.dir.join("script.pid")
+        }
+
         #[expect(
             clippy::disallowed_methods,
             reason = "a test runs a fixed script once, with no async runtime to block"
@@ -2093,8 +2153,13 @@ mod tests {
             if !self.fixed {
                 script = script.replacen(BOOT_DIRS, "BD='/bt/bin'", 1);
             }
+            // A wrapper writes its pid where a `ps` stub reads it (`pid_file`) and puts the
+            // script in its place, which keeps that pid: a stub lists the check that runs it
+            // without asking the system about processes.
             let out = std::process::Command::new("/bin/sh")
                 .arg("-c")
+                .arg(r#"printf '%s\n' "$$" > "$0"; exec /bin/sh -c "$@""#)
+                .arg(self.pid_file())
                 .arg(script)
                 .args(args)
                 .env_clear()
@@ -3020,10 +3085,15 @@ mod tests {
     #[test]
     fn a_privileged_step_runs_no_command_of_its_own_as_root() {
         // `md5sum` stands for a file only root can read: it refuses unless `sudo` ran it.
-        let real = ["/usr/bin/md5sum", "/bin/md5sum"]
-            .into_iter()
-            .find(|p| std::path::Path::new(p).exists())
-            .unwrap();
+        let real = [
+            "/usr/bin/md5sum",
+            "/bin/md5sum",
+            "/usr/sbin/md5sum",
+            "/sbin/md5sum",
+        ]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap();
         let build = |name: &str, root_only: bool| {
             let b = Sandbox::new(name);
             b.stub("ran", "echo ran");
@@ -3155,6 +3225,7 @@ printf 'tmux:\n  Installed: 3.4-1\n  Candidate: 3.4-2\n  Version table:\n     3.
             name: "tmux".into(),
             version: Some("3.4".into()),
             path: "/usr/bin/tmux".into(),
+            distro_id: None,
             signed_in: SignIn::Unknown,
             login: false,
             args: Vec::new(),
@@ -3536,17 +3607,22 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         vec!["tauminus", "tok", programs, first, second]
     }
 
+    #[cfg(unix)]
     const STEP: &str = "0123456789abcdef0123456789abcdef";
 
-    /// What a `ps` stub starts with: the pid of the check that runs it. The stub walks up through
-    /// the parents that run the same shell as itself (the shells the check's `$(...)` and function
-    /// call put in between) and stops at the last one: the check. Its parent is the test.
-    const ME_DEF: &str = r#"A="$*"; ME=$PPID; n=0; while [ "$n" -lt 8 ]; do { read -r s < /proc/$ME/stat; } 2>/dev/null; s=${s##*) }; set -- $s; up=${2:-}; [ -n "$up" ] && [ /proc/$up/exe -ef /proc/$$/exe ] || break; ME=$up; n=$((n+1)); done; "#;
+    /// What a `ps` stub starts with: its words in `A`, and in `ME` the pid of the check that runs
+    /// it, which the sandbox wrote down when it started the check. The shells the check's `$(...)`
+    /// and function call put in between are not the check, and no system has to say which
+    /// process is whose parent (macOS has no `/proc`).
+    #[cfg(unix)]
+    fn me_def(box_: &Sandbox) -> String {
+        format!(r#"A="$*"; read -r ME < '{}'; "#, box_.pid_file().display())
+    }
 
     /// A `ps` for the token check. The headerless `pid ppid args` listing is `procs` (one row per
-    /// element, each `pid ppid args`) and, when `own` is set, the row of the process that runs the
-    /// stub's parent: the check itself. The owner listing is `owners`. `cut` cuts every command line
-    /// at that many bytes, as a `BusyBox` `ps` does at 2048.
+    /// element, each `pid ppid args`) and, when `own` is set, the row of the check that runs the
+    /// stub. The owner listing is `owners`. `cut` cuts every command line at that many bytes, as a
+    /// `BusyBox` `ps` does at 2048.
     #[cfg(unix)]
     fn ps_procs(box_: &Sandbox, owners: &str, procs: &[&str], own: bool, cut: Option<usize>) {
         let mut rows = String::new();
@@ -3558,10 +3634,11 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         }
         let cut = cut.map_or_else(String::new, |n| format!(" | cut -c1-{n}"));
         let owners = owners.replace('\n', "\\n");
+        let me = me_def(box_);
         box_.stub(
             "ps",
             &format!(
-                "{ME_DEF}case \"$A\" in *args=*) {{ {rows} }}{cut};; *user=*) printf '{owners}\\n';; *) exit 1;; esac"
+                "{me}case \"$A\" in *args=*) {{ {rows} }}{cut};; *user=*) printf '{owners}\\n';; *) exit 1;; esac"
             ),
         );
     }
@@ -3711,12 +3788,13 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         // above the check holds the slot.
         let line = format!("20 1 sh -c LOADER tauminus-step-{STEP} words");
         let b = Sandbox::new("above");
-        // The stub's parent is the check, pid P; the row of the process above it is `20` with the
-        // check as its child: the parent chain is declared with the check's row naming 20.
+        let me = me_def(&b);
+        // The check is pid ME; the row of the process above it is `20` with the check as its
+        // child: the parent chain is declared with the check's row naming 20.
         b.stub(
             "ps",
             &format!(
-                "{ME_DEF}case \"$A\" in *args=*) printf '%s\\n' '1 0 /sbin/init' '{line}'; printf '%s\\n' \"$ME 20 sh -c LOADER tauminus tok\";; *user=*) printf 'root 1 init\\n';; *) exit 1;; esac"
+                "{me}case \"$A\" in *args=*) printf '%s\\n' '1 0 /sbin/init' '{line}'; printf '%s\\n' \"$ME 20 sh -c LOADER tauminus tok\";; *user=*) printf 'root 1 init\\n';; *) exit 1;; esac"
             ),
         );
         assert_eq!(
@@ -3725,10 +3803,11 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         );
         // The check's own row, with the whole token on it, is left out by pid too.
         let b = Sandbox::new("own");
+        let me = me_def(&b);
         b.stub(
             "ps",
             &format!(
-                "{ME_DEF}case \"$A\" in *args=*) printf '%s\\n' '1 0 /sbin/init'; printf '%s\\n' \"$ME 1 sh -c LOADER tauminus-step-{STEP}\";; *user=*) printf 'root 1 init\\n';; *) exit 1;; esac"
+                "{me}case \"$A\" in *args=*) printf '%s\\n' '1 0 /sbin/init'; printf '%s\\n' \"$ME 1 sh -c LOADER tauminus-step-{STEP}\";; *user=*) printf 'root 1 init\\n';; *) exit 1;; esac"
             ),
         );
         assert_eq!(
@@ -4080,15 +4159,132 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
     /// builtin, a keyword, a function the script defines, an assignment, an absolute path or a
     /// variable. Single quotes and comments are skipped; a command substitution inside double quotes
     /// is read as the commands it holds. Coarse by design: it reads the shapes these scripts use.
-    fn bare_commands(script: &str, functions: &[&str]) -> Vec<String> {
-        let chars: Vec<char> = script.chars().collect();
-        let mut found = Vec::new();
-        scan_commands(&chars, 0, false, functions, &mut found);
-        found
+    fn bare_commands(script: &str) -> Vec<String> {
+        let mut commands = Vec::new();
+        let mut names = ShellNames::default();
+        scan_commands(
+            &script.chars().collect::<Vec<_>>(),
+            0,
+            None,
+            &mut commands,
+            &mut names,
+        );
+        // Keep checking names in unused bodies, too. A never-declared word is always bare.
+        let mut bare = names.called;
+        bare.retain(|word| !names.declared.contains(word));
+        check_shell_calls(
+            &commands,
+            [BTreeMap::new()].into(),
+            &mut Vec::new(),
+            &mut bare,
+        );
+        bare.into_iter().collect()
     }
 
-    /// Reads commands from `i` to the end, or (`in_subst`) to the `)` that closes a substitution.
-    /// Answers where it stopped.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum ShellCommand {
+        Define(String, Vec<Self>),
+        Call(String),
+        Substitution(Vec<Self>),
+        If,
+        Then,
+        NextArm,
+        Fi,
+    }
+
+    type Definitions<'a> = BTreeMap<&'a str, &'a [ShellCommand]>;
+    type Paths<'a> = BTreeSet<Definitions<'a>>;
+
+    #[derive(Default)]
+    struct Conditional<'a> {
+        unmatched: Paths<'a>,
+        finished: Paths<'a>,
+    }
+
+    /// Check both outcomes of each condition. A path is the set of helper bodies available for
+    /// calls on that path; identical definitions rejoin at fi. No shell values are evaluated.
+    fn check_shell_calls<'a>(
+        commands: &'a [ShellCommand],
+        mut paths: Paths<'a>,
+        active: &mut Vec<&'a str>,
+        bare: &mut BTreeSet<String>,
+    ) -> Paths<'a> {
+        let mut conditions = Vec::new();
+        for command in commands {
+            match command {
+                ShellCommand::Define(name, body) => {
+                    paths = paths
+                        .into_iter()
+                        .map(|mut defined| {
+                            defined.insert(name, body);
+                            defined
+                        })
+                        .collect();
+                }
+                ShellCommand::Call(name) => {
+                    if active.contains(&name.as_str()) {
+                        continue;
+                    }
+                    active.push(name);
+                    paths = paths
+                        .into_iter()
+                        .flat_map(|defined| {
+                            if let Some(&body) = defined.get(name.as_str()) {
+                                check_shell_calls(body, [defined].into(), active, bare)
+                            } else {
+                                bare.insert(name.clone());
+                                [defined].into()
+                            }
+                        })
+                        .collect();
+                    active.pop();
+                }
+                ShellCommand::If => conditions.push(Conditional::default()),
+                ShellCommand::Substitution(body) => {
+                    check_shell_calls(body, paths.clone(), active, bare);
+                }
+                ShellCommand::Then => {
+                    conditions
+                        .last_mut()
+                        .expect("then without if")
+                        .unmatched
+                        .clone_from(&paths);
+                }
+                ShellCommand::NextArm => {
+                    let condition = conditions.last_mut().expect("elif or else without if");
+                    condition.finished.append(&mut paths);
+                    paths = std::mem::take(&mut condition.unmatched);
+                }
+                ShellCommand::Fi => {
+                    let condition = conditions.pop().expect("fi without if");
+                    paths.extend(condition.finished);
+                    paths.extend(condition.unmatched);
+                }
+            }
+        }
+        assert!(conditions.is_empty(), "unterminated if");
+        paths
+    }
+
+    #[derive(Default)]
+    struct ShellNames {
+        declared: BTreeSet<String>,
+        called: BTreeSet<String>,
+    }
+
+    fn scan_substitution(
+        chars: &[char],
+        start: usize,
+        commands: &mut Vec<ShellCommand>,
+        names: &mut ShellNames,
+    ) -> usize {
+        let mut body = Vec::new();
+        let end = scan_commands(chars, start, Some(')'), &mut body, names);
+        commands.push(ShellCommand::Substitution(body));
+        end
+    }
+
+    /// Reads to the end of a script, command substitution or brace group and returns its end.
     #[expect(
         clippy::too_many_lines,
         reason = "one match over the shapes of shell text"
@@ -4096,9 +4292,9 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
     fn scan_commands(
         chars: &[char],
         mut i: usize,
-        in_subst: bool,
-        functions: &[&str],
-        found: &mut Vec<String>,
+        end: Option<char>,
+        commands: &mut Vec<ShellCommand>,
+        names: &mut ShellNames,
     ) -> usize {
         const ALLOWED: [&str; 41] = [
             "export", "unset", "set", "eval", "shift", "printf", "read", "exit", "if", "then",
@@ -4135,7 +4331,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                             i += 2;
                             continue;
                         } else if chars[i] == '$' && chars.get(i + 1) == Some(&'(') {
-                            i = scan_commands(chars, i + 2, true, functions, found);
+                            i = scan_substitution(chars, i + 2, commands, names);
                             continue;
                         }
                         i += 1;
@@ -4148,7 +4344,12 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                         i += 1;
                     }
                 }
-                ')' if in_subst => return i + 1,
+                ')' if end == Some(')') => return i + 1,
+                '}' if end == Some('}') && command => return i + 1,
+                '{' if end == Some('}') => {
+                    i = scan_commands(chars, i + 1, end, commands, names);
+                    command = false;
+                }
                 '\n' | ';' | '|' | '&' | '(' | '{' => {
                     command = true;
                     i += 1;
@@ -4162,7 +4363,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                     command = false;
                 }
                 '$' if chars.get(i + 1) == Some(&'(') => {
-                    i = scan_commands(chars, i + 2, true, functions, found);
+                    i = scan_substitution(chars, i + 2, commands, names);
                     command = false;
                 }
                 c if c.is_whitespace() => i += 1,
@@ -4170,6 +4371,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                     let start = i;
                     while i < chars.len()
                         && !chars[i].is_whitespace()
+                        && !chars[i..].starts_with(&['$', '('])
                         && !matches!(chars[i], ';' | '|' | '&' | ')' | '"' | '\'' | '`')
                         // `$((` is arithmetic, kept in the word.
                         && (chars[i] != '('
@@ -4180,27 +4382,53 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                     }
                     let word: String = chars[start..i].iter().collect();
                     if command {
+                        if chars[i..].starts_with(&['(', ')']) {
+                            let body = i
+                                + 2
+                                + chars[i + 2..]
+                                    .iter()
+                                    .take_while(|c| c.is_whitespace())
+                                    .count();
+                            if chars.get(body) == Some(&'{') {
+                                names.declared.insert(word.clone());
+                                let mut calls = Vec::new();
+                                i = scan_commands(chars, body + 1, Some('}'), &mut calls, names);
+                                commands.push(ShellCommand::Define(word, calls));
+                                command = false;
+                                continue;
+                            }
+                        }
                         let assignment = word.split_once('=').is_some_and(|(n, _)| {
                             !n.is_empty()
                                 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                         });
                         // A case pattern ends at `|` or `)` with no space before it.
-                        let pattern = matches!(chars.get(i), Some('|' | ')'));
+                        let pattern = chars.get(i) == Some(&'|')
+                            || (end != Some(')') && chars.get(i) == Some(&')'));
+                        if !pattern {
+                            match word.as_str() {
+                                "if" => commands.push(ShellCommand::If),
+                                "then" => commands.push(ShellCommand::Then),
+                                "elif" | "else" => commands.push(ShellCommand::NextArm),
+                                "fi" => commands.push(ShellCommand::Fi),
+                                _ => {}
+                            }
+                        }
                         let fine = assignment
                             || pattern
                             || ALLOWED.contains(&word.as_str())
-                            || functions.contains(&word.as_str())
                             || word.starts_with(['/', '$', '}', ')', '-', '2', '>', '<'])
                             || word.ends_with(')')
                             || word.chars().all(|c| !c.is_ascii_alphabetic());
                         if !fine {
-                            found.push(word.clone());
+                            names.called.insert(word.clone());
+                            commands.push(ShellCommand::Call(word.clone()));
                         }
                     }
                     command = keywords_before_command.contains(&word.as_str());
                 }
             }
-            if i < chars.len() && chars[i] == ')' && !in_subst {
+            if i < chars.len() && chars[i] == ')' && end != Some(')') {
                 // A case arm: what follows is a command or an operator.
                 command = true;
                 i += 1;
@@ -4262,7 +4490,9 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         let sourced_with = std::fs::read_to_string(&log).unwrap_or_default();
         assert_eq!(sourced_with, "", "the file was read by a privileged shell");
         // The control: without `env -i` the same shell does read the file.
-        let mut argv = idle_request(false, "tok", "", "", &elevated, true).argv;
+        let mut argv = idle_request(false, "tok", "", "", &elevated, true)
+            .argv
+            .clone();
         let at = argv.iter().position(|w| w == "-i").unwrap();
         argv.drain(at - 1..=at + 1);
         let _ = std::process::Command::new(&argv[0])
@@ -4279,33 +4509,6 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
 
     #[test]
     fn no_script_of_the_read_the_guard_the_check_the_loader_or_the_step_names_a_bare_program() {
-        // Every function the scripts define, and the names the scanner may meet that are not
-        // programs. A shell builtin is allowed by the scanner; nothing else is.
-        let functions = [
-            "say",
-            "rec",
-            "canon",
-            "chain",
-            "closed",
-            "lschain",
-            "lsclosed",
-            "bt",
-            "tl",
-            "bootstrap_ok",
-            "classify",
-            "first_spelling",
-            "verdict",
-            "tool",
-            "tm_ps",
-            "tm_awk",
-            "tm_id",
-            "tm_stop",
-            "pathdirs_ok",
-            "approved_ok",
-            "resolve",
-            "pathalias_ok",
-            "consider",
-        ];
         let guard = guarded_step_script();
         for (name, text) in [
             ("the facts read", script()),
@@ -4319,7 +4522,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                 super::super::commands::STEP_SCRIPT.to_owned(),
             ),
         ] {
-            let bare = bare_commands(&text, &functions);
+            let bare = bare_commands(&text);
             assert!(bare.is_empty(), "{name}: {bare:?}");
         }
         // The scanner finds a bare name where there is one, in a command substitution too.
@@ -4327,10 +4530,94 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
             "{}\nawk 'x' /dev/null\nps -A\nx=\"$(readlink -f y)\"\n",
             idle_script(true)
         );
-        let seen = bare_commands(&planted, &functions);
+        let seen = bare_commands(&planted);
         for name in ["awk", "ps", "readlink"] {
             assert!(seen.contains(&name.to_owned()), "{name}: {seen:?}");
         }
+        assert_eq!(
+            bare_commands("read_version() { query_version; }\nread_version\n# query_version() {"),
+            ["query_version"]
+        );
+        assert_eq!(bare_commands("read_version"), ["read_version"]);
+    }
+
+    #[test]
+    fn shell_helpers_must_exist_when_the_caller_runs() {
+        assert_eq!(
+            bare_commands("query() { read_version; }\nquery\nread_version() { :; }"),
+            ["read_version"]
+        );
+        assert_eq!(
+            bare_commands("query() { read_version; }\nread_version() { :; }\nquery"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            bare_commands("read_version\nread_version() { :; }"),
+            ["read_version"]
+        );
+        assert_eq!(
+            bare_commands(
+                "read_version() { leaf; }\nquery() { read_version; }\nquery\nleaf() { :; }"
+            ),
+            ["leaf"]
+        );
+        assert_eq!(bare_commands("unused() { missing; }"), ["missing"]);
+    }
+
+    #[test]
+    fn shell_helpers_belong_to_the_selected_package_branch() {
+        let probe = r#"query() {
+  if [ "$1" = first ]; then
+    read_first() { :; }
+    read_first
+  elif [ "$1" = second ]; then
+    read_second() { :; }
+    result=$(read_second)
+  fi
+}
+query "$1""#;
+        assert_eq!(bare_commands(probe), Vec::<String>::new());
+        assert_eq!(
+            bare_commands(&probe.replace("$(read_second)", "$(read_first)")),
+            ["read_first"]
+        );
+        assert_eq!(
+            bare_commands("if [ \"$1\" = first ]; then saved() { :; }; elif saved; then :; fi"),
+            ["saved"]
+        );
+        assert_eq!(
+            bare_commands("result=$(local_read() { :; }; local_read)\nlocal_read"),
+            ["local_read"]
+        );
+    }
+
+    #[test]
+    fn shell_helper_calls_after_fi_use_the_definitions_from_each_path() {
+        let script = r#"if [ "$1" = first ]; then
+  left() { :; }
+  query() { left; }
+elif [ "$1" = second ]; then
+  if [ "$2" = nested ]; then query() { :; }; else query() { :; }; fi
+else
+  right() { :; }
+  query() { right; }
+fi
+query"#;
+        assert_eq!(bare_commands(script), Vec::<String>::new());
+        assert_eq!(
+            bare_commands(&script.replace("query() { right; }", "query() { left; }")),
+            ["left"]
+        );
+        assert_eq!(
+            bare_commands("if [ -n \"$1\" ]; then query() { :; }; fi\nquery"),
+            ["query"]
+        );
+        assert_eq!(
+            bare_commands(
+                "if [ -n \"$1\" ]; then q() { leaf; }; else q() { :; }; fi\nq\nleaf() { :; }"
+            ),
+            ["leaf"]
+        );
     }
 
     #[cfg(unix)]
@@ -4912,11 +5199,9 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         let wired = crate::preflight::wire_argv(&request.argv);
         assert_eq!(wired[..6], request.argv[..6]);
         assert!(wired[6].starts_with("eval \"$(printf %b '"));
-        let command = crate::host_access::remote_command(&ExecRequest {
-            argv: wired,
-            ..request
-        })
-        .unwrap();
+        let mut request = request;
+        request.argv = wired;
+        let command = crate::host_access::remote_command(&request).unwrap();
         assert!(
             command.starts_with(
                 "/bin/sh -c 'exec \"$@\" 2>/dev/null' sh '/usr/bin/env' '/usr/bin/env' '-i' "
@@ -4991,11 +5276,9 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
             .output()
             .unwrap();
         // SSH: the wrapper's text is what the login shell gets.
-        let command = crate::host_access::remote_command(&ExecRequest {
-            argv: crate::preflight::wire_argv(&request.argv),
-            ..probe_request(token)
-        })
-        .unwrap();
+        let mut wired = probe_request(token);
+        wired.argv = crate::preflight::wire_argv(&request.argv);
+        let command = crate::host_access::remote_command(&wired).unwrap();
         let ssh = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(&command)
@@ -5046,11 +5329,9 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
             .env("PATH", path)
             .output()
             .unwrap();
-        let command = crate::host_access::remote_command(&ExecRequest {
-            argv: crate::preflight::wire_argv(&request.argv),
-            ..probe_request(token)
-        })
-        .unwrap();
+        let mut wired = probe_request(token);
+        wired.argv = crate::preflight::wire_argv(&request.argv);
+        let command = crate::host_access::remote_command(&wired).unwrap();
         let ssh = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(&command)
@@ -5490,7 +5771,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                 std::fs::remove_file(tools.join("readlink")).unwrap();
             }
             if realpath {
-                std::fs::copy("/usr/bin/realpath", tools.join("realpath")).unwrap();
+                std::fs::copy(system_tool("realpath"), tools.join("realpath")).unwrap();
             }
             let facts = read_of(&box_);
             assert!(facts.bootstrap_ok, "{name}");
@@ -5640,11 +5921,23 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         let box_ = Sandbox::new("realpath-only");
         place(&box_, "/usr/bin/apt-get", 0o755, 0o755);
         std::fs::remove_file(box_.dir.join("bt/bin/readlink")).unwrap();
-        box_.stub("realpath", "exec /bin/readlink -f \"$@\"");
+        box_.stub(
+            "realpath",
+            &format!("exec '{}' -f \"$@\"", system_tool("readlink").display()),
+        );
         assert_eq!(
             read_of(&box_).managers,
             vec![(PackageManager::Apt, "/usr/bin/apt-get".to_owned())]
         );
+        // A `realpath` adds one newline, which is taken off: one that adds none is not read, as
+        // the last character of its answer could be the name's own.
+        box_.stub(
+            "realpath",
+            &format!("exec '{}' -n -f \"$@\"", system_tool("readlink").display()),
+        );
+        let facts = read_of(&box_);
+        assert_eq!(facts.managers, Vec::new());
+        assert!(!facts.bootstrap_ok);
     }
 
     #[cfg(unix)]
@@ -5698,20 +5991,41 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         assert_eq!(facts.untrusted, Vec::new());
     }
 
+    /// A `readlink` that prints as a BSD one does: with `-n` no newline, else a newline after the
+    /// answer only when the answer does not already end in one. It is the host's own `readlink`
+    /// asked for no newline.
+    #[cfg(unix)]
+    fn bsd_readlink(box_: &Sandbox) {
+        box_.stub(
+            "readlink",
+            &format!(
+                "n=''; for a in \"$@\"; do [ \"$a\" = -n ] && n=1; done\nout=$('{}' -n \"$@\" && printf x) || exit 1\nout=${{out%x}}\nnl='\n'\ncase \"$n:$out\" in 1:*|*\"$nl\") printf '%s' \"$out\";; *) printf '%s\\n' \"$out\";; esac",
+                system_tool("readlink").display()
+            ),
+        );
+    }
+
     /// A link in /sbin to a file whose NAME has a control character in it, beside a clean sibling.
     /// A substitution that drops trailing newlines would read the first as the sibling and check
-    /// and run the wrong file.
+    /// and run the wrong file. So would a BSD `readlink`, which prints a name that ends in a newline
+    /// with no newline after it, so that taking one off takes the name's own.
     #[cfg(unix)]
     #[test]
     fn a_target_whose_name_holds_a_control_character_is_refused_and_its_sibling_never_used() {
-        for odd in [
+        for (odd, bsd) in [
             "apk-real\n",
             "apk\nreal",
             "apk\treal",
             "apk\u{1b}[31mreal",
             "apk-real\u{7f}",
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|odd| [(odd, false), (odd, true)])
+        {
             let box_ = Sandbox::new("odd-target");
+            if bsd {
+                bsd_readlink(&box_);
+            }
             // The clean sibling the stripped name would be taken for, and the odd target.
             place(&box_, "/usr/sbin/apk-real", 0o755, 0o755);
             let target = box_.dir.join("usr/sbin").join(odd);
@@ -5723,12 +6037,16 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
             std::fs::create_dir_all(box_.dir.join("sbin")).unwrap();
             std::os::unix::fs::symlink(&target, box_.dir.join("sbin/apk")).unwrap();
             let facts = read_of(&box_);
-            assert_eq!(facts.managers, Vec::new(), "{odd:?}");
-            assert_eq!(facts.untrusted, vec![PackageManager::Apk], "{odd:?}");
+            assert_eq!(facts.managers, Vec::new(), "{odd:?} bsd {bsd}");
+            assert_eq!(
+                facts.untrusted,
+                vec![PackageManager::Apk],
+                "{odd:?} bsd {bsd}"
+            );
             assert_eq!(
                 decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
                 Refusal::UntrustedProgram,
-                "{odd:?}"
+                "{odd:?} bsd {bsd}"
             );
         }
         // A normal name still plans.
@@ -5744,6 +6062,38 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
             read_of(&box_).managers,
             vec![(PackageManager::Apk, "/usr/sbin/apk-real".to_owned())]
         );
+    }
+
+    /// `/bin` is a link to a link whose name ends in a newline, which passes through a directory
+    /// others can write; beside it, the name without the newline is a closed link to the same
+    /// directory. A hop read as that sibling would skip the writable directory and still end at
+    /// the same place: the host is refused whichever `readlink` it has.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_hop_whose_target_ends_in_a_newline_is_refused_whichever_readlink_the_host_has() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        for bsd in [false, true] {
+            let box_ = Sandbox::fixed("hop-newline");
+            if bsd {
+                bsd_readlink(&box_);
+            }
+            place(&box_, "/usr/bin/apt-get", 0o755, 0o755);
+            let writable = box_.dir.join("w");
+            std::fs::create_dir_all(&writable).unwrap();
+            std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o777)).unwrap();
+            symlink(box_.dir.join("usr/bin"), box_.dir.join("w/x")).unwrap();
+            symlink(box_.dir.join("usr/bin"), box_.dir.join("a")).unwrap();
+            symlink(box_.dir.join("w/x"), box_.dir.join("a\n")).unwrap();
+            symlink(box_.dir.join("a\n"), box_.dir.join("bin")).unwrap();
+            let facts = read_of(&box_);
+            assert!(!facts.bootstrap_ok, "bsd {bsd}");
+            assert_eq!(facts.priv_path, None, "bsd {bsd}");
+            assert_eq!(
+                decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
+                Refusal::UntrustedProgram,
+                "bsd {bsd}"
+            );
+        }
     }
 
     /// No script captures a path the resolver prints through a bare substitution, which drops the
@@ -5993,6 +6343,22 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         }
     }
 
+    fn awk_uses_variable_pattern(line: &str) -> bool {
+        line.match_indices('~').any(|(at, _)| {
+            let after = &line[at + 1..];
+            // A literal character in a shell version glob such as *[!0-9:~_-]*.
+            let in_glob = line[..at]
+                .rsplit_once("*[!")
+                .zip(after.split_once("]*"))
+                .is_some_and(|((_, left), (right, _))| {
+                    left.chars()
+                        .chain(right.chars())
+                        .all(|c| c.is_ascii_alphanumeric() || ".+:~_-".contains(c))
+                });
+            !in_glob && !after.trim_start().starts_with('/')
+        })
+    }
+
     /// No value that was recorded or came from the host is used as a pattern: no `grep` with a
     /// pattern from a variable, no `=~`, no `sed` over a variable, and no awk `~` against anything
     /// but a literal pattern.
@@ -6023,16 +6389,19 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
                     "sed over a variable: {line}"
                 );
                 // awk `~` or `!~` must be followed by a literal /pattern/.
-                let mut rest = line;
-                while let Some(at) = rest.find('~') {
-                    let after = rest[at + 1..].trim_start();
-                    assert!(
-                        after.starts_with('/'),
-                        "awk matches against a variable: {line}"
-                    );
-                    rest = &rest[at + 1..];
-                }
+                assert!(
+                    !awk_uses_variable_pattern(line),
+                    "awk matches against a variable: {line}"
+                );
             }
         }
+        assert!(!awk_uses_variable_pattern(
+            r#"case "$v" in *[!0-9:~_-]*) return;; esac"#
+        ));
+        assert!(!awk_uses_variable_pattern("tl awk '$1 !~ /^[0-9]+$/'"));
+        assert!(awk_uses_variable_pattern("tl awk '$1 ~ name'"));
+        assert!(awk_uses_variable_pattern(
+            "case v in *[!0-9~]*) tl awk '$1!~name';; esac"
+        ));
     }
 }

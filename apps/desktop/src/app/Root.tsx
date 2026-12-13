@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { HeldCallNotice } from "@/features/agents/HeldCallNotice.tsx";
 import {
   lazy,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,18 +14,29 @@ import {
 } from "react";
 import { EditorPane } from "@/features/editor/EditorPane.tsx";
 import type { EditorStore } from "@/features/editor/editor-store.ts";
+import { projectFileActions } from "@/features/editor/project-file-actions.ts";
 import { GitDiffTab } from "@/features/inspector/GitDiffTab.tsx";
 import { WebPreview } from "@/features/preview/WebPreview.tsx";
 import { CapturesPanel } from "@/features/triggers/CapturesPanel.tsx";
 import { Inspector } from "@/features/inspector/Inspector.tsx";
 import type { InspectorStore } from "@/features/inspector/inspector-store.ts";
 
-import { Button, IconButton } from "@/design/Button.tsx";
+import { Button } from "@/design/Button.tsx";
 import { type MenuEntry } from "@/design/Menu.tsx";
-import { Layers, Power, Settings, StartScreen, TerminalMark } from "@/design/icons.tsx";
+import {
+  CommandKey,
+  Power,
+  Preferences,
+  Server,
+  Settings,
+  StartScreen,
+  TerminalMark,
+  TerminalTab,
+  Wrench,
+} from "@/design/icons.tsx";
+import { SIDEBAR_ROW } from "@/features/sidebar/sidebar-style.ts";
 import { layerOpen } from "@/design/focus.ts";
 import { AutoInputReport } from "@/features/terminal/AutoInputReport.tsx";
-import { GuardQuestion } from "@/features/terminal/GuardQuestion.tsx";
 import { PasteConfirmDialog } from "@/features/terminal/PasteConfirmDialog.tsx";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
 import { TooltipLayer } from "@/design/Tooltip.tsx";
@@ -58,9 +69,10 @@ import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { SplitBanner, WindowBar } from "@/features/workspace/WindowBar.tsx";
 import { NamedWorkspaceDialog } from "@/features/workspace/NamedWorkspaceDialog.tsx";
 import { TabDialogs } from "@/features/workspace/TabDialogs.tsx";
+import { ShareStatus } from "@/features/workspace/ShareDialog.tsx";
 import { SendNotesDialog } from "@/features/inspector/SendNotesDialog.tsx";
 import { AgentUploadDialog } from "@/features/agents/AgentUploadDialog.tsx";
-import { TabStrip } from "@/features/workspace/TabStrip.tsx";
+import { type FileTabsView, TabStrip } from "@/features/workspace/TabStrip.tsx";
 import { QuitDialog } from "@/features/lifecycle/QuitDialog.tsx";
 import { computeQuitImpact } from "@/features/lifecycle/quit-impact.ts";
 import { UpdateStatusMark } from "@/features/updates/UpdateStatusMark.tsx";
@@ -75,7 +87,7 @@ import { phoneLayout, watchPhoneLayout } from "./phone-layout.ts";
 import type { PhoneTab } from "./PhoneFrame.tsx";
 import { ResponsiveFrame } from "./ResponsiveFrame.tsx";
 import { statusHostOf } from "./frame.ts";
-import { Icon } from "./icons.tsx";
+import { useBranch } from "./use-branch.ts";
 import { type Workbench } from "@/app/workbench.ts";
 import { paneProjectPath, sessionHost } from "@/features/workspace/session-place.ts";
 import { NeedsInputButton } from "@/features/agents/NeedsInput.tsx";
@@ -110,7 +122,18 @@ export function Root({
     shell.serialPicker.getSnapshot,
   );
   const [phoneTab, setPhoneTab] = useState<PhoneTab>("Terminal");
+  const showWorkspace = () => {
+    shell.tabs.closeTabLauncher(false);
+    setPhoneTab("Terminal");
+    shell.windowLayout.setNavSheet(false);
+    shell.savedWorkspaces.closeStart(false);
+    shell.focusActivePane();
+  };
   const phone = useSyncExternalStore(watchPhoneLayout, phoneLayout);
+  const inspectorRequest = useSyncExternalStore(
+    shell.inspectorRequests.subscribe,
+    shell.inspectorRequests.getSnapshot,
+  );
   const { tabs, activeTabId } = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = tabs.find((tab) => tab.id === activeTabId);
   const agentSnapshot = useSyncExternalStore(
@@ -173,14 +196,137 @@ export function Root({
     editor?.subscribe ?? noSubscribe,
     () => project !== undefined && editor?.getSnapshot().docs.has(project.id) === true,
   );
+  const fileDoc = useSyncExternalStore(editor?.subscribe ?? noSubscribe, () =>
+    project === undefined ? undefined : editor?.getSnapshot().docs.get(project.id),
+  );
+  const filesBehind = useSyncExternalStore(shell.subscribe, () => shell.getState().filesBehind);
+  const keptFiles = useSyncExternalStore(shell.subscribe, () => shell.getState().fileTabs);
   const viewKey =
     active?.diff || active?.kind === "preview"
       ? JSON.stringify([active.id, active.diff?.revision ?? active.previewRevision])
       : undefined;
   const [fileOverView, setFileOverView] = useState<string>();
   if (fileOverView && fileOverView !== viewKey) setFileOverView(undefined);
+  const openFromTab = useCallback(
+    (path: string) => {
+      if (!project || !editor || !inspector) return;
+      const current = () => {
+        const shown = shell.tabs.selectedProject();
+        return (
+          shown?.id === project.id &&
+          shown.host === project.host &&
+          shown.path === project.path &&
+          shell.workspace.activeTab?.id === activeTabId &&
+          shell.tabs.openFiles(project.id).includes(path)
+        );
+      };
+      void editor
+        .openTab(project.id, path, async () => {
+          const context = await inspector.client.context(project.id);
+          if (!current()) return undefined;
+          const files = projectFileActions(shell, { project, client: inspector.client, context });
+          return files.editorRequest(editor, path);
+        })
+        .catch((error: unknown) => {
+          if (current()) shell.toast(messageOf(error));
+        });
+    },
+    [project, editor, inspector, shell, activeTabId],
+  );
   // On phones the project editor lives in More > Files. A diff can still open its file here.
-  const suspended = viewKey === undefined ? phone : fileOverView !== viewKey;
+  // On the desktop a picked terminal tab sends the file behind it, until its file tab is picked.
+  const behind =
+    !phone && activeTabId !== undefined && project !== undefined && filesBehind.has(project.id);
+  const suspended = (viewKey === undefined ? phone : fileOverView !== viewKey) || behind;
+  const showFile = () => {
+    setFileOverView(viewKey);
+    if (project) shell.tabs.setFileBehind(project.id, false);
+  };
+  /** The shown project's file tabs: the kept ones, then the preview. */
+  const fileTabsView = (projectId: string, store: EditorStore): FileTabsView | undefined => {
+    const { kept, preview } = keptFiles.get(projectId) ?? { kept: [] };
+    const open = fileDoc?.path;
+    const tab = (path: string, isPreview: boolean) => ({
+      path,
+      preview: isPreview,
+      dirty: path === open && fileDoc?.dirty === true,
+      selected: path === open && !suspended,
+    });
+    const strip = [
+      ...kept.map((path) => tab(path, false)),
+      ...(preview !== undefined && !kept.includes(preview) ? [tab(preview, true)] : []),
+    ];
+    if (!strip.length) return undefined;
+    return {
+      tabs: strip,
+      onShow: (path) => {
+        showFile();
+        openFromTab(path);
+        if (path === open) shell.focusActivePane();
+      },
+      onHide: () => {
+        store.cancelTabOpen(projectId);
+        shell.tabs.setFileBehind(projectId, true);
+      },
+      onKeep: (path) => shell.tabs.fileTab(projectId, path, "keep"),
+      onClose: (path) => {
+        if (path !== open) {
+          shell.tabs.fileTab(projectId, path, "drop");
+          return;
+        }
+        // Unsaved edits ask in the editor, so it shows first. Once closed, the tab goes.
+        showFile();
+        void store.close(projectId);
+      },
+    };
+  };
+  const projectId = project?.id;
+  useLayoutEffect(() => {
+    if (projectId && editor && !phone) return () => editor.cancelTabOpen(projectId);
+    return undefined;
+  }, [projectId, editor, phone]);
+  const openPath = fileDoc?.path;
+  const keepIt =
+    fileDoc !== undefined && (fileDoc.keepTab || fileDoc.dirty || fileDoc.savedAt !== undefined);
+  useEffect(() => {
+    if (projectId && openPath !== undefined)
+      shell.tabs.fileTab(projectId, openPath, keepIt ? "keep" : "preview");
+  }, [projectId, openPath, keepIt, shell]);
+  // A file closed, by its tab or by the editor, leaves the strip; one replaced
+  // by another file stays as a tab.
+  const lastDoc = useRef({ project: projectId, path: openPath });
+  useEffect(() => {
+    const before = lastDoc.current;
+    lastDoc.current = { project: projectId, path: openPath };
+    if (projectId && before.project === projectId && before.path && openPath === undefined) {
+      const index = shell.tabs.openFiles(projectId).indexOf(before.path);
+      shell.tabs.fileTab(projectId, before.path, "drop");
+      // Without a terminal to return to, select the nearest remaining file tab.
+      if (!phone && activeTabId === undefined && index >= 0) {
+        const remaining = shell.tabs.openFiles(projectId);
+        const next = remaining[Math.min(index, remaining.length - 1)];
+        if (next !== undefined) openFromTab(next);
+      }
+    }
+  }, [projectId, openPath, shell, phone, activeTabId, openFromTab]);
+  // Selecting a session in the same project, including its first terminal,
+  // sends the open file behind the tabs. A diff or preview tab covers
+  // the file by itself, so going there and back leaves the file in front, as
+  // the tab that was selected. Each project keeps whether its file was in front.
+  const shownTab = useRef({ id: activeTabId, project: projectId, view: viewKey });
+  useEffect(() => {
+    const before = shownTab.current;
+    shownTab.current = { id: activeTabId, project: projectId, view: viewKey };
+    if (
+      before.id !== activeTabId &&
+      activeTabId !== undefined &&
+      before.project === projectId &&
+      before.view === undefined &&
+      viewKey === undefined &&
+      projectId
+    )
+      shell.tabs.setFileBehind(projectId, true);
+  }, [activeTabId, projectId, viewKey, shell, shownTab]);
   const diffProject = active?.diff
     ? projects.projects.find((p) => p.id === active.project)
     : undefined;
@@ -235,12 +381,6 @@ export function Root({
         (place?.host === workspaceHost ? place?.hostLabel : undefined) ??
         (pickedHost?.id === workspaceHost ? pickedHost?.label : undefined) ??
         (workspaceHost ? "Saved host" : undefined));
-  const workspaceLabel =
-    !startOpen && workspaceHostLabel
-      ? project
-        ? `${project.name} on ${workspaceHostLabel}`
-        : workspaceHostLabel
-      : undefined;
   // The work area can show a project file or a preview instead of the focused pane.
   // In a split the pane can have its own project, even on the same host as the tab.
   const showingFile = editing && !suspended;
@@ -258,6 +398,7 @@ export function Root({
       : project?.host === paneHost
         ? project
         : undefined;
+  const statusBranch = useBranch(shell.projects, statusProject);
   const status =
     showsProject && workspaceHostLabel
       ? {
@@ -269,7 +410,7 @@ export function Root({
         }
       : statusHostOf(focusedSpec);
   const prod = currentHost !== undefined && isProd(currentHost);
-  // Each pane names its own project in the guard's question: a split can
+  // Each pane names its own project in the paste question: a split can
   // hold panes of other projects. O(P) per pane that renders.
   const projectOf = (pane: PaneId) =>
     active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
@@ -303,7 +444,8 @@ export function Root({
         name: h.label,
         ssh: h.protocol === "ssh",
         online: connectionOf(hostLinks.get(h.id))?.kind === "connected",
-        endpoint: JSON.stringify([h.protocol, h.target, h.guarded]),
+        endpoint: JSON.stringify([h.protocol, h.target]),
+        prod: isProd(h),
       })),
     [hostSnapshot.view.hosts, hostLinks],
   );
@@ -325,6 +467,7 @@ export function Root({
   return (
     <ToastProvider>
       <ResponsiveFrame
+        platform={shell.platform === "mac" ? "mac" : "other"}
         phoneTab={phoneTab}
         setPhoneTab={setPhoneTab}
         project={project}
@@ -332,8 +475,8 @@ export function Root({
         editor={editor}
         git={inspector?.git}
         shell={shell}
-        workspaceLabel={workspaceLabel}
         statusProject={startOpen ? undefined : statusProject?.name}
+        statusBranch={startOpen ? undefined : statusBranch}
         status={status}
         statusExtra={
           <>
@@ -343,10 +486,10 @@ export function Root({
                 onOpenUpdates={() => shell.settings.open({ group: "updates" })}
               />
             )}
+            <ShareStatus shell={shell} />
             <WorkStatus shell={shell} />
-            <HeldCallNotice shell={shell} />
             <ConnectionCounts client={shell.hostLinks} hosts={sshHosts} />
-            <NeedsInputButton shell={shell} />
+            <NeedsInputButton shell={shell} phone={phone} />
             {clipboardSkipped && (
               <output>
                 Skipped {clipboardSkipped.count} older clipboard
@@ -389,7 +532,7 @@ export function Root({
                   className="hover:text-foreground"
                   onClick={() => focusedController.dismissClipboardNotice()}
                 >
-                  Ã—
+                  ×
                 </button>
               </span>
             ) : undefined}
@@ -399,6 +542,7 @@ export function Root({
         onSidebarLayoutChange={(next) => shell.windowLayout.setSidebar(next)}
         inspectorWidth={inspectorWidth}
         onInspectorWidthChange={(width) => shell.windowLayout.setInspectorWidth(width)}
+        inspectorRequest={inspectorRequest?.seq}
         treeHeld={addingHost}
         navSheet={navSheet}
         onNavSheetChange={(open) => shell.windowLayout.setNavSheet(open)}
@@ -423,7 +567,7 @@ export function Root({
               project={project}
               shell={shell}
               visible={!startOpen}
-              onOpenFile={() => setFileOverView(viewKey)}
+              onOpenFile={showFile}
               {...(editor ? { editor } : {})}
             />
           ) : undefined
@@ -434,6 +578,7 @@ export function Root({
         }}
         windowControls={
           <WindowControls
+            platform={shell.platform === "mac" ? "mac" : "other"}
             minimizeBehavior={minimizeBehavior}
             closeBehavior={closeBehavior}
             maximized={windowMaximized}
@@ -444,14 +589,15 @@ export function Root({
         }
         banner={<>{shell.migration && <MigrationBanner store={shell.migration} />}</>}
         cover={startOpen ? <Start shell={shell} /> : undefined}
-        sidebar={<HostSidebar shell={shell} inspector={inspector} editor={editor} />}
-        rail={
-          <Rail
+        sidebar={
+          <HostSidebar
             shell={shell}
-            toggleChord={chord("hosts.toggle")}
-            searchChord={chord("palette.open")}
+            inspector={inspector}
+            editor={editor}
+            onShowWorkspace={showWorkspace}
           />
         }
+        rail={<Rail shell={shell} />}
       >
         {/* The work area never scrolls sideways; only the tab strip does. */}
         <div
@@ -466,11 +612,22 @@ export function Root({
               className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-prod"
             />
           )}
-          {!phone && <TabStrip shell={shell} />}
+          {!phone && (
+            <TabStrip
+              shell={shell}
+              files={editor && project ? fileTabsView(project.id, editor) : undefined}
+            />
+          )}
           <FirstLaunchHint shell={shell} />
           <AutoInputReport store={shell.terminalInput.automaticInput} />
           {project && <MissingSpaceBanner shell={shell} project={project} />}
-          <div data-work-area className="relative min-h-0 min-w-0 flex-1 overflow-hidden p-2">
+          {/* One 8 px gutter with the tab strip: the first tab starts where the pane card does.
+              The card reaches the status bar, as the Inspector's tree does; on a phone it
+              keeps the gutter above the input row. */}
+          <div
+            data-work-area
+            className={`relative min-h-0 min-w-0 flex-1 overflow-hidden px-2${phone ? " pb-2" : ""}`}
+          >
             {/* Under an open file the sessions keep running, out of reach of focus. */}
             <div className="contents" inert={editing && !suspended}>
               {tabs
@@ -530,7 +687,7 @@ export function Root({
                                     )
                                 )
                                   return;
-                                setFileOverView(viewKey);
+                                showFile();
                                 editor.open({
                                   projectId: diffProject.id,
                                   projectName: diffProject.name,
@@ -574,8 +731,23 @@ export function Root({
                         workspace={workspace}
                         broadcast={shell.terminalInput.broadcast}
                         tab={active}
+                        shell={shell}
                         maximized={phone || maximized === active.id}
                         onRestore={phone ? undefined : () => shell.tabs.toggleMaximize(active.id)}
+                        {...(phone
+                          ? {}
+                          : {
+                              // The corner buttons act on their own pane, focused first.
+                              onMaximize: (paneId: string) => {
+                                if (maximized !== active.id)
+                                  workspace.focusPane(paneId, { focusTerminal: false });
+                                shell.tabs.toggleMaximize(active.id);
+                              },
+                              onClosePane: (paneId: string) => {
+                                workspace.focusPane(paneId, { focusTerminal: false });
+                                shell.tabs.requestClosePane();
+                              },
+                            })}
                         onSpace={shell.tabs.setWorkArea}
                         projectOf={projectOf}
                         onUnlockVault={(retry) => shell.hostActions.unlockVaultThen(retry)}
@@ -600,11 +772,8 @@ export function Root({
                         "a deleted host")
                   }`}
                   onOpen={() => void shell.tabs.newTerminalIn(picked)}
-                  onNewTab={(opener) =>
-                    phone
-                      ? shell.tabs.openTabLauncher(opener, picked)
-                      : void shell.tabs.newTabHere()
-                  }
+                  // The launcher, as the reference's "New tab…" opens it.
+                  onNewTab={(opener) => shell.tabs.openTabLauncher(opener, picked)}
                 />
               ) : pickedHost ? (
                 <ProjectEmpty
@@ -636,6 +805,7 @@ export function Root({
           controller={shell.settings.controller}
           client={shell.settings.client}
           hosts={settingsHosts}
+          identities={vault.identities}
           historyShell={shell}
           preflight={shell.preflight}
           agents={shell.agents}
@@ -676,6 +846,7 @@ export function Root({
           initialSnippet={hostTools.snippet}
           tunnelProject={hostTools.tunnelProject}
           onClose={() => shell.hostActions.closeHostTools()}
+          onShowWorkspace={showWorkspace}
         />
       )}
       <DeleteHostQuestion shell={shell} />
@@ -781,13 +952,19 @@ function HostSidebar({
   shell,
   inspector,
   editor,
+  onShowWorkspace,
 }: {
   shell: Workbench;
   inspector: InspectorStore | undefined;
   editor: EditorStore | undefined;
+  onShowWorkspace: () => void;
 }) {
   const { dismiss, phone } = useFrame();
   const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
+  const showAgentsRegion = useSyncExternalStore(
+    shell.settings.subscribeApp,
+    () => shell.settings.agentsRegion,
+  );
   const reason = shell.commands.unavailableReason("app.settings");
   const keymap = useKeymap(shell);
   const settingsChord = keymap.chords("app.settings")[0];
@@ -797,6 +974,8 @@ function HostSidebar({
   );
   const share = chrome?.share ?? AGENTS_DEFAULT;
   const collapsed = chrome?.collapsed ?? false;
+  // A closed Hosts region leaves the height to Agents, with no divider to drag.
+  const [hostsOpen, setHostsOpen] = useState(true);
   const setShare = (next: number) => shell.agentSessions?.setShare(next);
   const container = useRef<HTMLDivElement>(null);
   const agents = shell.agentSessions;
@@ -806,7 +985,7 @@ function HostSidebar({
   const below = agents && (
     <>
       {/* A focusable window splitter: a separator that takes pointer and key handlers. */}
-      {!collapsed && (
+      {!collapsed && hostsOpen && (
         <>
           {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- a focusable separator is the WAI-ARIA window splitter */}
           <hr
@@ -817,7 +996,8 @@ function HostSidebar({
             aria-label="Resize Agents"
             // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a window splitter takes focus
             tabIndex={0}
-            className="h-1.5 shrink-0 cursor-row-resize border-y border-line bg-surface-2"
+            // One hairline, as in the reference, on a 7 px band that takes the drag.
+            className="mx-1.5 my-0 box-border h-[7px] shrink-0 cursor-row-resize border-0 bg-line bg-clip-content py-[3px] hover:bg-line-strong"
             onKeyDown={(event) => {
               const next = keyShare(share, event.key);
               if (next === undefined) return;
@@ -840,7 +1020,7 @@ function HostSidebar({
         </>
       )}
       <div
-        style={{ flex: collapsed ? "0 0 auto" : `${share} 1 0%` }}
+        style={{ flex: collapsed ? "0 0 auto" : hostsOpen ? `${share} 1 0%` : "1 1 0%" }}
         className="flex min-h-0 flex-col"
       >
         <AgentsRegion store={agents} shell={shell} />
@@ -859,29 +1039,35 @@ function HostSidebar({
         dismiss();
       }}
       onDone={dismiss}
+      onHostOpened={onShowWorkspace}
       onOpenVault={() => shell.hostActions.openVault()}
       {...(shell.sync ? { onOpenSync: () => shell.settings.open({ group: "security" }) } : {})}
       {...(shell.files ? { onFiles: (host: HostView) => shell.hostActions.openFiles(host) } : {})}
       identities={vault.identities}
       footer={
         <>
-          <IconButton
-            size="sm"
-            label="Host tools"
-            className="shrink-0"
-            icon={<Layers />}
-            onClick={() =>
-              shell.hostActions.openHostTools(shell.hostActions.focusedHost()?.id ?? null)
-            }
-          />
           <Button
             size="sm"
             variant="ghost"
-            // The shortcut shows only when the label fits beside it; the palette lists it too.
-            className="min-w-0 [&>kbd]:hidden @min-[10rem]:[&>kbd]:inline"
-            icon={<Settings />}
+            className={SIDEBAR_ROW}
+            icon={<Wrench />}
+            onClick={() =>
+              shell.hostActions.openHostTools(shell.hostActions.focusedHost()?.id ?? null)
+            }
+          >
+            Host tools
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={SIDEBAR_ROW}
+            icon={<Preferences />}
             {...(reason ? { disabled: true, reason } : {})}
-            {...(settingsChord ? { kbd: displayChord(settingsChord, shell.platform) } : {})}
+            {...(settingsChord && {
+              kbd: displayChord(settingsChord, shell.platform),
+              // The row hides its key; the tooltip shows it, as the rail's does.
+              "data-tip": "Settings",
+            })}
             onClick={() => {
               shell.commands.run("app.settings");
               // A sheet covers the dialog's opener, so opening Settings puts it away.
@@ -892,7 +1078,8 @@ function HostSidebar({
           </Button>
         </>
       }
-      {...(agents && !phone
+      onRegionOpenChange={setHostsOpen}
+      {...(agents && !phone && showAgentsRegion
         ? {
             below,
             hostsFlex: collapsed ? "1 1 0%" : `${100 - share} 1 0%`,
@@ -942,11 +1129,12 @@ function ProjectEmpty({
     >
       <p className="text-[length:var(--tm-fs-md)] font-medium text-foreground">{message}</p>
       {place && <p className="text-[length:var(--tm-fs-sm)]">{place}</p>}
-      <span className="mt-3 flex items-center gap-2">
+      {/* One row, both buttons the same size, as the reference has. */}
+      <span className="mt-3 grid auto-cols-fr grid-flow-col items-stretch gap-2">
         <Button variant="primary" icon={<TerminalMark />} onClick={onOpen}>
           Open terminal
         </Button>
-        {onNewTab && <Button onClick={(event) => onNewTab(event.currentTarget)}>New tab</Button>}
+        {onNewTab && <Button onClick={(event) => onNewTab(event.currentTarget)}>New tab…</Button>}
       </span>
     </section>
   );
@@ -963,19 +1151,19 @@ function EmptyState({
   const rows = [
     {
       label: "New local terminal",
-      icon: "terminal",
+      Icon: TerminalTab,
       hint: chord("tab.new"),
       run: "tab.new",
     },
     {
       label: "Add host",
-      icon: "server",
+      Icon: Server,
       hint: chord("hosts.add"),
       run: "hosts.add",
     },
     {
       label: "All commands",
-      icon: "command",
+      Icon: CommandKey,
       hint: chord("palette.open"),
       run: "palette.open",
     },
@@ -1000,7 +1188,7 @@ function EmptyState({
               onClick={() => shell.commands.run(row.run)}
               className="group flex h-11 items-center gap-3 rounded-lg border border-line bg-surface-1 px-3 text-left text-[13px] font-medium transition-colors hover:border-line-strong hover:bg-surface-2"
             >
-              <Icon name={row.icon} className="size-4 text-muted group-hover:text-accent" />
+              <row.Icon className="size-4 text-muted group-hover:text-accent" />
               <span className="flex-1">{row.label}</span>
               {row.hint && (
                 <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
@@ -1023,7 +1211,7 @@ function ShellToasts({ shell }: { shell: Workbench }) {
 }
 
 /**
- * Renders command-guard or paste confirmations for background panes whose
+ * Renders paste confirmations for background panes whose
  * `<PaneTree>` is currently unmounted (for example while viewing a diff tab).
  */
 function UnmountedPanePrompts({
@@ -1072,7 +1260,7 @@ function UnmountedPanePrompts({
         if (mountedPanes.has(id)) continue;
         const controller = workspace.terminal(id);
         if (!controller) continue;
-        if (controller.getGuardRequest() || controller.getPasteRequest()) {
+        if (controller.getPasteRequest()) {
           return `${tab.id}:${id}`;
         }
       }
@@ -1086,20 +1274,9 @@ function UnmountedPanePrompts({
   const tab = workspace.getSnapshot().tabs.find((entry) => entry.id === tabId);
   const controller = workspace.terminal(paneId);
   if (!tab || !controller) return null;
-  const guardRequest = controller.getGuardRequest();
   const pasteRequest = controller.getPasteRequest();
   const projectPath = paneProjectPath(controller.spec, tab, projects);
   const tabTitle = names.get(tab.id) ?? tab.name;
-  if (guardRequest) {
-    return (
-      <GuardQuestion
-        request={guardRequest}
-        project={projectPath}
-        tab={tabTitle}
-        onAnswer={(run) => controller.answerGuard(run)}
-      />
-    );
-  }
   if (pasteRequest) {
     return (
       <PasteConfirmDialog

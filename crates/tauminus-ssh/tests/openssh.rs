@@ -26,7 +26,7 @@ use tauminus_app::ports::{
     Answer, BoxFuture, ConnectError, KeyReplacement, Prompt, Prompter, SshConnector, TerminalEvent,
     TerminalInput,
 };
-use tauminus_app::{LiveKey, Login, LoginSource};
+use tauminus_app::{Login, LoginSource, SavedLiveKey};
 use tauminus_domain::{
     AuthMethod, AuthOptions, HostId, HostPath, IdentityAgent, Route, TerminalSize,
 };
@@ -108,18 +108,17 @@ async fn project_shell_starts_in_its_saved_folder() {
     assert_eq!(code, Some(0), "{output}");
     assert!(output.lines().any(|line| line == folder), "{output}");
 
+    // A missing folder is refused at connect, before the interactive shell runs.
     let missing = client.scratch.path("missing project");
     target.session.folder = Some(HostPath::parse_stored(missing.to_str().unwrap()).unwrap());
-    let mut stream = client
+    let result = client
         .connector
         .connect(&target, SIZE(), prompter(&ScriptedPrompter::new(vec![])))
         .await
-        .unwrap();
-    let (output, code) = collect(&mut stream).await;
-    assert_eq!(code, Some(1), "{output}");
+        .map(|_| ());
     assert!(
-        output.contains("Could not open the project folder"),
-        "{output}"
+        matches!(result, Err(ConnectError::FolderUnavailable(_))),
+        "{result:?}"
     );
 }
 
@@ -2029,8 +2028,8 @@ impl LoginSource for DemoLogin {
     fn login<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<Login, String>> {
         Box::pin(async { Ok(self.0.clone()) })
     }
-    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
-        Box::pin(async { Ok(LiveKey::of(&self.0)) })
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
+        Box::pin(async { Ok(SavedLiveKey::from_login(&self.0)) })
     }
 }
 
@@ -2163,9 +2162,12 @@ impl PrivateTmux {
             inner.push(' ');
             inner.push_str(arg);
         }
+        // The terminal `script` gives is named here: a test run may have no
+        // TERM, as in a CI step, and tmux attaches to no unknown terminal.
         std::process::Command::new("script")
             .args(["-qec", &inner, "/dev/null"])
             .env_remove("TMUX")
+            .env("TERM", "xterm-256color")
             .env("TMUX_TMPDIR", &self.sockets)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
@@ -2240,7 +2242,7 @@ impl LoginSource for NoBackground {
         Box::pin(async { Err("the verification must use the private lease".into()) })
     }
 
-    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, _: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async { Err("the verification must use the private lease".into()) })
     }
 }
@@ -2737,11 +2739,11 @@ async fn phase_hostile_folder(rig: &AttachRig) {
         .unwrap();
     let listing = String::from_utf8(output.stdout).unwrap();
     assert!(
-        // tmux writes a `$` of the path as `\$` when it lists it.
-        listing.contains(&format!(
-            "shared {}",
-            hostile.display().to_string().replace('$', "\\$")
-        )),
+        // tmux 3.4 writes a `$` of the path as `\$` when it lists it; 3.2,
+        // 3.3 and 3.5 write it as it is. The path has no backslash.
+        listing
+            .replace("\\$", "$")
+            .contains(&format!("shared {}", hostile.display())),
         "{listing}"
     );
     let with_semicolon = rig.create("semi", "/tmp/a;").await;
@@ -3095,6 +3097,10 @@ async fn sftp_snapshot_metadata_tells_missing_from_present_without_following_lin
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one interrupted staged upload, then its finish on a new connection"
+)]
 async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is_interrupted() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tauminus_app::ports::{TransferProgress, Upload};
@@ -3134,7 +3140,7 @@ async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is
     let contents = vec![0x55; 32 * 1024 * 1024];
     std::fs::write(&source, &contents).unwrap();
     let job = Upload {
-        local: source,
+        local: source.into(),
         remote: format!("{}/child", nested.work_path),
         host: "fixture".into(),
         destination_login: None,
@@ -3208,7 +3214,7 @@ async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is
 
 #[tokio::test]
 async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_times() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
     let Some(sshd_bin) = sshd_binary() else {
         return;
     };
@@ -3244,7 +3250,6 @@ async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_t
         .await
         .unwrap();
     let sftp = connection.open_sftp().await.unwrap();
-    use std::os::unix::fs::MetadataExt as _;
     for (mode, landing) in [
         (0o555, &home),
         (0o755, &home),
@@ -3266,7 +3271,7 @@ async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_t
         let source = client.scratch.path(&format!("source-{mode:o}"));
         std::fs::write(&source, b"child contents").unwrap();
         let job = tauminus_app::ports::Upload {
-            local: source,
+            local: source.into(),
             remote: format!("{}/child", stage.work_path),
             host: "fixture".into(),
             destination_login: None,

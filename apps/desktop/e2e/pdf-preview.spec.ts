@@ -198,7 +198,10 @@ test("opens both pages of the selected PDF offline, then opens a broken PDF", as
   await inspector.locator('[data-file-path="broken.pdf"]').click();
   await expect(page.getByRole("alert")).toHaveText("This PDF could not be opened.");
   await expect(preview).toHaveCount(0);
-  await page.getByRole("button", { name: "Back to terminal" }).click();
+  await page
+    .getByRole("region", { name: /^Editor: / })
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
   await expect(frame(page).terminalInput).toBeFocused();
   expect(outside).toEqual([]);
 });

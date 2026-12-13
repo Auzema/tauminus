@@ -64,7 +64,7 @@ describe("default shell", () => {
     expect(fakeInventory.launches[0]).toEqual({ host: null, shell: "/bin/bash" });
 
     app.settings.open({ group: "terminal" });
-    await page.getByRole("button", { name: /Default shell|bash/ }).click();
+    await page.getByRole("button", { name: "Default shell", exact: true }).click();
     await page.getByRole("option", { name: /fish/ }).click();
     await vi.waitFor(async () =>
       expect((await fakePreflight().get(null)).defaultShell).toBe("/usr/bin/fish"),

@@ -1,0 +1,206 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Edit host and Edit group, laid out as the reference's forms: short labels
+   above their fields, titled sections with a rule above, fields that belong
+   together side by side, and what a field takes in its tooltip. */
+.tm-host-form {
+  max-width: 600px;
+  padding: var(--tm-space-4);
+}
+.tm-hf-title {
+  margin: 0 0 var(--tm-space-2);
+  font-size: var(--tm-fs-lg);
+  font-weight: 600;
+}
+
+.tm-hf-section,
+details.tm-hf-more {
+  min-width: 0;
+  margin: var(--tm-space-3) 0 0;
+  padding: var(--tm-space-2) 0 0;
+  border: 0;
+  border-top: 1px solid var(--tm-line);
+}
+.tm-hf-section > legend,
+details.tm-hf-more > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--tm-space-1) 0 0;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+  font-weight: 600;
+}
+.tm-hf-section > legend > svg,
+details.tm-hf-more > summary > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--tm-dim);
+}
+details.tm-hf-more > summary {
+  margin-bottom: var(--tm-space-2);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+details.tm-hf-more > summary::-webkit-details-marker {
+  display: none;
+}
+/* A chevron after the title: right when closed, down when open. */
+details.tm-hf-more > summary::after {
+  width: 5px;
+  height: 5px;
+  margin-left: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  content: "";
+  transform: rotate(-45deg);
+  transition: transform var(--tm-dur-fast) var(--tm-ease);
+}
+details.tm-hf-more[open] > summary::after {
+  transform: rotate(45deg);
+}
+details.tm-hf-more:not([open]) {
+  padding-bottom: 0;
+}
+details.tm-hf-more:not([open]) > summary {
+  margin-bottom: 0;
+}
+
+.tm-hf-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-1);
+  min-width: 0;
+  margin: 0 0 var(--tm-space-3);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}
+.tm-hf-label {
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}
+/* What a blank field takes from its group, under the field. */
+.tm-hf-field > small {
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+.tm-hf-field .tm-select {
+  width: 100%;
+}
+.tm-hf-error {
+  color: var(--tm-red);
+  font-size: var(--tm-fs-xs);
+}
+.tm-hf-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--tm-space-3);
+}
+.tm-hf-row > * {
+  flex: 1;
+}
+.tm-hf-row > .tm-hf-narrow {
+  flex: 0 0 88px;
+}
+.tm-hf-row > .tm-hf-mid {
+  flex: 0 0 160px;
+}
+/* A field with buttons beside it: the buttons sit on the field's line. */
+.tm-hf-row.tm-hf-end {
+  align-items: flex-end;
+}
+.tm-hf-actions {
+  display: flex;
+  flex: none;
+  gap: var(--tm-space-2);
+  margin-bottom: var(--tm-space-3);
+}
+.tm-hf-actions .tm-btn svg {
+  width: 14px;
+  height: 14px;
+}
+/* One dim line; the long form is its tooltip. */
+.tm-hf-note {
+  margin: calc(-1 * var(--tm-space-1)) 0 var(--tm-space-3);
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+.tm-hf-warn {
+  color: var(--tm-amber);
+}
+.tm-hf-check {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  margin: 0 0 var(--tm-space-3);
+  font-size: var(--tm-fs-sm);
+}
+.tm-hf-inherited {
+  margin: 0 0 var(--tm-space-2);
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+.tm-hf-inherited p {
+  margin: 0;
+}
+.tm-hf-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-1);
+  font-size: var(--tm-fs-sm);
+}
+.tm-hf-list ol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tm-hf-add.tm-select {
+  align-self: flex-start;
+  width: auto;
+  min-width: 200px;
+  height: var(--tm-ctl-h-sm);
+  border-color: transparent;
+  background: var(--tm-fill);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+/* Port forwarding comes from the forwards feature; in this form it reads as
+   one more collapsible section. */
+.tm-host-form > details:not(.tm-hf-more) {
+  margin: var(--tm-space-3) 0 0;
+  padding: var(--tm-space-2) 0 0;
+  border: 0;
+  border-top: 1px solid var(--tm-line);
+  border-radius: 0;
+  background: none;
+}
+.tm-host-form > details:not(.tm-hf-more) > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+  font-weight: 600;
+  list-style: none;
+}
+.tm-host-form > details:not(.tm-hf-more) > summary::-webkit-details-marker {
+  display: none;
+}
+.tm-host-form > details:not(.tm-hf-more) > summary::after {
+  width: 5px;
+  height: 5px;
+  margin-left: 2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  content: "";
+  transform: rotate(-45deg);
+  transition: transform var(--tm-dur-fast) var(--tm-ease);
+}
+.tm-host-form > details[open]:not(.tm-hf-more) > summary::after {
+  transform: rotate(45deg);
+}

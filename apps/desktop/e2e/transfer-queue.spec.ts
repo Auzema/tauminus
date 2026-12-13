@@ -17,7 +17,8 @@ test("the status bar reopens running SFTP work and reveals the completed destina
   const dest = tools.getByRole("region", { name: "Destination", exact: true });
   await dest.getByRole("button", { name: "Connect to browse" }).click();
   await expect(dest.getByText("app.log", { exact: true })).toBeVisible();
-  const destinationHost = await dest.getByRole("combobox").inputValue();
+  const hostPicker = dest.getByRole("button", { name: "Destination host", exact: true });
+  const destinationHost = await hostPicker.getAttribute("data-value");
   expect(destinationHost).toBeTruthy();
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
   const summary = tools.getByRole("button", { name: /^Transfers / });
@@ -62,7 +63,7 @@ test("the status bar reopens running SFTP work and reveals the completed destina
   await expect(summary).toContainText("No running transfers");
   await expect(work).toHaveCount(0);
   await list.getByRole("button", { name: "Reveal notes.txt in destination" }).click();
-  await expect(dest.getByRole("combobox")).toHaveValue(destinationHost);
+  await expect(hostPicker).toHaveAttribute("data-value", destinationHost!);
   const connect = dest.getByRole("button", { name: "Connect to browse" });
   if (await connect.isVisible()) await connect.click();
   await expect(dest.getByRole("row").filter({ hasText: "notes.txt" })).toHaveAttribute(

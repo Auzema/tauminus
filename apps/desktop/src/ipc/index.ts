@@ -50,10 +50,6 @@ export {
   type EnvSpec,
   type ProtocolSpec,
   type GroupView,
-  type GuardClass,
-  type GuardFinding,
-  type GuardSpec,
-  type GuardVerdict,
   type HostInput,
   type HostLoginView,
   type HostMoveTarget,
@@ -62,6 +58,7 @@ export {
   type HostsClient,
   type HostsView,
   type ImportKind,
+  type PreviewImportKind,
   type SshConfigHost,
   type SshConfigImported,
   type SshConfigPreview,
@@ -69,6 +66,8 @@ export {
   type KeyReplacementSpec,
   type LinkLimitsSpec,
   type SettingsSpec,
+  type CsvField,
+  type CsvPreview,
   type CloudAsk,
   type CloudPreview,
 } from "./hosts.ts";
@@ -257,9 +256,7 @@ export async function agentsClient(): Promise<AgentsClient> {
 /** The guard client for this build; the `e2e` build keeps the guard in memory. */
 export async function guardClient(): Promise<GuardClient> {
   if (import.meta.env.MODE === "e2e") {
-    const { fakeGuard } = await import("./fake-guard.ts");
-    globalThis.tauminusFakeGuard = fakeGuard;
-    return fakeGuard;
+    return (await import("./fake-guard.ts")).fakeGuard;
   }
   return (await import("./guard.ts")).tauriGuard;
 }

@@ -1,6 +1,6 @@
 # ADR 0012: Broadcast input and snippets on many hosts
 
-- Status: accepted, amended to keep authentication input local, amended 2026-12-01 (no grid tab, one send gate)
+- Status: accepted, amended to keep authentication input local, amended 2026-12-01 (no grid tab, one send gate), amended 2026-12-11 (the prod guard is deferred to #814)
 - Date: 2026-10-23
 
 ## Context
@@ -218,3 +218,12 @@ in the report with its reason. The lookup is a map read, O(1) per target, so
   bypasses it.
 - A session in Unknown stays unreachable for automatic input until it has a
   status source. The report says what is tracked on that host.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-11 for issue #815. Each target still gets its text through its
+own `TerminalController.type` after the send gate, and the gate's rules stand.
+The per-pane guard question, the typed host name on a `prod` target and the
+**declined** result are deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814); a `prod` pane
+takes broadcast and snippet runs as any other pane.

@@ -56,6 +56,18 @@ import { editorTheme, highlightStyle } from "./theme.ts";
 /** Holds a document's language, which arrives after the document opens. */
 const language = new Compartment();
 const wrapping = new Compartment();
+const indentation = new Compartment();
+
+function indentExtensions(indent: Indent): Extension {
+  return [
+    indentUnit.of(indent.tabs ? "\t" : " ".repeat(indent.width)),
+    EditorState.tabSize.of(indent.width),
+  ];
+}
+
+export function indentEffect(indent: Indent): StateEffect<unknown> {
+  return indentation.reconfigure(indentExtensions(indent));
+}
 
 export function wrapEffect(on: boolean): StateEffect<unknown> {
   return wrapping.reconfigure(on ? EditorView.lineWrapping : []);
@@ -115,6 +127,15 @@ const tab: Command = (view) => {
   return true;
 };
 
+/** A fold mark: a chevron, shown on hover while open and always while folded (theme.ts). */
+function foldMarker(open: boolean): HTMLElement {
+  const mark = document.createElement("span");
+  mark.className = open ? "cm-fold-mark cm-fold-open" : "cm-fold-mark cm-fold-closed";
+  mark.textContent = "\u203a";
+  mark.title = open ? "Fold" : "Unfold";
+  return mark;
+}
+
 interface DocumentSetup {
   readonly text: string;
   /** The content's accessible name. */
@@ -124,6 +145,8 @@ interface DocumentSetup {
   readonly wrap?: boolean;
   /** Ctrl+S (Cmd+S on macOS), only while the editor has focus. */
   readonly save: () => void;
+  /** Alt+Z, as VS Code has it: soft wrap on or off for every open document. */
+  readonly toggleWrap?: () => void;
 }
 
 /** A document's state: its text, undo history and settings. O(text). */
@@ -141,11 +164,20 @@ export function createDocument(setup: DocumentSetup): EditorState {
               return true;
             },
           },
+          {
+            key: "Alt-z",
+            preventDefault: true,
+            run: () => {
+              if (!setup.toggleWrap) return false;
+              setup.toggleWrap();
+              return true;
+            },
+          },
         ]),
       ),
       lineNumbers(),
       highlightActiveLineGutter(),
-      foldGutter(),
+      foldGutter({ markerDOM: foldMarker }),
       highlightSpecialChars(),
       history(),
       drawSelection(),
@@ -166,8 +198,7 @@ export function createDocument(setup: DocumentSetup): EditorState {
       syntaxHighlighting(highlightStyle),
       editorTheme,
       wrapping.of(setup.wrap === false ? [] : EditorView.lineWrapping),
-      indentUnit.of(setup.indent.tabs ? "\t" : " ".repeat(setup.indent.width)),
-      EditorState.tabSize.of(setup.indent.width),
+      indentation.of(indentExtensions(setup.indent)),
       EditorState.readOnly.of(setup.readOnly),
       label.of(labelOf(setup.label, setup.readOnly)),
       language.of(plainIndent),

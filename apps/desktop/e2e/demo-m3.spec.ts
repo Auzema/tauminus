@@ -102,8 +102,10 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   const tools = page.getByRole("dialog", { name: "Host tools" });
   const openStatus = async () => {
     await ui.sidebar.getByRole("button", { name: "Host tools", exact: true }).click();
-    await tools.getByLabel("Target host").selectOption({ label: "dev-box" });
-    await expect(tools.getByLabel("Target host")).toHaveValue(hostKey.slice(2));
+    const target = tools.getByRole("button", { name: "Target host", exact: true });
+    await target.click();
+    await page.getByRole("option", { name: /^dev-box/u }).click();
+    await expect(target).toHaveAttribute("data-value", hostKey.slice(2));
   };
   const status = tools.locator('dl[aria-label="Status"]');
   const value = (label: string) => status.getByText(label, { exact: true }).locator("+ dd");

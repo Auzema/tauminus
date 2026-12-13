@@ -84,6 +84,7 @@ impl AgentRuntime for Fixed {
     ) -> BoxFuture<'a, Result<AgentStarted, AgentRuntimeError>> {
         Box::pin(async {
             Ok(AgentStarted {
+                recovered: false,
                 mode: None,
                 session: None,
                 key: key_b(),
@@ -107,6 +108,7 @@ impl AgentRuntime for Fixed {
     fn reconcile_one<'a>(
         &'a self,
         _: &'a HostRef,
+        _binding: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<Reconciled>, AgentRuntimeError>> {
         Box::pin(async { Ok(None) })
     }
@@ -407,7 +409,6 @@ impl Run {
                 journal_retry: JOURNAL_RETRY,
                 watched: watched.clone(),
             },
-            None,
         );
         let follower = sessions.install_follower(&web());
         let mut decoder = Decoder::new(web(), watched, None);
@@ -658,6 +659,7 @@ impl Run {
                         project: None,
                         folder: None,
                         executable: None,
+                        orchestration: None,
                     })
                     .await
                     .unwrap();

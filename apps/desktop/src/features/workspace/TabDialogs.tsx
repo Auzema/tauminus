@@ -10,29 +10,32 @@ import { createPortal } from "react-dom";
 
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
-import { LAYER_ATTR } from "@/design/focus.ts";
+import { LAYER_ATTR, useKeepFocusOnCaptionPress } from "@/design/focus.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
+import { ShareDialog } from "./ShareDialog.tsx";
 import { SessionInfoDialog } from "./SessionInfoDialog.tsx";
 import "./workspace-dialogs.css";
 
 export function TabDialogs({ shell }: { shell: Workbench }) {
-  const { closing, sessionInfo } = useSyncExternalStore(shell.subscribe, shell.getState);
+  const { closing, sessionInfo, sharing } = useSyncExternalStore(shell.subscribe, shell.getState);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
   const { tabs } = useSyncExternalStore(shell.workspace.subscribe, shell.workspace.getSnapshot);
   const closingTab = closing && tabs.find((t) => t.id === closing.tabId);
+  useKeepFocusOnCaptionPress(Boolean(closingTab && closing?.prompt));
   const closingPane =
     closing?.paneId === undefined ? undefined : shell.workspace.terminal(closing.paneId);
   const infoTab = sessionInfo === undefined ? undefined : tabs.find((t) => t.id === sessionInfo);
+  const shareTab = sharing === undefined ? undefined : tabs.find((t) => t.id === sharing);
   return (
     <>
       {closing &&
         closingTab &&
         (closing.prompt ? (
           createPortal(
-            <div className="fixed inset-0 z-50" {...{ [LAYER_ATTR]: "" }}>
+            <div className="tm-sheet-scrim bg-transparent" {...{ [LAYER_ATTR]: "" }}>
               <PromptDialog prompt={closing.prompt.prompt} onAnswer={closing.prompt.answer} />
             </div>,
             document.body,
@@ -43,9 +46,11 @@ export function TabDialogs({ shell }: { shell: Workbench }) {
             className="tm-workspace-dialog"
             destructive={closing.impact.defaultAction !== "detach"}
             title={
-              closing.paneId === undefined
-                ? `Close ${names.get(closingTab.id) || "Terminal"}?`
-                : `Close the ${paneLabel(closingPane)} pane?`
+              closing.paneId !== undefined
+                ? `Close the ${paneLabel(closingPane)} pane?`
+                : closing.also?.length
+                  ? `Close ${closing.also.length + 1} tabs?`
+                  : `Close ${names.get(closingTab.id) || "Terminal"}?`
             }
             description={shell.tabs.placeLabel(closingTab)}
             onClose={() => {
@@ -107,6 +112,7 @@ export function TabDialogs({ shell }: { shell: Workbench }) {
           </Dialog>
         ))}
       {infoTab && <SessionInfoDialog shell={shell} tab={infoTab} />}
+      {shareTab && <ShareDialog shell={shell} tab={shareTab} />}
     </>
   );
 }

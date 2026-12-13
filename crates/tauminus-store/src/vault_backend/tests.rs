@@ -84,6 +84,7 @@ fn identity(id: &str) -> Identity {
         certificate: None,
         public_key: Some("ssh-ed25519 AAAA deploy@host".into()),
         sync: false,
+        device_only: false,
         references: SecretRefs::default(),
     }
 }
@@ -166,6 +167,36 @@ fn certificates_are_separate_from_the_identity_records_an_older_vault_lists() {
             .get("cert-signed")
             .is_none()
     );
+}
+
+#[test]
+fn a_device_only_identity_keeps_its_mark_in_a_record_an_older_vault_ignores() {
+    let (_dir, backend) = backend(Arc::default());
+    let password = secret("correct horse");
+    let mut open = backend.create(&password).unwrap();
+    let mut token = identity("token");
+    token.device_only = true;
+    open.put_identity(&token).unwrap();
+    open.put_identity(&identity("plain")).unwrap();
+    open.save().unwrap();
+    let raw = backend.file.open_with_password(b"correct horse").unwrap();
+    // The identity record keeps the fields an older build reads; the mark is beside it.
+    let record: serde_json::Value =
+        serde_json::from_slice(raw.get("identity-token").unwrap()).unwrap();
+    assert_eq!(
+        record.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["name", "password", "privateKey", "publicKey", "user"]
+    );
+    assert!(raw.get("local-token").is_some());
+    assert!(raw.get("local-plain").is_none());
+    let mut reopened = backend.unlock(&password).unwrap();
+    assert_eq!(reopened.identity("token").unwrap(), Some(token.clone()));
+    assert!(!reopened.identity("plain").unwrap().unwrap().device_only);
+    // Removing the identity removes its mark.
+    assert!(reopened.remove_identity("token"));
+    reopened.save().unwrap();
+    let raw = backend.file.open_with_password(b"correct horse").unwrap();
+    assert!(raw.get("local-token").is_none());
 }
 
 #[test]

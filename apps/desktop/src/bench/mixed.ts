@@ -12,9 +12,52 @@ import { paneIds } from "@/features/workspace/layout.ts";
 const now = () => Math.round(performance.timeOrigin + performance.now());
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+export function isWindowsHome(home: string): boolean {
+  return /^[A-Za-z]:\\/.test(home);
+}
+
+export function joinLocalPath(home: string, ...parts: string[]): string {
+  return [home.replace(/[/\\]+$/, ""), ...parts].join(isWindowsHome(home) ? "\\" : "/");
+}
+
+export function mixedAgentCommand(home: string): { executable: string; args: string[] } {
+  return {
+    executable: joinLocalPath(home, isWindowsHome(home) ? "mixed-agent.exe" : "mixed-agent"),
+    args: ["flood", "agent", "240"],
+  };
+}
+
+export function remotePayloadPath(remoteHome: string): string {
+  return `${remoteHome.replace(/\/+$/, "")}/source/payload.bin`;
+}
+
+const CURSOR_QUERY = "\x1b[6n";
+
+/** Count DSR cursor-position queries across an output chunk and retain the max-3-char split tail. */
+export function consumeCursorQueries(
+  previousTail: string,
+  chunk: string,
+): { queries: number; tail: string } {
+  const text = `${previousTail}${chunk}`;
+  let queries = 0;
+  let searchFrom = 0;
+  while (true) {
+    const match = text.indexOf(CURSOR_QUERY, searchFrom);
+    if (match === -1) break;
+    queries += 1;
+    searchFrom = match + CURSOR_QUERY.length;
+  }
+  return {
+    queries,
+    tail: text.slice(searchFrom).slice(-(CURSOR_QUERY.length - 1)),
+  };
+}
+
 async function scratchHome(files: Pick<FilesClient, "localHome">) {
   const home = await files.localHome();
-  if (!/\/tauminus-mixed-[\w-]+\/home$/.test(home))
+  const posix = /^(?:\/(?:.+\/)?)tauminus-mixed-[\w-]+\/home$/;
+  const windows = /^[A-Za-z]:\\(?:[^/]+\\)?tauminus-mixed-[\w-]+\\home$/;
+  if (!posix.test(home) && !windows.test(home))
     throw new Error("Mixed load requires the runner's private HOME");
   return home;
 }
@@ -86,6 +129,17 @@ export async function mixedLoad<T>(
   let session: TerminalSession | undefined;
   let sftp: number | undefined;
   let transfer: number | undefined;
+  let cursorQueries = 0;
+  let answeredQueries = 0;
+  let outputTail = "";
+  const decoder = new TextDecoder();
+  const answerCursorQueries = () => {
+    if (!session) return;
+    while (answeredQueries < cursorQueries) {
+      answeredQueries += 1;
+      void session.write("\x1b[1;1R").catch(() => {});
+    }
+  };
   try {
     session = await tauriSessions.open(
       {
@@ -98,20 +152,24 @@ export async function mixedLoad<T>(
           hostId: null,
           projectId: null,
           folder: home,
-          executable: `${home}/mixed-agent`,
-          args: [],
+          ...mixedAgentCommand(home),
         }),
       },
       { cols: 80, rows: 24 },
       {
         onOutput(data) {
           outputBytes += data.byteLength;
+          const next = consumeCursorQueries(outputTail, decoder.decode(data, { stream: true }));
+          cursorQueries += next.queries;
+          outputTail = next.tail;
+          answerCursorQueries();
         },
         onExit() {
           exited = true;
         },
       },
     );
+    answerCursorQueries();
     if (!session.agentKey) throw new Error("Mixed-load agent opened without a key");
     const agent = agentKeyId(session.agentKey);
     const working = () => {
@@ -124,19 +182,27 @@ export async function mixedLoad<T>(
         row.source === "osc7501"
       );
     };
-    const readyBy = now() + 20_000;
+    const readyBy = now() + 45_000;
     while (!working() && now() < readyBy) {
       if (exited) break;
       // oxlint-disable-next-line no-await-in-loop -- wait for native list evidence from this process
       await sleep(100);
     }
-    if (!working()) throw new Error("The fixture agent did not report Working through its PTY");
-    sftp = (await files.open(host.id, async () => ({ kind: "cancel" }))).id;
+    if (!working()) {
+      const snapshot = shell.agentSessions
+        ?.getSnapshot()
+        .rows.find((r) => agentKeyId(r.key) === agent);
+      throw new Error(
+        `The fixture agent did not report Working through its PTY (exited=${exited}, outputBytes=${outputBytes}, row=${JSON.stringify(snapshot ?? null)})`,
+      );
+    }
+    const opened = await files.open(host.id, async () => ({ kind: "cancel" }));
+    sftp = opened.id;
     transfer = await files.copyFile({
       from: sftp,
-      path: `${home}/source/payload.bin`,
+      path: remotePayloadPath(opened.home),
       to: null,
-      into: `${home}/received`,
+      into: joinLocalPath(home, "received"),
       name: "payload.bin",
       replace: null,
     });

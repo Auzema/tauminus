@@ -82,6 +82,30 @@ const OUTPUT_CAP: u64 = 64 * 1024;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OsPorts;
 
+impl OsPorts {
+    /// Check the IPv4 loopback endpoint without retaining the socket or returning owner data.
+    ///
+    /// # Errors
+    /// Returns the socket error when occupancy could not be established.
+    pub async fn loopback_port_in_use(port: std::num::NonZeroU16) -> std::io::Result<bool> {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port.get()));
+        match bind_socket(address) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => Ok(true),
+            // Windows also uses WSAEACCES for an exclusive listener. A reserved
+            // port alone is insufficient evidence of a conflict with another service.
+            Err(error) if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied => {
+                if Self.owner(address.ip(), port.get()).await.is_some() {
+                    Ok(true)
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl LocalPorts for OsPorts {
     fn owner(&self, address: IpAddr, port: u16) -> BoxFuture<'_, Option<ProcessName>> {
         Box::pin(async move {

@@ -75,7 +75,7 @@ export function PaneFailure({
         role="alert"
         data-class={klass}
         className={`w-[min(560px,100%)] rounded-lg border p-4 text-sm ${
-          danger ? "border-red-500/60 bg-red-500/10" : "border-current/15"
+          danger ? "border-danger-line bg-danger-bg" : "border-current/15"
         }`}
       >
         <h2 className="mb-2 font-semibold">{heading(code, klass, target, sessionOnHost)}</h2>

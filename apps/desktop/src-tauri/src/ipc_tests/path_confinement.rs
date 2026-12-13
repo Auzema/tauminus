@@ -9,6 +9,10 @@
 use super::*;
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one confined project checked through every file command"
+)]
 fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
     let streamed = Arc::clone(&captured);
@@ -68,8 +72,9 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
 
     // fs_list: refuses .., outside absolute directory, and symlinked directory.
     let mut list_escapes = vec!["../outside".to_owned(), outside_dir_abs];
-    #[cfg(unix)]
-    list_escapes.push("escape_dir".to_owned());
+    if cfg!(unix) {
+        list_escapes.push("escape_dir".to_owned());
+    }
     for bad in &list_escapes {
         let err = call(
             &app,
@@ -83,8 +88,7 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     // fs_stat, fs_read, fs_read_range, fs_write: refuse .., outside absolute,
     // direct file symlink, and path through symlinked directory.
     let mut file_escapes = vec!["../outside/outside.txt".to_owned(), outside_abs.clone()];
-    #[cfg(unix)]
-    {
+    if cfg!(unix) {
         file_escapes.push("escape_link.txt".to_owned());
         file_escapes.push("escape_dir/outside.txt".to_owned());
     }
@@ -158,8 +162,9 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
 
     // fs_create: refuses .., outside absolute path, and creating through a symlinked directory.
     let mut create_escapes = vec!["../outside/created.txt".to_owned(), outside_new_abs];
-    #[cfg(unix)]
-    create_escapes.push("escape_dir/created.txt".to_owned());
+    if cfg!(unix) {
+        create_escapes.push("escape_dir/created.txt".to_owned());
+    }
     for bad in &create_escapes {
         for kind in ["file", "dir"] {
             let err = call(
@@ -177,8 +182,9 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
 
     // fs_rename: refuses escaping `from` and escaping `to`.
     let mut rename_from_escapes = vec!["../outside/outside.txt".to_owned(), outside_abs];
-    #[cfg(unix)]
-    rename_from_escapes.push("escape_dir/outside.txt".to_owned());
+    if cfg!(unix) {
+        rename_from_escapes.push("escape_dir/outside.txt".to_owned());
+    }
     for bad in &rename_from_escapes {
         let err = call(
             &app,
@@ -198,8 +204,9 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     }
 
     let mut rename_to_escapes = vec!["../outside/moved.txt".to_owned(), outside_moved_abs];
-    #[cfg(unix)]
-    rename_to_escapes.push("escape_dir/moved.txt".to_owned());
+    if cfg!(unix) {
+        rename_to_escapes.push("escape_dir/moved.txt".to_owned());
+    }
     for bad in &rename_to_escapes {
         let err = call(
             &app,
@@ -238,8 +245,9 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     }
 
     let mut copy_to_escapes = vec!["../outside/copied.txt".to_owned(), outside_copied_abs];
-    #[cfg(unix)]
-    copy_to_escapes.push("escape_dir/copied.txt".to_owned());
+    if cfg!(unix) {
+        copy_to_escapes.push("escape_dir/copied.txt".to_owned());
+    }
     for bad in &copy_to_escapes {
         let err = call(
             &app,
@@ -264,6 +272,10 @@ fn fs_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one confined project checked through every Git command"
+)]
 fn git_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     let (app, scratch) = app("git-path-confinement");
     let repo_root = scratch.0.join("repo");
@@ -294,7 +306,8 @@ fn git_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
     let outside_abs = outside_file.to_string_lossy().into_owned();
 
     // Lexical escapes (`..` and outside absolute paths) are refused immediately
-    // with `invalid_argument` by git_diff, git_stage, and git_unstage.
+    // with `invalid_argument` by git_diff, git_stage, git_unstage, git_rollback
+    // and git_ignored.
     for bad in ["../outside/outside.txt", outside_abs.as_str()] {
         let diff_err = call(
             &app,
@@ -310,7 +323,7 @@ fn git_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         let stage_err = call(
             &app,
             "git_stage",
-            json!({ "projectId": project_id, "paths": [bad] }),
+            json!({ "projectId": project_id, "review": git_test_review(&repo_root), "paths": [bad] }),
         )
         .unwrap_err();
         assert_eq!(
@@ -321,12 +334,34 @@ fn git_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         let unstage_err = call(
             &app,
             "git_unstage",
-            json!({ "projectId": project_id, "paths": [bad] }),
+            json!({ "projectId": project_id, "review": git_test_review(&repo_root), "paths": [bad] }),
         )
         .unwrap_err();
         assert_eq!(
             unstage_err["code"], "invalid_argument",
             "git_unstage allowed {bad}"
+        );
+
+        let rollback_err = call(
+            &app,
+            "git_rollback",
+            json!({ "projectId": project_id, "review": git_test_review(&repo_root), "paths": [bad] }),
+        )
+        .unwrap_err();
+        assert_eq!(
+            rollback_err["code"], "invalid_argument",
+            "git_rollback allowed {bad}"
+        );
+
+        let ignored_err = call(
+            &app,
+            "git_ignored",
+            json!({ "projectId": project_id, "paths": [bad] }),
+        )
+        .unwrap_err();
+        assert_eq!(
+            ignored_err["code"], "invalid_argument",
+            "git_ignored allowed {bad}"
         );
     }
 
@@ -350,7 +385,7 @@ fn git_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         let stage_err = call(
             &app,
             "git_stage",
-            json!({ "projectId": project_id, "paths": [symlink_escape] }),
+            json!({ "projectId": project_id, "review": git_test_review(&repo_root), "paths": [symlink_escape] }),
         )
         .unwrap_err();
         assert_eq!(
@@ -361,7 +396,7 @@ fn git_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
         let unstage_err = call(
             &app,
             "git_unstage",
-            json!({ "projectId": project_id, "paths": [symlink_escape] }),
+            json!({ "projectId": project_id, "review": git_test_review(&repo_root), "paths": [symlink_escape] }),
         )
         .unwrap_err();
         assert_eq!(
@@ -374,6 +409,10 @@ fn git_ipc_refuses_dotdot_outside_absolute_and_symlink_escapes() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one confined project checked through every transfer command"
+)]
 fn transfer_and_file_ipc_refuses_dotdot_and_escape_paths() {
     let (app, scratch) = app("transfer-path-confinement");
     let root = scratch.0.join("root");
@@ -394,7 +433,11 @@ fn transfer_and_file_ipc_refuses_dotdot_and_escape_paths() {
     let dotdot_win = format!(r"{root_str}\..\outside\outside.txt");
     let dotdot_rel = "../outside/outside.txt";
 
-    let assert_refused = |cmd: &str, args: Value| {
+    let plan = app
+        .state::<crate::files::grants::TransferGrants>()
+        .selected_plan(&inside_file, &root);
+    let assert_refused = |cmd: &str, mut args: Value| {
+        args["plan"] = json!(plan);
         let err = call(&app, cmd, args).unwrap_err();
         assert_eq!(
             err["code"], "invalid_argument",

@@ -143,6 +143,28 @@ describe("PlayerCore", () => {
     expect(await core.search("good", 0)).toEqual({ hits: [], matched: 1, total: 2 });
   });
 
+  it("pages recognized markers in order and keeps terminal data and malformed markers out", () => {
+    const header = '{"version":2,"width":80,"height":24}';
+    const lines = Array.from({ length: 105 }, (_, i) =>
+      JSON.stringify([i, "m", "tauminus:tool:Read"]),
+    );
+    const cast = Cast.parse(
+      encoder.encode(
+        [
+          header,
+          '[0,"o","tauminus:guard-approved"]',
+          ...lines,
+          '[106,"m","ordinary bookmark"]',
+          '[107,"m","tauminus:guard-denied"',
+        ].join("\n"),
+      ),
+    );
+    expect(cast.markerIndices.length).toBe(105);
+    expect(cast.timeline(0)).toHaveLength(100);
+    expect(cast.timeline(100).map((m) => m.time)).toEqual([100, 101, 102, 103, 104]);
+    expect(cast.timeline(105)).toEqual([]);
+  });
+
   it("reads a cast with lines that are not events, and a resize", () => {
     const cast = Cast.parse(
       encoder.encode(

@@ -1,0 +1,19 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* InfoTip: a small focusable "i" whose tooltip is its name. Settings and
+   Host tools both use it. */
+.tm-set-info {
+  display: inline-flex;
+  color: var(--tm-dim);
+}
+
+.tm-set-info:hover,
+.tm-set-info:focus-visible {
+  color: var(--tm-text2);
+}
+
+.tm-set-info > svg {
+  width: 13px;
+  height: 13px;
+}

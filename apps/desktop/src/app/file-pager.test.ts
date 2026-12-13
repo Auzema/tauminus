@@ -42,11 +42,11 @@ function fixture() {
   const outside = join(base, "project-other");
   const tools = join(base, "bin");
   for (const dir of [root, inside, outside, tools]) mkdirSync(dir);
-  // Minimal host PATH deliberately has no Python. Real less streams to the pipe.
+  // Minimal host PATH deliberately has no Python and no base64 (a BusyBox build
+  // may lack the applet). Real less streams to the pipe.
   if (!windows) {
     for (const name of [
       "awk",
-      "base64",
       "cat",
       "dd",
       "gzip",
@@ -208,3 +208,22 @@ it.skipIf(process.platform !== "linux" || !["arm64", "x64"].includes(process.arc
     expect(denied.stderr.toString()).toContain("verification failed");
   },
 );
+
+it.skipIf(windows)("refuses a project word that is not whole padded base64", () => {
+  const { base, tools } = fixture();
+  const script = readFileSync(new URL("./file-pager.sh", import.meta.url), "utf8");
+  const file = Buffer.from("notes").toString("base64");
+  for (const word of ["L3Byb2plY3Q", "L3By*2plY3Q=", "L3=yb2plY3Q=", "QQ=A", "===="]) {
+    const result = spawnSync("/bin/sh", ["-s", "--", word, file], {
+      cwd: base,
+      env: { ...process.env, PATH: tools, HOME: base },
+      input: script,
+      timeout: 15000,
+    });
+    expect([word, result.status, result.stderr.toString()]).toEqual([
+      word,
+      1,
+      "Invalid project root\n",
+    ]);
+  }
+});

@@ -46,6 +46,8 @@ it("passes the confirmed launch request and exact cleanup receipt through the ge
   mockIPC((command, args) => {
     calls.push([command, args]);
     switch (command) {
+      case "cloud_machine_providers":
+        return ["digitalocean"];
       case "cloud_machine_scopes":
         return [scope];
       case "cloud_machine_forget":
@@ -62,6 +64,7 @@ it("passes the confirmed launch request and exact cleanup receipt through the ge
         throw new Error(`Unexpected command ${command}`);
     }
   });
+  await expect(tauriCloudMachines.providers()).resolves.toEqual(["digitalocean"]);
   await expect(tauriCloudMachines.scopes()).resolves.toEqual([scope]);
   await expect(tauriCloudMachines.forget(scope)).resolves.toBeUndefined();
   await expect(tauriCloudMachines.list(scope)).resolves.toEqual({
@@ -73,11 +76,12 @@ it("passes the confirmed launch request and exact cleanup receipt through the ge
   await expect(tauriCloudMachines.ssh(receipt)).resolves.toEqual(ssh);
   await expect(tauriCloudMachines.terminate(receipt)).rejects.toMatchObject({ code: "cancelled" });
   expect(calls).toEqual([
+    ["cloud_machine_providers", {}],
     ["cloud_machine_scopes", {}],
     ["cloud_machine_forget", { scope }],
     ["cloud_machine_list", { scope }],
     ["cloud_machine_create", { ask }],
-    ["cloud_machine_ssh", { machine }],
+    ["cloud_machine_ssh", { machine, consoleLine: null }],
     ["cloud_machine_terminate", { machine }],
   ]);
 });

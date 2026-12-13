@@ -42,7 +42,7 @@ async fn syncs_on_unlock_on_a_tick_and_after_edits_settle() {
         let reports = Arc::clone(&reports);
         move |status| {
             if !status.running {
-                *reports.lock().unwrap() += 1
+                *reports.lock().unwrap() += 1;
             }
         }
     }));

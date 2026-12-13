@@ -12,11 +12,13 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Tauminus",
         "width": 1200,
         "height": 760,
         "minWidth": 480,
-        "minHeight": 320
+        "minHeight": 320,
+        "decorations": false
       }
     ],
     "withGlobalTauri": false,

@@ -4,6 +4,9 @@
 import { Channel } from "@tauri-apps/api/core";
 
 import {
+  type CsvField,
+  type CsvPreview,
+  type CsvImported,
   type CloudAsk,
   type CloudPreview,
   type CloudResult,
@@ -12,10 +15,6 @@ import {
   type ProtocolSpec,
   type EnvSpec,
   type GroupView,
-  type GuardClass,
-  type GuardFinding,
-  type GuardSpec,
-  type GuardVerdict,
   type HostInput,
   type ForwardEditSpec,
   type HostLoginView,
@@ -39,6 +38,8 @@ import {
 import { type PromptHandler, SessionCommandError, promptChannel } from "./sessions.ts";
 
 export type {
+  CsvField,
+  CsvPreview,
   CloudAsk,
   CloudPreview,
   EncodingSpec,
@@ -46,10 +47,6 @@ export type {
   EnvSpec,
   GroupInput,
   GroupView,
-  GuardClass,
-  GuardFinding,
-  GuardSpec,
-  GuardVerdict,
   HostInput,
   HostMoveTarget,
   HostLoginView,
@@ -66,6 +63,8 @@ export type {
   SshConfigPreview,
   SshConfigState,
 };
+
+export type PreviewImportKind = "csv" | "mobaXterm" | "putty";
 
 /** Saved hosts. Every change returns the whole list. */
 export interface HostsClient {
@@ -123,7 +122,13 @@ export interface HostsClient {
    * the system's dialog, or PuTTY's own sessions. `null` when nothing was
    * picked.
    */
-  importFrom(kind: ImportKind): Promise<ImportResult | null>;
+  csvPreview(): Promise<CsvPreview | null>;
+  mobaPreview(): Promise<CsvPreview | null>;
+  puttyPreview(): Promise<CsvPreview>;
+  csvRemap(token: number, fields: (CsvField | null)[]): Promise<CsvPreview>;
+  csvDiscard(token: number): Promise<void>;
+  csvImport(token: number, chosen: number[]): Promise<CsvImported>;
+  importFrom(kind: Exclude<ImportKind, PreviewImportKind>): Promise<ImportResult | null>;
   /**
    * Lists a cloud account through its provider's CLI and shows what an
    * import would do; nothing is saved.
@@ -131,11 +136,6 @@ export interface HostsClient {
   cloudPreview(ask: CloudAsk): Promise<CloudPreview>;
   /** Imports what the preview with `token` showed. */
   cloudImport(token: number): Promise<CloudResult>;
-  /**
-   * Checks the readings of a command line about to run on a saved host
-   * against its prod guard. `incomplete` comes from the first.
-   */
-  checkCommand(hostId: string, lines: string[]): Promise<GuardVerdict>;
 }
 
 type Result<T> = Promise<
@@ -185,7 +185,14 @@ export const tauriHosts: HostsClient = {
     return outcome.done;
   },
   importFrom: (kind) => unwrap(commands.hostsImportFrom(kind)),
+  csvPreview: () => unwrap(commands.csvPreview()),
+  mobaPreview: () => unwrap(commands.mobaPreview()),
+  puttyPreview: () => unwrap(commands.puttyPreview()),
+  csvRemap: (token, fields) => unwrap(commands.csvRemap(token, fields)),
+  csvDiscard: async (token) => {
+    await unwrap(commands.csvDiscard(token));
+  },
+  csvImport: (token, chosen) => unwrap(commands.csvImportChosen(token, chosen)),
   cloudPreview: (ask) => unwrap(commands.cloudPreview(ask)),
   cloudImport: (token) => unwrap(commands.cloudImport(token)),
-  checkCommand: (hostId, lines) => unwrap(commands.guardCheck(hostId, lines)),
 };

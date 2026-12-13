@@ -646,9 +646,8 @@ async fn a_preview_marks_what_another_window_added_or_removed_since() {
     assert_eq!(done.result.skipped_count, 0);
 }
 
-/// A book whose host `database` is at guard policy revision 3, over a file
-/// an older build (format 14, which keeps no revisions) wrote since: taking
-/// the file in would need a repair save. The file's bytes are returned.
+/// A book with the host `database`, over a file an older build (format
+/// 14) wrote since with another host added. The file's bytes are returned.
 async fn behind_a_legacy_file(file: &std::path::Path) -> (HostBook, Vec<u8>) {
     let book = HostBook::open(Arc::new(tauminus_store::JsonHostStore::new(
         file.to_owned(),
@@ -662,21 +661,6 @@ async fn behind_a_legacy_file(file: &std::path::Path) -> (HostBook, Vec<u8>) {
     );
     let id = host.id.clone();
     book.edit(|i| i.put_host(host)).await.unwrap();
-    for pattern in ["drop *", "rm -rf *"] {
-        book.edit(|i| {
-            let mut host = i.host(&id).unwrap().clone();
-            host.settings.guard = tauminus_domain::GuardSettings::new(
-                Some(true),
-                vec![],
-                vec![tauminus_domain::Pattern::parse(pattern).unwrap()],
-            )
-            .unwrap();
-            i.put_host(host)
-        })
-        .await
-        .unwrap();
-    }
-    assert_eq!(book.policy_revision(&id).await.unwrap().get(), 3);
     let legacy = format!(
         r#"{{"version":14,"hosts":[{{"id":"{}","label":"database","address":"db.internal"}},{{"id":"legacy-storage","label":"storage","address":"192.168.1.20"}}]}}"#,
         id.as_str()
@@ -686,13 +670,13 @@ async fn behind_a_legacy_file(file: &std::path::Path) -> (HostBook, Vec<u8>) {
 }
 
 /// A preview reads the file and writes nothing (ADR 0032), even when
-/// another build's older file would need its policy revisions repaired.
+/// another build wrote it in an older format. The book takes the file's list
+/// in, in memory.
 #[tokio::test]
 async fn a_preview_of_a_legacy_file_leaves_its_bytes() {
     let dir = Scratch::new("legacy");
     let file = dir.0.join("hosts.json");
     let (book, legacy) = behind_a_legacy_file(&file).await;
-    let held = book.snapshot().await;
     let import = ConfigImport::default();
 
     let shown = preview(&import, &book, &config()).await.unwrap();
@@ -708,5 +692,5 @@ async fn a_preview_of_a_legacy_file_leaves_its_bytes() {
         "marked against the file"
     );
     assert_eq!(std::fs::read(&file).unwrap(), legacy);
-    assert_eq!(book.snapshot().await, held);
+    assert_eq!(book.snapshot().await.hosts().count(), 2);
 }

@@ -421,8 +421,12 @@ impl LoginSource for MovingLogins {
         let id = host.to_string();
         Box::pin(async move { Ok(login(&id, if odd { "b.internal" } else { "a.internal" })) })
     }
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
-        Box::pin(async move { self.login(host).await.map(|login| LiveKey::of(&login)) })
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
+        Box::pin(async move {
+            self.login(host)
+                .await
+                .map(|login| SavedLiveKey::from_login(&login))
+        })
     }
 }
 

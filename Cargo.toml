@@ -7,7 +7,7 @@ members = ["crates/*", "apps/desktop/src-tauri", "xtask"]
 default-members = ["crates/*", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-or-later"
@@ -21,6 +21,8 @@ portable-pty = { path = "vendor/portable-pty" }
 # 0.65.4 offers no way to queue channel data without waiting; see
 # vendor/russh/PATCHES.md.
 russh = { path = "vendor/russh" }
+# Wry owns the native request streams. See vendor/wry/PATCHES.md.
+wry = { path = "vendor/wry" }
 
 [workspace.dependencies]
 # Internal crates
@@ -49,7 +51,7 @@ anyhow = "1.0.104"
 # The OS clipboard, text only; WebKitGTK refuses navigator.clipboard reads.
 arboard = { version = "3.7.0", default-features = false }
 portable-pty = "0.9.0"
-# HTTPS for the S3 sync target and GitHub avatars, nothing else. No default
+# HTTPS for the S3 sync target, GitHub avatars and managed VM operator. No default
 # features: no proxy from the environment, no charset guessing, and rustls
 # on ring, which russh already brings, instead of aws-lc.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
@@ -84,6 +86,7 @@ tauri-plugin-notification = "2.7.0"
 # The native file picker for files sent to `rz` (ADR 0026), opened from
 # Rust only: the webview is granted none of its commands.
 tauri-plugin-dialog = "2.8.3"
+tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = { version = "2.14.0", default-features = false, features = ["rustls-tls"] }
 # Opens http and https links from the terminal in the default browser.
 open = "5.4.4"
@@ -122,8 +125,8 @@ todo = "deny"
 undocumented_unsafe_blocks = "deny"
 unimplemented = "deny"
 
-# The guard broker hashes its own binary at start, which takes seconds with
-# an unoptimised SHA-256 over a debug build; tests start many brokers.
+# The helper installer hashes the bundled helper (up to 3 MiB), which is slow
+# with an unoptimised SHA-256 in a debug build; its tests do it many times.
 [profile.dev.package.sha2]
 opt-level = 3
 

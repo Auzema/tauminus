@@ -1319,16 +1319,12 @@ async fn hosts_scope_reenabled_merges_edits_from_both_devices() {
         .put_host(new_host("h2", "Edited on B", "two.test"))
         .unwrap();
     right = sync_projects(&b.remote, right).await.data;
-    assert!(
-        right
-            .hosts
-            .same_lists(&hosts("Original one", "Edited on B"))
-    );
+    assert_eq!(right.hosts, hosts("Original one", "Edited on B"));
 
     // Publish an enabled record while A observes B's new object with hosts off.
     left.snippets.put(snippet("s1", "pwd")).unwrap();
     left = sync_projects(&a.remote, left).await.data;
-    assert!(left.hosts.same_lists(&hosts("Edited on A", "Original two")));
+    assert_eq!(left.hosts, hosts("Edited on A", "Original two"));
     let omitted = published_scope_doc(&a);
     assert!(omitted.records.contains_key("snippet:s1"));
     assert!(!omitted.records.keys().any(|key| {
@@ -1338,12 +1334,12 @@ async fn hosts_scope_reenabled_merges_edits_from_both_devices() {
     left.preferences.records.hosts = true;
     let left = sync_projects(&a.remote, left).await.data;
     let expected = hosts("Edited on A", "Edited on B");
-    assert!(left.hosts.same_lists(&expected));
+    assert_eq!(left.hosts, expected);
     let published = lists_of(&published_scope_doc(&a)).unwrap().0;
-    assert!(published.hosts.same_lists(&expected));
+    assert_eq!(published.hosts, expected);
     assert_eq!(published.snippets, left.snippets);
     let right = sync_projects(&b.remote, right).await.data;
-    assert!(right.hosts.same_lists(&expected));
+    assert_eq!(right.hosts, expected);
 }
 
 #[tokio::test]
@@ -1387,7 +1383,7 @@ async fn snippets_scope_reenabled_merges_edits_from_both_devices() {
     assert_eq!(left.snippets, expected);
     let published = lists_of(&published_scope_doc(&a)).unwrap().0;
     assert_eq!(published.snippets, expected);
-    assert!(published.hosts.same_lists(&left.hosts));
+    assert_eq!(published.hosts, left.hosts);
     let right = sync_projects(&b.remote, right).await.data;
     assert_eq!(right.snippets, expected);
 }

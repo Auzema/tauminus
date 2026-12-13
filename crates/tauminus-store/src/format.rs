@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The file format, versions 1 to 19. Domain types stay free of serde; these types
+//! The file format, versions 1 to 20. Domain types stay free of serde; these types
 //! translate at the boundary and validate everything they read.
 
 use std::path::PathBuf;
@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauminus_domain::{
     AuthMethod, Bind, BindAddress, Destination, Encoding, EnvVar, Forward, ForwardId, ForwardRule,
-    Group, GroupId, GuardSettings, Hop, Host, HostId, HostName, IdentityAgent, IdentityId,
-    Inventory, Label, MAX_HOSTS, Origin, Pattern, PolicyRevision, ProjectId, Protocol, Route,
-    Settings, SnippetId, Tag, TriggerSetId, UserName,
+    Group, GroupId, Hop, Host, HostId, HostName, IdentityAgent, IdentityId, Inventory, Label,
+    MAX_HOSTS, Origin, ProjectId, Protocol, Route, Settings, SnippetId, Tag, TriggerSetId,
+    UserName,
 };
 
 /// Bump when a change would make an older build misread the file. An older
@@ -35,7 +35,9 @@ use tauminus_domain::{
 /// they held once ([`TmuxLeftover`]) and never writes them. Every save writes
 /// version 18, which adds optional host notes and favourite flags.
 /// Version 19 supports interface zones on IPv6 tunnel destinations.
-pub(crate) const VERSION: u32 = 19;
+/// Version 20 drops the prod guard settings and the policy revisions
+/// (#815): a file of any older version reads them and drops them.
+pub(crate) const VERSION: u32 = 20;
 /// The oldest version this build reads.
 const VERSION_OLDEST: u32 = 1;
 
@@ -50,15 +52,10 @@ struct File {
     /// Saved sidebar host order (version 16).
     #[serde(rename = "hostOrder", default, skip_serializing_if = "Vec::is_empty")]
     host_order: Vec<String>,
-    /// The highest policy revision this device has handed out (version
-    /// 15). Absent in an older file, which reads it as the highest
-    /// revision a host holds.
-    #[serde(
-        default,
-        rename = "policyHighWater",
-        skip_serializing_if = "Option::is_none"
-    )]
-    policy_high_water: Option<u64>,
+    /// Written by versions 15 to 19 for the prod guard: read and
+    /// dropped, never written.
+    #[serde(default, rename = "policyHighWater", skip_serializing)]
+    _policy_high_water: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,9 +95,10 @@ struct HostRecord {
     /// `telnet`; absent is SSH.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     protocol: Option<ProtocolRecord>,
-    /// The guard policy's revision, absent at the first (version 15).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    policy_revision: Option<u64>,
+    /// Written by versions 15 to 19 for the prod guard: read and
+    /// dropped, never written.
+    #[serde(default, rename = "policyRevision", skip_serializing)]
+    _policy_revision: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -159,8 +157,10 @@ struct SettingsRecord {
     /// As `IdentityAgent` writes it: `none`, `SSH_AUTH_SOCK` or a path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity_agent: Option<String>,
-    #[serde(default, skip_serializing_if = "GuardRecord::is_empty")]
-    guard: GuardRecord,
+    /// Written by versions 1 to 19 for the prod guard: read and dropped,
+    /// never written.
+    #[serde(default, rename = "guard", skip_serializing)]
+    _guard: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forward_agent: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -196,28 +196,9 @@ struct EnvRecord {
     value: String,
 }
 
-/// The prod guard's settings. Patterns are command globs.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GuardRecord {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    allow: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    deny: Vec<String>,
-}
-
-impl GuardRecord {
-    fn is_empty(&self) -> bool {
-        self.enabled.is_none() && self.allow.is_empty() && self.deny.is_empty()
-    }
-}
-
 impl SettingsRecord {
     fn is_empty(&self) -> bool {
-        self.guard.is_empty()
-            && self.forward_agent.is_none()
+        self.forward_agent.is_none()
             && self.identity.is_none()
             && self.history.is_none()
             && self.encoding.is_none()
@@ -252,36 +233,20 @@ enum MethodRecord {
     Password,
 }
 
-/// `inventory` as this device saves it, policy revisions included.
+/// `inventory` as this device saves it.
 pub(crate) fn to_json(inventory: &Inventory) -> Result<Vec<u8>, serde_json::Error> {
-    write(inventory, VERSION, true)
+    to_json_at(inventory, VERSION)
 }
 
 /// As [`to_json`], with `version` in the file. The records are the same:
 /// version 13 only dropped an optional field, so a reader of version 12
 /// reads them. A version below 16 cannot carry host order, and a version
 /// below 14 cannot carry a rule with a project (see
-/// `interchange::hosts_to_json`). It holds no policy revision: each device
-/// numbers its own.
+/// `interchange::hosts_to_json`).
 pub(crate) fn to_json_at(
     inventory: &Inventory,
     version: u32,
 ) -> Result<Vec<u8>, serde_json::Error> {
-    write(inventory, version, false)
-}
-
-fn write(
-    inventory: &Inventory,
-    version: u32,
-    revisions: bool,
-) -> Result<Vec<u8>, serde_json::Error> {
-    let revision = |id: &HostId| {
-        revisions
-            .then(|| inventory.policy_revision(id).ok())
-            .flatten()
-            .filter(|r| *r != PolicyRevision::FIRST)
-            .map(PolicyRevision::get)
-    };
     let file = File {
         version,
         host_order: inventory
@@ -317,13 +282,10 @@ fn write(
                     Protocol::Telnet => Some(ProtocolRecord::Telnet),
                     Protocol::Mosh => Some(ProtocolRecord::Mosh),
                 },
-                policy_revision: revision(&h.id),
+                _policy_revision: None,
             })
             .collect(),
-        policy_high_water: revisions
-            .then(|| inventory.stored_high_water())
-            .flatten()
-            .map(PolicyRevision::get),
+        _policy_high_water: None,
     };
     let mut bytes = serde_json::to_vec_pretty(&file)?;
     bytes.push(b'\n');
@@ -337,43 +299,17 @@ pub(crate) fn from_json_reporting(bytes: &[u8]) -> Result<(Inventory, Vec<TmuxLe
         groups,
         hosts,
         order,
-        revisions,
-        high_water,
         dropped,
     } = parts(bytes)?;
-    let mut inventory =
-        Inventory::new_with_order(groups, hosts, order).map_err(|e| e.to_string())?;
-    for (id, revision) in revisions {
-        inventory
-            .set_policy_revision(&id, revision)
-            .map_err(|e| e.to_string())?;
-    }
-    if let Some(high_water) = high_water {
-        inventory.raise_high_water(high_water);
-    }
+    let inventory = Inventory::new_with_order(groups, hosts, order).map_err(|e| e.to_string())?;
     Ok((inventory, dropped))
 }
 
-/// A stored revision: 1 to [`PolicyRevision::MAX`], the bound no change
-/// goes past, so every file a change saves loads again.
-fn stored_revision(what: &str, value: u64) -> Result<PolicyRevision, String> {
-    PolicyRevision::new(value).ok_or_else(|| {
-        format!(
-            "{what}: {value} is not 1 to {}; set it to a lower value, \
-             such as the highest other revision in the file, or remove it",
-            PolicyRevision::MAX
-        )
-    })
-}
-
-/// What a file holds: groups, hosts, explicit host order, the policy
-/// revisions past the first, and the highest revision handed out.
+/// What a file holds: groups, hosts and explicit host order.
 pub(crate) struct Parts {
     pub(crate) groups: Vec<Group>,
     pub(crate) hosts: Vec<Host>,
     pub(crate) order: Vec<HostId>,
-    pub(crate) revisions: Vec<(HostId, PolicyRevision)>,
-    pub(crate) high_water: Option<PolicyRevision>,
     /// The tmux settings the file held and this build drops.
     pub(crate) dropped: Vec<TmuxLeftover>,
 }
@@ -461,7 +397,6 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut revisions = Vec::new();
     let hosts = file
         .hosts
         .into_iter()
@@ -504,23 +439,13 @@ pub(crate) fn parts(bytes: &[u8]) -> Result<Parts, String> {
                 .map(|s| SnippetId::parse(s))
                 .collect::<Result<_, _>>()
                 .map_err(|e| err("startup snippet", &e))?;
-            if let Some(value) = h.policy_revision {
-                let revision = stored_revision("host policy revision", value)?;
-                revisions.push((host.id.clone(), revision));
-            }
             Ok(host)
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let high_water = file
-        .policy_high_water
-        .map(|value| stored_revision("policy high water", value))
-        .transpose()?;
     Ok(Parts {
         groups,
         hosts,
         order,
-        revisions,
-        high_water,
         dropped,
     })
 }
@@ -561,21 +486,7 @@ fn settings_record(s: &Settings) -> SettingsRecord {
         identity_files: s.identity_files.clone(),
         identities_only: s.identities_only,
         identity_agent: s.identity_agent.as_ref().map(IdentityAgent::to_config),
-        guard: GuardRecord {
-            enabled: s.guard.enabled,
-            allow: s
-                .guard
-                .allow()
-                .iter()
-                .map(|p| p.as_str().to_owned())
-                .collect(),
-            deny: s
-                .guard
-                .deny()
-                .iter()
-                .map(|p| p.as_str().to_owned())
-                .collect(),
-        },
+        _guard: None,
         forward_agent: s.forward_agent,
         identity: s.identity.as_ref().map(ToString::to_string),
         history: s.history,
@@ -607,17 +518,6 @@ fn env(records: &[EnvRecord]) -> Result<Vec<EnvVar>, String> {
         return Err("environment: a variable is listed twice".into());
     }
     Ok(sorted)
-}
-
-fn guard(r: GuardRecord) -> Result<GuardSettings, String> {
-    let patterns = |list: Vec<String>| {
-        list.iter()
-            .map(|p| Pattern::parse(p))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("guard pattern: {e}"))
-    };
-    GuardSettings::new(r.enabled, patterns(r.allow)?, patterns(r.deny)?)
-        .map_err(|e| format!("guard: {e}"))
 }
 
 fn settings(r: SettingsRecord) -> Result<Settings, String> {
@@ -678,7 +578,6 @@ fn settings(r: SettingsRecord) -> Result<Settings, String> {
             .map(IdentityAgent::parse)
             .transpose()
             .map_err(|e| err("identity agent", &e))?,
-        guard: guard(r.guard)?,
         forward_agent: r.forward_agent,
         history: r.history,
         encoding: r

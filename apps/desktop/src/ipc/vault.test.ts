@@ -24,6 +24,7 @@ it("returns each password-manager reference to its own editor slot", async () =>
     publicKey: null,
     certificateValidity: null,
     sync: false,
+    deviceOnly: false,
   };
   using listed = vi.spyOn(commands, "identitiesList").mockResolvedValue({
     status: "ok",
@@ -38,4 +39,10 @@ it("returns each password-manager reference to its own editor slot", async () =>
     { ...identity, references: { password, privateKey, passphrase } },
   ]);
   expect(listed).toHaveBeenCalledOnce();
+});
+
+it("passes the file import preview token to the native identity lookup", async () => {
+  using listed = vi.spyOn(commands, "identitiesList").mockResolvedValue({ status: "ok", data: [] });
+  await tauriVault.identities(41);
+  expect(listed).toHaveBeenCalledWith(41);
 });

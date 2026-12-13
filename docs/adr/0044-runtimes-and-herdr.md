@@ -1,6 +1,6 @@
 # ADR 0044: Runtimes, session keys and the Herdr adapter
 
-- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys), amended 2026-12-03 (the `hosts.json` migration targets version 16), amended 2026-12-04 (the form of the tmux scan, `M4-03`), amended 2026-12-04 (attach, create, rename and end as built, `M4-04`)
+- Status: accepted, amended 2026-12-02 (items 1, 2 and 7 settled by the `M5-01` spike, [ADR 0037](0037-agent-status-from-events.md); agent keys), amended 2026-12-03 (the `hosts.json` migration targets version 16), amended 2026-12-04 (the form of the tmux scan, `M4-03`), amended 2026-12-04 (attach, create, rename and end as built, `M4-04`), amended 2026-12-11 (End process on a `prod` host asks no typed host name until #814)
 - Date: 2026-12-01
 
 ## Context
@@ -673,8 +673,8 @@ points, and this text wins where they disagree.
   whose setting was `off`, and a bare `tmuxTabs`, leave a row and no words.
 - **One probe, one invocation.** Verify is a single tmux invocation joined by
   `;`: `display-message -p -t '$N' 'P #{pid} #{start_time} #{session_id}
-  #{session_created}'`, `display-message -p 'V #{version}'` and `list-windows
-  -t '$N' -F 'W #{window_id} #{window_panes}'`. It runs on the lease that
+  #{?session_id,#{session_created},}'`, `display-message -p 'V #{version}'` and
+  `list-windows -t '$N' -F 'W #{window_id} #{window_panes}'`. It runs on the lease that
   attaches. The reply is read in one exact shape (every line ends with a line
   feed, ids and numbers have no sign or leading zero, at most 1 000 windows).
   Any other shape is a failed check, never "gone". "Gone" is the one documented
@@ -685,6 +685,11 @@ points, and this text wins where they disagree.
   step 3 is replaced. Both paths run `if-shell -F -t '$N:' GUARD
   "attach-session -t '$N'" "display-message -p MISMATCH"`, where the guard
   holds the server pid and start time and the session id and creation second.
+  The session's creation second is read only inside `#{?session_id,...}`, in
+  the guard and in the probe: tmux 3.2 ends its server when a format reads a
+  session's time and the target found no session (a session that ended, a pane
+  that is gone), and `#{&&:...}` expands both of its sides. tmux 3.3 and later
+  print it empty.
   On a PTY a failed guard prints `MISMATCH` and exits 0, and a client that
   attached starts with an escape sequence, so the first eight bytes tell the two
   apart. A server that restarted between the probe and the attach attaches
@@ -819,3 +824,10 @@ shows only with data that confirms it, and "not known" is never shown as
   `new-session`, a changed instance keeps the old tab with an error, a split
   session uses path B, and an older `hosts.json` loads, drops both fields and
   reports once.
+
+## Amendment: End process on a production host
+
+Amended 2026-12-11 for issue #815, which takes the prod guard out of the first
+release. **End process** on a host tagged `prod` asks no typed host name; the
+scan and the count of windows and clients stay. The typed name returns with
+[#814](https://github.com/KKloudTarus/tauminus/issues/814).

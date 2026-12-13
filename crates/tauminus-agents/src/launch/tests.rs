@@ -14,7 +14,6 @@ use super::*;
 use crate::capability::{Support, matrix};
 
 mod codex;
-mod guarded_claude;
 
 const AGENT: &str = "0123456789abcdef0123456789abcdef";
 const SESSION: &str = "fedcba9876543210fedcba9876543210";
@@ -220,53 +219,6 @@ fn reserved_approval_flags_stay_refused_in_full_access_mode() {
             }),
             "{cli} full-access reserved user args"
         );
-    }
-}
-
-#[test]
-fn guarded_support_requires_a_reviewed_golden_launch_for_that_cli() {
-    let codex = plan_guarded_codex(
-        &FoundAgent {
-            executable: "/bin/codex".into(),
-            version: Some("0.172.0".into()),
-        },
-        &request(AgentCli::Codex, &["resume", "thread", "--model", "opus"]),
-        "/bin/guard",
-        "/guard/broker.sock",
-        "/guard/spool.jsonl",
-    )
-    .unwrap();
-    let guarded_golden: &[(AgentCli, LaunchPlan, &[&str])] = &[(
-        AgentCli::Codex,
-        codex,
-        &[
-            "/bin/guard",
-            "codex",
-            "--socket",
-            "/guard/broker.sock",
-            "--spool",
-            "/guard/spool.jsonl",
-            "--codex",
-            "/bin/codex",
-            "--",
-            "resume",
-            "thread",
-            "--model",
-            "opus",
-        ],
-    )];
-    for cli in AgentCli::ALL {
-        let fixture = guarded_golden.iter().find(|(agent, _, _)| *agent == cli);
-        assert_eq!(
-            crate::capability::guarded_launch(cli, Some(OsFamily::Posix)) == Support::Available,
-            fixture.is_some(),
-            "{cli}: update the guarded argv fixtures when launch support changes"
-        );
-        if let Some((_, plan, expected)) = fixture {
-            assert_eq!(plan.cli, cli);
-            assert!(!expected.is_empty(), "{cli}: expected a guarded argv");
-            assert_eq!(argv(plan), *expected, "{cli}: guarded argv changed");
-        }
     }
 }
 
@@ -549,10 +501,6 @@ fn the_matrix_marks_what_each_agent_lacks_with_a_reason() {
 
 #[test]
 fn the_matrix_follows_the_host_os_for_claude_code_hooks() {
-    assert_eq!(
-        crate::capability::guarded_launch(AgentCli::ClaudeCode, Some(OsFamily::Posix)),
-        Support::Unavailable(tauminus_app::guard_broker::launch::CLAUDE_GUARD_UNAVAILABLE)
-    );
     let posix = capabilities(AgentCli::ClaudeCode, Some(OsFamily::Posix));
     assert_eq!(posix.status, Source::Hook);
     assert_eq!(posix.pre_tool_hook, Support::Available);

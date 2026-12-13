@@ -32,6 +32,11 @@ pub trait KeyStore: Send + Sync + 'static {
 
 const IDENTITY_PREFIX: &str = "identity-";
 const CERT_PREFIX: &str = "cert-";
+/// Marks an identity that stays on this device: it is never shared through sync. A record of
+/// its own, so a build that predates it still reads the identity.
+const LOCAL_PREFIX: &str = "local-";
+/// What the marker record holds. Its presence is what counts.
+const LOCAL_MARK: &[u8] = b"device-only";
 
 #[derive(Deserialize, Serialize)]
 struct CertificateRecord {
@@ -380,6 +385,7 @@ impl Opened {
             public_key: record.public_key,
             certificate,
             sync: record.sync,
+            device_only: self.vault.get(&format!("{LOCAL_PREFIX}{id}")).is_some(),
             references: record.references.into(),
         })
     }
@@ -434,14 +440,21 @@ impl OpenPort for Opened {
             .transpose()
             .map_err(|e| VaultError::Io(e.to_string()))?;
         let identity_id = format!("{IDENTITY_PREFIX}{}", identity.id);
-        let cert_id = format!("{CERT_PREFIX}{}", identity.id);
+        let related = vec![
+            (format!("{CERT_PREFIX}{}", identity.id), certificate),
+            (
+                format!("{LOCAL_PREFIX}{}", identity.id),
+                identity.device_only.then(|| LOCAL_MARK.to_vec()),
+            ),
+        ];
         self.vault
-            .put_with_optional_record(&identity_id, bytes, &cert_id, certificate)
+            .put_with_related_records(&identity_id, bytes, related)
             .map_err(port_error)
     }
 
     fn remove_identity(&mut self, id: &str) -> bool {
         self.vault.remove(&format!("{CERT_PREFIX}{id}"));
+        self.vault.remove(&format!("{LOCAL_PREFIX}{id}"));
         self.vault.remove(&format!("{IDENTITY_PREFIX}{id}"))
     }
 

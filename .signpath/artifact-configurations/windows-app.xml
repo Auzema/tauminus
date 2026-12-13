@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 Tauminus contributors
+  SPDX-License-Identifier: GPL-3.0-or-later
+
+  SignPath artifact configuration `windows-app` (ADR 0033): the app binary,
+  one copy per installer, each already marked with its bundle type
+  (ci/bundle_type.py), signed before the installers are made from them.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="Tauminus" product-version="${version}">
+      <include path="tauminus-desktop-msi.exe" />
+      <include path="tauminus-desktop-nsis.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

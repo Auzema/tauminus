@@ -106,6 +106,35 @@ domain and app crates: `nix`, `serde`, `serde_json`, `sha2` and
 `tauminus-domain`. No crate depends on it; the desktop installs its built
 binary and talks to it over the wire format of ADR 0045.
 
+Amended 2026-12-11 for issue #815: the guard rules and the helper's broker and
+check modes are deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814). The helper stays a
+host binary outside the adapters, for the status hook, the journal and
+supervised Codex.
+
+Amended 2026-12-12 for PR #820, which supervises Codex on local Windows:
+on Windows only, the helper also depends on `windows-sys` (the job object,
+the socket folder's access list and the pinned Codex image), `uds_windows`
+(the AF_UNIX socket supervised Codex talks over) and `getrandom` (that
+socket's unguessable name). They are allowlisted in `LAYER_RULES` with the
+others.
+
+Amended 2026-12-13 for Windows code signing (ADR 0033): on a Windows host
+the helper also has `embed-resource` as a build dependency, which compiles
+the version information SignPath requires of every file it signs. It is
+allowlisted in `LAYER_RULES` with the others.
+
+### Managed worktree VM service and client
+
+The `tauminus-managed` operator service composes its SQLite lease ledger and
+HTTP receiver with the `tauminus-cloud` EC2 provider. Its only adapter edge
+is to `tauminus-cloud`. The cloud adapter also owns the typed managed VM wire
+protocol. Its optional `managed-http` feature sends that protocol to the
+selected operator using the platform certificate verifier. The desktop owns
+native consent, the endpoint-specific OS keychain entry and the Specta IPC
+types used by the renderer. Cloud providers and the operator service depend
+only on the serialization contract at this boundary.
+
 ### Frontend tooling
 
 - pnpm 12 workspace, versions pinned exactly.
@@ -134,8 +163,14 @@ binary and talks to it over the wire format of ADR 0045.
 
 ### Terminal renderer
 
-xterm.js renders with WebGL on WKWebView and WebView2, and with the DOM
-renderer on WebKitGTK. On WebKitGTK the WebGL renderer left the screen blank
+xterm.js renders with WebGL on WKWebView and hardware-accelerated WebView2.
+Automatic rendering uses DOM on WebKitGTK and on WebView2 when its adapter
+identifies itself as Microsoft Basic Render Driver. On that Windows software
+driver, WebGL read pixels back during every matched glyph commit and often
+submitted the glyph a refresh later. Explicit renderer preferences take
+precedence. [Windows benchmark](../benchmarks.md#native-xterm-redraws-for-224)
+
+On WebKitGTK the WebGL renderer left the screen blank
 after `vim` switched to the alternate buffer until something forced a redraw;
 the DOM renderer drew the same bytes correctly, which also rules out the IPC
 path. The DOM renderer was about 15% slower and used less memory in the 100 MB

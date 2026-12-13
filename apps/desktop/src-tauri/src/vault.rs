@@ -28,7 +28,9 @@ impl From<VaultError> for CommandError {
             | VaultError::WrongPasswordAttempts(_)
             | VaultError::PasswordCooldown => ErrorCode::WrongPassword,
             VaultError::Missing | VaultError::NoSuchIdentity(_) => ErrorCode::NotFound,
-            VaultError::Exists | VaultError::Invalid(_) => ErrorCode::InvalidArgument,
+            VaultError::Exists | VaultError::Invalid(_) | VaultError::DeviceOnly => {
+                ErrorCode::InvalidArgument
+            }
             VaultError::KeychainUnavailable(_)
             | VaultError::Presence(PresenceError::Unavailable(_)) => ErrorCode::Unavailable,
             VaultError::Corrupt(_) | VaultError::Io(_) | VaultError::Conflict => {
@@ -99,6 +101,10 @@ impl From<VaultStatus> for VaultStatusSpec {
 /// An identity as the view sees it: no secret, only whether one is stored.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts the view shows, not a state machine"
+)]
 pub(crate) struct IdentityView {
     pub(crate) id: String,
     pub(crate) name: String,
@@ -109,6 +115,9 @@ pub(crate) struct IdentityView {
     pub(crate) certificate_validity: Option<[String; 2]>,
     /// This device shares it through sync.
     pub(crate) sync: bool,
+    /// It held an agent token copied to a host: it stays on this device, and
+    /// sharing through sync cannot be turned on.
+    pub(crate) device_only: bool,
     /// Where a password manager holds a secret: names only.
     pub(crate) references: crate::secrets::SecretRefsView,
 }
@@ -135,6 +144,7 @@ impl From<IdentitySummary> for IdentityView {
             has_key: summary.has_key,
             public_key: summary.public_key,
             sync: summary.sync,
+            device_only: summary.device_only,
             references: summary.references.into(),
         }
     }
@@ -324,8 +334,7 @@ pub(crate) fn idle_duration(book: &tauminus_app::settings::SettingsBook) -> Dura
     match book.get("vault.idleMinutes", None) {
         Ok((tauminus_domain::settings::Value::Int(minutes), _)) => u64::try_from(minutes)
             .ok()
-            .map(Duration::from_mins)
-            .unwrap_or(tauminus_app::vault::DEFAULT_IDLE),
+            .map_or(tauminus_app::vault::DEFAULT_IDLE, Duration::from_mins),
         _ => tauminus_app::vault::DEFAULT_IDLE,
     }
 }
@@ -430,13 +439,41 @@ pub(crate) async fn vault_set_keychain(
 #[specta::specta]
 pub(crate) async fn identities_list(
     vault: VaultState<'_>,
+    import: State<'_, crate::import::csv_preview::CsvImport>,
+    preview_token: Option<u32>,
 ) -> Result<Vec<IdentityView>, CommandError> {
-    Ok(vault
-        .identities()
-        .await?
-        .into_iter()
-        .map(IdentityView::from)
-        .collect())
+    let identities = match preview_token {
+        Some(token) => import.identities(token, &vault).await?,
+        None => vault.identities().await?,
+    };
+    Ok(identities.into_iter().map(IdentityView::from).collect())
+}
+
+/// Refuses an edit that keeps a secret both in the vault and in a password
+/// manager, or shares a password-manager identity through sync. The three
+/// flags say whether a password, private key and passphrase were typed.
+fn refuse_mixed_sources(
+    next: &SecretRefs,
+    [password, private_key, passphrase]: [bool; 3],
+    generate: bool,
+    sync: Option<bool>,
+) -> Result<(), CommandError> {
+    let both = (password && next.password.is_some())
+        || ((private_key || generate) && next.private_key.is_some())
+        || (passphrase && next.passphrase.is_some());
+    if both {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "a secret is kept in the vault or in a password manager, not both",
+        ));
+    }
+    if sync == Some(true) && !next.is_empty() {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "an identity that reads a password manager is not shared through sync",
+        ));
+    }
+    Ok(())
 }
 
 /// Adds or edits an identity. Returns its id.
@@ -465,22 +502,9 @@ pub(crate) async fn identity_save(
     let references: Option<SecretRefs> = references.map(Into::into);
     // What the save would refuse is refused before the user is asked.
     if let Some(next) = &references {
-        let typed = |given: &Option<String>| given.as_ref().is_some_and(|s| !s.is_empty());
-        let both = (typed(&password) && next.password.is_some())
-            || ((typed(&private_key) || generate.is_some()) && next.private_key.is_some())
-            || (typed(&passphrase) && next.passphrase.is_some());
-        if both {
-            return Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                "a secret is kept in the vault or in a password manager, not both",
-            ));
-        }
-        if sync == Some(true) && !next.is_empty() {
-            return Err(CommandError::new(
-                ErrorCode::InvalidArgument,
-                "an identity that reads a password manager is not shared through sync",
-            ));
-        }
+        let typed = [&password, &private_key, &passphrase]
+            .map(|given| given.as_ref().is_some_and(|s| !s.is_empty()));
+        refuse_mixed_sources(next, typed, generate.is_some(), sync)?;
     }
     let references_seen = match &references {
         Some(next) => {
@@ -589,18 +613,15 @@ pub(crate) async fn identity_delete<R: tauri::Runtime>(
                 .hosts()
                 .filter(|host| host.protocol != tauminus_domain::Protocol::Telnet)
             {
-                let assigned = match inventory
+                let mut assigned = inventory
                     .identity(&host.id)
-                    .map_err(|err| CommandError::new(ErrorCode::StoreFailed, err.to_string()))?
-                {
-                    Some(identity) => Some(identity),
-                    None => {
-                        if settings_guard.is_none() {
-                            settings_guard = Some(settings.book()?.hold_saved_settings().await?);
-                        }
-                        book.link_settings(&host.id).identity
+                    .map_err(|err| CommandError::new(ErrorCode::StoreFailed, err.to_string()))?;
+                if assigned.is_none() {
+                    if settings_guard.is_none() {
+                        settings_guard = Some(settings.book()?.hold_saved_settings().await?);
                     }
-                };
+                    assigned = book.link_settings(&host.id).identity;
+                }
                 if assigned.as_ref().is_some_and(|value| value.as_str() == id) {
                     actual.push((host.id.as_str().to_owned(), host.label.as_str().to_owned()));
                 }

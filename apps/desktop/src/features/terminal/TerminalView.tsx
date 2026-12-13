@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 
 import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
+import { terminalWheelZoom } from "./wheel-zoom.ts";
 import { PaneFailure } from "./PaneFailure.tsx";
 import { connectionDetail, connectionOf, runtimeIssue } from "@/features/hosts/host-status.ts";
 import type {
@@ -14,7 +15,7 @@ import type {
   TerminalController,
   TerminalStatus,
 } from "./controller.ts";
-import { GuardQuestion } from "./GuardQuestion.tsx";
+import { BlockLayer } from "./BlockLayer.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
 import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
@@ -27,14 +28,20 @@ interface TerminalViewProps {
   onReview?: (retry: () => void, host: string | undefined) => void;
   /** Opens where the host's runtime is updated, for a core too old to use. */
   onFixRuntime?: (host: string | undefined) => void;
-  /** The folder of the pane's own project, for the prod guard and paste questions. */
+  /** The folder of the pane's own project, for the paste question. */
   project?: string | undefined;
   /** The tab's shown name, for paste target confirmation. */
   tab?: string | undefined;
+  /** Ctrl+wheel (Cmd+wheel on macOS) over the terminal: one font step up or down. */
+  onZoom?: ((direction: -1 | 1) => void) | undefined;
 }
 
-/** The host's padding above and beside the cells; the completion layer copies it. */
-const HOST_PAD = "px-3 pt-2";
+/**
+ * The host's padding above and beside the cells; the completion layer copies it.
+ * None at the right: xterm keeps its scrollbar's width there (14 px) beside
+ * the last column, so the text sits as far from the right edge as from the left.
+ */
+const HOST_PAD = "pl-3 pr-0 pt-2";
 
 /** Shows a terminal. Mounting attaches it; unmounting detaches it and keeps the session. */
 export function TerminalView({
@@ -45,8 +52,10 @@ export function TerminalView({
   onFixRuntime,
   project,
   tab,
+  onZoom,
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const status = useSyncExternalStore(controller.subscribe, controller.getStatus);
   const conversation = useSyncExternalStore(
     controller.subscribeSpec,
@@ -54,9 +63,12 @@ export function TerminalView({
   );
   const liveSession = useSyncExternalStore(controller.subscribe, controller.getLiveSession);
   const prompt = useSyncExternalStore(controller.subscribe, controller.getPrompt);
-  const guardRequest = useSyncExternalStore(controller.subscribe, controller.getGuardRequest);
   const pasteRequest = useSyncExternalStore(controller.subscribe, controller.getPasteRequest);
   const recording = useSyncExternalStore(controller.subscribe, controller.getRecording);
+  const taskPortConflict = useSyncExternalStore(
+    controller.subscribe,
+    controller.getTaskPortConflict,
+  );
   const fill = useSyncExternalStore(controller.subscribe, controller.getFill);
   const completion = useSyncExternalStore(controller.subscribe, controller.getCompletion);
   const receive = useSyncExternalStore(controller.subscribe, controller.getZmodem);
@@ -65,32 +77,65 @@ export function TerminalView({
     !(controller.spec.kind === "plain-agent" && controller.spec.hostId === null);
   const runtime = controller.spec.kind === "runtime" || controller.spec.kind === "runtime-new";
 
+  // Ctrl+wheel zooms this terminal's font. Not passive, on this terminal
+  // only, so the page never zooms and scrolling elsewhere never waits on it.
+  const zoom = useEffectEvent((direction: -1 | 1) => onZoom?.(direction));
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return undefined;
+    const onWheel = terminalWheelZoom((direction) => zoom(direction));
+    host.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => host.removeEventListener("wheel", onWheel, { capture: true });
+  }, []);
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) {
       return undefined;
     }
     controller.attach(host);
-    return () => controller.detach();
+    // The host's own padding, outside the terminal's cells, focuses the pane
+    // too; a drag that selected text keeps its selection.
+    const click = (event: MouseEvent) => {
+      if (event.button !== 0 || controller.terminal.hasSelection()) return;
+      if (event.target === host) controller.focus();
+    };
+    host.addEventListener("mouseup", click);
+    return () => {
+      host.removeEventListener("mouseup", click);
+      controller.detach();
+    };
   }, [controller]);
 
   return (
-    <div className={`relative flex flex-col ${className ?? ""}`} style={{ minWidth: 0 }}>
+    <div
+      ref={rootRef}
+      className={`relative flex flex-col ${className ?? ""}`}
+      style={{ minWidth: 0 }}
+    >
+      {taskPortConflict && (
+        <output className="border-b border-line bg-surface-1 px-3 py-1.5 text-xs">
+          {taskPortConflict}
+        </output>
+      )}
       {/*
         Sized by the layout alone: with size containment the terminal's own
         width cannot widen the pane, which fit would answer with more columns
         and a wider terminal, a loop that ran 30 times a second on macOS.
-        Inline, so no stylesheet can lose it. During folder repair the failed
+        FitAddon reads this host's computed width and height. Content-box keeps its
+        padding outside the grid, including the last row of a full-screen TUI.
+        During folder repair the failed
         terminal is inert so focusing its pane cannot steal the repair field's input.
       */}
       <div
         ref={hostRef}
         inert={status.kind === "failed" && status.projectFolder === true}
-        className={`terminal-host min-h-0 flex-1 ${HOST_PAD} pb-1`}
+        className={`terminal-host box-content min-h-0 flex-1 ${HOST_PAD} pb-1`}
         style={{ minWidth: 0, contain: "strict" }}
         data-testid="terminal-host"
         {...{ [PRESS_FOCUS_ATTR]: "" }}
       />
+      <BlockLayer controller={controller} area={rootRef} />
       {conversation && controller.resumeConversation && (
         <button
           type="button"
@@ -109,11 +154,6 @@ export function TerminalView({
       )}
       {status.kind === "cached" && (
         <CachedPane status={status} liveSession={liveSession} controller={controller} />
-      )}
-      {controller.restoredLocal && status.kind === "running" && (
-        <output className="border-t border-line px-3 py-1 text-xs text-muted">
-          The previous local shell ended. A new shell is running.
-        </output>
       )}
       {status.kind === "exited" && (
         <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-muted">
@@ -189,7 +229,8 @@ export function TerminalView({
           controller.spec.kind === "unavailable" &&
           controller.spec.saved.kind === "unavailable" &&
           (controller.spec.saved.reason === "plainAgent" ||
-            controller.spec.saved.reason === "plainAgentExited") ? (
+            controller.spec.saved.reason === "plainAgentExited" ||
+            controller.spec.saved.reason === "notRestorable") ? (
           <output className="border-t border-line px-3 py-1 text-sm text-muted">
             {status.message}
           </output>
@@ -245,7 +286,8 @@ export function TerminalView({
         ) : (
           <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-error">
             Could not start the shell: {status.message}
-            {controller.restoredLocal && (
+            {(controller.restoredLocal ||
+              (controller.spec.kind === "local" && status.code === "unavailable")) && (
               <button type="button" className="tm-btn ml-2" onClick={() => controller.retry()}>
                 Retry
               </button>
@@ -255,6 +297,7 @@ export function TerminalView({
       {(fill?.kind === "echoed" || fill?.kind === "failed") && (
         <p
           role="alert"
+          data-block-obstacle
           data-testid={fill.kind === "echoed" ? "password-echoed" : "password-failed"}
           className="absolute right-3 bottom-2 max-w-[70%] rounded-md bg-warn px-2 py-1 text-xs font-medium text-black shadow"
         >
@@ -269,6 +312,7 @@ export function TerminalView({
           type="button"
           tabIndex={-1}
           data-testid="password-fill"
+          data-block-obstacle
           title={`Types the vault password for ${fill.login}, without Enter`}
           className="tm-btn tm-btn-sm absolute right-3 bottom-2 bg-background text-xs shadow"
           onClick={() => {
@@ -288,8 +332,10 @@ export function TerminalView({
       {recording && (
         <output
           data-testid="recording-status"
-          // Below the Broadcast badge when the pane has one, so both show.
-          className="inline-flex items-center rounded-full px-1.5 text-xs bg-prod-fill font-bold text-on-primary absolute top-2 right-3 in-data-[broadcast=true]:top-9"
+          data-block-obstacle
+          // Below the Broadcast badge when the pane has one, so both show; above a
+          // command's header.
+          className="inline-flex items-center rounded-full px-1.5 text-xs bg-prod-fill font-bold text-on-primary absolute top-2 right-3 z-[4] in-data-[broadcast=true]:top-9"
           title="This pane is being recorded"
         >
           ● REC
@@ -297,15 +343,7 @@ export function TerminalView({
       )}
       {receive && <Receive controller={controller} state={receive} />}
       {prompt && <PromptDialog prompt={prompt} onAnswer={(answer) => controller.answer(answer)} />}
-      {guardRequest && (
-        <GuardQuestion
-          request={guardRequest}
-          project={project}
-          tab={tab}
-          onAnswer={(run) => controller.answerGuard(run)}
-        />
-      )}
-      {!guardRequest && pasteRequest && (
+      {pasteRequest && (
         <PasteConfirmDialog
           request={pasteRequest}
           host={controller.spec.kind === "local" ? "This computer" : controller.defaultTitle}

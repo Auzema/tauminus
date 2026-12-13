@@ -65,6 +65,18 @@ describe("chordOf", () => {
     expect(chordOf(event("Digit1", "!", { ctrl: true, shift: true }))).toBe("ctrl+shift+1");
   });
 
+  it("reads -, = and + by their label, so zoom works on German, AZERTY and the numpad", () => {
+    // German: "-" on Slash, "+" on BracketRight.
+    expect(chordOf(event("Slash", "-", { ctrl: true }))).toBe("ctrl+minus");
+    expect(chordOf(event("BracketRight", "+", { ctrl: true }))).toBe("ctrl+equal");
+    // AZERTY: "-" on Digit6.
+    expect(chordOf(event("Digit6", "-", { ctrl: true }))).toBe("ctrl+minus");
+    expect(chordOf(event("NumpadAdd", "+", { ctrl: true }))).toBe("ctrl+equal");
+    expect(chordOf(event("NumpadSubtract", "-", { ctrl: true }))).toBe("ctrl+minus");
+    expect(chordOf(event("Numpad0", "0", { ctrl: true }))).toBe("ctrl+0");
+    expect(chordOf(event("Equal", "=", { ctrl: true }))).toBe("ctrl+equal");
+  });
+
   it("ignores a bare modifier press", () => {
     expect(chordOf(event("ShiftLeft", "Shift", { shift: true }))).toBeUndefined();
   });

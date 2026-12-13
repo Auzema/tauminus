@@ -825,6 +825,32 @@ describe("the queue from the store", () => {
     }
   });
 
+  it("shares a pending cancellation only with the same group and allows another try after it settles", async () => {
+    const client = fakeFiles();
+    const store = new FilesStore(client, "", () => {});
+    let fail!: () => void;
+    const cancel = vi
+      .spyOn(client, "cancelGroup")
+      .mockResolvedValue(1)
+      .mockImplementationOnce(
+        () =>
+          new Promise<number>((_, reject) => {
+            fail = () => reject(new Error("First reply lost"));
+          }),
+      );
+    const first = store.cancelGroup([2, 3, 4]);
+    const repeated = store.cancelGroup([2, 3, 4]);
+    await store.cancelGroup([2, 3, 5]);
+    fail();
+    await Promise.all([first, repeated]);
+    expect(cancel.mock.calls).toEqual([[[2, 3, 4]], [[2, 3, 5]]]);
+    expect(store.getSnapshot().notice).toContain("First reply lost");
+
+    await store.cancelGroup([2, 3, 4]);
+    expect(cancel.mock.calls).toEqual([[[2, 3, 4]], [[2, 3, 5]], [[2, 3, 4]]]);
+    expect(store.getSnapshot().notice).toBeUndefined();
+  });
+
   it("lists the queue of an earlier session too", async () => {
     vi.useFakeTimers();
     try {

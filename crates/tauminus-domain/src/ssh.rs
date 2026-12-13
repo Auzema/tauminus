@@ -550,8 +550,8 @@ impl Default for LinkTuning {
 
 /// A complete connection: jump hosts in order, then the target.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SshTarget {
-    pub destination: Endpoint,
+pub struct SshTarget<D = Endpoint> {
+    pub destination: D,
     pub jumps: Vec<Endpoint>,
     pub route: Route,
     pub auth: AuthOptions,
@@ -573,15 +573,22 @@ impl SshTarget {
     /// a loop in someone's config.
     pub const MAX_JUMPS: usize = 8;
 
+    /// The first host the TCP connection reaches.
+    pub fn first_hop(&self) -> &Endpoint {
+        self.jumps.first().unwrap_or(&self.destination)
+    }
+}
+
+impl<D> SshTarget<D> {
     pub fn new(
-        destination: Endpoint,
+        destination: D,
         jumps: Vec<Endpoint>,
         route: Route,
         auth: AuthOptions,
     ) -> Result<Self, TargetError> {
-        if jumps.len() > Self::MAX_JUMPS {
+        if jumps.len() > SshTarget::MAX_JUMPS {
             return Err(TargetError::TooManyJumps {
-                max: Self::MAX_JUMPS,
+                max: SshTarget::MAX_JUMPS,
                 got: jumps.len(),
             });
         }
@@ -598,9 +605,16 @@ impl SshTarget {
         })
     }
 
-    /// The first host the TCP connection reaches.
-    pub fn first_hop(&self) -> &Endpoint {
-        self.jumps.first().unwrap_or(&self.destination)
+    /// Changes only the final endpoint, preserving every jump and connection option.
+    pub fn map_destination<T>(self, map: impl FnOnce(D) -> T) -> SshTarget<T> {
+        SshTarget {
+            destination: map(self.destination),
+            jumps: self.jumps,
+            route: self.route,
+            auth: self.auth,
+            session: self.session,
+            tuning: self.tuning,
+        }
     }
 }
 

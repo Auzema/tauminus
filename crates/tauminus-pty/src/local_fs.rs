@@ -36,6 +36,8 @@ mod platform;
 mod platform;
 
 mod replacement;
+mod transfer_root;
+pub use transfer_root::TransferDirectory;
 pub mod transfer_recovery;
 pub use platform::LocalCopyStage;
 #[cfg(target_os = "macos")]
@@ -169,6 +171,7 @@ enum RenameMode {
 #[derive(Debug, Default)]
 pub struct LocalProjectFs {
     root: Option<Arc<Root>>,
+    selected_read: Option<(PathBuf, Arc<Mutex<File>>)>,
     #[cfg(all(test, unix))]
     after_copy: Option<fn(&Path)>,
 }
@@ -178,6 +181,7 @@ impl LocalProjectFs {
     pub const fn new() -> Self {
         Self {
             root: None,
+            selected_read: None,
             #[cfg(all(test, unix))]
             after_copy: None,
         }
@@ -232,6 +236,7 @@ impl ProjectFs for LocalProjectFs {
             let root = run_blocking(move || Root::open(root)).await?;
             Ok(Arc::new(Self {
                 root: Some(Arc::new(root)),
+                selected_read: None,
                 #[cfg(all(test, unix))]
                 after_copy: self.after_copy,
             }) as Arc<dyn ProjectFs>)
@@ -280,6 +285,16 @@ impl ProjectFs for LocalProjectFs {
         path: &'a str,
     ) -> BoxFuture<'a, Result<Box<dyn ProjectReadHandle>, FsError>> {
         let path = PathBuf::from(path);
+        if let Some((selected, file)) = &self.selected_read {
+            let file = Arc::clone(file);
+            let matches = selected.file_name() == path.file_name();
+            return Box::pin(async move {
+                if !matches {
+                    return Err(FsError::EscapesRoot);
+                }
+                Ok(Box::new(LocalRead { file, path }) as Box<dyn ProjectReadHandle>)
+            });
+        }
         self.rooted(move |root| {
             let file = root.locate(&path)?.open_regular(false)?;
             Ok(Box::new(LocalRead {
@@ -2399,7 +2414,7 @@ mod tests {
         let invalid = root.join(OsStr::from_bytes(b"note-\xff.txt"));
         let valid_name = "note-\u{FFFD}.txt";
         let valid = root.join(valid_name);
-        std::fs::write(&invalid, b"non-UTF-8 name").unwrap();
+        let made = crate::made_non_utf8(std::fs::write(&invalid, b"non-UTF-8 name"));
         std::fs::write(&valid, b"UTF-8 name").unwrap();
 
         let fs = Arc::new(LocalProjectFs::new());
@@ -2423,7 +2438,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(&valid).unwrap(), b"edited");
-        assert_eq!(std::fs::read(&invalid).unwrap(), b"non-UTF-8 name");
+        if made {
+            assert_eq!(std::fs::read(&invalid).unwrap(), b"non-UTF-8 name");
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

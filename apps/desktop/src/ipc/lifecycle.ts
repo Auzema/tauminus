@@ -11,6 +11,7 @@ import {
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
+export { isTauri as hasNativeWindow } from "@tauri-apps/api/core";
 export type { LifecycleEvent, LifecycleStatus };
 
 export interface LifecycleClient {

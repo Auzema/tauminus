@@ -187,12 +187,14 @@ describe("the fake registry for the Terminal and Connections groups", () => {
       ["connections.keepalive", "reconnect", true, false],
       ["connections.jump", "reconnect", true, false],
       ["connections.identity", "reconnect", true, false],
+      ["connections.tag", "now", true, false],
+      ["connections.tagColor", "now", true, false],
     ];
     for (const [id, apply, host, device] of table) {
       const def = BUILTIN_DEFINITIONS.find((d) => d.id === id);
       expect([id, def?.apply, def?.host, def?.device]).toEqual([id, apply, host, device]);
     }
-    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([14, 5]);
+    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([14, 7]);
   });
 
   it("takes each whole-number limit on both edges and refuses one past either", async () => {

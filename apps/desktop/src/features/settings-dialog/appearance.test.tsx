@@ -67,9 +67,9 @@ describe("applyAppearance", () => {
 
   it("density changes the control height", () => {
     applyAppearance(root, { ...BASE, density: "compact" }, false);
-    expect(token("--tm-ctl-h")).toBe("28px");
+    expect(token("--tm-ctl-h")).toBe("26px");
     applyAppearance(root, { ...BASE, density: "comfortable" }, false);
-    expect(token("--tm-ctl-h")).toBe("36px");
+    expect(token("--tm-ctl-h")).toBe("34px");
     applyAppearance(root, BASE, false);
     expect(root.hasAttribute("data-density")).toBe(false);
   });
@@ -130,7 +130,7 @@ describe("the dialog and the root element", () => {
     await screen.getByRole("button", { name: "Interface text size" }).click();
     await screen.getByRole("option", { name: "Large" }).click();
     await expect.poll(() => root.getAttribute("data-ui-size")).toBe("large");
-    await screen.getByRole("button", { name: "Reduced motion" }).click();
+    await screen.getByRole("button", { name: "Reduce motion" }).click();
     await screen.getByRole("option", { name: "Reduce" }).click();
     await expect.poll(() => root.getAttribute("data-motion")).toBe("reduced");
   });

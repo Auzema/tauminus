@@ -41,7 +41,8 @@ function Timed() {
       <button type="button" onClick={() => toast("Second", { duration: 5000 })}>
         Push second
       </button>
-      <button type="button" onClick={() => toast("Held", { duration: 300 })}>
+      {/* Long enough for the hover to land under a loaded test run. */}
+      <button type="button" onClick={() => toast("Held", { duration: 1500 })}>
         Push held
       </button>
       <button type="button" onClick={() => toast("w".repeat(600))}>
@@ -400,7 +401,8 @@ describe("Toast timing", () => {
     );
     await screen.getByRole("button", { name: "Push held" }).click();
     await userEvent.hover(screen.getByText("Held"));
-    await sleep(600);
+    // Longer than its duration: only the pause keeps it.
+    await sleep(1800);
     await expect.element(screen.getByText("Held")).toBeVisible();
     await userEvent.hover(screen.getByTestId("away"));
     await expect.element(screen.getByText("Held")).not.toBeInTheDocument();

@@ -32,7 +32,7 @@ import type { SessionInventoryClient } from "@/ipc/inventory.ts";
 import { connectedLink, reconnectingLink } from "@/features/hosts/test-support.ts";
 import type { HostLinkClient, LinkView } from "@/ipc/host-links.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
-import { HOME_PROJECT, HOME_TERMINAL } from "@/features/workspace/workspace.ts";
+import { HOME_TERMINAL } from "@/features/workspace/workspace.ts";
 import { workspaceSpecOf } from "@/features/workspace/persist.ts";
 
 import { AgentsStore } from "./agents-store.ts";
@@ -170,10 +170,11 @@ async function agentWithShells(count: number, client?: FakeAgents) {
       ? { index, name: "claude", panes: 1, pane: AGENT_PANE }
       : { index, name: `shell${index}`, panes: 1 },
   );
-  fakeRuntimeControls.setSessions(host.id, [{ id, name: "work", witness: 1_700_000_900, windows }]);
+  const session = { id, name: "work", witness: 1_700_000_900, windows };
+  fakeRuntimeControls.setSessions(host.id, [session]);
   agents.restore(key, "claude-code", AGENT_PANE);
   agents.report(key, { activity: "working" });
-  return { app, agents, host, key, agentWindow: count - 1 };
+  return { app, agents, host, key, session, agentWindow: count - 1 };
 }
 
 /** The pane of the active tab that draws `window` of the session, if one does. */
@@ -228,11 +229,11 @@ async function plainAgentRunning(app: Workbench, tabId: string): Promise<PaneId>
  * Clicks the plain agent's row: its own pane takes the focus in its own tab,
  * and nothing attaches and no second agent starts.
  */
-async function clickRowOwnPane(app: Workbench, tabId: string): Promise<void> {
+async function clickRowOwnPane(app: Workbench, tabId: string, session: string): Promise<void> {
   const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
   const starts = fakeAgents.starts.length;
   await region()
-    .getByRole("button", { name: `${app.tabNames.nameOf(tabId)}.`, exact: false })
+    .getByRole("button", { name: `${session}. Claude Code,`, exact: false })
     .click();
   await waitFor(() => expect(app.workspace.activeTab?.id).toBe(tabId));
   const pane = plainPane(app, tabId);
@@ -415,8 +416,8 @@ describe("Needs input", () => {
     agents.report(failed, { activity: "idle", result: "failed" });
     await show(app);
     await expect
-      .element(region().getByRole("heading", { name: "Agents 3 need input" }))
-      .toBeVisible();
+      .element(region().getByRole("button", { name: "Agents", exact: true }))
+      .toHaveAccessibleDescription(/3 need input/u);
     await expect
       .element(region().getByRole("heading", { name: "Need attention (4)" }))
       .toBeVisible();
@@ -849,7 +850,7 @@ describe("opening an Agents row", () => {
   });
 
   it("focuses the agent's pane while its tab is already the one shown", async () => {
-    const { app, host, key, agentWindow } = await agentWithShells(2);
+    const { app, host, key, session, agentWindow } = await agentWithShells(2);
     await show(app);
     await rowButton(/^work/).click();
     await waitFor(() => expect(app.runtimeTabs.openTab(host.id, key)).toBeDefined());
@@ -857,8 +858,11 @@ describe("opening an Agents row", () => {
     const agentPane = paneOfWindow(app, agentWindow)!;
     app.workspace.focusPane(siblingOf(app, agentPane)!);
     expect(app.workspace.activeTab?.focused).not.toBe(agentPane);
-    await settle();
-    await rowButton(/^work/).click();
+    fakeRuntimeControls.setSessions(host.id, [{ ...session, name: "Release review" }]);
+    await app.inventory!.scan(host.id);
+    const renamed = rowButton(/^Release review\./u);
+    await expect.element(renamed.getByText("Release review", { exact: true })).toBeVisible();
+    await renamed.click();
     await waitFor(() => expect(app.workspace.activeTab?.focused).toBe(agentPane));
   });
 
@@ -1064,7 +1068,7 @@ describe("opening a plain agent's row", () => {
     expect(spec.key.hostId).toBe(null);
     fakeAgents.report(spec.key, { activity: "idle", result: "completed", unseen: true });
     expect(fakeAgents.seenCalls).toEqual([]);
-    await clickRowOwnPane(app, agentTab);
+    await clickRowOwnPane(app, agentTab, "Review compiler");
     await region().getByRole("button", { name: "Actions for Review compiler" }).click();
     await page.getByRole("menuitem", { name: "Session info" }).click();
     expect(app.getState().sessionInfo).toBe(agentTab);
@@ -1093,7 +1097,7 @@ describe("opening a plain agent's row", () => {
     expect(spec.key.hostId).toBe(host.id);
     fakeAgents.report(spec.key, { activity: "idle", result: "failed", unseen: true });
     expect(fakeAgents.seenCalls).toEqual([]);
-    await clickRowOwnPane(app, agentTab);
+    await clickRowOwnPane(app, agentTab, "claude-code");
     await settle();
     expect(fakeAgents.seenCalls).toEqual([spec.key]);
     expect(
@@ -1101,22 +1105,128 @@ describe("opening a plain agent's row", () => {
     ).toBe(false);
   });
 
-  it("focuses the plain agent's own pane when a sibling pane of its tab had the focus", async () => {
+  it("keeps the plain agent's row named for its own pane across a split", async () => {
     const { app } = await setup({ agents: fakeAgents });
-    expect(app.tabs.openPlainAgent(startRequest, "claude-code", "This computer").ok).toBe(true);
+    expect(app.tabs.openPlainAgent(startRequest, "claude", "This computer").ok).toBe(true);
     const agentTab = app.workspace.activeTab!.id;
     await show(app);
     const pane = await plainAgentRunning(app, agentTab);
-    // A shell beside the agent holds the focus, then another tab.
-    expect(app.workspace.split("row", { kind: "local", project: HOME_PROJECT }).ok).toBe(true);
-    const tab = app.workspace.getSnapshot().tabs.find((entry) => entry.id === agentTab)!;
-    const shellPane = paneIds(tab.root).find((other) => other !== pane)!;
-    expect(shellPane).toBeDefined();
+    const list = region();
+    const expectName = async (name: string) => {
+      const row = list.getByRole("button", { name: `${name}. Claude Code,`, exact: false });
+      await expect.element(row.getByText(name, { exact: true })).toBeVisible();
+    };
+    await expectName("claude");
+    const spec = app.workspace.terminal(pane)!.spec;
+    if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
+    fakeAgents.report(spec.key, { activity: "needsInput", inputKind: "permission" });
+    await expect.element(list.getByRole("img", { name: "Needs input: permission" })).toBeVisible();
+    await page.getByRole("button", { name: "Pane layout", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Split Right" }).click();
+    const shellPane = app.workspace.activeTab!.focused;
+    expect(shellPane).not.toBe(pane);
+    app.workspace.terminal(shellPane)!.terminal.write("\u001b]0;cmd\u0007");
+    await expect.poll(() => app.tabNames.nameOf(agentTab)).toBe("cmd");
+    await expectName("claude");
+
+    await page.getByRole("button", { name: "1 need input", exact: true }).click();
+    const flyout = page.getByRole("dialog", { name: "Needs input", exact: true });
+    await expect.element(flyout.getByText("Claude Code · claude", { exact: true })).toBeVisible();
+    app.workspace.terminal(pane)!.terminal.write("\u001b]0;Review parser\u0007");
+    await flyout.getByRole("button", { name: /Claude Code · Review parser/u }).click();
+    await expect.element(flyout).not.toBeInTheDocument();
+    expect(app.workspace.activeTab?.focused).toBe(pane);
     app.workspace.focusPane(shellPane);
-    expect(app.workspace.activeTab?.focused).toBe(shellPane);
-    app.workspace.newTab(HOME_TERMINAL);
-    await settle();
-    await clickRowOwnPane(app, agentTab);
+    await expectName("Review parser");
+    await clickRowOwnPane(app, agentTab, "Review parser");
+    app.workspace.focusPane(shellPane);
+    app.workspace.renamePane(pane, "Parser task");
+    await expectName("Parser task");
+    expect(app.commands.run("pane.close").status).toBe("ran");
+    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
+    await expect.poll(() => paneIds(app.workspace.activeTab!.root)).toEqual([pane]);
+    await expectName("Parser task");
+    app.workspace.renamePane(pane, "");
+    await expectName("Review parser");
+  });
+
+  it("distinguishes plain agents with the same title and keeps their names when tabs merge", async () => {
+    const { app } = await setup({ agents: fakeAgents });
+    expect(app.tabs.openPlainAgent(startRequest, "claude", "This computer").ok).toBe(true);
+    const firstTab = app.workspace.activeTab!.id;
+    await show(app);
+    const first = await plainAgentRunning(app, firstTab);
+    expect(app.tabs.openPlainAgent(startRequest, "claude", "This computer").ok).toBe(true);
+    const secondTab = app.workspace.activeTab!.id;
+    const second = await plainAgentRunning(app, secondTab);
+    const list = region();
+    const expectBoth = () =>
+      Promise.all(
+        ["claude", "claude (2)"].map(async (name) => {
+          const row = list.getByRole("button", { name: `${name}. Claude Code,`, exact: false });
+          await expect.element(row.getByText(name, { exact: true })).toBeVisible();
+          await expect
+            .element(list.getByRole("button", { name: `Actions for ${name}`, exact: true }))
+            .toBeInTheDocument();
+        }),
+      );
+    await expectBoth();
+    await page.getByRole("button", { name: "Pane layout", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Split Right" }).click();
+    const shell = app.workspace.activeTab!.focused;
+    expect(shell).not.toBe(second);
+    app.workspace.terminal(shell)!.terminal.write("\u001b]0;cmd\u0007");
+    await expect.poll(() => app.tabNames.nameOf(secondTab)).toBe("cmd");
+    await expectBoth();
+
+    app.workspace.renameTab(firstTab, "Release work");
+    app.workspace.terminal(second)!.terminal.write("\u001b]0;Review parser\u0007");
+    await expect.element(rowButton(/^Review parser\./u)).toBeVisible();
+    expect(app.workspace.mergeTab(secondTab, firstTab, "row").ok).toBe(true);
+    await rowButton(/^Release work\./u).click();
+    expect(app.workspace.activeTab?.focused).toBe(first);
+    await rowButton(/^Review parser\./u).click();
+    expect(app.workspace.activeTab?.focused).toBe(second);
+  });
+
+  it("renames the moved agent when it is the only pane left in a shell tab", async () => {
+    const { app } = await setup({ agents: fakeAgents });
+    const shell = app.workspace.activeTab!;
+    expect(app.tabs.openPlainAgent(startRequest, "claude", "This computer").ok).toBe(true);
+    const agentTab = app.workspace.activeTab!.id;
+    await show(app);
+    const pane = await plainAgentRunning(app, agentTab);
+    const spec = app.workspace.terminal(pane)!.spec;
+    if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing plain agent key");
+    fakeAgents.report(spec.key, { activity: "needsInput", inputKind: "permission" });
+
+    app.workspace.renameTab(shell.id, "Shell work");
+    await page.getByRole("tab", { name: "Shell work", exact: true }).click();
+    await page.getByRole("button", { name: "More actions for claude" }).click();
+    await page.getByRole("menuitem", { name: "Split and Move Right" }).click();
+    await expect.poll(() => app.workspace.activeTab!.id).toBe(shell.id);
+    app.workspace.focusPane(shell.focused);
+    expect(app.commands.run("pane.close").status).toBe("ran");
+    await page.getByRole("dialog").getByRole("button", { name: "End process" }).click();
+    await expect.poll(() => paneIds(app.workspace.activeTab!.root)).toEqual([pane]);
+    await expect.element(rowButton(/^claude\./u)).toBeVisible();
+
+    await page.getByRole("button", { name: "More actions for Shell work" }).click();
+    await page.getByRole("menuitem", { name: "Rename Tab…" }).click();
+    await page.getByRole("textbox", { name: "Tab name" }).fill("Release");
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("tab", { name: "Release", exact: true })).toBeVisible();
+    await expect
+      .element(rowButton(/^Release\./u).getByText("Release", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(region().getByRole("button", { name: "Actions for Release" }))
+      .toBeInTheDocument();
+    await page.getByRole("button", { name: "1 need input", exact: true }).click();
+    const flyout = page.getByRole("dialog", { name: "Needs input", exact: true });
+    await flyout.getByRole("button", { name: /Claude Code · Release/u }).click();
+    await expect.element(flyout).not.toBeInTheDocument();
+    expect(app.workspace.activeTab?.focused).toBe(pane);
   });
 });
 
@@ -1363,7 +1473,7 @@ describe("the seen watcher", () => {
       .getByRole("tablist")
       .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(destinationTab.id)}` })
       .click();
-    await page.getByRole("menuitem", { name: "Cancel agent task" }).click();
+    await page.getByRole("menuitem", { name: "Cancel Agent Task" }).click();
     expect(agents.cancels).toEqual([key]);
     agents.report(key, { activity: "needsInput", inputKind: "permission" });
     fakeRuntimeControls.loseLink(host.id);
@@ -1381,7 +1491,7 @@ describe("the seen watcher", () => {
       .getByRole("tablist")
       .getByRole("button", { name: `More actions for ${app.tabNames.nameOf(destinationTab.id)}` })
       .click();
-    const cancel = page.getByRole("menuitem", { name: "Cancel agent task" });
+    const cancel = page.getByRole("menuitem", { name: "Cancel Agent Task" });
     await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
     expect(cancel.element().textContent).toContain("no longer attached");
     expect(agents.cancels).toEqual([key]);
@@ -1812,9 +1922,24 @@ describe("the row menu", () => {
     expect(info.element().textContent).toContain("Open the session first");
   });
 
-  it("opens Session info after the row was opened", async () => {
+  it("opens Session info for the chosen agent and shows its bounded screen evidence", async () => {
     const { app, agents, host, key, id, instance } = await hostRow();
-    agents.report(key, { activity: "working" });
+    const body = "📝".repeat(508) + "秋";
+    agents.report(key, {
+      activity: "working",
+      source: "screen",
+      explanation: {
+        confirmed: {
+          source: "screen",
+          rule: "working",
+          version: 3,
+          observedMs: 100,
+          text: "Été\u200e" + body + "suite",
+        },
+        cause: null,
+        disagreement: null,
+      },
+    });
     await show(app);
     const attach = vi.spyOn(app.tabs, "attachRuntimeSession");
     await rowButton(/^work/).click();
@@ -1832,9 +1957,12 @@ describe("the row menu", () => {
     await expect
       .poll(() => app.getState().sessionInfo)
       .toBe(app.runtimeTabs.openTab(host.id, { instance, runtimeId: id })?.id);
+    const evidence = page.getByRole("region", { name: "Agent status" }).getByLabelText("Evidence");
+    await expect.element(evidence).toBeVisible();
+    expect(evidence.element().textContent).toBe("Été" + body);
   });
 
-  it("shows each row's menu button at rest, before any hover or focus", async () => {
+  it("shows each row's menu button on hover or focus, as the reference does", async () => {
     const { app, agents } = await setup();
     agents.trackHooks(null);
     const a = await agents.start(startRequest);
@@ -1842,23 +1970,19 @@ describe("the row menu", () => {
     agents.report(a, { activity: "working" });
     agents.report(b, { activity: "idle", result: "completed", unseen: false });
     await show(app);
-    // A fine pointer, as on a desktop: nothing makes the button show but itself.
+    // A fine pointer, as on a desktop.
     expect(matchMedia("(pointer: fine)").matches).toBe(true);
     const buttons = region().getByRole("button", { name: /^Actions for/ });
     await waitFor(() => expect(buttons.elements()).toHaveLength(2));
     for (const button of buttons.elements()) {
       const row = button.closest("li")!;
+      const holder = button.closest<HTMLElement>("[data-row-actions]")!;
       expect(row.matches(":hover")).toBe(false);
-      expect(row.contains(document.activeElement)).toBe(false);
-      expect(button.getAttribute("aria-expanded")).not.toBe("true");
-      // Neither the button nor what holds it is transparent or hidden.
-      for (let el: Element | null = button; el && el !== row; el = el.parentElement) {
-        const style = getComputedStyle(el);
-        expect(style.opacity).toBe("1");
-        expect(style.visibility).toBe("visible");
-      }
-      // oxlint-disable-next-line no-await-in-loop -- each row is checked in turn
-      await expect.element(button).toBeVisible();
+      expect(getComputedStyle(holder).opacity).toBe("0");
+      // Focus on the row brings the button in.
+      row.querySelector<HTMLElement>("button")!.focus();
+      expect(getComputedStyle(holder).opacity).toBe("1");
+      expect(getComputedStyle(holder).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     }
   });
 

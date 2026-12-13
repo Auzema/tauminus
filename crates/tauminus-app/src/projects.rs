@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 mod worktrees;
-pub use worktrees::{TaskWorktree, TaskWorktreeError};
+pub(crate) use worktrees::SavedProjectBinding;
+pub use worktrees::{
+    OrchestratedTaskWorktree, OrchestrationCheckout, TaskCheckout, TaskWorktree, TaskWorktreeError,
+};
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
@@ -533,6 +536,20 @@ impl Projects {
         }
     }
 
+    /// Where the system's folder dialog may open on This computer: `path`
+    /// when it parses, names no network share and the host reads it as a
+    /// folder, checked the same guarded way as a project folder, so nothing
+    /// here makes the system contact a share. `None` lets the dialog choose.
+    pub async fn local_start(&self, path: &str) -> Option<HostPath> {
+        let family = self.folders.family(&HostRef::Local).await.ok()?;
+        let path = HostPath::parse(family, path).ok()?;
+        if path.is_network() {
+            return None;
+        }
+        self.folders.probe(&HostRef::Local, &path).await.ok()?;
+        Some(path)
+    }
+
     /// Checks a typed folder for a new project of `host`: valid for the
     /// host, not a project yet, and a folder the host lists. Nothing is
     /// saved. Local refusals come before the round trip to the host.
@@ -723,6 +740,22 @@ impl Projects {
         Ok(self.folders.probe(&project.host, &project.path).await.err())
     }
 
+    /// Reads committed local project IDs so a new terminal can fall back to Home
+    /// when another window has removed its active project.
+    ///
+    /// # Errors
+    /// Returns a store error if the committed list cannot be read.
+    pub async fn local_terminal_project_ids(&self) -> Result<Vec<ProjectId>, ProjectsError> {
+        Ok(self
+            .store
+            .read_committed()
+            .await?
+            .iter()
+            .filter(|project| project.host == HostRef::Local)
+            .map(|project| project.id.clone())
+            .collect())
+    }
+
     /// The folder a local shell of project `id` starts in, checked now: a
     /// shell never starts somewhere else in place of a folder that is gone.
     ///
@@ -730,7 +763,16 @@ impl Projects {
     /// No such project, a project of a saved host, or a folder that is
     /// missing or cannot be listed.
     pub async fn shell_folder(&self, id: &ProjectId) -> Result<HostPath, ProjectsError> {
-        let project = self.find(id)?;
+        let project = if id.is_home() {
+            self.find(id)?
+        } else {
+            self.store
+                .read_committed()
+                .await?
+                .get(id)
+                .cloned()
+                .ok_or_else(|| ProjectError::NoSuch(id.clone()))?
+        };
         if project.host != HostRef::Local {
             return Err(ProjectsError::NotLocal(id.clone()));
         }

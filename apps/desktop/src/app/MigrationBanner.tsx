@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import { Icon } from "@/app/icons.tsx";
+import { Close } from "@/design/icons.tsx";
 
 import type { MigrationNoticeStore } from "./migration-notice-store.ts";
 
@@ -27,7 +27,7 @@ export function MigrationBanner({ store }: { store: MigrationNoticeStore }) {
         title="Dismiss"
         className="tm-icon-btn size-6 pointer-coarse:size-10"
       >
-        <Icon name="x" className="size-3.5" />
+        <Close className="size-3.5" />
       </button>
     </output>
   );

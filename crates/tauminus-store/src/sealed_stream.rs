@@ -31,7 +31,6 @@ const NONCE: usize = 24;
 const TAG: usize = 16;
 /// Plain bytes per frame at most; a larger write is split.
 pub(crate) const FRAME_PLAIN: usize = 256 * 1024;
-const GUARD_FRAME_PLAIN: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SealedError {
@@ -52,7 +51,6 @@ pub(crate) enum Kind {
     Recording,
     Checkpoints,
     Notes,
-    GuardEvent,
 }
 
 impl Kind {
@@ -61,7 +59,6 @@ impl Kind {
             Self::Recording => "recording",
             Self::Checkpoints => "checkpoints",
             Self::Notes => "notes",
-            Self::GuardEvent => "guard-event",
         }
     }
 }
@@ -192,24 +189,6 @@ impl<W: Write> SealedWriter<W> {
     }
 }
 
-/// Each audit entry is a complete stream, committed as a single opaque value.
-/// A row is never visible with a missing final frame.
-pub(crate) fn seal_event(
-    id: &str,
-    public: &[u8; 32],
-    plain: &[u8],
-) -> Result<Vec<u8>, SealedError> {
-    let mut writer = SealedWriter::start(Vec::new(), Kind::GuardEvent, id, public)?;
-    let mut chunks = plain.chunks(GUARD_FRAME_PLAIN).peekable();
-    while let Some(chunk) = chunks.next() {
-        writer.frame(chunk, chunks.peek().is_none())?;
-    }
-    if plain.is_empty() {
-        writer.frame(&[], true)?;
-    }
-    Ok(writer.file)
-}
-
 /// How a read ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ending {
@@ -260,11 +239,7 @@ pub(crate) fn read_from(
             return Ok(Ending::CutShort);
         }
         let len = u32::from_le_bytes(len) as usize;
-        let limit = match kind {
-            Kind::GuardEvent => GUARD_FRAME_PLAIN,
-            _ => FRAME_PLAIN,
-        };
-        if !(NONCE + TAG..=NONCE + TAG + limit).contains(&len) {
+        if !(NONCE + TAG..=NONCE + TAG + FRAME_PLAIN).contains(&len) {
             return Err(SealedError::Tampered(index));
         }
         body.resize(len, 0);

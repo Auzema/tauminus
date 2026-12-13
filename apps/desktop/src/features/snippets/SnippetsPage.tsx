@@ -3,31 +3,42 @@
 
 import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import { startupChoice } from "@/ipc/snippets.ts";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import type { SnippetTarget } from "@/app/window-state.ts";
-import { GuardQuestion } from "@/features/terminal/GuardQuestion.tsx";
-import type { GuardRequest } from "@/features/terminal/command-guard.ts";
 import type { HostView, SnippetView } from "@/ipc/index.ts";
 import { SnippetEditor } from "./SnippetEditor.tsx";
 import { SnippetHostTargets } from "./SnippetHostTargets.tsx";
 import { SnippetForm } from "./SnippetForm.tsx";
 import { byFolder, editableInput, type SnippetsStore } from "./snippets-store.ts";
+import { Button, IconButton } from "@/design/Button.tsx";
+import {
+  ArrowDown,
+  Folder,
+  Pencil,
+  Play,
+  Plus,
+  ScrollMark,
+  Search,
+  TerminalMark,
+  Trash,
+} from "@/design/icons.tsx";
+import "./term-tools.css";
 
 type Choice = {
   snippet: SnippetView;
   mode: "Run" | "Paste" | "Run on sessions";
   targets: SnippetTarget[];
 };
-type Outcome = { outcome: "sent" | "skipped" | "declined"; reason: string; confirmId?: number };
-type Question = {
-  id: number;
-  request: GuardRequest;
-  target: SnippetTarget;
-  resolve: (answer: boolean) => void;
-};
+type Outcome = { outcome: "sent" | "skipped"; reason: string; confirmId?: number };
 const keyOf = (target: SnippetTarget) => JSON.stringify([target.pane, target.session]);
-const button = "tm-btn tm-btn-ghost tm-btn-sm";
 
 export function SnippetsPage({
   shell,
@@ -71,13 +82,10 @@ export function SnippetsPage({
   const [running, setRunning] = useState(false);
   const [changingStartup, setChangingStartup] = useState(false);
   const [draft, setDraft] = useState<{ target: SnippetTarget; text: string }>();
-  const [questions, setQuestions] = useState<Question[]>([]);
   useEffect(() => {
     onEditing(!!editor);
     return () => onEditing(false);
   }, [editor, onEditing]);
-  const pendingQuestions = useRef(new Set<Question>());
-  const lastQuestion = useRef(0);
   const generation = useRef(0);
   const invalidate = useCallback(() => {
     generation.current++;
@@ -88,11 +96,8 @@ export function SnippetsPage({
     if (!store.getSnapshot().loaded) void store.load();
   }, [store]);
   useEffect(() => {
-    const pending = pendingQuestions.current;
     return () => {
       invalidate();
-      for (const question of pending) question.resolve(false);
-      pending.clear();
       onDirty(false);
     };
   }, [onDirty, invalidate]);
@@ -101,19 +106,6 @@ export function SnippetsPage({
     setInitialChoice(undefined);
     if (snippet) setChoice({ snippet, mode: "Run", targets: [initialChoice.target] });
   }
-  const ask = (request: GuardRequest, target: SnippetTarget, epoch: number): Promise<boolean> => {
-    if (epoch !== generation.current) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      const question = { id: ++lastQuestion.current, request, target, resolve };
-      pendingQuestions.current.add(question);
-      setQuestions((q) => [...q, question]);
-    });
-  };
-  const answer = (question: Question, accepted: boolean) => {
-    pendingQuestions.current.delete(question);
-    setQuestions((q) => q.filter((item) => item !== question));
-    question.resolve(accepted);
-  };
   const send = async (selected: SnippetTarget[], text: string, paste: boolean, epoch: number) => {
     const valid = () => epoch === generation.current;
     if (!valid()) return;
@@ -124,7 +116,6 @@ export function SnippetsPage({
           target,
           text,
           paste,
-          (request) => ask(request, target, epoch),
           (result) => {
             if (valid())
               setResults((rows) =>
@@ -208,66 +199,78 @@ export function SnippetsPage({
     (choice ? (choice.mode === "Run on sessions" ? undefined : choice.targets[0]) : defaultTarget);
   const blocked = !!deleting || running || !!editor || !!choice || !!draft || changingStartup;
   return (
-    <div className="grid gap-3" role="tabpanel" aria-label="Snippets">
-      {library.error && <p role="alert">{library.error}</p>}
-      {message && <p role="alert">{message}</p>}
-      {singleTarget && (
-        <p>
-          Run and Paste use {singleTarget.label}
-          {singleTarget.project && (
-            <>
-              {" "}
-              in <strong>{singleTarget.project}</strong>
-            </>
-          )}{" "}
-          (pane {singleTarget.pane}).
+    <div className="tm-tt" role="tabpanel" aria-label="Snippets">
+      {library.error && (
+        <p role="alert" className="tm-tt-error">
+          {library.error}
+        </p>
+      )}
+      {message && (
+        <p role="alert" className="tm-tt-error">
+          {message}
         </p>
       )}
       {!defaultTarget && !singleTarget && (
-        <div>
-          No terminal open on {name}. Snippets run in an open terminal.{" "}
-          <button type="button" className={button} onClick={() => void onOpen()}>
+        <div className="tm-tt-empty">
+          <TerminalMark />
+          <p>No terminal open on {name}.</p>
+          <Button variant="primary" icon={<Plus />} onClick={() => void onOpen()}>
             Open terminal on {name}
-          </button>
+          </Button>
         </div>
       )}
-      <div className="flex flex-wrap gap-2">
-        <input
-          className="tm-input"
-          type="search"
-          aria-label="Search snippets"
-          placeholder="Search snippets"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <button
-          type="button"
-          className={button}
+      <div className="tm-tt-bar">
+        <span className="tm-tt-search">
+          <Search />
+          <input
+            className="tm-input"
+            type="search"
+            aria-label="Search snippets"
+            placeholder="Search snippets"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </span>
+        <Button
+          variant="primary"
+          icon={<Plus />}
           disabled={blocked}
           onClick={() => setEditor("new")}
         >
           New snippet
-        </button>
+        </Button>
       </div>
+      {singleTarget && (
+        <p className="tm-tt-hint">
+          <TerminalMark />
+          <span>
+            Run and Paste use {singleTarget.label}
+            {singleTarget.project && <> in {singleTarget.project}</>}.
+          </span>
+        </p>
+      )}
       {deleting && (
-        <section aria-label="Delete snippet">
+        <section className="tm-tt-box" aria-label="Delete snippet">
           <p>
             Delete <strong>{deleting.name}</strong> from the library?
           </p>
-          <button type="button" className={button} onClick={() => setDeleting(undefined)}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className={button}
-            onClick={() => {
-              const snippet = deleting;
-              setDeleting(undefined);
-              void store.remove(snippet.id);
-            }}
-          >
-            Delete snippet
-          </button>
+          <div className="tm-tt-acts">
+            <Button size="sm" onClick={() => setDeleting(undefined)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              icon={<Trash />}
+              onClick={() => {
+                const snippet = deleting;
+                setDeleting(undefined);
+                void store.remove(snippet.id);
+              }}
+            >
+              Delete snippet
+            </Button>
+          </div>
         </section>
       )}
       {editor && (
@@ -288,14 +291,15 @@ export function SnippetsPage({
         />
       )}
       {choice && (
-        <section aria-label={choice.snippet.name}>
+        <section className="tm-tt-box" aria-label={choice.snippet.name}>
           <h3>{choice.snippet.name}</h3>
           {choice.mode === "Run on sessions" && (
-            <fieldset disabled={running}>
+            <fieldset className="tm-tt-box" disabled={running}>
               <legend>Choose up to 16 open sessions</legend>
-              <label>
+              <label className="tm-tt-check">
                 <input
                   type="checkbox"
+                  className="tm-checkbox"
                   checked={includeOthers}
                   onChange={(e) => {
                     setIncludeOthers(e.target.checked);
@@ -338,22 +342,22 @@ export function SnippetsPage({
         </section>
       )}
       {draft && (
-        <div className="grid gap-2">
-          <label>
+        <div className="tm-tt-box">
+          <label className="grid gap-1 text-xs text-muted">
             Edit to one line before pasting
             <textarea
-              className="tm-input"
+              className="tm-input tm-textarea tm-tt-code"
               value={draft.text}
               onChange={(e) => setDraft({ ...draft, text: e.target.value })}
             />
           </label>
-          <div>
-            <button type="button" className={button} onClick={() => setDraft(undefined)}>
+          <div className="tm-tt-acts">
+            <Button size="sm" onClick={() => setDraft(undefined)}>
               Cancel
-            </button>
-            <button
-              type="button"
-              className={button}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
               disabled={!editableInput(draft.text)}
               onClick={() => {
                 const epoch = ++generation.current;
@@ -365,69 +369,82 @@ export function SnippetsPage({
               }}
             >
               Paste on input line
-            </button>
+            </Button>
           </div>
         </div>
       )}
-      {library.loaded && !filtered.length && (
-        <p>{library.snippets.length ? "No matching snippets." : "No snippets yet."}</p>
+      {library.loaded && !filtered.length && !editor && (
+        <div className="tm-tt-empty">
+          <ScrollMark />
+          <p>{library.snippets.length ? "No matching snippets." : "No snippets yet."}</p>
+        </div>
       )}
       {byFolder(filtered).map((folder) => (
-        <section key={folder.name ?? ""} aria-label={folder.name ?? "Unfiled"}>
-          {folder.name && <h3>{folder.name}</h3>}
-          <ul>
+        <section
+          key={folder.name ?? ""}
+          className="tm-tt-folder"
+          aria-label={folder.name ?? "Unfiled"}
+        >
+          {folder.name && (
+            <h3>
+              <Folder />
+              {folder.name}
+            </h3>
+          )}
+          <ul className="tm-tt-rows">
             {folder.snippets.map((s) => (
-              <li key={s.id} className="grid gap-1 border-b border-current/15 py-2">
-                <strong>{s.name}</strong>
-                {s.description && <span>{s.description}</span>}
-                <code className="truncate">{s.body.slice(0, 200)}</code>
-                <div className="flex flex-wrap gap-1">
-                  <button
-                    type="button"
-                    className={button}
+              <li key={s.id}>
+                <span className="tm-tt-main">
+                  <strong>{s.name}</strong>
+                  {s.description && <small>{s.description}</small>}
+                  <code className="tm-tt-code" data-tip={s.body.slice(0, 400)}>
+                    {s.body.slice(0, 200)}
+                  </code>
+                </span>
+                <div className="tm-tt-acts">
+                  <Act
+                    icon={<Play />}
                     disabled={blocked || results.length > 0 || !defaultTarget}
                     onClick={() => choose(s, "Run")}
                   >
                     Run on {name}
-                  </button>
-                  <button
-                    type="button"
-                    className={button}
+                  </Act>
+                  <Act
+                    variant="ghost"
+                    icon={<ArrowDown />}
                     disabled={blocked || results.length > 0 || !defaultTarget}
                     onClick={() => choose(s, "Paste")}
                   >
                     Paste
-                  </button>
-                  <button
-                    type="button"
-                    className={button}
+                  </Act>
+                  <Act
+                    variant="ghost"
+                    icon={<TerminalMark />}
                     disabled={blocked || results.length > 0 || !targets.length}
                     onClick={() => choose(s, "Run on sessions")}
                   >
                     Run on sessions
-                  </button>
-                  <button
-                    type="button"
-                    className={button}
-                    aria-label={"Edit " + s.name}
+                  </Act>
+                  <IconButton
+                    size="sm"
+                    label={"Edit " + s.name}
+                    icon={<Pencil />}
                     disabled={blocked}
                     onClick={() => setEditor(s)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    className={button}
-                    aria-label={"Delete " + s.name}
+                  />
+                  <IconButton
+                    size="sm"
+                    variant="danger"
+                    label={"Delete " + s.name}
+                    icon={<Trash />}
                     disabled={blocked}
                     onClick={() => setDeleting(s)}
-                  >
-                    Delete
-                  </button>
+                  />
                   {host && (
-                    <label>
+                    <label className="tm-tt-check">
                       <input
                         type="checkbox"
+                        className="tm-checkbox"
                         checked={
                           host.startup.includes(s.startup_ref ?? s.id) ||
                           host.startup.includes(s.id)
@@ -455,29 +472,28 @@ export function SnippetsPage({
         </section>
       ))}
       {!!results.length && (
-        <section aria-label="Snippet results" aria-live="polite">
+        <section className="tm-tt-box" aria-label="Snippet results" aria-live="polite">
           <h3>Results per session</h3>
           <ul>
             {results.map(({ target, result }) => (
               <li key={keyOf(target)}>
                 {target.label} (pane {target.pane}): {result?.outcome ?? "pending"} {result?.reason}
                 {result?.confirmId !== undefined && (
-                  <button
-                    type="button"
-                    className={button}
+                  <Button
+                    size="sm"
+                    variant="primary"
                     onClick={() =>
                       void shell.terminalInput.automaticInput.confirm(result.confirmId!)
                     }
                   >
                     Confirm and send
-                  </button>
+                  </Button>
                 )}
               </li>
             ))}
           </ul>
-          <button
-            type="button"
-            className={button}
+          <Button
+            size="sm"
             disabled={running}
             onClick={() => {
               generation.current++;
@@ -485,18 +501,33 @@ export function SnippetsPage({
             }}
           >
             Close results
-          </button>
+          </Button>
         </section>
       )}
-      {questions[0] && (
-        <GuardQuestion
-          key={questions[0].id}
-          request={questions[0].request}
-          tab={questions[0].target.label}
-          project={questions[0].target.project}
-          onAnswer={(ok) => answer(questions[0]!, ok)}
-        />
-      )}
     </div>
+  );
+}
+
+/**
+ * A row action. A native button, so `disabled` stops it outright while a
+ * run is pending (the design Button only marks itself aria-disabled).
+ */
+function Act({
+  variant = "secondary",
+  icon,
+  children,
+  ...rest
+}: {
+  variant?: "secondary" | "ghost";
+  icon: ReactNode;
+  children: ReactNode;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className={`tm-btn tm-btn-${variant} tm-btn-sm`} {...rest}>
+      {icon}
+      <span className="tm-btn-text">{children}</span>
+    </button>
   );
 }

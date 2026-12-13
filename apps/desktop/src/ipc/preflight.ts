@@ -6,7 +6,7 @@ export type { InventoryView } from "./bindings.ts";
 export interface PreflightClient {
   get(hostId: string | null): Promise<InventoryView>;
   run(hostId: string | null): Promise<InventoryView>;
-  setDefaultShell(hostId: string | null, path: string): Promise<InventoryView>;
+  setDefaultShell(hostId: string | null, path: string | null): Promise<InventoryView>;
 }
 export function tauriPreflight(): PreflightClient {
   return {

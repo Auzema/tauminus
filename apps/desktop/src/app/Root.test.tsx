@@ -147,7 +147,65 @@ describe("Root", () => {
     await expect.element(bar().getByText("Local shell", { exact: true })).toBeVisible();
   });
 
-  it("shows the name of the selected host in the status bar", async () => {
+  it("draws its own title bar: the header moves the window, its window buttons do not", async () => {
+    const app = shell();
+    app.workspace.newTab(HOME_TERMINAL);
+    const view = await render(<Root shell={app} />);
+    const header = view.getByRole("banner");
+    await expect.element(header).toHaveAttribute("data-tauri-drag-region");
+    const controls = header.getByRole("group", { name: "Window" });
+    await expect.element(controls).toBeVisible();
+    const buttons = [...controls.element().querySelectorAll("button")];
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Minimize",
+      "Maximize",
+      "Close to tray",
+    ]);
+    for (const button of buttons) {
+      expect(button.closest("[data-tauri-drag-region]")).toBe(header.element());
+    }
+    // Only the header and its spacer are drag regions; nothing else in the window is.
+    const regions = [...document.querySelectorAll("[data-tauri-drag-region]")];
+    expect(regions).toHaveLength(2);
+    expect(regions.every((r) => header.element().contains(r))).toBe(true);
+  });
+
+  it("opens a phone browser directly into the app header", async ({ onTestFinished }) => {
+    const { innerWidth, innerHeight } = window;
+    onTestFinished(() => page.viewport(innerWidth, innerHeight));
+    await page.viewport(390, 844);
+    const view = await render(<Root shell={shell()} />);
+    expect(view.getByRole("group", { name: "Window" }).query()).toBeNull();
+    expect(view.getByRole("banner").element().getBoundingClientRect().top).toBe(0);
+  });
+
+  it("keeps a title bar with the window buttons in a phone-sized native window", async () => {
+    vi.stubGlobal("isTauri", true);
+    const app = shell();
+    app.workspace.newTab(HOME_TERMINAL);
+    try {
+      // 683 px: half of a 1366 px screen after a Snap, under the 760 px phone threshold.
+      await page.viewport(683, 760);
+      const view = await render(<Root shell={app} />);
+      const controls = view.getByRole("group", { name: "Window" });
+      await expect.element(controls).toBeVisible();
+      const titleBar = controls.element().closest("[data-tauri-drag-region]");
+      expect(titleBar).not.toBeNull();
+      expect(titleBar!.getBoundingClientRect().top).toBe(0);
+      // The phone frame starts below the title bar and still ends at the bottom of the window.
+      const frame = document.querySelector(".tm-phone-frame")!.getBoundingClientRect();
+      expect(frame.top).toBeGreaterThanOrEqual(titleBar!.getBoundingClientRect().bottom - 0.5);
+      expect(Math.abs(frame.bottom - window.innerHeight)).toBeLessThan(1);
+      for (const button of controls.element().querySelectorAll("button")) {
+        expect(button.hasAttribute("data-tauri-drag-region")).toBe(false);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      await page.viewport(1200, 760);
+    }
+  });
+
+  it("shows the name of the selected host in the status titleBar", async () => {
     const hosts = fakeHosts();
     await hosts.saveHost({
       label: "db-prod",
@@ -370,6 +428,9 @@ describe("Root", () => {
     );
     const view = await render(box(1200));
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
+    // The search field shows once it is picked from the Hosts menu.
+    await userEvent.click(view.getByRole("button", { name: "More host actions" }));
+    await userEvent.click(view.getByRole("menuitem", { name: "Search hosts" }));
     await userEvent.type(view.getByRole("searchbox", { name: "Search hosts" }), "web");
     for (const [width, mode] of [
       [820, "medium"],
@@ -429,7 +490,7 @@ describe("Root", () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(local.element()));
   });
 
-  it("gives the tree's search the keyboard when Pin on a flyout is pressed by key", async () => {
+  it("gives the tree the keyboard when Pin on a flyout is pressed by key", async () => {
     const app = shell();
     app.windowLayout.setSidebar({ form: "rail", width: 256 });
     app.workspace.newTab(HOME_TERMINAL);
@@ -450,9 +511,8 @@ describe("Root", () => {
     await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(dock()).not.toBeNull());
     expect(rail()).toBeNull();
-    await vi.waitFor(() =>
-      expect(document.activeElement?.getAttribute("aria-label")).toBe("Search hosts"),
-    );
+    // The search field shows only when asked for, so the tree's current row takes the keyboard.
+    await vi.waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
   });
 
   it("runs hosts.toggle from a key pressed inside a flyout, and the flyout gives way", async () => {

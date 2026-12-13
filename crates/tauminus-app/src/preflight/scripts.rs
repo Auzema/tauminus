@@ -122,7 +122,18 @@ discover() {
 
 fn posix(group: &str) -> String {
     let body: Cow<str> = match group {
-        "os" => r#"os=$(uname -s); arch=$(uname -m); found "$os" "$arch" "$(uname -r)" unknown no"#.into(),
+        "os" => r#"os=$(uname -s); arch=$(uname -m)
+printf 'found\t%s\t%s\t%s\tunknown\tno' "$os" "$arch" "$(uname -r)"
+if [ "$os" = Linux ] && [ -f /etc/os-release ] && [ -r /etc/os-release ]; then
+  # Read only ID as data. Its optional seventh field cannot contain record delimiters.
+  awk '/^ID=/ {
+    id = substr($0, 4)
+    sub(/\r$/, "", id)
+    if (id ~ /^".*"$/ || id ~ /^\047.*\047$/) id = substr(id, 2, length(id) - 2)
+  }
+  END { if (length(id) <= 64 && id ~ /^[a-z0-9._-]+$/) printf "\t%s", id }' /etc/os-release || :
+fi
+printf '\n'"#.into(),
         "access" => {
             r#"uid=$(id -u); user=$(id -un); groups=$(id -G); found "$user" "$uid" "$groups" unknown no
 root=no; [ "$uid" != 0 ] || root=yes
@@ -156,10 +167,6 @@ pub(super) const POSIX_SHELLS: [&str; 22] = [
 /// [`POSIX_SHELLS`] is asked too, but may reject the flag (dash and ash have no version
 /// command, sh may be dash, csh may be BSD csh), so its status is judged afterwards.
 pub(super) const HARD_VERSION_SHELLS: [&str; 4] = ["bash", "zsh", "fish", "pwsh"];
-
-/// Shells that take no `-l` login flag as a terminal argument: elvish has no such option
-/// and in scsh `-l` loads a file.
-pub(super) const NO_LOGIN_FLAG: [&str; 2] = ["elvish", "scsh"];
 
 fn shells_body() -> Cow<'static, str> {
     let soft: Vec<_> = POSIX_SHELLS
@@ -252,7 +259,16 @@ fi"#;
 /// text is parsed.
 pub(super) const OVER_CAP: &str = "over-cap";
 
+// Module autoloading is off and only PowerShell's own modules are loaded. A command
+// PowerShell has not loaded (a utility cmdlet on first use, or a tool name with an extension
+// that is not installed) is otherwise looked up in every module on `PSModulePath`, and the
+// module that answers is imported. Windows PowerShell imports a module such as
+// `AWSPowerShell` just to list its commands, about ten seconds on every run, and a host
+// module that exports one of these names would run inside the probe. The explanation stays
+// out of the script, which travels on a command line.
 const WINDOWS: &str = r#"$ErrorActionPreference = 'Stop'
+$PSModuleAutoLoadingPreference = 'None'
+Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility')), ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Management'))
 $deadline = [DateTime]::UtcNow.AddSeconds(10)
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 function Clean($value) { ("$value" -replace '[\t\r]', ' ') -replace '\n', [string][char]30 }
@@ -387,16 +403,20 @@ pub(super) fn windows(group: &str) -> String {
             "Found ([Environment]::UserName) ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) ''; $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent()); Found administrator ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator).ToString()) ''"
         }
         "shells" => {
-            r"foreach ($name in @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'bash.exe', 'zsh.exe', 'fish.exe')) {
+            r"$comspec = ([string]$env:COMSPEC).Replace('/', '\')
+foreach ($name in @('cmd.exe', 'powershell.exe', 'pwsh.exe', 'bash.exe', 'zsh.exe', 'fish.exe')) {
   $command = Get-Command $name -All -CommandType Application -ErrorAction SilentlyContinue |
-    Where-Object { $_.Source -notmatch '(?i)\\AppData\\Local\\Microsoft\\WindowsApps\\' -and
-      !($name -eq 'bash.exe' -and $_.Source -match '(?i)\\System32\\bash.exe$') } | Select-Object -First 1
+    Where-Object {
+      $candidate = $_.Source.Replace('/', '\')
+      $candidate -notmatch '(?i)\\AppData\\Local\\Microsoft\\WindowsApps\\' -and
+        !($name -eq 'bash.exe' -and $candidate -match '(?i)\\System32\\bash.exe$')
+    } | Select-Object -First 1
   if (!$command) { continue }
   $path = $command.Source
   if ($name -eq 'cmd.exe') { $arguments = @('/d','/c','ver') }
   elseif ($name -eq 'powershell.exe') { $arguments = @('-NoProfile','-NonInteractive','-Command','$PSVersionTable.PSVersion.ToString()') }
   else { $arguments = @('--version') }
-  $login = 'no'; if ($path -eq $env:COMSPEC) { $login = 'yes' }
+  $login = 'no'; if ($path.Replace('/', '\') -eq $comspec) { $login = 'yes' }
   Emit $name $path $arguments $login
 }"
         }

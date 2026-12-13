@@ -105,29 +105,23 @@ fn agent_mode_host_setting_keys_use_the_local_only_agents_prefix() {
 }
 
 #[test]
-fn guarded_codex_arg_allowlist_accepts_tui_flags_and_rejects_unmeasured_ones() {
+fn codex_arg_allowlist_accepts_tui_flags_and_rejects_unmeasured_ones() {
     assert_eq!(
-        first_disallowed_guarded_codex_arg(["--no-alt-screen", "-m", "o3", "resume", "--last"]),
+        first_disallowed_codex_arg(["--no-alt-screen", "-m", "o3", "resume", "--last"]),
         None
     );
     assert_eq!(
-        first_disallowed_guarded_codex_arg(["--cd=/srv/app", "--", "--add-dir", "/tmp"]),
+        first_disallowed_codex_arg(["--cd=/srv/app", "--", "--add-dir", "/tmp"]),
         None
     );
     assert_eq!(
-        first_disallowed_guarded_codex_arg(["--add-dir", "/srv"]),
+        first_disallowed_codex_arg(["--add-dir", "/srv"]),
         Some("--add-dir")
     );
+    assert_eq!(first_disallowed_codex_arg(["-a", "never"]), Some("-a"));
+    assert_eq!(first_disallowed_codex_arg(["exec", "ls"]), Some("exec"));
     assert_eq!(
-        first_disallowed_guarded_codex_arg(["-a", "never"]),
-        Some("-a")
-    );
-    assert_eq!(
-        first_disallowed_guarded_codex_arg(["exec", "ls"]),
-        Some("exec")
-    );
-    assert_eq!(
-        first_disallowed_guarded_codex_arg(["--model", "--bad"]),
+        first_disallowed_codex_arg(["--model", "--bad"]),
         Some("--model")
     );
 }
@@ -146,9 +140,9 @@ fn the_remote_tui_refuses_other_codex_entry_points_and_embedded_mode() {
         "--no-daemon",
     ] {
         assert_eq!(
-            first_disallowed_guarded_codex_arg(["--model", "o3", word]),
+            first_disallowed_codex_arg(["--model", "o3", word]),
             Some(word)
         );
-        assert_eq!(first_disallowed_guarded_codex_arg(["--", word]), None);
+        assert_eq!(first_disallowed_codex_arg(["--", word]), None);
     }
 }

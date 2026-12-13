@@ -547,7 +547,6 @@ describe("Workbench broadcast", () => {
       selected,
       "uptime\r",
       false,
-      async () => true,
       () => {},
       () => true,
     );

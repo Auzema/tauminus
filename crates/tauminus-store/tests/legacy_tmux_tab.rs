@@ -46,7 +46,7 @@ async fn an_upgraded_split_with_the_old_tmux_leaf_loads_whole_and_saves() {
         project: ProjectId::parse("home").unwrap(),
         kind: TabKind::Terminal,
         folder: None,
-        tree: PaneTree::Pane(PaneLaunch::Local { folder: None }),
+        tree: PaneTree::pane(PaneLaunch::Local { folder: None }),
     };
     workspaces
         .save(WorkspaceDoc {
@@ -69,13 +69,14 @@ async fn an_upgraded_split_with_the_old_tmux_leaf_loads_whole_and_saves() {
     );
     assert_eq!(loaded.failed_tabs.len(), 0);
     let expected = PaneTree::Split {
+        focused_child: 0,
         direction: Direction::Row,
         sizes: vec![30.0, 70.0],
         children: vec![
-            PaneTree::Pane(PaneLaunch::Local {
+            PaneTree::pane(PaneLaunch::Local {
                 folder: Some("/srv/api".into()),
             }),
-            PaneTree::Pane(PaneLaunch::Unavailable {
+            PaneTree::pane(PaneLaunch::Unavailable {
                 label: TMUX_FROM_EARLIER.into(),
                 reason: UnavailableReason::NotRestorable,
                 conversation: None,

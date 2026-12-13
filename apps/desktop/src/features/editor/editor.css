@@ -56,14 +56,114 @@
   text-overflow: ellipsis;
 }
 
+/* The save state, quiet: dim text when saved, a dot that says what is pending. */
 .tm-editor-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
   white-space: nowrap;
+  font-size: var(--tm-fs-xs);
+  color: var(--tm-dim);
+}
+.tm-editor-state svg {
+  width: 13px;
+  height: 13px;
+}
+.tm-editor-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.tm-editor-state[data-tone="ok"] .tm-editor-state-dot {
+  background: var(--tm-green);
+}
+.tm-editor-state[data-tone="warn"] {
+  color: var(--tm-text2);
+}
+.tm-editor-state[data-tone="warn"] .tm-editor-state-dot {
+  background: var(--tm-amber);
+}
+.tm-editor-state[data-tone="busy"] .tm-editor-state-dot {
+  background: var(--tm-accent);
+}
+.tm-editor-state[data-tone="err"] {
+  color: var(--tm-red);
 }
 
+/* One row of quiet 28 px controls; only Save with something to save is filled. */
 .tm-editor-actions {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
+}
+.tm-editor-actions .tm-icon-btn-sm {
+  width: 28px;
+  height: 28px;
+  color: var(--tm-muted);
+}
+.tm-editor-actions .tm-icon-btn-sm[aria-pressed="true"] {
+  background: var(--tm-select);
+  color: var(--tm-text);
+}
+.tm-editor-actions .tm-btn-sm {
+  height: 28px;
+  min-height: 28px;
+  font-size: var(--tm-fs-xs);
+}
+.tm-editor-actions .tm-editor-save {
+  margin-inline-start: 4px;
+}
+.tm-editor-diff svg {
+  width: 14px;
+  height: 14px;
+  color: var(--tm-git-m);
+}
+.tm-editor-sep {
+  width: 1px;
+  height: 16px;
+  margin-inline: 4px;
+  background: var(--tm-line);
+}
+
+/* Source, Split, Preview: a segmented group of icons. */
+.tm-editor-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  margin-inline-end: 2px;
+  border-radius: var(--tm-radius);
+  background: var(--tm-fill);
+}
+.tm-editor-view {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--tm-radius-sm);
+  background: transparent;
+  color: var(--tm-muted);
+  cursor: pointer;
+}
+.tm-editor-view svg {
+  width: 14px;
+  height: 14px;
+}
+.tm-editor-view:hover {
+  color: var(--tm-text);
+}
+.tm-editor-view[aria-pressed="true"] {
+  background: var(--tm-pane);
+  color: var(--tm-text);
+  box-shadow: 0 0 0 1px var(--tm-line);
+}
+.tm-editor-view:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--tm-line-strong);
 }
 
 .tm-editor-banner {
@@ -97,6 +197,102 @@
 
 .tm-editor-banner span {
   flex: 1 1 240px;
+}
+
+/* A failed save in two lines: what failed, then why. */
+.tm-editor-save-err {
+  flex-wrap: nowrap;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.tm-editor-save-err svg {
+  width: 15px;
+  height: 15px;
+}
+.tm-editor-banner .tm-editor-err-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.tm-editor-err-text strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--tm-text);
+}
+.tm-editor-err-text span {
+  font-size: 12px;
+  color: var(--tm-muted);
+  overflow-wrap: anywhere;
+}
+.tm-editor-save-err .tm-btn {
+  flex-shrink: 0;
+}
+
+/* A file the editor cannot show: icon, name, kind, why, and what to do. */
+.tm-editor-nopreview {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  min-height: 0;
+  overflow: auto;
+}
+.tm-editor-nopreview-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 420px;
+  text-align: center;
+}
+.tm-editor-nopreview-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 10px;
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius-md);
+  background: var(--tm-pane);
+  color: var(--tm-muted);
+}
+.tm-editor-nopreview-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.tm-editor-nopreview-card > strong {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--tm-text);
+  overflow-wrap: anywhere;
+}
+.tm-editor-nopreview-kind {
+  font-size: 12px;
+  color: var(--tm-muted);
+}
+.tm-editor-nopreview-card > p {
+  margin: 10px 0 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--tm-text2);
+}
+.tm-editor-nopreview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--tm-space-2);
+}
+.tm-editor-nopreview-actions svg {
+  width: 14px;
+  height: 14px;
+}
+.tm-editor-nopreview-card > [role="alert"] {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--tm-red);
 }
 
 .tm-editor-text {
@@ -147,22 +343,232 @@
   min-height: 0;
   flex: 1;
 }
+.tm-editor-columns > * {
+  flex: 1 1 0;
+}
+.tm-editor-columns[data-view="source"] > .tm-editor-preview,
+.tm-editor-columns[data-view="preview"] > .tm-editor-text {
+  display: none;
+}
+
+/* A clean gutter: the current line's number in full text, and fold marks
+   out of the way, an open one only while the gutter is hovered, a folded
+   one always, as in VS Code. */
+.tm-editor-text .cm-gutters .cm-activeLineGutter {
+  background: transparent;
+  color: var(--tm-text);
+}
+.tm-editor-text .cm-gutters .cm-lineNumbers .cm-gutterElement {
+  min-width: 3ch;
+  font-variant-numeric: tabular-nums;
+}
+.tm-editor-text .cm-gutters .cm-foldGutter .cm-gutterElement {
+  padding: 0 4px;
+  cursor: pointer;
+}
+.tm-editor-text .cm-gutters .cm-fold-mark {
+  display: inline-block;
+  width: 10px;
+  color: var(--tm-dim);
+  text-align: center;
+  transition: opacity var(--tm-dur-fast) var(--tm-ease);
+}
+.tm-editor-text .cm-gutters .cm-fold-open {
+  opacity: 0;
+  transform: rotate(90deg);
+}
+.tm-editor-text .cm-gutters:hover .cm-fold-open {
+  opacity: 1;
+}
+.tm-editor-text .cm-gutters .cm-fold-mark:hover {
+  color: var(--tm-text);
+}
+
+/* Both panes show where they are: a thin thumb that is always there. */
+.tm-editor-text .cm-scroller,
+.tm-editor-preview,
+.tm-editor-preview pre,
+.tm-editor-preview .tm-md-table {
+  scrollbar-width: thin;
+  scrollbar-color: var(--tm-scroll) transparent;
+}
+.tm-editor-text .cm-scroller:hover,
+.tm-editor-preview:hover {
+  scrollbar-color: var(--tm-scroll-hover) transparent;
+}
+
+/* The preview reads like GitHub's: a centred column, a heading scale, ruled
+   tables and filled code blocks, all from the app's tokens. */
 .tm-editor-preview {
-  flex: 1;
+  position: relative;
   min-width: 0;
   overflow: auto;
-  overflow-wrap: anywhere;
-  padding: var(--tm-space-3);
+  padding: var(--tm-space-4) var(--tm-space-6) 40vh;
   border-inline-start: 1px solid var(--tm-line);
+  background: var(--tm-pane);
+  font-family: var(--tm-font-ui);
+  font-size: var(--tm-fs-lg);
+  line-height: 1.65;
+  color: var(--tm-text);
+  overflow-wrap: break-word;
+}
+.tm-editor-columns[data-view="preview"] > .tm-editor-preview {
+  border-inline-start: 0;
+}
+.tm-editor-preview:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--tm-line-strong);
+}
+.tm-editor-preview > * {
+  max-width: 820px;
+  margin-inline: auto;
+}
+.tm-editor-preview > :first-child {
+  margin-top: 0;
+}
+.tm-editor-preview p,
+.tm-editor-preview ul,
+.tm-editor-preview ol,
+.tm-editor-preview blockquote,
+.tm-editor-preview pre,
+.tm-editor-preview .tm-md-table {
+  margin-block: 0 14px;
 }
 .tm-editor-preview h1,
 .tm-editor-preview h2,
-.tm-editor-preview h3 {
+.tm-editor-preview h3,
+.tm-editor-preview h4,
+.tm-editor-preview h5,
+.tm-editor-preview h6 {
+  margin-block: 24px 12px;
   font-weight: 600;
-  margin-block: 0.7em;
+  line-height: 1.3;
+  color: var(--tm-text);
 }
-.tm-editor-preview p {
-  margin-block: 0.65em;
+.tm-editor-preview h1 {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--tm-line);
+  font-size: 1.85em;
+}
+.tm-editor-preview h2 {
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--tm-line);
+  font-size: 1.45em;
+}
+.tm-editor-preview h3 {
+  font-size: 1.2em;
+}
+.tm-editor-preview h4 {
+  font-size: 1em;
+}
+.tm-editor-preview h5,
+.tm-editor-preview h6 {
+  font-size: 0.9em;
+  color: var(--tm-muted);
+}
+.tm-editor-preview ul,
+.tm-editor-preview ol {
+  padding-inline-start: 1.6em;
+  list-style: disc;
+}
+.tm-editor-preview ol {
+  list-style: decimal;
+}
+.tm-editor-preview li ul {
+  list-style: circle;
+}
+.tm-editor-preview li + li,
+.tm-editor-preview li > ul,
+.tm-editor-preview li > ol {
+  margin-top: 3px;
+}
+.tm-editor-preview li > p {
+  margin: 0;
+}
+.tm-editor-preview li::marker {
+  color: var(--tm-dim);
+}
+.tm-editor-preview .tm-md-task {
+  list-style: none;
+  margin-inline-start: -1.3em;
+}
+.tm-editor-preview .tm-md-task > input {
+  margin: 0 6px 0 0;
+  vertical-align: -1px;
+  accent-color: var(--tm-accent);
+}
+.tm-editor-preview blockquote {
+  padding: 2px 0 2px 14px;
+  border-inline-start: 3px solid var(--tm-line-strong);
+  color: var(--tm-muted);
+}
+.tm-editor-preview blockquote > :last-child {
+  margin-bottom: 0;
+}
+.tm-editor-preview .tm-md-link {
+  color: var(--tm-accent);
+  text-decoration: underline;
+  text-decoration-color: var(--tm-accent-soft);
+  text-underline-offset: 2px;
+}
+.tm-editor-preview hr {
+  height: 1px;
+  margin-block: 24px;
+  border: 0;
+  background: var(--tm-line);
+}
+.tm-editor-preview code {
+  padding: 1px 5px;
+  border-radius: var(--tm-radius-xs);
+  background: var(--tm-fill);
+  font-family: var(--tm-font-mono);
+  font-size: 0.86em;
+}
+.tm-editor-preview pre {
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  background: var(--tm-fill);
+  line-height: 1.5;
+}
+.tm-editor-preview pre code {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  font-size: var(--tm-fs-sm);
+  white-space: pre;
+}
+/* A wide table scrolls in its box; cells never break inside a word. */
+.tm-editor-preview .tm-md-table {
+  overflow-x: auto;
+}
+.tm-editor-preview table {
+  border-collapse: collapse;
+  border-spacing: 0;
+  font-size: var(--tm-fs-sm);
+  line-height: 1.5;
+}
+.tm-editor-preview th,
+.tm-editor-preview td {
+  padding: 6px 12px;
+  border: 1px solid var(--tm-line);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: normal;
+  word-break: normal;
+  min-width: 6ch;
+}
+.tm-editor-preview thead th {
+  background: var(--tm-fill);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tm-editor-preview tbody tr:nth-child(even) {
+  background: var(--tm-hover);
+}
+.tm-editor-preview strong {
+  font-weight: 600;
 }
 .tm-editor-image {
   align-items: center;
@@ -219,4 +625,17 @@
 .tm-editor-pdf-page canvas {
   max-width: 100%;
   height: auto;
+}
+
+/* "Go to match" in the read-only range bar: a filled chip drawn by the app. */
+.tm-editor-ranges .tm-select {
+  width: auto;
+  max-width: 200px;
+  height: var(--tm-ctl-h-sm);
+  gap: 6px;
+  padding: 0 6px 0 8px;
+  border-color: transparent;
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-fill);
+  font-size: var(--tm-fs-xs);
 }

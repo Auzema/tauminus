@@ -10,7 +10,7 @@
 //! | Value | Read | Acted on |
 //! |---|---|---|
 //! | the claim | `claim`, under the slot lock | the lock holds it until the phase changes |
-//! | guard, binding, claim | [`HostInstalls::gate`], right before each command | [`decide_dispatch`] |
+//! | binding, claim | [`HostInstalls::gate`], right before each command | [`decide_dispatch`] |
 //! | facts, inventory, plan text | `assess` at the claim | [`differs`] before the first command |
 //! | publish or not | inside the writer lock of the probe | [`publication`] |
 //!
@@ -171,29 +171,18 @@ pub(super) enum Gate {
 }
 
 /// Decides whether the command may be sent, from values read just now.
-pub(super) fn decide_dispatch(
-    plan: &InstallPlan,
-    guard: Option<&GuardRead>,
-    binding_current: bool,
-    claimed: bool,
-) -> Gate {
+pub(super) fn decide_dispatch(binding_current: bool, claimed: bool) -> Gate {
     if !claimed {
-        return Gate::Stop;
-    }
-    let Some(guard) = guard else {
-        return Gate::Rejected(Difference::Host);
-    };
-    if !binding_current {
+        Gate::Stop
+    } else if !binding_current {
         Gate::Rejected(Difference::Binding)
-    } else if *guard != plan.guard {
-        Gate::Rejected(Difference::GuardPolicy)
     } else {
         Gate::Go
     }
 }
 
 /// What a refused gate ends the run as, `None` when the command may go. A refusal before the first
-/// command is a rejection; after one, the run is interrupted by the policy.
+/// command is a rejection; after one, the run is interrupted because the host changed.
 pub(super) fn declined(index: usize, gate: &Gate) -> Option<Ending> {
     match gate {
         Gate::Go => None,
@@ -204,7 +193,7 @@ pub(super) fn declined(index: usize, gate: &Gate) -> Option<Ending> {
         Gate::Rejected(difference) => Some(Ending::Done(if index == 0 {
             Outcome::Rejected(*difference)
         } else {
-            Outcome::Interrupted(Interruption::PolicyChanged)
+            Outcome::Interrupted(Interruption::HostChanged)
         })),
     }
 }
@@ -228,10 +217,9 @@ impl HostInstalls {
         self: &Arc<Self>,
         host: &HostRef,
         plan_id: &str,
-        typed: Option<&str>,
         events: &dyn InstallEvents,
     ) -> Result<StatusView, Refused> {
-        let claimed = self.claim(host, plan_id, typed)?;
+        let claimed = self.claim(host, plan_id)?;
         let ending = if self.clock.unix_ms() > claimed.plan.built_ms + PLAN_TTL_MS {
             Ending::Done(Outcome::Rejected(Difference::Expired))
         } else {
@@ -272,24 +260,22 @@ impl HostInstalls {
             .is_some_and(|slot| matches!(&slot.phase, Phase::Running { plan: p, .. } if p == plan))
     }
 
-    /// The checks right before a command is sent, read now and decided by [`decide_dispatch`].
-    /// Every await comes first and the guard is the last of them: the binding, then the guard,
-    /// then the claim under the slot lock. The command is sent by the caller in the next
-    /// statements, with no await in between, so the guard decided on is the last one read
+    /// The checks right before a command is sent, read now and decided by [`decide_dispatch`]:
+    /// the binding, then the claim under the slot lock. The command is sent by the caller in the
+    /// next statements, with no await in between, so the claim decided on is the last one read
     /// before the send.
     async fn gate(&self, host: &HostRef, plan: &InstallPlan) -> Gate {
         let binding_current = self
             .preflight
             .binding_is_current(host, plan.binding.as_deref())
             .await;
-        let guard = self.read_guard(host).await.ok();
         let claimed = self.is_claimed(host, &plan.id);
-        decide_dispatch(plan, guard.as_ref(), binding_current, claimed)
+        decide_dispatch(binding_current, claimed)
     }
 
     /// Everything the approval stood on, read again before any command. `Ok(Some(ending))` is a
-    /// difference with its own fixed message (the link, the binding, the account, the guard, the
-    /// inventory, the manager, the commands); `Err` is the host refusing the install now, with the
+    /// difference with its own fixed message (the link, the binding, the account, the inventory,
+    /// the manager, the commands); `Err` is the host refusing the install now, with the
     /// cause and the manual guidance a plan would have been refused with.
     async fn reassess(&self, host: &HostRef, claimed: &Claimed) -> Result<Option<Ending>, Refused> {
         let plan = &claimed.plan;
@@ -420,7 +406,7 @@ impl HostInstalls {
 
     /// Records the step that is about to be sent, with its token, and waits for the store to
     /// acknowledge that very write: a restart then knows what to look for. The step is sent only
-    /// after it, and only if the binding and the guard, read again because time passed, still
+    /// after it, and only if the binding and the claim, read again because time passed, still
     /// allow it. `Some` ends the run, with nothing sent for this step.
     async fn prepare(
         &self,
@@ -452,7 +438,7 @@ impl HostInstalls {
     }
 
     /// The check the adapter awaits right before it sends a command. It reads what [`gate`]
-    /// reads, in the same order (binding, guard, then the claim last and synchronously), keeps the
+    /// reads, in the same order (the binding, then the claim last and synchronously), keeps the
     /// decision for the caller and answers whether to send.
     ///
     /// [`gate`]: HostInstalls::gate

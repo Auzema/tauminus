@@ -78,13 +78,16 @@ pub(super) async fn read(pid: u32) -> Option<Process> {
     unsafe_code,
     reason = "proc_pidinfo fills the caller's proc_bsdinfo for an exact PID"
 )]
+#[expect(
+    clippy::unused_async,
+    reason = "callers await one signature; the Linux version reads /proc asynchronously"
+)]
 pub(super) async fn read(pid: u32) -> Option<Process> {
     use nix::libc;
     use std::mem::{MaybeUninit, size_of};
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let len = size_of::<libc::proc_bsdinfo>().try_into().ok()?;
-    // SAFETY: the buffer has the advertised size and alignment. Read it only
-    // after libproc confirms it initialized the entire structure.
+    // SAFETY: the buffer has the advertised size and alignment.
     if unsafe {
         libc::proc_pidinfo(
             pid.try_into().ok()?,
@@ -97,6 +100,8 @@ pub(super) async fn read(pid: u32) -> Option<Process> {
     {
         return None;
     }
+    // SAFETY: libproc returned the full length, so it initialized the
+    // entire structure.
     let info = unsafe { info.assume_init() };
     if info.pbi_pid != pid || info.pbi_start_tvusec >= 1_000_000 {
         return None;
@@ -116,27 +121,33 @@ pub(super) async fn read(pid: u32) -> Option<Process> {
     unsafe_code,
     reason = "GetProcessTimes reads timestamps from an owned process handle"
 )]
+#[expect(
+    clippy::unused_async,
+    reason = "callers await one signature; the Linux version reads /proc asynchronously"
+)]
 pub(super) async fn read(pid: u32) -> Option<Process> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    // SAFETY: OpenProcess returns an owned handle. All four FILETIME outputs
-    // are live, writable and non-overlapping for the duration of the call.
+    // SAFETY: OpenProcess takes plain values and returns a handle or null.
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if raw.is_null() {
         return None;
     }
+    // SAFETY: OpenProcess succeeded, so `raw` is a handle this function owns.
     let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
     let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the handle is live, and all four FILETIME outputs are live,
+    // writable and non-overlapping for the duration of the call.
     if unsafe {
         GetProcessTimes(
             handle.as_raw_handle(),
-            &mut created,
-            &mut exited,
-            &mut kernel,
-            &mut user,
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
         )
     } == 0
     {

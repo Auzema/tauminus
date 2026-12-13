@@ -54,6 +54,18 @@ interface ScenarioResult {
   };
 }
 
+interface ProbeTimeoutDebug {
+  cols: number;
+  rows: number;
+  x: number;
+  y: number;
+  cursorX: number;
+  cursorY: number;
+  cell: string | null;
+  chunksHex: string;
+  tail: string;
+}
+
 interface ProbeTiming {
   key: string;
   ambiguous: boolean;
@@ -65,6 +77,7 @@ interface ProbeTiming {
   finishedAt: number;
   rendered: boolean;
   latencyMs: number;
+  timeoutDebug?: ProbeTimeoutDebug;
 }
 
 const epoch = () => performance.timeOrigin + performance.now();
@@ -132,21 +145,47 @@ export async function probe(
   const key = ambiguous ? previous.key : alternate;
   const byte = key.charCodeAt(0);
   const buffer = terminal.buffer.active;
-  const row = buffer.baseY + buffer.cursorY;
+  const cursorRow = buffer.baseY + buffer.cursorY;
   // The last erase can arrive in the same IPC message as this echo.
+  // Windows ConPTY wraps immediately after writing the last column, leaving
+  // the cursor at column 0 of the next row instead of deferred-wrapping at cols.
   const erasing =
-    previous?.y === row &&
-    buffer.cursorX === previous.x + 1 &&
-    buffer.getLine(row)?.getCell(previous.x)?.getChars() === previous.key;
+    previous !== undefined &&
+    ((previous.y === cursorRow && buffer.cursorX === previous.x + 1) ||
+      (previous.x === terminal.cols - 1 && cursorRow === previous.y + 1 && buffer.cursorX === 0)) &&
+    buffer.getLine(previous.y)?.getCell(previous.x)?.getChars() === previous.key;
   const column = erasing ? previous.x : buffer.cursorX;
+  const row = erasing ? previous.y : cursorRow;
   const wrap = column >= terminal.cols;
   const x = wrap ? 0 : column;
   const y = row + Number(wrap);
   const current = { key, unconfirmed: Math.min(2, (previous?.unconfirmed ?? 0) + 1), x, y };
   previousProbes.set(terminal, current);
-  const matchingCell = () =>
-    terminal.buffer.active === buffer && buffer.getLine(y)?.getCell(x)?.getChars() === key;
-  const matchingCursor = () => buffer.baseY + buffer.cursorY === y && buffer.cursorX === x + 1;
+  interface EchoTarget {
+    x: number;
+    y: number;
+    hadKey: boolean;
+    cellEcho: { outputAt: number; messageIndex: number | null; parsedAt: number } | undefined;
+  }
+  const matchesCell = ({ x: tx, y: ty }: Pick<EchoTarget, "x" | "y">) =>
+    terminal.buffer.active === buffer && buffer.getLine(ty)?.getCell(tx)?.getChars() === key;
+  const matchesCursor = ({ x: tx, y: ty }: Pick<EchoTarget, "x" | "y">) => {
+    const activeRow = buffer.baseY + buffer.cursorY;
+    if (activeRow === ty && buffer.cursorX === tx + 1) return true;
+    return tx === terminal.cols - 1 && activeRow === ty + 1 && buffer.cursorX === 0;
+  };
+  const createTarget = (tx: number, ty: number): EchoTarget => ({
+    x: tx,
+    y: ty,
+    hadKey: matchesCell({ x: tx, y: ty }),
+    cellEcho: undefined,
+  });
+  const targets = [createTarget(x, y)];
+  if (wrap) {
+    // From deferred wrap, Windows ConPTY may reposition to the right edge
+    // instead of wrapping to the next line.
+    targets.push(createTarget(terminal.cols - 1, row));
+  }
   return new Promise((resolve) => {
     // Each native IPC message has its own ArrayBuffer. The scheduler may
     // split it into subarrays, preserving that buffer through the write callback.
@@ -154,29 +193,40 @@ export async function probe(
       ArrayBufferLike,
       { outputAt: number; messageIndex: number | null }
     >();
+    const receivedBytes: number[] = [];
     let firstOutputAt: number | null = null;
-    let hadKey = matchingCell();
-    let cellEcho: { outputAt: number; messageIndex: number | null; parsedAt: number } | undefined;
-    let matchedEcho: typeof cellEcho;
+    let matchedEcho: EchoTarget["cellEcho"];
+    let matchedTarget: EchoTarget | undefined;
     pane.benchmarkOutput = {
       received(data, messageIndex) {
         const outputAt = epoch();
         firstOutputAt ??= outputAt;
+        if (receivedBytes.length < 256) {
+          const limit = Math.min(data.length, 256 - receivedBytes.length);
+          for (let i = 0; i < limit; i += 1) receivedBytes.push(data[i]!);
+        }
         arrivals.set(data.buffer, { outputAt, messageIndex: messageIndex ?? null });
       },
       parsed(chunk) {
-        const hasKey = matchingCell();
-        if (!hasKey) cellEcho = undefined;
-        else if (!hadKey && chunk.includes(byte)) {
-          const arrival = arrivals.get(chunk.buffer);
-          if (arrival) cellEcho = { ...arrival, parsedAt: epoch() };
-        }
-        hadKey = hasKey;
-        if (cellEcho && matchingCursor()) {
-          // If both keys are outstanding, a repeat can establish that the
-          // other key has drained, but cannot time this particular input.
-          current.unconfirmed = ambiguous ? 1 : 0;
-          if (!ambiguous) matchedEcho = cellEcho;
+        for (const target of targets) {
+          const hasKey = matchesCell(target);
+          if (!hasKey) target.cellEcho = undefined;
+          else if (!target.hadKey && chunk.includes(byte)) {
+            const arrival = arrivals.get(chunk.buffer);
+            if (arrival) target.cellEcho = { ...arrival, parsedAt: epoch() };
+          }
+          target.hadKey = hasKey;
+          if (target.cellEcho && matchesCursor(target)) {
+            // If both keys are outstanding, a repeat can establish that the
+            // other key has drained, but cannot time this particular input.
+            current.unconfirmed = ambiguous ? 1 : 0;
+            current.x = target.x;
+            current.y = target.y;
+            if (!ambiguous) {
+              matchedEcho = target.cellEcho;
+              matchedTarget = target;
+            }
+          }
         }
       },
     };
@@ -185,6 +235,19 @@ export async function probe(
       pane.benchmarkOutput = undefined;
       rendered.dispose();
       clearTimeout(timer);
+      const timeoutDebug: ProbeTimeoutDebug | undefined = painted
+        ? undefined
+        : {
+            cols: terminal.cols,
+            rows: terminal.rows,
+            x: current.x,
+            y: current.y,
+            cursorX: buffer.cursorX,
+            cursorY: buffer.baseY + buffer.cursorY,
+            cell: buffer.getLine(current.y)?.getCell(current.x)?.getChars() ?? null,
+            chunksHex: receivedBytes.map((b) => b.toString(16).padStart(2, "0")).join(""),
+            tail: tail(pane, 4),
+          };
       terminal.input("\u007f");
       resolve({
         key,
@@ -197,17 +260,19 @@ export async function probe(
         finishedAt: performance.timeOrigin + finished,
         rendered: painted,
         latencyMs: finished - started,
+        ...(timeoutDebug && { timeoutDebug }),
       });
     };
     const rendered = terminal.onRender(({ start, end }) => {
-      const renderedRow = y - buffer.viewportY;
+      if (!matchedTarget) return;
+      const renderedRow = matchedTarget.y - buffer.viewportY;
       if (
         matchedEcho &&
-        matchedEcho === cellEcho &&
+        matchedEcho === matchedTarget.cellEcho &&
         start <= renderedRow &&
         renderedRow <= end &&
-        matchingCell() &&
-        matchingCursor()
+        matchesCell(matchedTarget) &&
+        matchesCursor(matchedTarget)
       )
         finish(true);
     });
@@ -331,6 +396,7 @@ export async function scenario(
     stopObserving?.();
   }
   const { latencyMs, p99Probe, lastProbe } = summarizeProbes(probes);
+  const firstTimeout = probes.find((p) => !p.rendered);
   const endedAt = performance.timeOrigin + end;
   if (quiet && probes.length) {
     const timing = {
@@ -341,6 +407,7 @@ export async function scenario(
       endedAt,
       p99Probe,
       lastProbe,
+      ...(firstTimeout && { firstTimeout }),
     };
     note(quiet, `${name} timing: ${JSON.stringify(timing)}`);
   }

@@ -127,9 +127,10 @@ it("reports a conflict for index diffs and conflict markers for the HEAD diff", 
 
 it("keeps the ahead count at zero without an upstream", async () => {
   const git = new FakeGitClient();
-  await git.stage("demo", ["conflict.txt"]);
-  await git.commit("demo", "subject");
-  expect((await git.status("demo", "manual")).branch.ahead).toBe(0);
+  await git.stage("no-upstream", ["conflict.txt"]);
+  await git.commit("no-upstream", "subject");
+  expect((await git.status("no-upstream", "manual")).branch.ahead).toBe(0);
+  await expect(git.push("no-upstream")).rejects.toMatchObject({ code: "unavailable" });
 });
 
 it("shares the same fake Git state across independently requested clients", async () => {
@@ -137,8 +138,88 @@ it("shares the same fake Git state across independently requested clients", asyn
   const { gitClient } = await import("./index.ts");
   const first = await gitClient();
   const second = await gitClient();
-  await first.stage("shared-git", ["README.md"]);
+  await first.stage(
+    "shared-git",
+    ["README.md"],
+    (await first.status("shared-git", "manual")).branch,
+  );
   expect((await second.status("shared-git", "manual")).entries).toContainEqual(
     expect.objectContaining({ path: "README.md", staged: true }),
   );
+});
+
+it("sends the reviewed trees to selection and commit alongside the branch", async () => {
+  vi.stubGlobal("window", { crypto: globalThis.crypto });
+  const review = {
+    name: "main",
+    oid: "abc",
+    detached: false,
+    upstream: "origin/main",
+    ahead: 2,
+    behind: 0,
+  };
+  const calls: [string, unknown][] = [];
+  const trees = { before: "a".repeat(40), after: "b".repeat(40) };
+  const selection = { stage: ["chosen"], unstage: [], statusId: "c".repeat(64) };
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    if (command === "git_select_commit_tree") return trees;
+    if (command === "git_commit") return { summary: "s", branch: "main", fileCount: null };
+    if (command === "git_push") return { branch: "main", upstream: "origin/main", commits: 2 };
+    return null;
+  });
+  await tauriGit.commit("p", "s", false, review);
+  const select = (expected: typeof trees | null) =>
+    tauriGit.selectCommitTree(
+      "p",
+      selection.stage,
+      selection.unstage,
+      selection.statusId,
+      review,
+      expected,
+    );
+  const preview = await select(null);
+  expect(preview).toEqual(trees);
+  await expect(select(preview)).resolves.toEqual(trees);
+  await tauriGit.commit("p", "s", true, review, trees.after);
+  await expect(tauriGit.push("p", review)).resolves.toEqual({
+    branch: "main",
+    upstream: "origin/main",
+    commits: 2,
+  });
+  await tauriGit.rollback("p", ["a", "b"], review);
+  expect(calls).toEqual([
+    ["git_commit", { projectId: "p", message: "s", amend: false, review, expectedTree: null }],
+    [
+      "git_select_commit_tree",
+      { projectId: "p", review, selection: { ...selection, expected: null } },
+    ],
+    [
+      "git_select_commit_tree",
+      { projectId: "p", review, selection: { ...selection, expected: trees } },
+    ],
+    [
+      "git_commit",
+      { projectId: "p", message: "s", amend: true, review, expectedTree: trees.after },
+    ],
+    ["git_push", { projectId: "p", review }],
+    ["git_rollback", { projectId: "p", paths: ["a", "b"], review }],
+  ]);
+});
+
+it("pushes, amends, and rolls back in the fake project", async () => {
+  const git = new FakeGitClient();
+  await expect(git.push("p")).rejects.toMatchObject({ code: "not_allowed" });
+  await expect(git.rollback("p", ["new notes.txt"])).rejects.toMatchObject({
+    code: "unavailable",
+  });
+  await expect(git.headMessage("p")).resolves.toBe("Initial commit");
+  await git.rollback("p", ["README.md"]);
+  expect((await git.status("p", "manual")).entries.some((e) => e.path === "README.md")).toBe(false);
+  await git.stage("p", ["conflict.txt"]);
+  await git.commit("p", "first");
+  await git.commit("p", "first, amended", true);
+  expect((await git.status("p", "manual")).branch.ahead).toBe(1);
+  await expect(git.push("p")).resolves.toMatchObject({ commits: 1 });
+  await expect(git.commit("p", "again", true)).rejects.toMatchObject({ code: "unavailable" });
 });

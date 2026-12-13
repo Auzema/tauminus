@@ -102,22 +102,7 @@ impl AgentEvidenceView {
 }
 
 impl AgentExplanationView {
-    pub(super) fn for_row(row: &AgentRow, confirmed_ms: f64) -> Option<Self> {
-        if row.guard_held {
-            // The broker's pending request supplies the visible permission status.
-            // CLI evidence kept underneath it applies again after the request ends.
-            return Some(Self {
-                confirmed: AgentEvidenceView {
-                    source: EvidenceSourceView::Hook,
-                    observed_ms: confirmed_ms,
-                    text: "Agent hook is waiting for permission".into(),
-                    rule: None,
-                    version: None,
-                },
-                disagreement: None,
-                cause: row.state.exit_cause().map(cause_text),
-            });
-        }
+    pub(super) fn for_row(row: &AgentRow) -> Option<Self> {
         let confirmed = row.state.confirmed_evidence()?;
         let disagreement = row
             .state

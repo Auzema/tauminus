@@ -325,6 +325,7 @@ pub struct ProjectFiles {
     create_stage: CreateDownloadStage,
     allow_replacement: bool,
     publish_new: Option<PublishNewLocal>,
+    transfer_source: Option<(ProjectScope, Arc<dyn ProjectFs>)>,
 }
 
 impl std::fmt::Debug for ProjectFiles {
@@ -355,6 +356,7 @@ impl ProjectFiles {
             create_stage,
             allow_replacement: false,
             publish_new: None,
+            transfer_source: None,
         }
     }
 
@@ -382,7 +384,17 @@ impl ProjectFiles {
             create_stage: self.create_stage,
             allow_replacement: self.allow_replacement,
             publish_new: self.publish_new,
+            transfer_source: None,
         }
+    }
+
+    /// Keep the original native directory capability when a queued local copy
+    /// opens its source after the pane closes or the queue resumes.
+    #[must_use]
+    pub fn for_transfer_source(&self, scope: ProjectScope, fs: Arc<dyn ProjectFs>) -> Self {
+        let mut selected = self.live_only();
+        selected.transfer_source = Some((scope, fs));
+        selected
     }
 
     /// A local Reveal selects the entry itself (including a symlink), after
@@ -459,6 +471,12 @@ impl ProjectFiles {
         &self,
         scope: &ProjectScope,
     ) -> Result<Arc<dyn ProjectFs>, ProjectFilesError> {
+        if let Some((selected, fs)) = &self.transfer_source {
+            if selected != scope {
+                return Err(FsError::EscapesRoot.into());
+            }
+            return Ok(Arc::clone(fs));
+        }
         let fs = self.hosts.open(&scope.host).await?;
         Ok(fs.bind_root(scope.root.as_str()).await?)
     }

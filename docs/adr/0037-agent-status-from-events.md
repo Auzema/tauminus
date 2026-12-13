@@ -1,6 +1,6 @@
 # ADR 0037: Agent status from evidence
 
-- Status: accepted, amended 2026-12-04 (`M5-04`: the status hook is a mode of the guard helper, and the journal reader's stream), amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance), amended 2026-12-02 (spike `M5-01` results: one journal per host with generations, agent keys, Codex hook trust, OSC 7501 per agent and through tmux, Cancelling as a view state)
+- Status: accepted, amended 2026-12-04 (`M5-04`: the status hook is a mode of the guard helper, and the journal reader's stream), amended 2026-11-30 (two layers, OSC 7501, screen rules), amended 2026-12-01 (herdr-core carries the OSC 7501 kind; a runtime that keeps its sessions keeps its instance), amended 2026-12-02 (spike `M5-01` results: one journal per host with generations, agent keys, Codex hook trust, OSC 7501 per agent and through tmux, Cancelling as a view state), amended 2026-12-11 (guarded hosts are deferred to #814)
 - Date: 2026-11-30
 
 ## Context
@@ -516,3 +516,12 @@ line-based file, added through a fixed `sh` script with the path and the
 line as arguments, only with a recorded yes to that line, file and host. What
 was added is returned for the host's settings, which list it with Remove.
 A CLI whose config is JSON needs a merge of its own, decided when it comes.
+
+## Amendment: guarded hosts are deferred to #814
+
+Amended 2026-12-11 for issue #815. The prod guard is deferred to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814), so no host is
+guarded. A host tagged `prod` follows the rules this ADR gives for other
+hosts: the Codex hook trust flag is passed after the user's yes for that host
+and project folder, and the guard hook and guard check of ADR 0038 do not run.
+The status hook and the journal stream are unchanged.

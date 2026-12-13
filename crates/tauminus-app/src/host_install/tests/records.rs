@@ -17,7 +17,7 @@ async fn settle() {
 fn restarted(r: &Rig) -> Arc<HostInstalls> {
     let installs = Arc::new(HostInstalls::new(
         Arc::clone(&r.leases) as Arc<dyn InstallLeases>,
-        Arc::clone(&r.guard) as Arc<dyn InstallGuard>,
+        Arc::clone(&r.hosts) as Arc<dyn InstallHosts>,
         Arc::clone(&r.preflight),
         Arc::clone(&r.clock) as Arc<dyn Clock>,
         Arc::clone(&r.runs) as Arc<dyn InstallRuns>,
@@ -33,7 +33,7 @@ async fn running(r: &Rig) -> tokio::task::JoinHandle<Result<StatusView, Refused>
     let installs = Arc::clone(&r.installs);
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &plan.id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &plan.id, &*events).await });
     settle().await;
     assert_eq!(r.installs.status(&r.web).phase, PhaseName::Running);
     run
@@ -464,11 +464,8 @@ async fn a_retry_that_ends_before_its_first_write_never_closes_the_earlier_inter
             r.clock.0.fetch_add(PLAN_TTL_MS + 1, Ordering::SeqCst);
         }),
         ("rejected", |r| {
-            *locked(&r.guard.read) = Ok(GuardRead {
-                label: "web".into(),
-                confirm_name: None,
-                revision: 99,
-            });
+            r.host
+                .set_facts(&FACTS_APT_USER.replace("uid\t1000", "uid\t1001"));
         }),
     ];
     for (what, spoil) in cases {
@@ -542,25 +539,19 @@ async fn retry_ending(r: &Rig, how: &str) {
     match how {
         // The retry has written its row and waits for its channel; the host changes, or the
         // person cancels, before any command is sent.
-        "guard" | "binding" | "cancel before the first command" => {
+        "binding" | "cancel before the first command" => {
             let open = Arc::new(Notify::new());
             *locked(&r.host.open_gate) = Some(Arc::clone(&open));
             let installs = Arc::clone(&r.installs);
             let events = Arc::clone(&r.events);
             let web = r.web.clone();
             let id = plan.id.clone();
-            let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+            let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
             r.host.opening.notified().await;
-            match how {
-                "guard" => {
-                    *locked(&r.guard.read) = Ok(GuardRead {
-                        label: "web".into(),
-                        confirm_name: None,
-                        revision: 99,
-                    });
-                }
-                "binding" => *locked(&r.bind.0) = Some("b2".into()),
-                _ => r.installs.cancel(&r.web).unwrap(),
+            if how == "binding" {
+                *locked(&r.bind.0) = Some("b2".into());
+            } else {
+                r.installs.cancel(&r.web).unwrap();
             }
             *locked(&r.host.open_gate) = None;
             open.notify_one();
@@ -578,7 +569,7 @@ async fn retry_ending(r: &Rig, how: &str) {
             let events = Arc::clone(&r.events);
             let web = r.web.clone();
             let id = plan.id.clone();
-            let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+            let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
             settle().await;
             r.installs.cancel(&r.web).unwrap();
             run.await.unwrap().unwrap();
@@ -600,7 +591,6 @@ async fn retry_ending(r: &Rig, how: &str) {
 #[tokio::test(start_paused = true)]
 async fn a_retry_that_ends_after_its_first_write_hands_the_interruption_to_its_own_row() {
     let endings = [
-        "guard",
         "binding",
         "cancel before the first command",
         "link drop before the first command",
@@ -683,7 +673,7 @@ async fn a_check_that_resolves_the_interruption_while_the_retry_rereads_the_host
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     r.host.reading_facts.notified().await;
     r.rescan().await;
     // The interruption is resolved: its row is closed, and the slot no longer holds it.
@@ -921,7 +911,7 @@ async fn a_retry_whose_first_write_fails_while_a_check_resolves_the_interruption
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     settle().await;
     // A check that began after the installer was gone resolves the interruption meanwhile.
     let preflight = Arc::clone(&r.preflight);
@@ -1044,7 +1034,7 @@ async fn an_install_on_another_endpoint_has_its_own_result_beside_the_interrupti
         .plan(&r.web, InstallRuntime::Tmux)
         .await
         .expect("B plans while A awaits a check");
-    let status = after.run(&r.web, &plan.id, None, &*r.events).await.unwrap();
+    let status = after.run(&r.web, &plan.id, &*r.events).await.unwrap();
     // B's own result, and A's interruption is still only in the list.
     assert_eq!(status.phase, PhaseName::Ended);
     assert!(status.ready);
@@ -1265,7 +1255,7 @@ async fn a_retry_never_takes_an_entry_whose_close_is_still_in_the_queue() {
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     settle().await;
     r.runs.hold_closes.store(false, Ordering::SeqCst);
     r.runs.release_close.notify_one();
@@ -1364,7 +1354,7 @@ async fn a_dropped_and_restored_link_and_a_rescan_send_no_command_to_a_populated
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     for _ in 0..64 {
         tokio::task::yield_now().await;
     }
@@ -1427,7 +1417,7 @@ async fn a_refused_close_after_the_handoff_keeps_the_warning_on_the_retry_row_th
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     settle().await;
     let preflight = Arc::clone(&r.preflight);
     let host = Arc::clone(&r.host);
@@ -1476,7 +1466,7 @@ async fn a_held_close_that_fails_after_a_cancel_keeps_the_warning_on_the_retry_r
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     settle().await;
     // A check that began after the installer was gone closes it: the close waits behind the
     // handoff, and is itself held in the store.
@@ -1535,7 +1525,7 @@ async fn a_held_close_that_lands_after_a_cancel_leaves_nothing_open() {
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     settle().await;
     let preflight = Arc::clone(&r.preflight);
     let host = Arc::clone(&r.host);
@@ -1595,7 +1585,7 @@ async fn a_close_of_the_first_interruption_never_ends_the_one_a_dispatching_retr
         let events = Arc::clone(&r.events);
         let web = r.web.clone();
         let id = plan.id.clone();
-        let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+        let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
         settle().await;
         // The check began after the first installer was gone: its close queues behind the handoff.
         let preflight = Arc::clone(&r.preflight);
@@ -1747,7 +1737,7 @@ async fn a_step_is_recorded_with_its_token_before_it_is_sent() {
     let installs = Arc::clone(&r.installs);
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &plan.id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &plan.id, &*events).await });
     settle().await;
     let tokens = r.host.step_tokens();
     assert_eq!(tokens.len(), 3, "{tokens:?}");
@@ -1807,29 +1797,25 @@ async fn a_step_is_not_sent_until_its_record_is_acknowledged_and_the_gate_is_rea
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    // The policy edit lands while the write is in flight: the guard now confirms by typing a name.
+    // The host is pointed elsewhere while the write is in flight.
     r.runs.hold_steps.store(true, Ordering::SeqCst);
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     settle().await;
     assert!(
         r.host.steps_run().is_empty(),
         "not sent before the acknowledgement"
     );
-    *locked(&r.guard.read) = Ok(GuardRead {
-        label: "web".into(),
-        confirm_name: Some("web".into()),
-        revision: 2,
-    });
+    *locked(&r.bind.0) = Some("b2".into());
     r.runs.hold_steps.store(false, Ordering::SeqCst);
     r.runs.release_step.notify_one();
     let status = run.await.unwrap().unwrap();
     assert!(
         r.host.steps_run().is_empty(),
-        "the guard was read again after the wait"
+        "the binding was read again after the wait"
     );
     assert_eq!(
         status.outcome.as_ref().map(|o| &o.outcome),
-        Some(&Outcome::Rejected(Difference::GuardPolicy)),
+        Some(&Outcome::Rejected(Difference::Binding)),
         "{status:?}"
     );
 }
@@ -1843,7 +1829,7 @@ async fn a_step_whose_record_is_never_acknowledged_is_given_up_unsent() {
     let events = Arc::clone(&r.events);
     let web = r.web.clone();
     let id = plan.id.clone();
-    let run = tokio::spawn(async move { installs.run(&web, &id, None, &*events).await });
+    let run = tokio::spawn(async move { installs.run(&web, &id, &*events).await });
     settle().await;
     tokio::time::advance(run::RECORD_BOUND + Duration::from_secs(1)).await;
     settle().await;

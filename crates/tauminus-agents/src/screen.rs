@@ -66,9 +66,9 @@
 //!
 //! # Cost
 //!
-//! For a pane of `r` rows and `c` columns the primary screen holds `r * c`
-//! cells of 4 bytes, and the alternate screen another `r * c` while it is
-//! shown: 40 000 bytes each at 50 x 200. The parser holds at most
+//! For a pane of `r` rows and `c` columns, each screen holds up to `r * c`
+//! cells of 4 bytes: 40 000 bytes each at 50 x 200. An untouched row stores
+//! no cells. The parser holds at most
 //! [`OSC_BUFFER`] bytes of an OSC string and the title at most
 //! [`MAX_TITLE`] bytes. [`Screen::feed`] is O(n) for n bytes plus the grid
 //! work each sequence asks for: O(r + k * c) to scroll or insert k lines,
@@ -94,12 +94,13 @@ const TAB_WIDTH: usize = 8;
 
 /// Rows of cells. A scroll rotates the row pointers, so it costs O(rows)
 /// plus the rows it blanks, whatever the width.
-type Grid = Vec<Box<[char]>>;
+type Row = Option<Box<[char]>>;
+type Grid = Vec<Row>;
 
-fn blank_grid(rows: usize, cols: usize) -> Grid {
-    (0..rows)
-        .map(|_| vec![BLANK; cols].into_boxed_slice())
-        .collect()
+fn clear_rows(rows: &mut [Row]) {
+    for cells in rows.iter_mut().flatten() {
+        cells.fill(BLANK);
+    }
 }
 
 /// The text of one agent pane: a grid of cells with no scrollback, and the
@@ -121,7 +122,7 @@ impl std::fmt::Debug for Screen {
 
 impl Screen {
     /// A blank screen of `size`, matching a terminal the program starts in.
-    /// O(rows * cols).
+    /// O(rows + cols). The first write to each row allocates its cells.
     pub fn new(size: TerminalSize) -> Self {
         Self {
             parser: Parser::new(),
@@ -131,7 +132,7 @@ impl Screen {
 
     /// A blank screen of `size` for a stream that lost output: it knows
     /// nothing of the real cursor, modes or screen until the stream sets
-    /// them, which [`Screen::in_sync`] reports. O(rows * cols).
+    /// them, which [`Screen::in_sync`] reports. O(rows + cols).
     pub fn after_loss(size: TerminalSize) -> Self {
         let mut term = Term::new(size);
         term.forget();
@@ -428,7 +429,7 @@ impl Term {
             size,
             rows,
             cols,
-            primary: blank_grid(rows, cols),
+            primary: vec![None; rows],
             alternate: None,
             cursor: Cursor::default(),
             saved: [None, None],
@@ -532,8 +533,12 @@ impl Term {
 
     fn heap_bytes(&self) -> usize {
         let grid = |grid: &Grid| {
-            grid.capacity() * size_of::<Box<[char]>>()
-                + grid.iter().map(|row| size_of_val(&**row)).sum::<usize>()
+            grid.capacity() * size_of::<Row>()
+                + grid
+                    .iter()
+                    .flatten()
+                    .map(|row| size_of_val(&**row))
+                    .sum::<usize>()
         };
         grid(&self.primary)
             + self.alternate.as_ref().map_or(0, grid)
@@ -541,11 +546,11 @@ impl Term {
             + self.title.capacity()
     }
 
-    fn grid(&self) -> &[Box<[char]>] {
+    fn grid(&self) -> &[Row] {
         self.alternate.as_deref().unwrap_or(&self.primary)
     }
 
-    fn grid_mut(&mut self) -> &mut [Box<[char]>] {
+    fn grid_mut(&mut self) -> &mut [Row] {
         match self.alternate.as_mut() {
             Some(alternate) => alternate,
             None => &mut self.primary,
@@ -553,11 +558,13 @@ impl Term {
     }
 
     fn row(&self, row: usize) -> &[char] {
-        &self.grid()[row]
+        // An untouched row contributes no characters to the text view.
+        self.grid()[row].as_deref().unwrap_or_default()
     }
 
     fn row_mut(&mut self, row: usize) -> &mut [char] {
-        &mut self.grid_mut()[row]
+        let cols = self.cols;
+        self.grid_mut()[row].get_or_insert_with(|| vec![BLANK; cols].into_boxed_slice())
     }
 
     fn row_has_text(&self, row: usize) -> bool {
@@ -628,7 +635,9 @@ impl Term {
     /// Blanks both halves of a wide character that cell `col` is part of.
     fn split_wide(&mut self, row: usize, col: usize) {
         let cols = self.cols;
-        let line = self.row_mut(row);
+        let Some(line) = self.grid_mut()[row].as_deref_mut() else {
+            return;
+        };
         if line[col] == WIDE_TAIL {
             line[col] = BLANK;
             if col > 0 {
@@ -643,7 +652,7 @@ impl Term {
     /// character cut at either end.
     fn erase_cells(&mut self, row: usize, from: usize, to: usize) {
         let to = to.min(self.cols);
-        if from >= to {
+        if from >= to || self.grid()[row].is_none() {
             return;
         }
         self.split_wide(row, from);
@@ -652,12 +661,13 @@ impl Term {
     }
 
     fn erase_rows(&mut self, from: usize, to: usize) {
-        for line in &mut self.grid_mut()[from..to] {
-            line.fill(BLANK);
-        }
+        clear_rows(&mut self.grid_mut()[from..to]);
     }
 
     fn insert_cells(&mut self, row: usize, col: usize, count: usize) {
+        if self.grid()[row].is_none() {
+            return;
+        }
         let cols = self.cols;
         let count = count.min(cols - col);
         self.split_wide(row, col);
@@ -672,6 +682,9 @@ impl Term {
     }
 
     fn delete_cells(&mut self, row: usize, col: usize, count: usize) {
+        if self.grid()[row].is_none() {
+            return;
+        }
         let cols = self.cols;
         let count = count.min(cols - col);
         self.split_wide(row, col);
@@ -715,9 +728,7 @@ impl Term {
         let count = count.min(region.len());
         region.rotate_left(count);
         let kept = region.len() - count;
-        for line in &mut region[kept..] {
-            line.fill(BLANK);
-        }
+        clear_rows(&mut region[kept..]);
     }
 
     /// [`Self::scroll_up`] the other way, at the same cost.
@@ -725,9 +736,7 @@ impl Term {
         let region = &mut self.grid_mut()[top..=bottom];
         let count = count.min(region.len());
         region.rotate_right(count);
-        for line in &mut region[..count] {
-            line.fill(BLANK);
-        }
+        clear_rows(&mut region[..count]);
     }
 
     /// IL, or DL with `insert` false: inside the region they move the rows
@@ -867,7 +876,7 @@ impl Term {
             self.saved_1049 = Some(self.save());
         }
         if self.alternate.is_none() {
-            self.alternate = Some(blank_grid(self.rows, self.cols));
+            self.alternate = Some(vec![None; self.rows]);
         } else {
             self.erase_rows(0, self.rows);
         }
@@ -956,17 +965,22 @@ impl Term {
         let from_top = cut.saturating_sub(below);
         let (old_rows, old_cols) = (self.rows, self.cols);
         let reshape = |old: &Grid| -> Grid {
-            let mut grid = blank_grid(rows, cols);
+            let mut grid = vec![None; rows];
             let keep_cols = old_cols.min(cols);
             for (target, source) in grid.iter_mut().zip(&old[from_top.min(old_rows)..]) {
-                target[..keep_cols].copy_from_slice(&source[..keep_cols]);
+                let Some(source) = source else {
+                    continue;
+                };
+                let mut cells = vec![BLANK; cols].into_boxed_slice();
+                cells[..keep_cols].copy_from_slice(&source[..keep_cols]);
                 // A wide character cut in half at the new right edge.
                 if keep_cols < old_cols
-                    && target[keep_cols - 1] != WIDE_TAIL
+                    && cells[keep_cols - 1] != WIDE_TAIL
                     && source[keep_cols] == WIDE_TAIL
                 {
-                    target[keep_cols - 1] = BLANK;
+                    cells[keep_cols - 1] = BLANK;
                 }
+                *target = Some(cells);
             }
             grid
         };
@@ -1200,8 +1214,8 @@ impl Perform for Term {
                 self.top = 0;
                 self.bottom = self.rows - 1;
                 self.origin = false;
-                for line in self.grid_mut() {
-                    line.fill('E');
+                for row in 0..self.rows {
+                    self.row_mut(row).fill('E');
                 }
                 self.cursor = Cursor::default();
                 self.clears += 1;

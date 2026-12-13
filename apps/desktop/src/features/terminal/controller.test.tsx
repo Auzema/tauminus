@@ -27,10 +27,10 @@ import type { ZmodemClient, ZmodemView } from "@/ipc/zmodem.ts";
 import "@/app/styles.css";
 
 import { loadKeymap } from "@/features/keymap/editing.ts";
-import { ENTER_GUARD_MS } from "@/design/focus.ts";
 
 import { ACK_THRESHOLD_BYTES } from "./ack-batcher.ts";
 import { TerminalController } from "./controller.ts";
+import { windowsAdapterName } from "./renderer.ts";
 import type { PathSource } from "@/features/complete/path-suggestions.ts";
 import { mostUrgent } from "./activity.ts";
 import { OutputScheduler } from "./output-scheduler.ts";
@@ -788,6 +788,161 @@ describe("TerminalController with TerminalView", () => {
     await vi.waitFor(() => expect(controller.getActivity()).toBe(expected));
   });
 
+  it("reports database and service contention from failed task output without exposing identifiers", async () => {
+    const verify = vi.fn<(port: number) => Promise<boolean>>();
+    const { sessions, controller } = setup({
+      spec: { kind: "local", project: "notes" },
+      taskPortChecker: (path: string) =>
+        path === "/task" ? { branch: "task/db", identity: "checkout", verify } : undefined,
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const send = async (text: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(text));
+      await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    };
+    const sendCommand = (message: string, status: number) =>
+      send(
+        "\x1b]7;file://localhost/task\x07\x1b]133;A\x07$ \x1b]133;B\x07run\r\n\x1b]133;C\x07" +
+          message +
+          "\r\n\x1b]133;D;" +
+          status +
+          "\x07",
+      );
+    const database = "Error in 2nd command line argument: database is locked";
+    await sendCommand(database, 0);
+    await sendCommand("Example: " + database, 1);
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+    await sendCommand(database, 1);
+    await expect
+      .element(view.getByText("Output in task/db reported a SQLite database lock."))
+      .toBeVisible();
+    await sendCommand(
+      'docker: Error response from daemon: Conflict. The container name "/private-fixture" is already in use by container "' +
+        "b".repeat(64) +
+        '". You have to remove (or rename) that container to be able to reuse that name.',
+      1,
+    );
+    await expect
+      .element(view.getByText("Output in task/db reported a container name already in use."))
+      .toBeVisible();
+    expect(controller.getTaskPortConflict()).not.toContain("private-fixture");
+    await send("\x1b]7;file://localhost/another\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("verifies a failed task bind from marked output without publishing console text or repeat warnings", async () => {
+    const verify = vi.fn<(port: number) => Promise<boolean>>().mockResolvedValue(true);
+    const taskPortChecker = (folder: string) =>
+      folder === "/task" ? { branch: "task/web", identity: "checkout-1", verify } : undefined;
+    const { sessions, controller } = setup({
+      spec: { kind: "local", project: "notes" },
+      taskPortChecker,
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const closed = "\x1b]133;D;";
+    const cwd = "\x1b]7;file://localhost/task\x07";
+    const prompt = (attrs = "") => cwd + "\x1b]133;A" + attrs + "\x07$ \x1b]133;B" + attrs + "\x07";
+    const opened = prompt() + "start\r\n\x1b]133;C\x07";
+    const diagnostic = "Error: listen EADDRINUSE: address already in use 127.0.0.1:3000";
+    const send = async (chunk: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(chunk));
+      await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    };
+    await send(
+      opened + "Example: " + diagnostic + " token=synthetic-private-value\r\n" + closed + "1\x07",
+    );
+    await send(opened + diagnostic + "\r\n" + closed + "0\x07");
+    expect(verify).not.toHaveBeenCalled();
+    // Logs can quote a real bind error while cat fails for a different reason.
+    const aid = ";aid=395";
+    await send(
+      prompt(aid) +
+        "cat prior-server.log missing-file\r\n\x1b]133;C" +
+        aid +
+        "\x07" +
+        diagnostic +
+        "\r\n" +
+        diagnostic +
+        "\r\ncat: missing-file: No such file or directory\r\n" +
+        closed +
+        "1" +
+        aid +
+        "\x07",
+    );
+    await vi.waitFor(() => expect(verify.mock.calls).toEqual([[3000]]));
+    const notice = view.getByText(
+      "Output in task/web mentioned a bind error. A local check found 127.0.0.1:3000 in use.",
+      { exact: true },
+    );
+    await expect.element(notice).toBeVisible();
+    expect(controller.getTaskPortConflict()).not.toContain("synthetic");
+    await send(opened + diagnostic + "\r\n" + closed + "1\x07");
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(2));
+    expect(notice.elements()).toHaveLength(1);
+    verify.mockResolvedValueOnce(false);
+    await send(opened + diagnostic + "\r\n" + closed + "1\x07");
+    await expect.element(notice).not.toBeInTheDocument();
+    let resolveLate!: (busy: boolean) => void;
+    verify.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    await send(opened + diagnostic + "\r\n" + closed + "1\x07");
+    await vi.waitFor(() => expect(verify).toHaveBeenCalledTimes(4));
+    await send("\x1b]7;file://localhost/other\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    resolveLate(true);
+    await Promise.resolve();
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+  });
+
+  it.each([
+    [
+      "a new command with an iTerm2 identifier",
+      "\x1b]7;file://localhost/task\x07\x1b]133;A;aid=395\x07$ \x1b]133;B;aid=395\x07sleep 2\r\n\x1b]133;C;aid=395\x07",
+    ],
+    [
+      "a foreign prompt at the same path",
+      "\x1b]7;file://remote.example/task\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    ],
+  ])("discards a pending task port result after %s", async (_description, next) => {
+    let resolveCheck!: (busy: boolean) => void;
+    const verify = vi.fn<(port: number) => Promise<boolean>>().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveCheck = resolve;
+        }),
+    );
+    const { sessions, controller } = setup({
+      spec: { kind: "local", project: "notes" },
+      taskPortChecker: (folder: string) =>
+        folder === "/task" ? { branch: "task/web", identity: "checkout-1", verify } : undefined,
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const send = async (chunk: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(chunk));
+      await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    };
+    await send(
+      "\x1b]7;file://localhost/task\x07\x1b]133;A\x07$ \x1b]133;B\x07go run .\r\n\x1b]133;C\x07" +
+        "listen tcp 0.0.0.0:3000: bind: address already in use\r\n\x1b]133;D;1\x07",
+    );
+    expect(verify.mock.calls).toEqual([[3000]]);
+    await send(next);
+    resolveCheck(true);
+    await Promise.resolve();
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+    await expect.element(view.getByText(/A local check found/u)).not.toBeInTheDocument();
+  });
+
   it("emits command completion from a hidden pane only on a shell end marker", async () => {
     const ended = vi.fn<() => void>();
     const { sessions, controller } = setup({ onCommandEnded: ended });
@@ -1081,7 +1236,7 @@ describe("TerminalController with TerminalView", () => {
     expect(sessions.opened).toHaveLength(1);
   });
 
-  it("types a snippet as keys on a host without a guard", async () => {
+  it("types a snippet as keys", async () => {
     const { sessions, controller } = setup();
     await mount(controller);
     sessions.resolveOpen();
@@ -1162,6 +1317,22 @@ describe("TerminalController with TerminalView", () => {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     expect(host.getBoundingClientRect().width).toBe(before);
     expect(before).toBeLessThanOrEqual(300);
+  });
+
+  it("leaves as much room right of the text as left of it, its scrollbar in the right gutter", async () => {
+    const { sessions, controller } = setup();
+    const screen = await render(
+      <div style={{ display: "flex", width: 600, height: 300 }}>
+        <TerminalView controller={controller} className="flex-1" />
+      </div>,
+    );
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    // xterm keeps its scrollbar's width right of the last column; the host adds
+    // no padding there, so the text has about as much room on either side.
+    const host = getComputedStyle(screen.getByTestId("terminal-host").element());
+    expect(host.paddingLeft).toBe("12px");
+    expect(host.paddingRight).toBe("0px");
   });
 
   it("answers a cursor query that arrives before the session finishes opening", async () => {
@@ -1566,14 +1737,20 @@ describe("TerminalController with TerminalView", () => {
     "keeps rendering on the DOM renderer after the WebGL context is lost",
     { timeout: 10_000 },
     async () => {
-      const { sessions, controller } = setup();
+      const { sessions, controller } = setup({ renderer: "webgl" });
       const screen = await mount(controller);
       sessions.resolveOpen();
       // The addon loads on demand; headless Chromium provides WebGL2 via SwiftShader.
       await expect.poll(() => controller.rendererKind).toBe("webgl");
-      const loseContext = [...screen.container.querySelectorAll("canvas")]
-        .map((canvas) => canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context"))
-        .find((extension) => extension);
+      const gl = [...screen.container.querySelectorAll("canvas")]
+        .map((canvas) => canvas.getContext("webgl2"))
+        .find((context) => context !== null);
+      expect(gl).toBeDefined();
+      const info = gl?.getExtension("WEBGL_debug_renderer_info");
+      const adapter: unknown = info && gl?.getParameter(info.UNMASKED_RENDERER_WEBGL);
+      expect(typeof adapter).toBe("string");
+      expect(windowsAdapterName(controller.terminal.element)).toBe(adapter);
+      const loseContext = gl?.getExtension("WEBGL_lose_context");
       expect(loseContext).toBeDefined();
       loseContext?.loseContext();
       // The addon waits 3 s for the context to come back before giving it up.
@@ -1612,7 +1789,7 @@ function screenText(controller: TerminalController): string {
   return controller.terminal.buffer.active.getLine(0)?.translateToString(true) ?? "";
 }
 
-/** Types `line` and presses Enter, which the guard holds for its question. */
+/** Types `line` and presses Enter. */
 async function submit(controller: TerminalController, line: string) {
   controller.focus();
   await userEvent.keyboard(line);
@@ -1620,7 +1797,7 @@ async function submit(controller: TerminalController, line: string) {
   await userEvent.keyboard("{Enter}");
 }
 
-describe("TerminalController with the prod guard", () => {
+describe("TerminalController on a prod host", () => {
   const HOST: SessionSpec = {
     kind: "host",
     hostId: "db",
@@ -1631,328 +1808,72 @@ describe("TerminalController with the prod guard", () => {
     },
   };
 
-  /** A guarded pane on `HOST`; `prod` gives the host the prod tag. */
-  function guarded({
-    prod = false,
-    record,
-  }: { prod?: boolean; record?: (entry: RecordedCommand) => void } = {}) {
-    const checked: string[] = [];
+  /** A connected pane on `HOST`, whose prod tag `toggle` turns on and off. */
+  async function connected(record?: (entry: RecordedCommand) => void) {
     let listener: (() => void) | undefined;
-    const source = {
+    const mark = {
       on: true,
-      prod: () => prod,
-      name: () => "db-prod",
-      active: () => source.on,
+      prod: () => mark.on,
       subscribe: (next: () => void) => {
         listener = next;
         return () => {
           listener = undefined;
         };
       },
-      check: async (lines: string[]) => {
-        checked.push(...lines);
-        const line = lines.find((l) => l.includes("rm -rf"));
-        return {
-          findings: line
-            ? [{ rule: "recursive-delete", reason: "deletes files recursively", command: line }]
-            : [],
-          incomplete: false,
-          class: line ? (prod ? "highImpact" : "ask") : "clean",
-        } as const;
-      },
-      toggle: (on: boolean) => {
-        source.on = on;
-        listener?.();
-      },
     };
     const { sessions, controller } = setup({
       spec: HOST,
-      guard: source,
+      prod: mark,
       ...(record ? { beginRecord: () => record } : {}),
     });
     // The shell echoes what it is sent, as a remote one does.
     sessions.session.write.mockImplementation(async (data) => {
       controller.terminal.write(data === "\r" ? "\r\n$ " : data);
     });
-    return { sessions, controller, source, checked };
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const writes = () => sessions.session.write.mock.calls.map(([data]) => data);
+    const toggle = (on: boolean) => {
+      mark.on = on;
+      listener?.();
+    };
+    return { controller, view, writes, toggle };
   }
 
-  it("asks before Enter runs a dangerous line, and sends it only on Run", async () => {
-    const { sessions, controller, checked } = guarded();
-    const view = await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    controller.focus();
-    await userEvent.keyboard("rm -rf /srv");
-    await expect.poll(() => screenText(controller)).toBe("rm -rf /srv");
-    await userEvent.keyboard("{Enter}");
-
-    const dialog = view.getByTestId("guard-dialog");
-    await expect.element(dialog).toBeVisible();
-    await expect.element(view.getByTestId("guard-text")).toHaveTextContent("rm -rf /srv");
-    await expect.element(view.getByRole("button", { name: "Cancel" })).toHaveFocus();
-    expect(checked).toEqual(["rm -rf /srv"]);
-    expect(sessions.session.write.mock.calls.map(([data]) => data)).not.toContain("\r");
-
-    // The Enter that opened it confirms nothing; a later Enter lands on Cancel.
-    await userEvent.keyboard("{Enter}");
-    await expect.element(dialog).toBeVisible();
-    await new Promise((resolve) => setTimeout(resolve, ENTER_GUARD_MS + 60));
-    await userEvent.keyboard("{Enter}");
-    await expect.element(dialog).not.toBeInTheDocument();
-    expect(sessions.session.write.mock.calls.map(([data]) => data)).not.toContain("\r");
-
-    controller.focus();
-    await userEvent.keyboard("{Enter}");
-    await view.getByRole("button", { name: "Run" }).click();
-    await expect
-      .poll(() => sessions.session.write.mock.calls.map(([data]) => data))
-      .toContain("\r");
-  });
-
-  it("keeps the shell at its prompt when it holds a line back", async () => {
-    const { sessions, controller } = guarded();
-    const view = await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    controller.terminal.write("\u001b]133;A\u0007$ \u001b]133;B\u0007");
-    controller.focus();
-    await userEvent.keyboard("rm -rf /srv");
-    await userEvent.keyboard("{Enter}");
-    await expect.element(view.getByTestId("guard-dialog")).toBeVisible();
-    await view.getByRole("button", { name: "Cancel" }).click();
-    await expect.element(view.getByTestId("guard-dialog")).not.toBeInTheDocument();
-    controller.focus();
-    // Ctrl+U clears the line the guard kept: the shell still waits.
-    await userEvent.keyboard("{Control>}u{/Control}");
-    await vi.waitFor(() => expect(controller.canInsertCommand).toBe(true));
-  });
-
-  it("draws nothing in the terminal area to mark a guarded host", async () => {
-    const { controller } = guarded({ prod: true });
-    const view = await mount(controller);
+  it("draws nothing in the terminal area to mark a prod host", async () => {
+    const { controller, view } = await connected();
+    expect(controller.prod).toBe(true);
     expect(view.getByTestId("prod-status").query()).toBeNull();
     expect(view.container.textContent).not.toContain("PROD");
   });
 
-  it("asks before a multi-line paste", async () => {
-    const { sessions, controller } = guarded();
-    const view = await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    controller.terminal.paste("echo a\necho b\n");
-    await expect
-      .poll(() => view.getByRole("heading").query()?.textContent)
-      .toBe("Paste 2 lines into db-prod?");
-    await view.getByRole("button", { name: "Paste" }).click();
-    await expect
-      .poll(() => sessions.session.write.mock.calls.map(([data]) => data))
-      .toContain("echo a\recho b\r");
+  it("follows the host's prod tag for its visual cue", async () => {
+    const { controller, toggle } = await connected();
+    const seen = vi.fn<() => void>();
+    const stop = controller.subscribeProd(seen);
+    toggle(false);
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(controller.prod).toBe(false);
+    stop();
   });
 
-  it("asks before a snippet typed into it runs", async () => {
-    const { sessions, controller } = guarded();
-    const view = await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    controller.type("systemctl restart nginx\r");
-    await expect
-      .poll(() => view.getByRole("heading").query()?.textContent)
-      .toBe("Paste 1 line into db-prod?");
-    expect(sessions.session.write.mock.calls.map(([data]) => data)).toEqual([]);
-    await view.getByRole("button", { name: "Paste" }).click();
-    await expect
-      .poll(() => sessions.session.write.mock.calls.map(([data]) => data))
-      .toContain("systemctl restart nginx\r");
-  });
-
-  it("sends Ctrl+C at once while a check holds input", async () => {
-    const { sessions, controller, source } = guarded();
-    source.check = () => new Promise(() => {});
-    await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    // A pasted line waits on its check; what follows waits behind it.
-    controller.type("ls\r");
-    controller.type("pwd");
-    controller.interrupt();
-    await expect
-      .poll(() => sessions.session.write.mock.calls.map(([data]) => data).join(""))
-      .toBe("\u0003");
-  });
-
-  it("withdraws its question when the connection is lost", async () => {
-    const { sessions, controller } = guarded();
-    await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    controller.terminal.paste("rm -rf /srv\n");
-    await expect.poll(() => controller.getGuardRequest()).toBeDefined();
-    sessions.events.onExit(null, true);
-    expect(controller.getGuardRequest()).toBeUndefined();
-    controller.stopReconnecting();
-  });
-
-  it("answers no to a pending question when disposed", async () => {
-    const { sessions, controller } = guarded();
-    await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    controller.terminal.paste("a\nb\n");
-    await expect.poll(() => controller.getGuardRequest()).toBeDefined();
-    controller.dispose();
-    expect(controller.getGuardRequest()).toBeUndefined();
-  });
-
-  /** A guarded pane, connected, with a view. */
-  async function connected(options: Parameters<typeof guarded>[0] = {}) {
-    const pane = guarded(options);
-    const view = await mount(pane.controller);
-    pane.sessions.resolveOpen();
-    await vi.waitFor(() => expect(pane.controller.status.kind).toBe("running"));
-    const writes = () => pane.sessions.session.write.mock.calls.map(([data]) => data);
-    return { ...pane, view, writes };
-  }
-
-  it("runs on a prod host only once the field holds the host name exactly", async () => {
-    const { controller, view, writes } = await connected({ prod: true });
-    await submit(controller, "rm -rf /srv");
-
-    await expect
-      .element(view.getByRole("dialog", { name: "Confirm production command" }))
-      .toBeVisible();
-    await expect.element(view.getByText("Production", { exact: true })).toBeVisible();
-    await expect.element(view.getByRole("heading", { name: "Run on production?" })).toBeVisible();
-    await expect.element(view.getByTestId("guard-text")).toHaveTextContent("rm -rf /srv");
-    const field = view.getByRole("textbox", { name: "Type the host name to confirm" });
-    const run = view.getByRole("button", { name: "Run on db-prod" });
-    await expect.element(field).toHaveFocus();
-    await expect.element(run).toHaveAttribute("aria-disabled", "true");
-
-    const near = [
-      "db-pro",
-      "DB-PROD",
-      "Db-prod",
-      " db-prod",
-      "db-prod ",
-      "db\u2010prod", // a hyphen that is not U+002D
-      "db-pr\u043Ed", // a Cyrillic o
-      "db-prod\u200B", // a zero-width space
-    ];
-    // One after another: each name is typed into the same field.
-    await near.reduce(async (before, wrong) => {
-      await before;
-      await field.fill(wrong);
-      await expect.element(run).toHaveAttribute("aria-disabled", "true");
-      await run.click({ force: true });
-      await userEvent.keyboard("{Enter}");
-    }, Promise.resolve());
-    expect(writes()).not.toContain("\r");
-    await expect.element(view.getByTestId("guard-dialog")).toBeVisible();
-
-    await field.fill("db-prod");
-    await expect.element(run).not.toHaveAttribute("aria-disabled", "true");
-    await run.click();
-    await expect.poll(writes).toContain("\r");
-    await expect.element(view.getByTestId("guard-dialog")).not.toBeInTheDocument();
-  });
-
-  it("sends nothing on Cancel and leaves the command on the line", async () => {
-    const { controller, view, writes } = await connected({ prod: true });
-    await submit(controller, "rm -rf /srv");
-    await view.getByRole("textbox", { name: "Type the host name to confirm" }).fill("db-prod");
-    await view.getByRole("button", { name: "Cancel" }).click();
-    await expect.element(view.getByTestId("guard-dialog")).not.toBeInTheDocument();
-    expect(writes()).not.toContain("\r");
-    expect(screenText(controller)).toBe("rm -rf /srv");
-  });
-
-  it("asks before Escape throws away a typed host name", async () => {
-    const { controller, view, writes } = await connected({ prod: true });
-    await submit(controller, "rm -rf /srv");
-    const field = view.getByRole("textbox", { name: "Type the host name to confirm" });
-    await field.fill("db");
-
-    await userEvent.keyboard("{Escape}");
-    await expect
-      .element(view.getByRole("heading", { name: "Discard unsaved input?" }))
-      .toBeVisible();
-    await view.getByRole("button", { name: "Keep editing" }).click();
-    await expect.element(field).toHaveValue("db");
-
-    await userEvent.keyboard("{Escape}");
-    await view.getByRole("button", { name: "Discard" }).click();
-    await expect.element(view.getByTestId("guard-dialog")).not.toBeInTheDocument();
-    expect(writes()).not.toContain("\r");
-    expect(screenText(controller)).toBe("rm -rf /srv");
-
-    // An empty field has nothing to lose: Escape closes at once.
-    controller.focus();
-    await userEvent.keyboard("{Enter}");
-    await expect.element(field).toHaveFocus();
-    await userEvent.keyboard("{Escape}");
-    await expect.element(view.getByTestId("guard-dialog")).not.toBeInTheDocument();
-    expect(writes()).not.toContain("\r");
-  });
-
-  it("shows every line of a long multi-line paste on a prod host", async () => {
-    const { controller, view, writes } = await connected({ prod: true });
-    const lines = Array.from({ length: 400 }, (_, i) => `echo line-${String(i).padStart(3, "0")}`);
-    lines.push("rm -rf /srv/last");
-    controller.terminal.paste(`${lines.join("\n")}\n`);
-
-    await expect
-      .element(view.getByRole("dialog", { name: "Confirm production command" }))
-      .toBeVisible();
-    const shown = view.getByTestId("guard-text").element().textContent ?? "";
-    expect(shown.length).toBeGreaterThan(4000);
-    for (const line of lines) expect(shown).toContain(line);
-    expect(shown).not.toContain("more characters");
-    await expect.element(view.getByRole("button", { name: "Paste into db-prod" })).toBeVisible();
-    expect(writes()).toEqual([]);
-  });
-
-  it("confirms a multi-line paste without findings on a prod host, every line shown", async () => {
-    const { controller, view, writes } = await connected({ prod: true });
-    const lines = Array.from({ length: 400 }, (_, i) => `echo line-${String(i).padStart(3, "0")}`);
-    controller.terminal.paste(`${lines.join("\n")}\n`);
-
-    await expect
-      .poll(() => view.getByRole("heading").query()?.textContent)
-      .toBe("Paste 400 lines into db-prod?");
-    await expect.element(view.getByRole("button", { name: "Cancel" })).toHaveFocus();
-    const shown = view.getByTestId("guard-text").element().textContent ?? "";
-    for (const line of lines) expect(shown).toContain(line);
-    await view.getByRole("button", { name: "Cancel" }).click();
-    expect(writes()).toEqual([]);
-  });
-
-  it("shows the command as text with its control characters made visible", async () => {
-    const { controller, view } = await connected();
-    controller.type("rm -rf /tmp/\u001b[2Kx\u202Ey <b>z</b>\u0007\r");
-    const text = view.getByTestId("guard-text");
-    await expect.element(text).toBeVisible();
-    expect(text.element().textContent).toBe("rm -rf /tmp/^[[2Kx<U+202E>y <b>z</b>^G\n");
-    expect(text.element().querySelector("b")).toBeNull();
-  });
-
-  it("writes a refused command to no history, and a confirmed one once", async () => {
+  it("runs a typed command at Enter without asking, and records it once", async () => {
     const recorded: RecordedCommand[] = [];
-    const { controller, view, writes } = await connected({
-      record: (entry) => recorded.push(entry),
-    });
+    const { controller, view, writes } = await connected((entry) => recorded.push(entry));
     controller.terminal.write("$ ");
     await submit(controller, "rm -rf /srv");
-    await new Promise((resolve) => setTimeout(resolve, ENTER_GUARD_MS + 60));
-    await view.getByRole("button", { name: "Cancel" }).click();
-    await expect.element(view.getByTestId("guard-dialog")).not.toBeInTheDocument();
-    controller.focus();
-    await userEvent.keyboard("{Enter}");
-    await view.getByRole("button", { name: "Run" }).click();
     await expect.poll(writes).toContain("\r");
-    await expect.poll(() => screenText(controller)).toBe("$ rm -rf /srv");
+    expect(view.getByRole("dialog").query()).toBeNull();
     controller.dispose();
     expect(recorded.map((entry) => entry.command)).toEqual(["rm -rf /srv"]);
+  });
+
+  it("types a snippet without asking", async () => {
+    const { controller, view, writes } = await connected();
+    controller.type("systemctl restart nginx\r");
+    await expect.poll(writes).toContain("systemctl restart nginx\r");
+    expect(view.getByRole("dialog").query()).toBeNull();
   });
 });
 
@@ -2141,6 +2062,8 @@ async function marked() {
     await new Promise<void>((resolve) => controller.terminal.write("", resolve));
   };
   await show("\u001b]133;A\u0007$ \u001b]133;B\u0007");
+  // The new pane still fits its grid; a resize would close a completion list.
+  await settledSize(controller);
   return { sessions, controller, show };
 }
 
@@ -2171,6 +2094,8 @@ describe("TerminalController completing the command being typed", () => {
         `\x1b]133;A;cl=m;aid=17\x07\x1b]7;file://${remote ? "canonical.db.example" : "workstation-9"}/work/src\x1b\\\x1b]133;P;k=i\x07$ \x1b]133;B\x07cat ./no`,
       );
       expect(list).not.toHaveBeenCalled();
+      // The new pane still fits its grid; a resize would drop the request.
+      await settledSize(controller);
       expect(await controller.complete()).toBe(true);
       expect(list.mock.calls).toEqual([["project-a", "src"]]);
       expect(controller.getCompletion()?.items.map((item) => item.name)).toEqual([
@@ -2607,6 +2532,7 @@ describe("TerminalController completing the command being typed", () => {
     };
     const prompt = "\x1b]133;A\x07\x1b]7;file://db.example/work\x07$ \x1b]133;B\x07";
     await show(prompt + "cat no");
+    await settledSize(controller);
     const opening = controller.complete();
     await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
     scope = { ...scope, project: "replacement" };

@@ -277,7 +277,7 @@ test("session info from the tab menu shows tmux survival rows and local process 
   await tabButton.press("Shift+F10");
   const menu = page.getByRole("menu", { name: /^Actions for /u });
   await expect(menu).toBeVisible();
-  await chooseMenuItemByKeyboard(page, menu, "Session info");
+  await chooseMenuItemByKeyboard(page, menu, "Session Info");
 
   const info = page.getByRole("dialog", { name: "build", exact: true });
   await expect(info).toBeVisible();
@@ -309,7 +309,7 @@ test("session info from the tab menu shows tmux survival rows and local process 
   await tabButton.focus();
   await tabButton.press("Shift+F10");
   await expect(menu).toBeVisible();
-  await chooseMenuItemByKeyboard(page, menu, "Session info");
+  await chooseMenuItemByKeyboard(page, menu, "Session Info");
   const localInfo = page.getByRole("dialog", { name: "Terminal", exact: true });
   await expect(localInfo).toContainText(/ends with its process/iu);
   await page.keyboard.press("Escape");
@@ -333,7 +333,7 @@ test("session info is reachable by keyboard from a tree row and closes on Escape
   await localRow.focus();
   await localRow.press("Shift+F10");
   await expect(menu).toBeVisible();
-  await chooseMenuItemByKeyboard(page, menu, "Session info");
+  await chooseMenuItemByKeyboard(page, menu, "Session Info");
   await expect(localInfo).toContainText(/This computer/u);
   await page.keyboard.press("Escape");
   await expect(localInfo).toHaveCount(0);
@@ -345,7 +345,7 @@ test("session info is reachable by keyboard from a tree row and closes on Escape
   await tmuxRow.focus();
   await tmuxRow.press("ContextMenu");
   await expect(menu).toBeVisible();
-  await chooseMenuItemByKeyboard(page, menu, "Session info");
+  await chooseMenuItemByKeyboard(page, menu, "Session Info");
   const info = page.getByRole("dialog", { name: "build", exact: true });
   await expect(info).toContainText(/work box/u);
   await page.keyboard.press("Escape");

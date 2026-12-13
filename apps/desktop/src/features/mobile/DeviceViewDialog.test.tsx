@@ -3,6 +3,7 @@
 
 import { assert, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
+import { type Locator, page, userEvent } from "vitest/browser";
 import type { LocalDeviceViewClient, LocalDeviceViewTarget } from "@/ipc/device-view.ts";
 import { DeviceViewDialog } from "./DeviceViewDialog.tsx";
 import { SessionCommandError } from "@/ipc/sessions.ts";
@@ -23,12 +24,13 @@ it("captures only the chosen device and ignores a late frame from a previous sel
   );
   const client: LocalDeviceViewClient = { list: async () => [android, ios], capture };
   const view = await render(<DeviceViewDialog client={client} onClose={() => {}} />);
-  const picker = view.getByRole("combobox", { name: "Running device" });
-  await expect.element(view.getByRole("option", { name: /Pixel/ })).toBeInTheDocument();
+  const picker = view.getByRole("button", { name: "Running device" });
+  await picker.click();
+  await expect.element(page.getByRole("option", { name: /Pixel/ })).toBeVisible();
   expect(capture).not.toHaveBeenCalled();
-  await picker.selectOptions("android:emulator-5554");
+  await page.getByRole("option", { name: /Pixel/ }).click();
   await vi.waitFor(() => expect(capture).toHaveBeenCalledWith(android));
-  await picker.selectOptions("ios:sim-1");
+  await choose(picker, "ios:sim-1");
   const image = view.getByRole("img", { name: "Screen of iPhone" });
   await expect.element(image).toHaveAttribute("src", "data:image/png;base64," + pixel);
   const screen = image.element();
@@ -38,7 +40,7 @@ it("captures only the chosen device and ignores a late frame from a previous sel
   finishAndroid("stale");
   await expect.element(image).toHaveAttribute("src", "data:image/png;base64," + pixel);
   await view.getByRole("button", { name: "Refresh devices" }).click();
-  await expect.element(picker).toHaveValue("");
+  await expect.element(picker).toHaveAttribute("data-value", "");
   expect(document.querySelector("img")).toBeNull();
 });
 
@@ -51,9 +53,7 @@ it("recovers a busy selection automatically and offers retry for unreadable scre
   const view = await render(
     <DeviceViewDialog client={{ list: async () => [android], capture }} onClose={() => {}} />,
   );
-  await view
-    .getByRole("combobox", { name: "Running device" })
-    .selectOptions("android:emulator-5554");
+  await choose(view.getByRole("button", { name: "Running device" }), "android:emulator-5554");
   await expect
     .element(view.getByText("The emulator returned an unreadable screen image.", { exact: true }))
     .toBeVisible();
@@ -79,12 +79,23 @@ it("handles an empty inventory, rescans, and can retry a failed capture", async 
   const view = await render(<DeviceViewDialog client={{ list, capture }} onClose={() => {}} />);
   await expect.element(view.getByText(/No running emulator found/)).toBeVisible();
   await view.getByRole("button", { name: "Refresh devices" }).click();
-  await view
-    .getByRole("combobox", { name: "Running device" })
-    .selectOptions("android:emulator-5554");
+  await choose(view.getByRole("button", { name: "Running device" }), "android:emulator-5554");
   await expect.element(view.getByText("Emulator disconnected", { exact: true })).toBeVisible();
   await view.getByRole("button", { name: "Retry capture" }).click();
   await expect
     .element(view.getByRole("img", { name: "Screen of Pixel" }))
     .toHaveAttribute("src", "data:image/png;base64," + pixel);
 });
+
+/** Picks `value` in an app-drawn Select as a user does: open it, click the option. */
+async function choose(trigger: Locator, value: string) {
+  await trigger.click();
+  const option = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLElement>(
+      `[role="listbox"] [data-value="${CSS.escape(value)}"]`,
+    );
+    if (!found) throw new Error(`No option ${value}`);
+    return found;
+  });
+  await userEvent.click(option);
+}

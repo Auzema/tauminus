@@ -50,7 +50,7 @@ async function waiting(first: Partial<InstallStatusView>, then: Partial<InstallS
   let reads = 0;
   const client: InstallClient = {
     plan: (host, runtime) => installs.plan(host, runtime),
-    run: (host, id, name, on) => installs.run(host, id, name, on),
+    run: (host, id, on) => installs.run(host, id, on),
     postpone: (host, id) => installs.postpone(host, id),
     cancel: (host) => installs.cancel(host),
     recheck: (host) => installs.recheck(host),
@@ -81,10 +81,10 @@ function flooding(send: (emit: (event: InstallEvent) => void) => void) {
     cancel: (host) => installs.cancel(host),
     recheck: (host) => installs.recheck(host),
     dismiss: (host) => installs.dismiss(host),
-    run: async (host, id, name, on) => {
+    run: async (host, id, on) => {
       send(on);
       await new Promise<void>(() => undefined);
-      return installs.run(host, id, name, on);
+      return installs.run(host, id, on);
     },
   };
   return { client };
@@ -159,21 +159,15 @@ describe("InstallDialog", () => {
     expect(page.getByText(/Earlier output was cut/).elements()).toHaveLength(0);
   });
 
-  it("asks for the host name on a guarded host and refuses a wrong one", async () => {
+  it("runs on one click with no host name to type", async () => {
     const installs = new FakeInstalls();
-    installs.script = { confirmName: "prod-db" };
     open(installs);
     const install = page.getByRole("button", { name: "Install tmux" });
-    await expect.element(install).toHaveAttribute("aria-disabled", "true");
-    await expect.element(install).toHaveAccessibleDescription("Type prod-db to confirm");
-    await page.getByLabelText("Type prod-db to confirm").fill("prod");
-    await install.click({ force: true });
-    expect(callsOf(installs, "run")).toHaveLength(0);
-    await page.getByLabelText("Type prod-db to confirm").fill("prod-db");
     await expect.element(install).not.toHaveAttribute("aria-disabled");
+    expect(page.getByRole("textbox").elements()).toHaveLength(0);
     await install.click();
     await expect.element(page.getByText(/is installed and checked/)).toBeVisible();
-    expect(installs.typed).toEqual(["prod-db"]);
+    expect(callsOf(installs, "run")).toHaveLength(1);
   });
 
   it("states the cause and the manual command when no method exists", async () => {
@@ -322,7 +316,7 @@ describe("InstallDialog", () => {
     installs.script = { hold: new Promise<void>(() => undefined) };
     const plan = await installs.plan("h1", "tmux");
     if (plan.kind !== "offered") throw new Error("expected an offer");
-    void installs.run("h1", plan.plan.id, null, () => undefined);
+    void installs.run("h1", plan.plan.id, () => undefined);
     open(installs);
     await expect.element(page.getByText(/Step 1 of 2/)).toBeVisible();
     expect(callsOf(installs, "plan")).toHaveLength(1);
@@ -374,7 +368,7 @@ describe("InstallDialog", () => {
     let refusedAt = Number.NEGATIVE_INFINITY;
     const client: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       postpone: (host, id) => installs.postpone(host, id),
       cancel: (host) => installs.cancel(host),
       status: (host) =>
@@ -428,7 +422,7 @@ describe("InstallDialog", () => {
     // The backend says no install is held (it was released a moment ago): the refusal shows.
     const client: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       postpone: (host, id) => installs.postpone(host, id),
       cancel: (host) => installs.cancel(host),
       status: (host) => installs.status(host),
@@ -458,7 +452,7 @@ describe("InstallDialog", () => {
     let phase = "held";
     const client: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       postpone: (host, id) => installs.postpone(host, id),
       cancel: (host) => installs.cancel(host),
       recheck: (host) => installs.recheck(host),
@@ -511,7 +505,7 @@ describe("InstallDialog", () => {
     const base = await installs.status("h1");
     const client: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       postpone: (host, id) => installs.postpone(host, id),
       cancel: (host) => installs.cancel(host),
       recheck: (host) => installs.recheck(host),
@@ -649,7 +643,7 @@ describe("InstallDialog", () => {
     const installs = new FakeInstalls();
     const plan = await installs.plan("h1", "tmux");
     if (plan.kind !== "offered") throw new Error("expected an offer");
-    await installs.run("h1", plan.plan.id, null, () => undefined);
+    await installs.run("h1", plan.plan.id, () => undefined);
     const onEnded = vi.fn<() => void>();
     open(installs, "h1", onEnded);
     await expect
@@ -677,7 +671,7 @@ describe("InstallDialog", () => {
     // A dialog opened on a result has only the backend's tail of the log.
     const readBack: InstallClient = {
       plan: (host, runtime) => installs.plan(host, runtime),
-      run: (host, id, name, on) => installs.run(host, id, name, on),
+      run: (host, id, on) => installs.run(host, id, on),
       postpone: (host, id) => installs.postpone(host, id),
       cancel: (host) => installs.cancel(host),
       recheck: (host) => installs.recheck(host),
@@ -700,7 +694,7 @@ describe("InstallDialog", () => {
     const heard: InstallClient = {
       ...readBack,
       status: () => Promise.resolve(base),
-      run: async (_host, _id, _name, on) => {
+      run: async (_host, _id, on) => {
         on({ kind: "log", line: "heard line" });
         return { kind: "ended", status: endedStatus };
       },

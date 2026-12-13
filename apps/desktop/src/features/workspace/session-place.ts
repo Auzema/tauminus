@@ -34,17 +34,14 @@ export function localSpec(project: string, shell: string | undefined): SessionSp
 }
 
 export function specFor(host: HostView): SessionSpec | string {
+  if (host.problem) return host.problem;
   if (host.protocol === "telnet") {
-    if (host.problem) return host.problem;
     return { kind: "telnet", hostId: host.id, label: host.label };
   }
   if (host.protocol === "mosh") {
     // A routed host keeps its SSH target for files, not for Mosh.
-    if (host.problem) return host.problem;
-    if (!host.target) return "cannot connect";
     return { kind: "mosh", hostId: host.id, label: host.label };
   }
-  if (!host.target) return host.problem ?? "cannot connect";
   return {
     kind: "host",
     hostId: host.id,
@@ -54,7 +51,7 @@ export function specFor(host: HostView): SessionSpec | string {
 }
 
 export function plainSshSpec(host: HostView): Extract<SessionSpec, { kind: "host" }> | undefined {
-  if (host.protocol !== "ssh" || !host.target) return undefined;
+  if (host.protocol !== "ssh" || host.problem) return undefined;
   return { kind: "host", hostId: host.id, label: host.label, target: host.target, plain: true };
 }
 
@@ -103,8 +100,7 @@ export function sessionHost(
 }
 
 /**
- * The folder of the project a pane's session runs in, for the prod guard's
- * question. A shell of This computer records its project; a saved host's
+ * The folder of the project a pane's session runs in. A shell of This computer records its project; a saved host's
  * session is in the tab's project only when the tab is placed on that
  * host. Any other pane has no project, and the tab's is never borrowed:
  * a split can hold panes of other projects. O(P).

@@ -4,6 +4,20 @@
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { messageOf } from "@/features/hosts/hosts-store.ts";
+import { Button, IconButton } from "@/design/Button.tsx";
+import { Select } from "@/design/Select.tsx";
+import {
+  ArrowDown,
+  Copy,
+  FileText,
+  History,
+  KeyMark,
+  Locked,
+  Search,
+  TerminalMark,
+  Trash,
+} from "@/design/icons.tsx";
+import "@/features/snippets/term-tools.css";
 import {
   type ExitFilterSpec,
   type HistoryClient,
@@ -150,84 +164,92 @@ export function HistoryPanel({
   };
 
   return (
-    <section role="tabpanel" aria-labelledby={titleId} className="flex min-h-0 flex-col">
-      <h2 id={titleId} className="mb-3 font-semibold">
+    <section role="tabpanel" aria-labelledby={titleId} className="tm-tt min-h-0">
+      <h2 id={titleId}>
+        <History />
         Command history
       </h2>
       {removedHosts.size > 0 && (
-        <div className="mb-2 flex flex-wrap items-center gap-2">
-          <label>
-            Saved history from removed hosts{" "}
-            <select
-              className={FIELD}
-              value={archive?.id ?? ""}
-              disabled={clearState === "deleting"}
-              onChange={(event) => {
-                const id = event.target.value;
-                setArchive(id ? { id, label: removedHosts.get(id)! } : undefined);
-                setClearState("idle");
-                setClearError("");
-              }}
-            >
-              <option value="">All hosts</option>
-              {Array.from(removedHosts, ([id, label]) => (
-                <option key={id} value={id}>
-                  {label} ({id})
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="tm-tt-bar">
+          <Select
+            aria-label="Saved history from removed hosts"
+            className="tm-tt-field"
+            value={archive?.id ?? ""}
+            disabled={clearState === "deleting"}
+            options={[
+              { value: "", label: "All hosts" },
+              ...Array.from(removedHosts, ([id, label]) => ({
+                value: id,
+                label: `${label} (${id})`,
+              })),
+            ]}
+            onChange={(id) => {
+              setArchive(id ? { id, label: removedHosts.get(id)! } : undefined);
+              setClearState("idle");
+              setClearError("");
+            }}
+          />
           {archive && clearState === "idle" && (
-            <button
-              type="button"
-              className="tm-btn tm-btn-sm"
+            <Button
+              size="sm"
+              variant="danger"
+              icon={<Trash />}
               onClick={() => setClearState("confirm")}
             >
               Delete history for {archive.label}
-            </button>
-          )}
-          {archive && clearState !== "idle" && (
-            <div>
-              <p>
-                Delete all command history for {archive.label} ({archive.id}), including commands
-                outside these filters?
-              </p>
-              <button
-                type="button"
-                className="tm-btn tm-btn-sm"
-                disabled={clearState === "deleting"}
-                onClick={() => setClearState("idle")}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="tm-btn tm-btn-sm"
-                disabled={clearState === "deleting"}
-                onClick={() => void clearArchive()}
-              >
-                Confirm delete history
-              </button>
-            </div>
+            </Button>
           )}
         </div>
       )}
-      {clearError && <p role="alert">{clearError}</p>}
-      <div className="mb-3 flex flex-wrap gap-2">
-        <input
-          ref={searchRef}
-          type="search"
-          aria-label="Search commands and output"
-          placeholder="Search commands and output"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          spellCheck={false}
-          className={`${FIELD} min-w-48 flex-1`}
-        />
+      {archive && clearState !== "idle" && (
+        <div className="tm-tt-box">
+          <p>
+            Delete all command history for {archive.label} ({archive.id}), including commands
+            outside these filters?
+          </p>
+          <div className="tm-tt-acts">
+            <Button
+              size="sm"
+              disabled={clearState === "deleting"}
+              onClick={() => setClearState("idle")}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              icon={<Trash />}
+              disabled={clearState === "deleting"}
+              onClick={() => void clearArchive()}
+            >
+              Confirm delete history
+            </Button>
+          </div>
+        </div>
+      )}
+      {clearError && (
+        <p role="alert" className="tm-tt-error">
+          {clearError}
+        </p>
+      )}
+      <div className="tm-tt-bar">
+        <span className="tm-tt-search">
+          <Search />
+          <input
+            ref={searchRef}
+            type="search"
+            aria-label="Search commands and output"
+            placeholder="Search commands and output"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            spellCheck={false}
+            className={FIELD}
+          />
+        </span>
         <input
           aria-label="Project filter"
           placeholder="All projects"
-          className={FIELD}
+          className={`${FIELD} tm-tt-field`}
           list={projectList}
           value={project}
           onChange={(event) => setProject(event.target.value)}
@@ -242,7 +264,7 @@ export function HistoryPanel({
         <input
           aria-label="Session filter"
           placeholder="All sessions"
-          className={FIELD}
+          className={`${FIELD} tm-tt-field`}
           list={sessionList}
           value={session}
           onChange={(event) => setSession(event.target.value)}
@@ -258,33 +280,27 @@ export function HistoryPanel({
                 </option>
               ))}
         </datalist>
-        <select
+        <Select
           aria-label="Time"
-          value={since}
-          onChange={(e) => setSince(Number(e.target.value))}
-          className={FIELD}
-        >
-          {SINCE.map((s, n) => (
-            <option key={s.label} value={n}>
-              {s.label}
-            </option>
-          ))}
-        </select>
-        <select
+          className="tm-tt-field"
+          value={String(since)}
+          options={SINCE.map((s, n) => ({ value: String(n), label: s.label }))}
+          onChange={(value) => setSince(Number(value))}
+        />
+        <Select
           aria-label="Exit status"
+          className="tm-tt-field"
           value={exit}
-          onChange={(e) => {
-            const chosen = (["any", "success", "failure"] as const).find(
-              (v) => v === e.target.value,
-            );
+          options={[
+            { value: "any", label: "Any exit" },
+            { value: "success", label: "Succeeded" },
+            { value: "failure", label: "Failed" },
+          ]}
+          onChange={(value) => {
+            const chosen = (["any", "success", "failure"] as const).find((v) => v === value);
             if (chosen) setExit(chosen);
           }}
-          className={FIELD}
-        >
-          <option value="any">Any exit</option>
-          <option value="success">Succeeded</option>
-          <option value="failure">Failed</option>
-        </select>
+        />
       </div>
       <div className="min-h-32 flex-1 overflow-auto">
         <Body
@@ -317,31 +333,36 @@ function Body({
 }) {
   switch (results.kind) {
     case "loading":
-      return <p className="opacity-70">Searching…</p>;
+      return <p className="tm-tt-hint">Searching…</p>;
     case "locked":
       return (
-        <div className="py-6 text-center">
-          <p className="mb-3 opacity-80">
-            The history is encrypted with the vault. Unlock it to search; commands are still
-            recorded while it is locked.
+        <div className="tm-tt-empty">
+          <Locked />
+          <p data-tip="Commands are still recorded while it is locked.">
+            The history is encrypted with the vault.
           </p>
-          <button type="button" onClick={onUnlock} className="tm-btn tm-btn-primary">
+          <Button variant="primary" icon={<KeyMark />} onClick={onUnlock}>
             Unlock the vault
-          </button>
+          </Button>
         </div>
       );
     case "failed":
       return (
-        <p role="alert" className="text-error">
+        <p role="alert" className="tm-tt-error">
           {results.text}
         </p>
       );
     case "ready":
       if (results.hits.length === 0) {
-        return <p className="opacity-70">No commands match.</p>;
+        return (
+          <div className="tm-tt-empty">
+            <History />
+            <p>No commands match.</p>
+          </div>
+        );
       }
       return (
-        <ul aria-label="Commands" className="divide-y divide-current/10">
+        <ul aria-label="Commands" className="tm-tt-rows">
           {results.hits.map((hit) => (
             <Hit
               key={hit.id}
@@ -375,31 +396,30 @@ function Hit({
   const [output, setOutput] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   return (
-    <li className="py-2">
-      <div className="flex items-start gap-2">
-        <code className="min-w-0 flex-1 font-mono text-xs break-all whitespace-pre-wrap">
-          {hit.command}
-        </code>
-        <ExitBadge exit={hit.exit} />
+    <li>
+      <TerminalMark />
+      <div className="tm-tt-main">
+        <code className="font-mono text-xs break-all whitespace-pre-wrap">{hit.command}</code>
+        <small>
+          {hit.label} ·{" "}
+          <time dateTime={new Date(hit.at * 1000).toISOString()}>{ago(now() - hit.at * 1000)}</time>
+        </small>
+        {hit.snippet && (
+          <small className="tm-tt-code">
+            <Marked text={hit.snippet} />
+          </small>
+        )}
       </div>
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 text-xs opacity-70">
-        <span>{hit.label}</span>
-        <time dateTime={new Date(hit.at * 1000).toISOString()}>{ago(now() - hit.at * 1000)}</time>
-      </div>
-      {hit.snippet && (
-        <p className="mt-1 font-mono text-xs break-all whitespace-pre-wrap opacity-80">
-          <Marked text={hit.snippet} />
-        </p>
-      )}
-      <div className="mt-1 flex gap-2 text-xs">
-        <button type="button" onClick={() => onInsert(hit.command)} className="tm-btn tm-btn-sm">
+      <ExitBadge exit={hit.exit} />
+      <div className="tm-tt-acts">
+        <Button size="sm" icon={<ArrowDown />} onClick={() => onInsert(hit.command)}>
           Put on input line
-        </button>
-        <button type="button" onClick={() => onCopy(hit.command)} className="tm-btn tm-btn-sm">
-          Copy
-        </button>
-        <button
-          type="button"
+        </Button>
+        <IconButton size="sm" label="Copy" icon={<Copy />} onClick={() => onCopy(hit.command)} />
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<FileText />}
           aria-expanded={output !== undefined}
           onClick={() => {
             if (output !== undefined) {
@@ -411,21 +431,16 @@ function Hit({
               .then((text) => setOutput(text ?? ""))
               .catch((failure: unknown) => setError(messageOf(failure)));
           }}
-          className="tm-btn tm-btn-sm"
         >
           {output === undefined ? "Show output" : "Hide output"}
-        </button>
+        </Button>
       </div>
       {error && (
-        <p role="alert" className="mt-1 text-xs text-error">
+        <p role="alert" className="tm-tt-error basis-full">
           {error}
         </p>
       )}
-      {output !== undefined && (
-        <pre className="mt-2 max-h-64 overflow-auto rounded bg-current/5 p-2 font-mono text-xs whitespace-pre-wrap">
-          {output || "(no output)"}
-        </pre>
-      )}
+      {output !== undefined && <pre className="tm-tt-pre">{output || "(no output)"}</pre>}
     </li>
   );
 }
@@ -434,14 +449,7 @@ function ExitBadge({ exit }: { exit: number | null }) {
   if (exit === null) return null;
   const ok = exit === 0;
   return (
-    <span
-      title={`exit ${exit}`}
-      className={`shrink-0 rounded px-1.5 text-xs ${
-        ok
-          ? "bg-green-600/15 text-green-700 dark:text-green-400"
-          : "bg-red-600/15 text-red-700 dark:text-red-400"
-      }`}
-    >
+    <span data-tip={`exit ${exit}`} className="tm-tt-exit" data-ok={ok}>
       {ok ? "ok" : `exit ${exit}`}
     </span>
   );
@@ -462,7 +470,7 @@ function Marked({ text }: { text: string }) {
     parts.push(rest.slice(0, start));
     const marked = end < 0 ? rest.slice(start + 1) : rest.slice(start + 1, end);
     parts.push(
-      <mark key={key++} className="rounded bg-yellow-300/50 text-current">
+      <mark key={key++} className="rounded bg-warn/30 text-current">
         {marked}
       </mark>,
     );

@@ -32,7 +32,7 @@ describe("a seeded fake", () => {
       "Home lab",
       "Production",
     ]);
-    expect(view.hosts.find((host) => host.label === "prod-web")?.guarded).toBe(true);
+    expect(view.hosts.find((host) => host.label === "prod-web")?.tags).toContain("prod");
     expect(view.hosts.find((host) => host.label === "dev-box")?.target?.destination.user).toBe(
       "vinh",
     );

@@ -344,6 +344,7 @@ impl TmuxSessions {
                         login.target.session.shell.as_ref(),
                         &sent,
                         None,
+                        None,
                     )
                     .await
                 {

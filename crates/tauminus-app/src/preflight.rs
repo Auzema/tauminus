@@ -5,7 +5,6 @@
 
 use crate::ports::{BoxFuture, EXEC_OUTPUT, EXEC_TIMEOUT, ExecRequest, HostExec};
 use crate::state::StateError;
-use std::fmt::Write as _;
 use std::sync::Arc;
 use tauminus_domain::preflight::{CheckStatus, Discovery, HostInventory, ProbeResult, SignIn};
 use tauminus_domain::{HostRef, OsFamily};
@@ -227,14 +226,20 @@ impl Preflight {
         probe_inventory(host, family, checked_ms, exec, &mut inventory).await;
         // A failed shell check keeps the preference and last known data. A successful
         // check that proves it absent clears the preference for the next terminal.
-        if let Some(shells) = inventory.probe("shells")
+        if let Some(chosen) = inventory.default_shell.as_deref()
+            && let Some(shells) = inventory.probe("shells")
             && matches!(shells.status, CheckStatus::Found | CheckStatus::NotFound)
-            && inventory
-                .default_shell
-                .as_ref()
-                .is_some_and(|path| !shells.data.iter().any(|s| &s.path == path))
         {
-            inventory.default_shell = None;
+            inventory.default_shell = shells
+                .data
+                .iter()
+                .find(|shell| match family {
+                    OsFamily::Windows => {
+                        shell.path.split(['/', '\\']).eq(chosen.split(['/', '\\']))
+                    }
+                    OsFamily::Posix => shell.path == chosen,
+                })
+                .map(|shell| shell.path.clone());
         }
         self.still_current(host, inventory.host_binding.as_deref())
             .await?;
@@ -302,30 +307,37 @@ impl Preflight {
     pub async fn set_default_shell(
         &self,
         host: &HostRef,
-        path: &str,
+        path: Option<&str>,
         checked_ms: i64,
     ) -> Result<HostInventory, StateError> {
-        if !tauminus_domain::preflight::can_host_terminal(path) {
+        if path.is_none() && host != &HostRef::Local {
+            return Err(StateError::Invalid {
+                what: "default shell",
+                why: "only This computer can return to its system default",
+            });
+        }
+        if path.is_some_and(|path| !tauminus_domain::preflight::can_host_terminal(path)) {
             return Err(StateError::Invalid {
                 what: "default shell",
                 why: "this program exits at once and cannot host a terminal",
             });
         }
         let _guard = self.writer.lock().await;
-        let mut inventory = Self::repairable(self.store.get(host).await)?;
+        let mut inventory = self.store.get(host).await?;
         self.still_current(host, inventory.host_binding.as_deref())
             .await?;
-        if inventory
-            .probe("shells")
-            .is_none_or(|p| p.status != CheckStatus::Found)
-            || inventory.shell(path).is_none()
+        if let Some(path) = path
+            && (inventory
+                .probe("shells")
+                .is_none_or(|p| p.status != CheckStatus::Found)
+                || inventory.shell(path).is_none())
         {
             return Err(StateError::Invalid {
                 what: "default shell",
                 why: "not a valid discovered shell",
             });
         }
-        inventory.default_shell = Some(path.to_owned());
+        inventory.default_shell = path.map(str::to_owned);
         self.store.put(host, &inventory, checked_ms).await?;
         Ok(inventory)
     }
@@ -427,7 +439,9 @@ fn parse_reason(group: &str, bytes: &[u8]) -> Result<Parsed, Reason> {
             continue;
         }
         let version = version_of(fields.get(3).copied())?;
-        if fields.len() != 6
+        let linux_os =
+            matches!(fields.as_slice(), ["found", "Linux", _, _, _, _, _]) && group == "os";
+        if (fields.len() != 6 && !linux_os)
             || fields[0] != "found"
             || fields[1].is_empty()
             || fields[2].is_empty()
@@ -520,11 +534,8 @@ fn record_of(group: &str, fields: &[&str], version: &str) -> Result<Discovery, R
         "os" => outcome::release(version),
         _ => outcome::version(&name, version),
     };
-    let args = if group == "shells"
-        && !path.to_ascii_lowercase().ends_with(".exe")
-        && !scripts::NO_LOGIN_FLAG.contains(&name.as_str())
-    {
-        vec!["-l".to_owned()]
+    let args = if group == "shells" {
+        tauminus_domain::preflight::shell_launch_args(&name, &path)
     } else {
         Vec::new()
     };
@@ -532,6 +543,9 @@ fn record_of(group: &str, fields: &[&str], version: &str) -> Result<Discovery, R
         name,
         path,
         version,
+        distro_id: fields.get(6).and_then(|id| {
+            outcome::label(id).filter(|id| !id.bytes().any(|b| b.is_ascii_uppercase()))
+        }),
         signed_in,
         login,
         args,
@@ -675,12 +689,12 @@ impl std::fmt::Debug for Preflight {
 /// No credentials enter the inventory. Bind launch options to the resolved
 /// endpoint/account and identity, including route/auth configuration.
 pub fn login_binding(login: &crate::Login) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("{:?}{:?}", login.target, login.identity).as_bytes());
-    digest
-        .iter()
-        .fold(String::with_capacity(64), |mut text, byte| {
-            write!(text, "{byte:02x}").expect("formatting a String cannot fail");
-            text
-        })
+    target_binding(&login.target, login.identity.as_ref())
+}
+
+pub(crate) fn target_binding(
+    target: &tauminus_domain::SshTarget,
+    identity: Option<&tauminus_domain::IdentityId>,
+) -> String {
+    crate::ports::sha256_hex(format!("{target:?}{identity:?}").as_bytes())
 }

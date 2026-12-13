@@ -31,7 +31,12 @@ const MAX_SESSIONS: usize = 20_000;
 const IDENTITY_FORMAT: &str = "#{pid} #{start_time} #{session_id} #{session_created}";
 /// A probe reads a handful of lines: 1 000 windows at 32 bytes is the bound.
 const PROBE_OUTPUT: usize = 64 * 1024;
-const FORMAT_PROBE_SERVER: &str = "P #{pid} #{start_time} #{session_id} #{session_created}";
+/// The creation second only where a session was found: tmux 3.2 crashes its
+/// server expanding a time (`session_created`) with no session to read it
+/// from, and `#{?...}` is the one operator that skips the branch it does not
+/// take (`#{&&:...}` expands both sides). Elsewhere tmux prints it empty.
+const FORMAT_PROBE_SERVER: &str =
+    "P #{pid} #{start_time} #{session_id} #{?session_id,#{session_created},}";
 const FORMAT_PROBE_VERSION: &str = "V #{version}";
 const FORMAT_PROBE_WINDOWS: &str = "W #{window_id} #{window_panes}";
 const FORMAT_CREATED: &str = "P #{pid} #{start_time} #{session_id} #{session_created}";
@@ -86,6 +91,8 @@ pub(crate) struct Launch<'a> {
     pub(crate) cli: Option<AgentCli>,
     /// The executable first, then its arguments.
     pub(crate) argv: &'a [String],
+    /// A selected task runs this checkout check in the pane before writing its receipt.
+    checkout_guard: &'a [String],
     /// The absolute path of the host's `tmux`, which the wrapper runs. It is
     /// a word like the others: nothing is looked up on a `PATH`.
     pub(crate) tmux: &'a str,
@@ -135,13 +142,19 @@ fn check_launch_words(
     {
         return refuse("the agent's command line is too long");
     }
-    if argv.iter().any(|word| word.chars().any(char::is_control)) {
+    check_tmux_words(argv)
+}
+
+/// A tmux command argument must reach the launched process unchanged.
+fn check_tmux_words(words: &[String]) -> Result<(), TmuxError> {
+    let refuse = |why: &str| Err(TmuxError::Refused(why.into()));
+    if words.iter().any(|word| word.chars().any(char::is_control)) {
         return refuse("an argument holds a control character, which a login shell may misread");
     }
-    if argv.iter().any(|word| word.ends_with(';')) {
+    if words.iter().any(|word| word.ends_with(';')) {
         return refuse("an argument ends in ';', which tmux reads as the end of a command");
     }
-    if argv.iter().any(|word| word.contains("\\;")) {
+    if words.iter().any(|word| word.contains("\\;")) {
         return refuse("an argument holds a backslash and a ';', which tmux rewrites");
     }
     Ok(())
@@ -171,6 +184,10 @@ const AGENT_FORWARDING_VARIABLES: [&str; 5] = [
     "KRB5CCNAME",
     "SSH_ASKPASS",
 ];
+
+// A selected task enters its directory before exec'ing the checkout guard and then the launch
+// wrapper. All three processes share the original pane pid.
+const ENTER_SELECTED_FOLDER: &str = r#"cd -- "$1" || exit 97; shift; exec "$@""#;
 
 /// What the pane runs before it is the agent. The words after the script are
 /// positional parameters, never text of the script: `$1` the absolute path of
@@ -265,6 +282,23 @@ fn new_session_args(
     if let Some(launch) = launch {
         // After `--`, every word is the command, whatever it starts with.
         args.push("--".to_owned());
+        let mut pane_folder = folder.unwrap_or("");
+        if !launch.checkout_guard.is_empty() {
+            // Keep this cwd across execs. Entering the pathname again after verifying
+            // the directory would let a replacement receive the agent.
+            args.extend(
+                [
+                    "/bin/sh",
+                    "-c",
+                    ENTER_SELECTED_FOLDER,
+                    "tauminus-task",
+                    pane_folder,
+                ]
+                .map(str::to_owned),
+            );
+            args.extend_from_slice(launch.checkout_guard);
+            pane_folder = "";
+        }
         args.extend(
             [
                 "/bin/sh",
@@ -272,7 +306,7 @@ fn new_session_args(
                 LAUNCH_WRAPPER,
                 "tauminus-launch",
                 launch.tmux,
-                folder.unwrap_or(""),
+                pane_folder,
                 launch.agent,
             ]
             .map(str::to_owned),
@@ -280,6 +314,89 @@ fn new_session_args(
         args.extend(launch.argv.iter().cloned());
     }
     args
+}
+
+/// Enters the selected directory once, then checks its own identity and the
+/// project pins in the same process that execs the approved launch.
+fn checked_worker_command(
+    folder: &str,
+    pins: &[crate::ports::PathPin],
+    launch: &Launch<'_>,
+) -> Result<Vec<String>, TmuxError> {
+    let id = pins
+        .iter()
+        .find_map(|pin| match pin {
+            crate::ports::PathPin::Dir { path, id } if path == folder => Some(*id),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            TmuxError::CheckFailed("The worker checkout has no verified directory identity.".into())
+        })?;
+    let cwd = crate::ports::PathPin::Dir {
+        path: ".".into(),
+        id,
+    };
+    let mut script = String::from(
+        r#"scope_changed() { exit 97; }; old_path=$PATH; PATH=/usr/bin:/bin; export PATH; cd -P -- "$1" || exit 97; shift; "#,
+    );
+    let mut paths = Vec::new();
+    super::append_remote_pins(
+        &mut script,
+        &mut paths,
+        pins.iter().chain(std::iter::once(&cwd)),
+    )
+    .map_err(|error| exec_failure(&error))?;
+    check_tmux_words(&paths)?;
+    // A process exposes its initial environment on Linux. The shell's export
+    // becomes part of this PID's initial environment only when exec succeeds.
+    script.push_str(r#"test -r "/proc/$$/environ" || exit 97; PATH=$old_path; export PATH; export TAUMINUS_CHECKED_EXEC="$3"; "#);
+    script.push_str(LAUNCH_WRAPPER);
+    let mut command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        script,
+        "tauminus-launch".into(),
+        folder.into(),
+    ];
+    command.extend(paths);
+    command.extend([
+        launch.tmux.to_owned(),
+        String::new(),
+        launch.agent.to_owned(),
+    ]);
+    command.extend(launch.argv.iter().cloned());
+    Ok(command)
+}
+
+/// Return only whether this PID has exec'd the checked launch. Map embedded
+/// newlines to a nonmatching byte before splitting NUL-delimited records. The
+/// final sentinel prevents a partial last record at the read limit from matching.
+const CHECKED_EXEC: &str = r#"PATH=/usr/bin:/bin; export PATH; { head -c 2097152 <"/proc/$1/environ" 2>/dev/null | tr '\012\000' '\001\012'; printf '!\n'; } | grep -Fqx -- "TAUMINUS_CHECKED_EXEC=$2""#;
+
+fn checked_run_exec_command(pid: u32, commitment: &str) -> Result<String, ExecError> {
+    let mut request = ExecRequest::new(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        CHECKED_EXEC.replace("TAUMINUS_CHECKED_EXEC=", "TAUMINUS_RUN_EXEC="),
+        "sh".into(),
+        pid.to_string(),
+        commitment.into(),
+    ]);
+    request.trusted_launch = true;
+    remote_command(&request)
+}
+
+fn checked_exec_command(pid: u32, launch: &str) -> Result<String, ExecError> {
+    let mut request = ExecRequest::new(vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        CHECKED_EXEC.into(),
+        "sh".into(),
+        pid.to_string(),
+        launch.into(),
+    ]);
+    request.trusted_launch = true;
+    remote_command(&request)
 }
 
 /// The pane option the launch wrapper writes, `<launch key>:<pid>`, for the
@@ -310,10 +427,13 @@ fn probe_command(id: &str) -> Result<String, ExecError> {
     ])
 }
 
-/// The check of an agent's program and folder, as the command line the host's
-/// login shell gets: `sh` with the two words as arguments.
-fn launch_precheck_command(executable: &str, folder: Option<&str>) -> Result<String, ExecError> {
-    let words = [
+/// The host's precheck receives the program, folder and optional checkout guard as words.
+fn launch_precheck_command(
+    executable: &str,
+    folder: Option<&str>,
+    checkout_guard: &[String],
+) -> Result<String, ExecError> {
+    let mut words = [
         "sh",
         "-c",
         LAUNCH_PRECHECK,
@@ -323,6 +443,7 @@ fn launch_precheck_command(executable: &str, folder: Option<&str>) -> Result<Str
     ]
     .map(str::to_owned)
     .to_vec();
+    words.extend_from_slice(checkout_guard);
     remote_command(&ExecRequest::new(words))
 }
 
@@ -478,6 +599,7 @@ impl SshHosts {
         shell: Option<&(String, Vec<String>)>,
         sent: &Arc<AtomicBool>,
         admission: Option<&AdmissionFence>,
+        checked_checkout: Option<&crate::ports::CheckedAgentCheckout>,
     ) -> Result<(TmuxSessionIdentity, Option<LaunchPane>, u32), TmuxError> {
         check_create_request(token, folder)?;
         if let Some(launch) = launch {
@@ -489,6 +611,24 @@ impl SshHosts {
             return Err(TmuxError::TooOld(format!("{}.{}", v.major, v.minor)));
         }
         let mut args = new_session_args(name, token, folder, launch);
+        if let Some(checked) = checked_checkout {
+            let Some(launch) = launch else {
+                return Err(TmuxError::CheckFailed(
+                    "The worker launcher is missing.".into(),
+                ));
+            };
+            let folder = folder
+                .ok_or_else(|| TmuxError::CheckFailed("The worker checkout is missing.".into()))?;
+            let pane = checked_worker_command(folder, &checked.pins, launch)?;
+            let command = args
+                .iter()
+                .position(|word| word == "--")
+                .ok_or_else(|| TmuxError::CheckFailed("The tmux launcher is missing.".into()))?;
+            args.truncate(command);
+            // The wrapper starts with an empty marker even if the server inherited one.
+            args.extend(["-e".into(), "TAUMINUS_CHECKED_EXEC=".into(), "--".into()]);
+            args.extend(pane);
+        }
         let pane_command = shell.map(|(path, args)| {
             std::iter::once(path)
                 .chain(args)
@@ -518,7 +658,14 @@ impl SshHosts {
         )
         .map_err(|e| exec_failure(&e))?;
         let output = self
-            .exec_tmux_acting(host, connection, &command, sent, admission)
+            .exec_tmux_acting(
+                host,
+                connection,
+                &command,
+                sent,
+                admission,
+                checked_checkout.and_then(|checked| checked.project.as_deref()),
+            )
             .await?;
         let text = std::str::from_utf8(&output.stdout).map_err(|_| unreadable())?;
         if output.truncated {
@@ -667,7 +814,7 @@ impl SshHosts {
     ) -> Result<Acted, TmuxError> {
         let command = guarded_command(identity, action)?;
         let output = self
-            .exec_tmux_acting(host, connection, &command, sent, None)
+            .exec_tmux_acting(host, connection, &command, sent, None, None)
             .await?;
         let text = std::str::from_utf8(&output.stdout).unwrap_or("\u{fffd}");
         Ok(if output.truncated {
@@ -713,6 +860,7 @@ impl SshHosts {
         command: &str,
         sent: &Arc<AtomicBool>,
         admission: Option<&AdmissionFence>,
+        project: Option<&crate::projects::SavedProjectBinding>,
     ) -> Result<ExecOutput, TmuxError> {
         let channels = self.exec_channels(host, connection);
         let outcome = tokio::time::timeout(
@@ -724,8 +872,12 @@ impl SshHosts {
                 command,
                 PROBE_OUTPUT,
                 SCAN_TIMEOUT,
-                sent,
-                admission.map(|fence| fence as &dyn crate::ports::QueueFence),
+                super::ExecReceipt {
+                    sent: Some(sent),
+                    admission: admission.map(|fence| fence as &dyn crate::ports::QueueFence),
+                    project,
+                    ..super::ExecReceipt::default()
+                },
             ),
         )
         .await
@@ -831,7 +983,7 @@ async fn stage_plain(
         permits,
         connection,
         &staging.write,
-        &request,
+        &mut request,
         None,
         super::ExecReceipt {
             admission: Some(fence),
@@ -853,10 +1005,60 @@ async fn stage_plain(
     }
 }
 
+/// The words that verify a selected task checkout in the pane, checked with the
+/// launch words they precede. A run with worktree and worker access starts from
+/// the project's own checkout, never a selected task checkout.
+fn task_checkout_guard(
+    start: &AgentTmuxStart,
+    checkout: Option<&crate::ports::TaskAgentPin>,
+) -> Result<Vec<String>, TmuxError> {
+    let guard = checkout.map(|pin| pin.posix_argv(&[])).unwrap_or_default();
+    if guard.is_empty() {
+        return Ok(guard);
+    }
+    if start.checked_checkout.is_some() {
+        return Err(TmuxError::Refused(
+            "worktree and worker access starts from the project's own checkout".into(),
+        ));
+    }
+    if start.folder.is_none() {
+        return Err(TmuxError::Refused(
+            "the selected task has no launch folder".into(),
+        ));
+    }
+    let mut checked = guard.clone();
+    checked.extend_from_slice(&start.argv);
+    check_launch_words(start.agent.as_str(), Some(start.cli), &checked)?;
+    Ok(guard)
+}
+
+/// Why no open link to a host could be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LiveLinkMiss {
+    /// The host is this computer, not a saved host.
+    NotSaved,
+    /// The login or its authorization refused, with the reason.
+    Refused(String),
+    /// No connection to the host is open.
+    NotConnected,
+}
+
+impl LiveLinkMiss {
+    /// The miss as a command that needed the link reports it.
+    pub(crate) fn into_reason(self) -> String {
+        match self {
+            Self::NotSaved => "This computer is not a saved host".to_owned(),
+            Self::Refused(reason) => reason,
+            Self::NotConnected => "not connected".to_owned(),
+        }
+    }
+}
+
 /// A link to a saved host that is open and authorized already, with what an
 /// action on it is raced against: the host being disabled or its sign-in
 /// changing.
 pub(crate) struct AgentLink {
+    task_checkout: Option<crate::ports::TaskAgentPin>,
     pub(crate) host: HostId,
     pub(crate) connection: Arc<dyn SshConnection>,
     /// The host's admission epoch.
@@ -865,6 +1067,38 @@ pub(crate) struct AgentLink {
 }
 
 impl AgentLink {
+    #[cfg(test)]
+    pub(crate) fn unpinned_fixture(
+        host: HostId,
+        connection: Arc<dyn SshConnection>,
+        mode: watch::Receiver<u64>,
+        sign_in: Option<LiveKey>,
+    ) -> Self {
+        Self {
+            task_checkout: None,
+            host,
+            connection,
+            mode,
+            sign_in,
+        }
+    }
+
+    pub(super) fn binding(&self) -> Option<String> {
+        self.sign_in
+            .as_ref()
+            .map(|key| crate::preflight::target_binding(&key.target, key.identity.as_ref()))
+    }
+
+    fn check_login(&self, expected: Option<&str>) -> Result<(), AgentRuntimeError> {
+        if expected.is_some() && self.binding().as_deref() == expected {
+            Ok(())
+        } else {
+            Err(AgentRuntimeError::Unavailable(
+                "The saved host now uses another SSH login.".into(),
+            ))
+        }
+    }
+
     pub(super) fn revoked(&self) -> impl Future<Output = ()> + use<> {
         let mut mode = self.mode.clone();
         async move {
@@ -896,10 +1130,10 @@ async fn stale_before_send(fence: AdmissionFence, sent: &AtomicBool) {
 /// The program must exist and be executable, the folder must be one the
 /// session can enter, and `tmux` must resolve to an absolute path, which is
 /// printed as `T <path>`: the launch wrapper runs that path and looks nothing
-/// up. This is an early, friendly refusal. The wrapper's own `cd` and `exec`
-/// are the authority, since the host can change after this runs. Only the two
+/// up. A selected checkout must still match before allocating a session. The wrapper's `cd` and `exec`
+/// are the authority, since the host can change after this runs. Only the
 /// validated words reach `sh`, as arguments.
-const LAUNCH_PRECHECK: &str = r#"[ -f "$1" ] && [ -x "$1" ] || exit 3; [ -z "$2" ] || cd -- "$2" 2>/dev/null || exit 4; t=$(command -v tmux) || exit 5; case $t in /*) [ -x "$t" ] || exit 5;; *) exit 5;; esac; printf 'T %s\n' "$t""#;
+const LAUNCH_PRECHECK: &str = r#"[ -f "$1" ] && [ -x "$1" ] || exit 3; [ -z "$2" ] || cd -- "$2" 2>/dev/null || exit 4; if [ "$#" -gt 2 ]; then shift 2; "$@" /bin/true || exit 97; fi; t=$(command -v tmux) || exit 5; case $t in /*) [ -x "$t" ] || exit 5;; *) exit 5;; esac; printf 'T %s\n' "$t""#;
 
 impl SshHosts {
     /// Checks the agent's executable and folder on the host, before anything
@@ -914,8 +1148,10 @@ impl SshHosts {
         connection: &Arc<dyn SshConnection>,
         executable: &str,
         folder: Option<&str>,
+        checkout_guard: &[String],
     ) -> Result<String, TmuxError> {
-        let command = launch_precheck_command(executable, folder).map_err(|e| exec_failure(&e))?;
+        let command = launch_precheck_command(executable, folder, checkout_guard)
+            .map_err(|e| exec_failure(&e))?;
         let output = self.exec_tmux(host, connection, &command).await?;
         match output.code {
             Some(0) if !output.truncated => {
@@ -941,6 +1177,9 @@ impl SshHosts {
             Some(3) => Err(TmuxError::Refused(format!(
                 "{executable} does not exist or cannot be run on the host"
             ))),
+            Some(97) => Err(TmuxError::Refused(
+                "the selected task checkout changed before launch".into(),
+            )),
             Some(4) => Err(TmuxError::Refused(
                 "the folder does not exist or cannot be entered on the host".into(),
             )),
@@ -953,10 +1192,10 @@ impl SshHosts {
     /// Makes a detached session that runs an agent, on `connection`, and
     /// returns its identity. Never attaches.
     ///
-    /// The request is checked, then the program and folder on the host, then
-    /// the session is made, then it is probed once: a program that ended at
-    /// once is [`TmuxError::Refused`] and leaves nothing. A reply that is
-    /// lost or unreadable is settled by the session's own token: a session
+    /// Checks the request, program and folder before creating the session.
+    /// The wrapper tags its pane before exec. An observed pane exit refuses
+    /// the start, but the tag and pid alone cannot confirm a successful exec.
+    /// A lost or unreadable create reply is settled by the session's own token: a session
     /// that carries it is the answer. Where none can be found or asked for the
     /// result is [`TmuxError::Unconfirmed`]: the session may exist, and is
     /// never ended here, since the user may have attached it. The create is
@@ -967,22 +1206,62 @@ impl SshHosts {
         host: &HostId,
         connection: &Arc<dyn SshConnection>,
         start: &AgentTmuxStart,
+        checkout: Option<crate::ports::TaskAgentPin>,
         sent: &Arc<AtomicBool>,
         fence: &AdmissionFence,
     ) -> Result<AgentTmuxCreated, TmuxError> {
+        if start
+            .checked_checkout
+            .as_ref()
+            .is_some_and(|checked| !checked.uses_connection(connection))
+        {
+            return Err(TmuxError::CheckFailed(
+                "The worker connection changed after the checkout was verified.".into(),
+            ));
+        }
         check_create_request(start.session.as_str(), start.folder.as_deref())?;
         // The words are checked before the host is asked anything. The tmux
         // path then comes from the host, and is checked with them again
         // before the create.
         check_launch_words(start.agent.as_str(), Some(start.cli), &start.argv)?;
+        let checkout_guard = task_checkout_guard(start, checkout.as_ref())?;
         let first = &start.argv[0];
         let tmux = self
-            .check_launch_on_host(host, connection, first, start.folder.as_deref())
+            .check_launch_on_host(
+                host,
+                connection,
+                first,
+                start.folder.as_deref(),
+                &checkout_guard,
+            )
             .await?;
+        let capture = start
+            .checked_checkout
+            .as_ref()
+            .and_then(|c| c.run_capture.as_ref());
+        let wrapped = if let Some(capture) = capture {
+            if start.worker_dispatch.is_some() {
+                return Err(TmuxError::Unconfirmed);
+            }
+            let helper = self.run_helper_on(host, connection).await.ok_or_else(|| TmuxError::Refused(
+                "Run orchestration requires the current host helper and Linux Unix-socket forwarding.".into()
+            ))?;
+            let mut words = vec![
+                helper,
+                "run-parent".into(),
+                capture.commitment(),
+                "--".into(),
+            ];
+            words.extend_from_slice(&start.argv);
+            Some(words)
+        } else {
+            None
+        };
         let launch = Launch {
+            checkout_guard: &checkout_guard,
             cli: Some(start.cli),
             agent: start.agent.as_str(),
-            argv: &start.argv,
+            argv: wrapped.as_deref().unwrap_or(&start.argv),
             tmux: &tmux,
         };
         check_launch(&launch)?;
@@ -997,6 +1276,7 @@ impl SshHosts {
                 None,
                 sent,
                 Some(fence),
+                start.checked_checkout.as_ref(),
             )
             .await;
         let (identity, named, created_millis) = match created {
@@ -1014,24 +1294,130 @@ impl SshHosts {
             ),
             Err(other) => return Err(other),
         };
+        self.confirm_created_agent(
+            host,
+            connection,
+            start,
+            (identity, named, created_millis),
+            checkout.is_some(),
+        )
+        .await
+    }
+
+    async fn confirm_created_agent(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        start: &AgentTmuxStart,
+        (identity, named, created_millis): (TmuxSessionIdentity, Option<LaunchPane>, u32),
+        task_checkout: bool,
+    ) -> Result<AgentTmuxCreated, TmuxError> {
+        let capture = start
+            .checked_checkout
+            .as_ref()
+            .and_then(|c| c.run_capture.as_ref());
         // The pane tags itself as the launch makes it the agent, so the tag
         // is read, never written from here: nothing can be lost between the
         // create and the tag. The pane is the launch pane when the tag names
         // its own current pid.
         let pane = self
-            .await_launch_pane(host, connection, &identity, launch.agent, named)
+            .await_launch_pane(
+                host,
+                connection,
+                &identity,
+                start.agent.as_str(),
+                named,
+                task_checkout,
+            )
             .await?;
         tokio::time::sleep(AGENT_SETTLE).await;
         // No record is made of a launch whose pane is gone or dead, though its
         // session is still there.
-        self.confirm_launch_pane(host, connection, &identity, launch.agent, pane)
-            .await?;
+        self.confirm_launch_pane(
+            host,
+            connection,
+            &identity,
+            start.agent.as_str(),
+            pane,
+            start.checked_checkout.is_some(),
+        )
+        .await?;
+        let run = if let Some(capture) = capture {
+            Some(
+                self.run_channel(host, connection, named, pane, capture)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        if start.checked_checkout.is_some() {
+            self.confirm_checked_exec(host, connection, pane, start.agent.as_str())
+                .await?;
+        }
+        if let (Some(run), Some(capture), Some(pane)) = (run, capture, pane) {
+            let command = checked_run_exec_command(pane.pid, &capture.commitment())
+                .map_err(|_| TmuxError::Unconfirmed)?;
+            let confirmed = async {
+                loop {
+                    run.check_process().await?;
+                    let out = self
+                        .exec_tmux(host, connection, &command)
+                        .await
+                        .map_err(|_| TmuxError::Unconfirmed)?;
+                    if out.code == Some(0) && !out.truncated {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                self.confirm_launch_pane(
+                    host,
+                    connection,
+                    &identity,
+                    start.agent.as_str(),
+                    Some(pane),
+                    true,
+                )
+                .await?;
+                run.check_process().await
+            };
+            tokio::time::timeout(Duration::from_secs(5), confirmed)
+                .await
+                .map_err(|_| TmuxError::Unconfirmed)??;
+            capture
+                .confirmed(
+                    identity.key.clone(),
+                    start.agent.clone(),
+                    run.take()?,
+                    Arc::clone(connection),
+                )
+                .map_err(|_| TmuxError::Unconfirmed)?;
+        }
         Ok(AgentTmuxCreated {
             key: identity.key,
             witness: identity.created_seconds,
             created_millis,
             pane,
         })
+    }
+
+    async fn confirm_checked_exec(
+        &self,
+        host: &HostId,
+        connection: &Arc<dyn SshConnection>,
+        pane: Option<LaunchPane>,
+        launch: &str,
+    ) -> Result<(), TmuxError> {
+        let pane = pane.ok_or(TmuxError::Unconfirmed)?;
+        let command = checked_exec_command(pane.pid, launch).map_err(|_| TmuxError::Unconfirmed)?;
+        let output = self
+            .exec_tmux(host, connection, &command)
+            .await
+            .map_err(|_| TmuxError::Unconfirmed)?;
+        if output.code == Some(0) && !output.truncated {
+            Ok(())
+        } else {
+            Err(TmuxError::Unconfirmed)
+        }
     }
 
     /// Reads the session's panes once, in one invocation that runs only where
@@ -1099,7 +1485,8 @@ impl SshHosts {
     /// - A host that cannot be asked, or a tag that does not come in time, says
     ///   nothing about the launch. With the reply's pane the start goes on with
     ///   that pane: its id and pid are the create's own, the cancel's guard
-    ///   still needs the tag, and the process check judges the pane. Without a
+    ///   still needs the tag, and the process check judges the pane. A selected
+    ///   task requires the actual receipt even with the create's reply. Without a
     ///   reply the start is [`TmuxError::Unconfirmed`], the session may exist,
     ///   and a retry settles it; no row is made without a pane.
     async fn await_launch_pane(
@@ -1109,8 +1496,16 @@ impl SshHosts {
         identity: &TmuxSessionIdentity,
         launch: &str,
         named: Option<LaunchPane>,
+        require_checkout_receipt: bool,
     ) -> Result<Option<LaunchPane>, TmuxError> {
-        let unknown = || named.map(Some).ok_or(TmuxError::Unconfirmed);
+        // Only the in-pane receipt proves that the selected checkout passed its check.
+        // A successful new-session reply identifies the pane even while the check runs.
+        let unknown = || {
+            named
+                .filter(|_| !require_checkout_receipt)
+                .map(Some)
+                .ok_or(TmuxError::Unconfirmed)
+        };
         for attempt in 0..LAUNCH_POLLS {
             if attempt > 0 {
                 tokio::time::sleep(LAUNCH_POLL).await;
@@ -1125,9 +1520,10 @@ impl SshHosts {
                     if let Some(found) = launch_pane(&lines) {
                         // The tag names a running pane. Another pid than the
                         // reply's is a pane replaced since: not verified.
-                        return Ok(Some(found)
-                            .filter(|found| named.is_none_or(|n| n == *found))
-                            .or(named));
+                        if named.is_some_and(|original| original != found) {
+                            return unknown();
+                        }
+                        return Ok(Some(found));
                     }
                     if let Some(named) = named {
                         match lines.iter().find(|line| line.id == named.id) {
@@ -1161,8 +1557,12 @@ impl SshHosts {
         identity: &TmuxSessionIdentity,
         launch: &str,
         pane: Option<LaunchPane>,
+        require_tag: bool,
     ) -> Result<(), TmuxError> {
         let Some(pane) = pane else {
+            if require_tag {
+                return Err(TmuxError::Unconfirmed);
+            }
             let probed = self
                 .probe_tmux_session(
                     host,
@@ -1185,6 +1585,7 @@ impl SshHosts {
             .await
         {
             PaneList::Gone => Err(launch_failed(None, false)),
+            PaneList::Unreadable if require_tag => Err(TmuxError::Unconfirmed),
             PaneList::Unreadable => Ok(()),
             PaneList::Panes(lines) => match lines.iter().find(|line| line.id == pane.id) {
                 None => Err(launch_failed(None, false)),
@@ -1193,6 +1594,10 @@ impl SshHosts {
                     ..
                 }) => Err(launch_failed(*status, true)),
                 Some(line) if line.pid != pane.pid => Err(launch_failed(None, false)),
+                // The wrapper writes its tag only after it has entered and checked the checkout.
+                Some(_) if require_tag && launch_pane(&lines) != Some(pane) => {
+                    Err(TmuxError::Unconfirmed)
+                }
                 Some(_) => Ok(()),
             },
         }
@@ -1262,27 +1667,56 @@ impl SshHosts {
     /// already. It never logs in and never prompts, so starting an agent
     /// cannot open a connection of its own.
     pub(super) async fn agent_link(&self, host: &HostRef) -> Result<AgentLink, AgentRuntimeError> {
-        let unavailable = |reason: String| AgentRuntimeError::Unavailable(reason);
+        self.live_link(host).await.map_err(|miss| {
+            AgentRuntimeError::Unavailable(match miss {
+                LiveLinkMiss::NotSaved => {
+                    "agent sessions run in tmux on a saved host: This computer has no tmux runtime yet"
+                        .into()
+                }
+                LiveLinkMiss::Refused(reason) => reason,
+                LiveLinkMiss::NotConnected => "the host is not connected: connect to it first".into(),
+            })
+        })
+    }
+
+    /// The open, authorized link to a saved host, without logging in or
+    /// prompting. Each caller words a miss for what it was asked to do.
+    pub(super) async fn live_link(&self, host: &HostRef) -> Result<AgentLink, LiveLinkMiss> {
         let HostRef::Saved(id) = host else {
-            return Err(unavailable(
-                "agent sessions run in tmux on a saved host: This computer has no tmux runtime yet"
-                    .into(),
-            ));
+            return Err(LiveLinkMiss::NotSaved);
         };
         let mode = self.connections.gate(id).mode.subscribe();
         let admitted = *mode.borrow();
-        let key = self.logins.live_key(id).await.map_err(unavailable)?;
-        let connection = self
+        let key = self
+            .logins
+            .live_key(id)
+            .await
+            .map_err(LiveLinkMiss::Refused)?;
+        let (key, live) = self
             .connections
-            .authorized_live_by(&key, admitted)
-            .map_err(|e| unavailable(e.to_string()))?
-            .ok_or_else(|| unavailable("the host is not connected: connect to it first".into()))?;
+            .authorized_saved_target_by(&key, admitted)
+            .map_err(|e| LiveLinkMiss::Refused(e.to_string()))?
+            .ok_or(LiveLinkMiss::NotConnected)?;
         Ok(AgentLink {
+            task_checkout: None,
             host: id.clone(),
-            connection,
+            connection: live.connection,
             mode,
             sign_in: Some(key),
         })
+    }
+
+    /// Name the live SSH route whose binding supplied the orchestration checkout.
+    pub async fn reviewed_agent_target(
+        &self,
+        host: &HostRef,
+        binding: Option<&str>,
+    ) -> Result<tauminus_domain::SshTarget, AgentRuntimeError> {
+        let link = self.agent_link(host).await?;
+        link.check_login(binding)?;
+        link.sign_in
+            .map(|key| key.target)
+            .ok_or_else(|| AgentRuntimeError::Unavailable("The SSH login is unavailable.".into()))
     }
 
     /// Resolve the lease first, then verify the lifetime captured under the host
@@ -1293,11 +1727,24 @@ impl SshHosts {
         host: &HostRef,
         expected: Option<&crate::ports::AgentLink>,
     ) -> Result<AgentLink, AgentRuntimeError> {
-        let lease = self.agent_link(host).await?;
+        let mut lease = self.agent_link(host).await?;
         if expected.is_some_and(crate::ports::AgentLink::retired) {
             return Err(AgentRuntimeError::Unavailable(
                 "the saved host link was removed".into(),
             ));
+        }
+        if let Some(pin) = expected.and_then(|link| link.1.as_ref()) {
+            if pin.connection
+                != Some(
+                    self.exec_channels(&lease.host, &lease.connection)
+                        .generation,
+                )
+            {
+                return Err(AgentRuntimeError::Unavailable(
+                    "The selected SSH connection changed.".into(),
+                ));
+            }
+            lease.task_checkout = Some(pin.clone());
         }
         Ok(lease)
     }
@@ -1351,33 +1798,42 @@ impl SshHosts {
         // start, before the host is touched. The fence it returns is what
         // queues the create: the check that the saved hosts have not changed
         // and the queueing of the command are one step (see
-        // [`AdmissionFence`]), so a guard turned on is either before it, and
+        // [`AdmissionFence`]), so a host removed is either before it, and
         // nothing is sent, or after it, and the start was admitted. Nothing
-        // decided earlier (the early refusal of the guard wrapper) is what a
-        // send relies on.
+        // decided earlier is what a send relies on.
+        if let Some(checked) = &start.checked_checkout
+            && link.check_login(checked.host_binding()).is_err()
+        {
+            return Err(TmuxError::CheckFailed(
+                "The orchestration checkout was verified on another SSH login.".into(),
+            ));
+        }
         let Some(admission) = self.agent_admission.get() else {
             return Err(TmuxError::CheckFailed(
                 "nothing decides whether an agent may start on this host".into(),
             ));
         };
-        let fence = admission.admit(&link.host).await.map_err(|error| {
+        let mut fence = admission.admit(&link.host).await.map_err(|error| {
             TmuxError::CheckFailed(match error {
                 AgentRuntimeError::Unavailable(reason)
                 | AgentRuntimeError::Failed(reason)
                 | AgentRuntimeError::MayExist(reason)
-                | AgentRuntimeError::Full(reason) => reason,
+                | AgentRuntimeError::Full { reason, .. } => reason,
                 AgentRuntimeError::NotFound => "the host is not known".into(),
             })
         })?;
         let sent = Arc::new(AtomicBool::new(false));
+        fence.orchestration = start
+            .worker_dispatch
+            .as_ref()
+            .map(|worker| worker.permit.clone());
         // The queueing is checked against the decision at the moment of the
         // send (above). This only ends a start early, before it opens a
         // channel, when the hosts changed during the waits that come first.
         // After the send the host holds a session, and the start goes on to
         // read it and give the record: an edit of the saved hosts then is no
-        // reason to forget it (a guard turned on after the send leaves a
-        // listed row that can be cancelled, which a guarded host allows). A
-        // revocation of the host or its login is a different cause and still
+        // reason to forget it (an edit after the send leaves a listed row
+        // that can be cancelled). A revocation of the host or its login is a different cause and still
         // ends the wait, as `Unconfirmed`.
         let start_unless_stale = async {
             tokio::select! {
@@ -1387,18 +1843,25 @@ impl SshHosts {
                      nothing was started, start again"
                         .into(),
                 )),
-                started = self.start_agent_session(&link.host, &link.connection, start, &sent, &fence) => {
+                started = self.start_agent_session(&link.host, &link.connection, start, link.task_checkout.clone(), &sent, &fence) => {
                     started
                 }
             }
         };
-        interruptible(
+        let result = interruptible(
             &sent,
             link.revoked(),
             link.sign_in_changed(),
             start_unless_stale,
         )
-        .await
+        .await;
+        if start.worker_dispatch.is_some()
+            && sent.load(std::sync::atomic::Ordering::SeqCst)
+            && result.is_err()
+        {
+            return Err(TmuxError::Unconfirmed);
+        }
+        result
     }
 
     /// Sends `cancel` to the session `key` names over `link`, under the same
@@ -1692,14 +2155,58 @@ impl ProcessCheck for SshHosts {
 }
 
 impl AgentTmux for SshHosts {
+    fn login_binding<'a>(
+        &'a self,
+        host: &'a HostId,
+    ) -> BoxFuture<'a, Result<String, AgentRuntimeError>> {
+        Box::pin(async move {
+            let admitted = self.connections.host_epoch(host);
+            let saved = self
+                .logins
+                .live_key(host)
+                .await
+                .map_err(AgentRuntimeError::Unavailable)?;
+            let key = match self
+                .connections
+                .authorized_saved_target_by(&saved, admitted)
+                .map_err(|error| AgentRuntimeError::Unavailable(error.to_string()))?
+            {
+                Some((key, _)) => key,
+                // An identity can supply a different account at sign-in. Without one the
+                // saved route is complete even offline, so inventory errors remain available.
+                None if saved.identity.is_none() => saved
+                    .with_identity_user(None)
+                    .map_err(|error| AgentRuntimeError::Unavailable(error.to_string()))?,
+                None => {
+                    return Err(AgentRuntimeError::Unavailable(
+                        "the host is not connected: connect to it first".into(),
+                    ));
+                }
+            };
+            Ok(crate::preflight::target_binding(
+                &key.target,
+                key.identity.as_ref(),
+            ))
+        })
+    }
+
     fn start<'a>(
         &'a self,
         host: &'a HostRef,
         expected: Option<&'a crate::ports::AgentLink>,
+        host_binding: Option<&'a str>,
         start: &'a AgentTmuxStart,
     ) -> BoxFuture<'a, Result<AgentTmuxCreated, AgentRuntimeError>> {
         Box::pin(async move {
             let link = self.launch_lease(host, expected).await?;
+            link.check_login(host_binding)?;
+            if let Some(dispatch) = &start.worker_dispatch
+                && dispatch.host_binding.as_deref() != host_binding
+            {
+                return Err(AgentRuntimeError::Unavailable(
+                    "the saved worker endpoint changed".into(),
+                ));
+            }
             self.start_on(&link, start).await.map_err(agent_error)
         })
     }
@@ -1756,15 +2263,23 @@ impl AgentTmux for SshHosts {
         &'a self,
         host: &'a HostRef,
         expected: Option<&'a crate::ports::AgentLink>,
+        host_binding: Option<&'a str>,
+        checked_exec: bool,
         session: &'a LaunchToken,
         agent: &'a LaunchToken,
     ) -> BoxFuture<'a, Result<Option<AgentTmuxCreated>, AgentRuntimeError>> {
         Box::pin(async move {
             let link = self.launch_lease(host, expected).await?;
+            link.check_login(host_binding)?;
             let found = self
                 .find_on(&link, session.as_str(), agent.as_str())
                 .await
                 .map_err(agent_error)?;
+            if checked_exec && let Some((_, pane)) = &found {
+                self.confirm_checked_exec(&link.host, &link.connection, *pane, agent.as_str())
+                    .await
+                    .map_err(agent_error)?;
+            }
             Ok(found.map(|(identity, pane)| AgentTmuxCreated {
                 key: identity.key,
                 witness: identity.created_seconds,
@@ -2571,14 +3086,17 @@ fn agent_create_stamp(reply: &str) -> (&str, u64) {
     (&reply[..=line.len()], millis)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn created_tmux_command<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<String, ExecError> {
     tmux_command(Wire::Starting, args)
 }
 
 /// The session id and the format that is true only on the server and session
 /// the identity names: pid and start time of the server, id and creation
-/// second of the session. `None` when the identity is not a tmux one.
+/// second of the session. `None` when the identity is not a tmux one. The
+/// session's facts are read only where the target found a session, as in
+/// [`FORMAT_PROBE_SERVER`]: a session that ended or a pane that is gone must
+/// answer `MISMATCH` and not end the user's server.
 fn identity_guard(identity: &TmuxSessionIdentity) -> Option<(String, String)> {
     let (pid, start) = identity
         .key
@@ -2592,8 +3110,9 @@ fn identity_guard(identity: &TmuxSessionIdentity) -> Option<(String, String)> {
     }
     let created = identity.created_seconds;
     let server = format!("#{{&&:#{{==:#{{pid}},{pid}}},#{{==:#{{start_time}},{start}}}}}");
-    let session =
-        format!("#{{&&:#{{==:#{{session_id}},{id}}},#{{==:#{{session_created}},{created}}}}}");
+    let session = format!(
+        "#{{?session_id,#{{&&:#{{==:#{{session_id}},{id}}},#{{==:#{{session_created}},{created}}}}},0}}"
+    );
     Some((id.to_owned(), format!("#{{&&:{server},{session}}}")))
 }
 
@@ -2825,6 +3344,189 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_task_checkout_guard_refuses_worker_access_and_a_missing_folder() {
+        let id = crate::ports::DirIdentity {
+            device: 1,
+            inode: 2,
+        };
+        let pin = crate::ports::TaskAgentPin {
+            posix_git: Some("/usr/bin/git".into()),
+            symbolic_head: "refs/heads/task/chosen".into(),
+            directory: id,
+            git_link: id,
+            git_dir: id,
+            common_dir: id,
+            connection: None,
+            registration: Vec::new(),
+        };
+        let mut start = AgentTmuxStart {
+            name: SessionName::parse("task").unwrap(),
+            folder: Some("/checkout".into()),
+            cli: AgentCli::Codex,
+            session: LaunchToken::from_bytes([1; 16]),
+            agent: LaunchToken::from_bytes([2; 16]),
+            argv: vec!["/usr/bin/codex".into()],
+            worker_dispatch: None,
+            checked_checkout: None,
+        };
+        assert_eq!(
+            task_checkout_guard(&start, None).unwrap(),
+            [] as [String; 0]
+        );
+        assert_ne!(
+            task_checkout_guard(&start, Some(&pin)).unwrap(),
+            [] as [String; 0]
+        );
+        start.checked_checkout = Some(crate::ports::CheckedAgentCheckout::for_test_directory(
+            "/checkout",
+        ));
+        assert_eq!(
+            task_checkout_guard(&start, None).unwrap(),
+            [] as [String; 0]
+        );
+        assert!(matches!(
+            task_checkout_guard(&start, Some(&pin)),
+            Err(TmuxError::Refused(_))
+        ));
+        start.checked_checkout = None;
+        start.folder = None;
+        assert!(matches!(
+            task_checkout_guard(&start, Some(&pin)),
+            Err(TmuxError::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn supervised_worker_refuses_metadata_paths_tmux_cannot_preserve() {
+        let folder = "/checkout";
+        let id = crate::ports::DirIdentity {
+            device: 1,
+            inode: 2,
+        };
+        let argv = vec!["/bin/pwd".into()];
+        let launch = Launch {
+            agent: "0123456789abcdef0123456789abcdef",
+            cli: Some(AgentCli::Codex),
+            argv: &argv,
+            tmux: "/usr/bin/tmux",
+            checkout_guard: &[],
+        };
+        for metadata in ["/metadata;", r"/meta\;data", "/meta\ndata"] {
+            let pins = [
+                crate::ports::PathPin::Dir {
+                    path: folder.into(),
+                    id,
+                },
+                crate::ports::PathPin::Dir {
+                    path: metadata.into(),
+                    id,
+                },
+            ];
+            assert!(matches!(
+                checked_worker_command(folder, &pins, &launch),
+                Err(TmuxError::Refused(_))
+            ));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn orchestration_requires_exec_after_the_wrapper_exports_its_marker() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::process::{Command, Stdio};
+
+        let token = "0123456789abcdef0123456789abcdef";
+        let env_name = "TAUMINUS_CHECKED_EXEC";
+        for program in ["/missing-test-agent", "/bin/sh"] {
+            let mut wrapper = Command::new("/bin/sh")
+                .args(["-c", r#"export TAUMINUS_CHECKED_EXEC="$2"; printf 'held\n'; read -r go; exec "$1" -c 'printf "started\n"; read -r done'"#, "sh", program, token])
+                .env_remove(env_name)
+                .env("OTHER_TEST_VALUE", format!("unrelated\n{env_name}={token}"))
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+            let probe = checked_exec_command(wrapper.id(), token).unwrap();
+            let confirmed = || async {
+                tokio::process::Command::new("/bin/sh")
+                    .args(["-c", &probe])
+                    .env("PATH", ".")
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            };
+            let mut reply = BufReader::new(wrapper.stdout.take().unwrap()).lines();
+            assert_eq!(reply.next().unwrap().unwrap(), "held");
+            let held = confirmed().await;
+            let mut input = wrapper.stdin.take().unwrap();
+            writeln!(input, "go").unwrap();
+            if program == "/bin/sh" {
+                assert_eq!(reply.next().unwrap().unwrap(), "started");
+                let started = confirmed().await;
+                writeln!(input, "done").unwrap();
+                assert!(wrapper.wait().unwrap().success());
+                assert!(started);
+            } else {
+                assert!(!wrapper.wait().unwrap().success());
+                assert!(!confirmed().await);
+            }
+            assert!(!held);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn supervised_worker_runs_in_the_verified_checkout_and_refuses_a_replacement() {
+        use std::os::unix::fs::MetadataExt;
+        let scratch = tempfile::tempdir().unwrap();
+        let selected = scratch.path().join("project with spaces");
+        std::fs::create_dir(&selected).unwrap();
+        let stat = selected.metadata().unwrap();
+        let folder = selected.to_str().unwrap();
+        let pins = [crate::ports::PathPin::Dir {
+            path: folder.to_owned(),
+            id: crate::ports::DirIdentity {
+                device: stat.dev(),
+                inode: stat.ino(),
+            },
+        }];
+        let argv = vec!["/bin/pwd".into(), "-P".into()];
+        let launch = Launch {
+            agent: "0123456789abcdef0123456789abcdef",
+            cli: Some(AgentCli::Codex),
+            argv: &argv,
+            tmux: "/bin/true",
+            checkout_guard: &[],
+        };
+        let words = checked_worker_command(folder, &pins, &launch).unwrap();
+        let run = || async {
+            tokio::process::Command::new(&words[0])
+                .args(&words[1..])
+                .env("PATH", ".")
+                .env("TMUX", "/tmp/test,1,0")
+                .env("TMUX_PANE", "%1")
+                .output()
+                .await
+                .unwrap()
+        };
+        let result = run().await;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap().trim_end(),
+            selected.canonicalize().unwrap().to_str().unwrap()
+        );
+        std::fs::rename(&selected, scratch.path().join("original")).unwrap();
+        std::fs::create_dir(&selected).unwrap();
+        let replaced = run().await;
+        assert_eq!(replaced.status.code(), Some(97));
+        assert_eq!(replaced.stdout, Vec::<u8>::new());
+        assert!(checked_worker_command(folder, &[], &launch).is_err());
+    }
+
+    #[test]
     fn agent_creation_is_timed_on_the_host_before_the_reply_travels() {
         let reply = "P 14 2 $5 1700000000 %7 40\n";
         assert_eq!(
@@ -2886,6 +3588,7 @@ mod tests {
             )
     }
 
+    #[cfg(unix)]
     struct RealTmux {
         dir: std::path::PathBuf,
     }
@@ -3273,6 +3976,7 @@ mod tests {
             (None, None),
         ] {
             let launch = Launch {
+                checkout_guard: &[],
                 cli,
                 agent: "fedcba9876543210fedcba9876543210",
                 argv: &words,
@@ -3735,15 +4439,31 @@ mod tests {
         let locked = dir.join("locked");
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let run = |program: String, folder: Option<String>| async move {
-            let command = launch_precheck_command(&program, folder.as_deref()).unwrap();
-            tokio::process::Command::new("sh")
-                .args(["-c", &command])
-                .output()
-                .await
-                .unwrap()
-                .status
-                .code()
+        // The check ends by finding tmux, which this machine may not have (macOS
+        // runners do not): a stand-in on `PATH` keeps the test about the program
+        // and the folder.
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("tmux"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join("tmux"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let search = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let run = |program: String, folder: Option<String>| {
+            let search = search.clone();
+            async move {
+                let command = launch_precheck_command(&program, folder.as_deref(), &[]).unwrap();
+                tokio::process::Command::new("sh")
+                    .args(["-c", &command])
+                    .env("PATH", search)
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .code()
+            }
         };
         let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
         let folder = Some(path(&dir.join("folder")));
@@ -3769,8 +4489,147 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// tmux 3.4 prints a session for a program that cannot start and exits 0,
-    /// and the session is gone at once: only a probe after it tells.
+    /// If the checkout changes after preflight, a kept pane retains the wrapper's
+    /// refusal status and must never acquire the receipt used to reconcile a launch.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario on one real tmux server, from preflight to the refused receipt"
+    )]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "fixture setup runs before and between the awaited calls under test"
+    )]
+    async fn a_real_task_pane_checks_its_registration_before_publishing_a_receipt() {
+        use crate::ports::{DirIdentity, PathPin, TaskAgentPin, sha256_hex};
+        use std::os::unix::fs::MetadataExt as _;
+
+        let Some(real) = RealTmux::new("task-receipt").await else {
+            return;
+        };
+        let identity = |path: &std::path::Path| {
+            let stat = std::fs::metadata(path).unwrap();
+            DirIdentity {
+                device: stat.dev(),
+                inode: stat.ino(),
+            }
+        };
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&real.dir)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        git(&["init", "-b", "main", "repo"]);
+        git(&[
+            "-C",
+            "repo",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "base",
+        ]);
+        git(&[
+            "-C",
+            "repo",
+            "worktree",
+            "add",
+            "-b",
+            "task/chosen",
+            "../checkout",
+        ]);
+        let checkout = real.dir.join("checkout");
+        let common = real.dir.join("repo/.git");
+        let admin = common.join("worktrees/checkout");
+        let head = admin.join("HEAD");
+        let selected = b"ref: refs/heads/task/chosen\n";
+        let replacement = b"ref: refs/heads/other\n";
+        assert_eq!(std::fs::read(&head).unwrap(), selected);
+        let pin = TaskAgentPin {
+            posix_git: Some("/usr/bin/git".into()),
+            symbolic_head: "refs/heads/task/chosen".into(),
+            directory: identity(&checkout),
+            git_link: identity(&checkout.join(".git")),
+            git_dir: identity(&admin),
+            common_dir: identity(&common),
+            connection: None,
+            registration: vec![PathPin::FileSnapshot {
+                path: head.to_str().unwrap().to_owned(),
+                id: identity(&head),
+                sha256: sha256_hex(selected),
+            }],
+        };
+        let guard = pin.posix_argv(&[]);
+        let folder = checkout.to_str().unwrap();
+        let check = launch_precheck_command("/bin/sh", Some(folder), &guard).unwrap();
+        assert_eq!(real.sh(&check, &[]).await.0, Some(0));
+        // Mutate the registration after preflight, preserving its inode and cwd.
+        std::fs::write(&head, replacement).unwrap();
+        assert_eq!(
+            real.tmux(&["new-session", "-d", "-s", "keep", "sleep", "30"])
+                .0,
+            Some(0)
+        );
+        assert_eq!(
+            real.tmux(&["set-option", "-gw", "remain-on-exit", "on"]).0,
+            Some(0)
+        );
+        let launch = Launch {
+            agent: "fedcba9876543210fedcba9876543210",
+            cli: None,
+            checkout_guard: &guard,
+            argv: &[
+                "/bin/sh".into(),
+                "-c".into(),
+                "echo started > marker".into(),
+            ],
+            tmux: &tmux_path(),
+        };
+        let name = SessionName::parse("changed").unwrap();
+        let args = new_session_args(
+            &name,
+            "00000000000000000000000000000001",
+            Some(folder),
+            Some(&launch),
+        );
+        let create = created_tmux_command(args.iter().map(String::as_str)).unwrap();
+        assert_eq!(real.sh(&create, &[]).await.0, Some(0));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let (code, pane) = real.tmux(&[
+                    "list-panes",
+                    "-t",
+                    "changed",
+                    "-F",
+                    "#{pane_dead} #{pane_dead_status} #{@tauminus_launch}",
+                ]);
+                assert_eq!(code, Some(0));
+                if pane.starts_with("1 ") {
+                    assert_eq!(pane, "1 97 \n");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&head).unwrap(), replacement);
+        assert!(!checkout.join("marker").exists());
+    }
+
+    /// tmux can report a new session while its wrapper is still running.
+    /// When exec fails, the only pane exits and tmux removes its session.
     #[tokio::test]
     #[cfg(unix)]
     async fn a_real_tmux_loses_the_session_of_a_program_that_cannot_start() {
@@ -3779,26 +4638,107 @@ mod tests {
         };
         let name = SessionName::parse("dead").unwrap();
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: "fedcba9876543210fedcba9876543210",
             argv: &["/nonexistent/agent".to_owned()],
             tmux: &tmux_path(),
         };
-        let args = new_session_args(
-            &name,
-            "00000000000000000000000000000001",
-            None,
-            Some(&launch),
-        );
-        let command = created_tmux_command(args.iter().map(String::as_str)).unwrap();
-        let dead = real.identity(&name, real.sh(&command, &[]).await);
-        let reply = real
-            .sh(&probe_command(dead.key.runtime_id.as_str()).unwrap(), &[])
+        let (created, _) = real
+            .launch_unread(&name, &launch, "00000000000000000000000000000001")
             .await;
-        let probe = read_probe(&dead.key.runtime_id, reply.0, &reply.1);
-        assert!(
-            matches!(probe, Err(ProbeError::Gone(_) | ProbeError::NotRunning)),
-            "the program ended and took its session: {reply:?}"
+        let id = &created.key.runtime_id;
+        let probe = probe_command(id.as_str()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let reply = real.sh(&probe, &[]).await;
+                match read_probe(id, reply.0, &reply.1) {
+                    Err(ProbeError::Gone(_) | ProbeError::NotRunning) => break,
+                    Ok(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+                    Err(error) => panic!("could not probe session {id}: {error:?}, {reply:?}"),
+                }
+            }
+        })
+        .await
+        .expect("tmux did not report the failed program's session gone within five seconds");
+    }
+
+    /// A session that ended while the server runs on, for the user's other
+    /// sessions: the probe finds it gone, an action bound to it or to its pane
+    /// answers `MISMATCH`, and the server still runs. tmux 3.2 ends its server
+    /// when a format reads the time of a session that is not there.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_real_tmux_session_that_ended_is_gone_and_its_server_runs_on() {
+        let Some(real) = RealTmux::new("ended").await else {
+            return;
+        };
+        let create = |name: &str| {
+            created_tmux_command([
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                FORMAT_CREATED,
+                "-s",
+                name,
+                "--",
+                "/bin/sleep",
+                "30",
+            ])
+            .unwrap()
+        };
+        let keep = SessionName::parse("keep").unwrap();
+        let kept = real.identity(&keep, real.sh(&create("keep"), &[]).await);
+        let ended = SessionName::parse("ended").unwrap();
+        let identity = real.identity(&ended, real.sh(&create("ended"), &[]).await);
+        let pane = real
+            .tmux(&[
+                "display-message",
+                "-p",
+                "-t",
+                "ended:",
+                "#{pane_id} #{pane_pid}",
+            ])
+            .1;
+        let (id, pid) = pane.trim().split_once(' ').unwrap();
+        let pane = LaunchPane {
+            id: PaneId(id.trim_start_matches('%').parse().unwrap()),
+            pid: pid.parse().unwrap(),
+        };
+        real.tmux(&["kill-session", "-t", identity.key.runtime_id.as_str()]);
+
+        let id = &identity.key.runtime_id;
+        let reply = real.sh(&probe_command(id.as_str()).unwrap(), &[]).await;
+        assert_eq!(
+            read_probe(id, reply.0, &reply.1),
+            Err(ProbeError::Gone(Some(kept.key.instance.clone()))),
+            "{reply:?}"
+        );
+        for action in [
+            Guarded::End,
+            Guarded::SendKey {
+                key: CancelKey::Escape,
+                pane,
+                launch: "fedcba9876543210fedcba9876543210".to_owned(),
+            },
+        ] {
+            let reply = real
+                .sh(&guarded_command(&identity, &action).unwrap(), &[])
+                .await;
+            assert_eq!(read_action(reply.0, &reply.1), Acted::Mismatch, "{reply:?}");
+        }
+        let reply = real
+            .sh(
+                &agent_pane_command(&identity, "fedcba9876543210fedcba9876543210").unwrap(),
+                &[],
+            )
+            .await;
+        assert_eq!(reply, (Some(0), "MISMATCH\n".to_owned()));
+        assert_eq!(
+            real.tmux(&["list-sessions", "-F", "#{session_name}"]),
+            (Some(0), "keep\n".to_owned()),
+            "the server and the other session are still there"
         );
     }
 
@@ -3853,6 +4793,7 @@ mod tests {
         let other_out = real.dir.join("other.out");
         let name = SessionName::parse("agent").unwrap();
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: "fedcba9876543210fedcba9876543210",
             argv: &[program.clone(), agent_out.to_string_lossy().into_owned()],
@@ -3958,6 +4899,7 @@ mod tests {
         let name = SessionName::parse("agent").unwrap();
         let program_args = [program.clone(), agent_out.to_string_lossy().into_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: AGENT_KEY,
             argv: &program_args,
@@ -4074,6 +5016,7 @@ mod tests {
         let name = SessionName::parse("agent").unwrap();
         let words = [program.clone(), agent_out.to_string_lossy().into_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: AGENT_KEY,
             argv: &words,
@@ -4174,6 +5117,7 @@ mod tests {
         let lost_words = [program.clone(), lost_out.to_string_lossy().into_owned()];
         let lost_key = "0123456789abcdef0123456789abcdef";
         let lost_launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: lost_key,
             argv: &lost_words,
@@ -4208,6 +5152,7 @@ mod tests {
         let name = SessionName::parse("agent").unwrap();
         let words = [program.clone(), agent_out.to_string_lossy().into_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: AGENT_KEY,
             argv: &words,
@@ -4448,6 +5393,7 @@ mod tests {
         };
         let words = ["/bin/sleep".to_owned(), "60".to_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: KEY,
             argv: &words,
@@ -4490,6 +5436,7 @@ mod tests {
         let second = SessionName::parse("second").unwrap();
         let words = ["/bin/sh".to_owned(), "-c".to_owned(), "exit 3".to_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: KEY,
             argv: &words,
@@ -4499,7 +5446,24 @@ mod tests {
         let (identity, named) = real
             .launch_unread(&second, &launch, "11111111111111111111111111111111")
             .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let pane = named.id.to_string();
+        let mut dead = String::new();
+        for _ in 0..200 {
+            dead = real
+                .tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"])
+                .1;
+            if dead == "1\n" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(dead, "1\n", "the pane ended and was kept");
+        // A tmux built with libutempter removes the pane's login record through
+        // a helper it runs with SIGCHLD at its default, so the signal of a pane
+        // that ends meanwhile is lost: the pane stays dead with no status until
+        // another child of the server ends and the server reaps them all. A
+        // job's end is one.
+        real.tmux(&["run-shell", "true"]);
         let targets = [ProcessTarget {
             key: identity.key,
             pane: named,
@@ -4561,6 +5525,7 @@ mod tests {
         let out = real.dir.join("agent.out");
         let words = [program, out.to_string_lossy().into_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: KEY,
             argv: &words,
@@ -4605,6 +5570,7 @@ mod tests {
         let shell_out = real.dir.join("shell.out");
         let words = [program.clone(), agent_out.to_string_lossy().into_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: KEY,
             argv: &words,
@@ -4696,6 +5662,7 @@ mod tests {
             ran.to_string_lossy().into_owned(),
         ];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: KEY,
             argv: &words,
@@ -4705,7 +5672,7 @@ mod tests {
         // The check on the host passes: the folder is there.
         let check = real
             .sh(
-                &launch_precheck_command(&words[0], Some(&folder)).unwrap(),
+                &launch_precheck_command(&words[0], Some(&folder), &[]).unwrap(),
                 &[],
             )
             .await;
@@ -4820,6 +5787,7 @@ mod tests {
         let out = real.dir.join("agent.out");
         let words = [program, out.to_string_lossy().into_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: KEY,
             argv: &words,
@@ -4856,7 +5824,7 @@ mod tests {
                 .unwrap();
             std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
         }
-        let command = launch_precheck_command("/bin/sh", None).unwrap();
+        let command = launch_precheck_command("/bin/sh", None, &[]).unwrap();
         let said = real.sh(&command, &[("PATH", bin.as_os_str())]).await;
         assert_eq!(said, (Some(5), String::new()));
         // And with it, the same command prints the path.
@@ -4940,6 +5908,7 @@ mod tests {
                 vec![program.clone(), out.to_string_lossy().into_owned()]
             };
             let launch = Launch {
+                checkout_guard: &[],
                 cli: None,
                 agent: KEY,
                 argv: &words,
@@ -5022,6 +5991,7 @@ mod tests {
         let out = real.dir.join("agent.out");
         let words = [program, out.to_string_lossy().into_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: KEY,
             argv: &words,
@@ -5092,6 +6062,10 @@ mod tests {
             "the pane is in the other session now: {reply:?}"
         );
         assert_eq!(verdict(&real), ProcessVerdict::Running, "moved, not ended");
+        // The original pane identity survives removal of its writable launch tag.
+        let cleared = real.tmux(&["set-option", "-p", "-u", "-t", &pane, LAUNCH_PANE_OPTION]);
+        assert_eq!(cleared.0, Some(0), "{cleared:?}");
+        assert_eq!(verdict(&real), ProcessVerdict::Running);
         // The strict guard refuses: the pane is not in the session it was
         // launched in. No second key reaches the agent.
         assert_eq!(escape(&real, &identity, named, KEY).await, Acted::Mismatch);
@@ -5121,6 +6095,7 @@ mod tests {
         };
         let name = SessionName::parse("agent").unwrap();
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: "fedcba9876543210fedcba9876543210",
             argv: &["/bin/sleep".to_owned(), "30".to_owned()],
@@ -5171,6 +6146,7 @@ mod tests {
         let refused = |argv: &[String]| {
             matches!(
                 check_launch(&Launch {
+                    checkout_guard: &[],
                     cli: None,
                     agent: "fedcba9876543210fedcba9876543210",
                     argv,
@@ -5213,6 +6189,7 @@ mod tests {
         assert!(!refused(&inside));
         let name = SessionName::parse("agent").unwrap();
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: "fedcba9876543210fedcba9876543210",
             argv: &inside,
@@ -5389,6 +6366,7 @@ mod tests {
         let name = SessionName::parse("agent").unwrap();
         let words = [program.clone(), agent_out.to_string_lossy().into_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: "fedcba9876543210fedcba9876543210",
             argv: &words,
@@ -5943,6 +6921,7 @@ mod tests {
     /// see it. Attached the plain way, it does (which is why `-E` is there).
     #[tokio::test]
     #[cfg(unix)]
+    #[expect(clippy::too_many_lines, reason = "one scenario on one server")]
     async fn a_real_tmux_client_attaching_to_an_agent_session_leaves_its_environment_empty() {
         use std::os::unix::fs::PermissionsExt;
         use tokio::io::AsyncWriteExt as _;
@@ -5971,6 +6950,7 @@ mod tests {
         let name = SessionName::parse("agent").unwrap();
         let words = ["/bin/sleep".to_owned(), "60".to_owned()];
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: "fedcba9876543210fedcba9876543210",
             argv: &words,
@@ -5988,9 +6968,10 @@ mod tests {
         let id = identity.key.runtime_id.as_str().to_owned();
 
         let dump = real.dir.join("dump.sh");
+        // A reader that sees the final name must see the complete environment receipt.
         std::fs::write(
             &dump,
-            "#!/bin/sh\nprintf 'AUTH=[%s] PID=[%s] GPG=[%s]' \"$SSH_AUTH_SOCK\" \"$SSH_AGENT_PID\" \"$GPG_AGENT_INFO\" > \"$1\"\n",
+            "#!/bin/sh\nprintf 'AUTH=[%s] PID=[%s] GPG=[%s]' \"$SSH_AUTH_SOCK\" \"$SSH_AGENT_PID\" \"$GPG_AGENT_INFO\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n",
         )
         .unwrap();
         std::fs::set_permissions(&dump, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -6085,6 +7066,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     fn launch_words() -> Vec<String> {
         [
             "/home/dev/.local/bin/claude",
@@ -6131,6 +7113,7 @@ mod tests {
         // list holds none at its end.
         let words = launch_words();
         let launch = Launch {
+            checkout_guard: &[],
             cli: None,
             agent: "fedcba9876543210fedcba9876543210",
             argv: &words,
@@ -6195,22 +7178,10 @@ mod tests {
     #[cfg(unix)]
     async fn a_real_tmux_runs_the_launch_argv_as_words_with_both_tokens() {
         use std::os::unix::fs::PermissionsExt;
-        let version = tokio::process::Command::new("tmux")
-            .arg("-V")
-            .output()
-            .await;
-        let Ok(version) = version else { return };
-        let text = String::from_utf8_lossy(&version.stdout).into_owned();
-        let usable = text
-            .strip_prefix("tmux ")
-            .and_then(|v| TmuxVersion::parse(v.trim_end()))
-            .is_some_and(|v| v >= TmuxVersion::MIN);
-        if !usable {
+        let Some(real) = RealTmux::new("launch-argv").await else {
             return;
-        }
-        let dir = std::env::temp_dir().join(format!("tauminus-real-tmux-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        };
+        let dir = &real.dir;
         let bin = dir.join("my agent");
         std::fs::create_dir(&bin).unwrap();
         let agent = bin.join("custom runner.sh");
@@ -6221,7 +7192,7 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let exe = agent.to_string_lossy().into_owned();
-        let precheck = launch_precheck_command(&exe, Some(dir.to_str().unwrap())).unwrap();
+        let precheck = launch_precheck_command(&exe, Some(dir.to_str().unwrap()), &[]).unwrap();
         assert!(
             tokio::process::Command::new("sh")
                 .args(["-c", &precheck])
@@ -6259,6 +7230,7 @@ mod tests {
             let mut command_words = vec![exe.clone()];
             command_words.extend(extra);
             let launch = Launch {
+                checkout_guard: &[],
                 cli: Some(AgentCli::Custom),
                 agent: "fedcba9876543210fedcba9876543210",
                 argv: &command_words,
@@ -6276,7 +7248,7 @@ mod tests {
             let out = dir.join(format!("out{n}"));
             let run = tokio::process::Command::new("sh")
                 .args(["-c", &command])
-                .env("TMUX_TMPDIR", &dir)
+                .env("TMUX_TMPDIR", dir)
                 .env("TAUMINUS_TEST_OUT", &out)
                 .env_remove("TMUX")
                 .output()
@@ -6308,7 +7280,6 @@ mod tests {
             );
         }
         assert!(!dir.join("pwned").exists() && !std::path::Path::new("pwned").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -6381,8 +7352,9 @@ mod tests {
         let query = async || {
             let request = server_version_request();
             let mut cmd = Command::new(&request.argv[0]);
-            cmd.args(&request.argv[1..]).envs(request.env);
-            for name in request.env_remove {
+            cmd.args(&request.argv[1..])
+                .envs(request.env.iter().map(|(k, v)| (k, v)));
+            for name in &request.env_remove {
                 cmd.env_remove(name);
             }
             // A freshly upgraded client may be querying an older, still-running server.
@@ -6486,10 +7458,12 @@ mod tests {
     }
 
     /// Runs the real wire script with tmux's own socket folder under `tmp`.
+    #[cfg(unix)]
     async fn run_listing(tmp: &std::path::Path) -> (Option<i32>, String) {
         run_wire(Wire::Listing, tmp).await
     }
 
+    #[cfg(unix)]
     async fn run_wire(wire: Wire, tmp: &std::path::Path) -> (Option<i32>, String) {
         let command = tmux_command(wire, ["list-sessions"]).unwrap();
         let out = tokio::process::Command::new("sh")

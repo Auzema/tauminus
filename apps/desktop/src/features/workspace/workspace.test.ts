@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { assertValid, paneIds } from "./layout.ts";
+import { type LayoutNode, assertValid, layoutChoiceOf, paneIds } from "./layout.ts";
 import {
   HOME_TERMINAL,
   MAX_PANES,
@@ -654,5 +654,126 @@ it("preserves a returned terminal's tab folder after a rename and workspace swit
     name: "Analysis",
     folder: "/work/analysis",
     focused: pane,
+  });
+});
+
+/** A tab of four panes side by side. */
+function fourPanes() {
+  const made = setup();
+  made.workspace.newTab(HOME_TERMINAL);
+  for (let i = 0; i < 3; i++) made.workspace.split("row");
+  return made;
+}
+
+describe("Workspace pane layouts", () => {
+  const shape = (node: LayoutNode): unknown =>
+    node.kind === "pane" ? "p" : { [node.direction]: node.children.map(shape) };
+
+  it("arranges the tab's panes as each menu choice and keeps every terminal", () => {
+    const { workspace, terminals } = fourPanes();
+    const before = paneIds(workspace.activeTab!.root);
+    const focused = workspace.activeTab!.focused;
+    workspace.arrange("grid");
+    expect(shape(workspace.activeTab!.root)).toEqual({
+      column: [{ row: ["p", "p"] }, { row: ["p", "p"] }],
+    });
+    workspace.arrange("main");
+    expect(shape(workspace.activeTab!.root)).toEqual({ row: ["p", { column: ["p", "p", "p"] }] });
+    expect(paneIds(workspace.activeTab!.root)).toEqual(before);
+    expect(workspace.activeTab!.focused).toBe(focused);
+    expect([...terminals.values()].every((t) => !t.disposed)).toBe(true);
+  });
+
+  it("cycles to the next layout that fits, and does nothing for one pane", () => {
+    const { workspace } = fourPanes();
+    expect(layoutChoiceOf(workspace.activeTab!.root)).toBe("cols");
+    expect(workspace.cycleLayout()).toBe(true);
+    expect(layoutChoiceOf(workspace.activeTab!.root)).toBe("rows");
+    const single = setup().workspace;
+    single.newTab(HOME_TERMINAL);
+    const root = single.activeTab!.root;
+    expect(single.cycleLayout()).toBe(false);
+    expect(single.activeTab!.root).toBe(root);
+  });
+
+  it("equalizes sizes, giving Main and Side's main pane its 60% back", () => {
+    const { workspace } = fourPanes();
+    workspace.arrange("main");
+    const main = workspace.activeTab!.root;
+    if (main.kind !== "split") throw new Error("not split");
+    workspace.resize(workspace.activeTab!.id, main.id, [20, 80]);
+    workspace.equalize();
+    const back = workspace.activeTab!.root;
+    expect(back.kind === "split" && back.sizes).toEqual([60, 40]);
+    workspace.arrange("cols");
+    const cols = workspace.activeTab!.root;
+    if (cols.kind !== "split") throw new Error("not split");
+    workspace.resize(workspace.activeTab!.id, cols.id, [10, 30, 30, 30]);
+    workspace.equalize();
+    const even = workspace.activeTab!.root;
+    expect(even.kind === "split" && even.sizes).toEqual([25, 25, 25, 25]);
+  });
+
+  it("moves the focused pane to its neighbour's place and turns its split", () => {
+    const { workspace } = setup();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.split("row");
+    const [left, right] = paneIds(workspace.activeTab!.root);
+    // The new pane on the right has focus.
+    workspace.movePane("left");
+    expect(paneIds(workspace.activeTab!.root)).toEqual([right, left]);
+    expect(workspace.activeTab!.focused).toBe(right);
+    workspace.flipLayout();
+    const root = workspace.activeTab!.root;
+    expect(root.kind === "split" && root.direction).toBe("column");
+  });
+});
+
+describe("Workspace pins and Split and Move", () => {
+  it("puts a pinned tab after the other pinned ones, and an unpinned one right after them", () => {
+    const { workspace } = setup();
+    for (let i = 0; i < 3; i++) workspace.newTab(HOME_TERMINAL);
+    const [a, b, c] = tabIds(workspace);
+    workspace.togglePin(c!);
+    expect(tabIds(workspace)).toEqual([c, a, b]);
+    workspace.togglePin(b!);
+    expect(tabIds(workspace)).toEqual([c, b, a]);
+    workspace.togglePin(c!);
+    expect(tabIds(workspace)).toEqual([b, c, a]);
+    expect(workspace.getSnapshot().tabs.map((t) => t.pinned ?? false)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it("moves one tab's panes into another without ending a session", () => {
+    const { workspace, terminals } = setup();
+    workspace.newTab(HOME_TERMINAL);
+    workspace.newTab(HOME_TERMINAL);
+    workspace.split("column");
+    const [target, source] = tabIds(workspace);
+    const moving = paneIds(workspace.getSnapshot().tabs[1]!.root);
+    workspace.activateTab(target!);
+    expect(workspace.mergeTab(source!, target!, "row")).toEqual({ ok: true });
+    expect(tabIds(workspace)).toEqual([target]);
+    const root = workspace.activeTab!.root;
+    assertValid(root);
+    expect(paneIds(root).slice(1)).toEqual(moving);
+    expect([...terminals.values()].every((t) => !t.disposed)).toBe(true);
+    expect(workspace.mergeTab(target!, target!, "row")).toEqual({
+      ok: false,
+      reason: "Already the active tab",
+    });
+  });
+
+  it("names a pane, and a blank name gives it back its title", () => {
+    const { workspace } = setup();
+    workspace.newTab(HOME_TERMINAL);
+    const pane = workspace.activeTab!.focused;
+    workspace.renamePane(pane, "  build  ");
+    expect(workspace.paneName(pane)).toBe("build");
+    workspace.renamePane(pane, " ");
+    expect(workspace.paneName(pane)).toBeUndefined();
   });
 });

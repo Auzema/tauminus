@@ -2,10 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from "react";
+import { AgentIcon } from "@/design/BrandMark.tsx";
+import { AgentMark, Refresh } from "@/design/icons.tsx";
 import { Button } from "@/design/index.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 
-import type { InventoryView, PreflightClient } from "@/ipc/index.ts";
+import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
+
+type Capability = Awaited<ReturnType<AgentsClient["capabilities"]>>[number];
+type Source = Capability["status"];
+
+const SOURCE_LABEL: Record<Source, string> = {
+  hook: "hook events",
+  osc7501: "OSC 7501 marks",
+  screen: "the terminal screen",
+  process: "process presence",
+};
 
 const agentNames: Record<string, string> = {
   claude: "Claude Code",
@@ -15,17 +27,15 @@ const agentNames: Record<string, string> = {
 };
 
 export function AgentInventory({
-  client,
+  check,
   agents,
-  host,
   online,
 }: {
-  client: PreflightClient;
+  check: AgentInventoryCheck;
   agents?: (() => Promise<AgentsClient>) | undefined;
-  host: string | null;
   online: boolean;
 }) {
-  const [inventory, setInventory] = useState<InventoryView>();
+  const { inventory, error, busy, rescan } = check;
   const os = inventory?.probes.find((probe) => probe.group === "os" && probe.status === "found")
     ?.data[0]?.name;
   const family =
@@ -54,84 +64,104 @@ export function AgentInventory({
       active = false;
     };
   }, [agents, family]);
-  const [error, setError] = useState("");
-  const [scan, setScan] = useState(0);
-  const [busy, setBusy] = useState(true);
-  useEffect(() => {
-    let active = true;
-    const request = scan ? client.run(host) : client.get(host);
-    void request
-      .then(
-        (value) => {
-          if (active) setInventory(value);
-        },
-        (reason) => {
-          if (active) setError(reason instanceof Error ? reason.message : String(reason));
-        },
-      )
-      .finally(() => {
-        if (active) setBusy(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [client, host, scan]);
   const probes = inventory?.probes.filter((p) => Object.hasOwn(agentNames, p.group)) ?? [];
+  const sourceOf = (name: string) => capabilities.find((row) => row.name === name);
+  // An agent with no inventory line (a custom command, or any agent before a
+  // check or when the host is offline): its status source is known without
+  // one, so it is listed on its own.
+  const probed = new Set(probes.map((probe) => agentNames[probe.group]));
+  const unprobed = capabilities.filter((row) => !probed.has(row.name));
+  // As the reference: every agent on its own line, found or not, with where it runs
+  // from and where its status comes from.
   return (
-    <section aria-label="Agent CLIs">
-      <h3>Agent CLIs</h3>
-      <Button
-        size="sm"
-        disabled={busy || !online}
-        onClick={() => {
-          setBusy(true);
-          setError("");
-          setScan((n) => n + 1);
-        }}
-      >
-        Rescan
-      </Button>
-      {error && <p role="alert">{error}</p>}
-      {!busy && !error && !probes.length && <p>Agent CLIs have not been checked yet.</p>}
-      {probes.map((probe) => (
-        <div key={probe.group} className="tm-set-row">
-          <strong>{agentNames[probe.group]}</strong>
-          {probe.data.length ? (
-            probe.data.map((item) => (
-              <span key={item.path}>
-                {item.path}
-                {item.version && " · " + item.version}
-              </span>
-            ))
-          ) : (
-            <span>
-              {probe.status === "notFound" ? "Not installed" : (probe.reason ?? "Not checked")}
-            </span>
-          )}
-        </div>
-      ))}
-      {agents && (
-        <section aria-label="Status sources">
-          <h3>Status sources</h3>
-          {capabilityError && <p role="alert">Could not read agent status sources.</p>}
-          {capabilities.map((row) => (
-            <div className="tm-set-row" key={row.id}>
-              <strong>{row.name}</strong>
-              <span>
-                {
-                  {
-                    hook: "Hook events",
-                    osc7501: "OSC 7501",
-                    screen: "Terminal screen",
-                    process: "Process presence",
-                  }[row.status]
-                }
-              </span>
-              {row.statusNote && <span>{row.statusNote}</span>}
-            </div>
+    <section aria-label="Agent CLIs" className="tm-set-block">
+      <div className="tm-set-subhead">
+        <h3 className="tm-set-gh">Agent CLIs</h3>
+        <Button
+          size="sm"
+          icon={<Refresh />}
+          disabled={busy || !online}
+          {...(!online ? { reason: "The host is offline" } : {})}
+          onClick={rescan}
+        >
+          Rescan
+        </Button>
+      </div>
+      {!busy && error && (
+        <p role="alert" className="tm-set-error">
+          {error}
+        </p>
+      )}
+      {!busy && !error && !probes.length && (
+        <p className="tm-set-desc">Not checked yet. Rescan only reads; nothing is installed.</p>
+      )}
+      {capabilityError && (
+        <p role="alert" className="tm-set-error">
+          Could not read agent status sources.
+        </p>
+      )}
+      {(probes.length > 0 || unprobed.length > 0) && (
+        <ul className="tm-set-agents">
+          {probes.map((probe) => {
+            const name = agentNames[probe.group] ?? probe.group;
+            const item = probe.data[0];
+            const source = sourceOf(name);
+            const state =
+              probe.status === "notFound"
+                ? { text: "Not installed", tone: "off" }
+                : probe.status === "failed"
+                  ? { text: "Check failed", tone: "bad" }
+                  : item
+                    ? { text: "Found", tone: "ok" }
+                    : { text: "Not checked", tone: "off" };
+            return (
+              <li key={probe.group}>
+                <div>
+                  <span className="tm-set-agent-name">
+                    <AgentIcon agent={name} fallback={<AgentMark />} />
+                    <strong>{name}</strong>
+                    {item?.version ? (
+                      <span className="tm-set-desc">
+                        {item.version.replace(/^[A-Za-z-]+\s+/u, "")}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span data-tone={state.tone} data-tip={probe.reason ?? undefined}>
+                    {state.text}
+                  </span>
+                </div>
+                {item?.path ? (
+                  <code className="tm-set-trunc" data-tip={item.path}>
+                    {item.path}
+                  </code>
+                ) : null}
+                {source ? <SourceLine source={source} /> : null}
+              </li>
+            );
+          })}
+          {unprobed.map((row) => (
+            <li key={row.id}>
+              <div>
+                <span className="tm-set-agent-name">
+                  <AgentIcon agent={row.name} fallback={<AgentMark />} />
+                  <strong>{row.name}</strong>
+                </span>
+              </div>
+              <SourceLine source={row} />
+            </li>
           ))}
-        </section>
+        </ul>
       )}
     </section>
+  );
+}
+
+/** Where an agent's status comes from, known with or without a check; the
+ * reason stays in the tooltip. */
+function SourceLine({ source }: { source: Capability }) {
+  return (
+    <p className="tm-set-desc" data-tip={source.statusNote ?? undefined}>
+      Status from {SOURCE_LABEL[source.status]}
+    </p>
   );
 }

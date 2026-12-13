@@ -3,8 +3,9 @@
 
 import { useId, useState, type FormEvent } from "react";
 import type { SnippetView, SnippetInput } from "@/ipc/index.ts";
+import { Button } from "@/design/Button.tsx";
+import { Check } from "@/design/icons.tsx";
 
-const BUTTON = "tm-btn tm-btn-ghost tm-btn-sm";
 const FIELD = "tm-input";
 
 export function SnippetEditor({
@@ -43,11 +44,11 @@ export function SnippetEditor({
       aria-label={snippet ? `Edit ${snippet.name}` : "New snippet"}
       onChange={onDirty}
       onSubmit={submit}
-      className="mb-4 flex flex-col gap-2 rounded border border-current/15 p-3"
+      className="tm-tt-box"
     >
       <fieldset disabled={busy} className="grid gap-2">
-        <div className="flex gap-2">
-          <label className="flex flex-1 flex-col gap-1">
+        <div className="tm-tt-bar">
+          <label className="tm-tt-label flex-1">
             Name
             <input
               className={FIELD}
@@ -57,7 +58,7 @@ export function SnippetEditor({
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <label className="flex flex-1 flex-col gap-1">
+          <label className="tm-tt-label flex-1">
             Folder
             <input
               className={FIELD}
@@ -76,19 +77,20 @@ export function SnippetEditor({
             </datalist>
           </label>
         </div>
-        <label>
+        <label className="tm-tt-label">
           Description
           <input
             className={FIELD}
             value={description}
+            placeholder="Optional"
             onChange={(e) => setDescription(e.target.value)}
             maxLength={1024}
           />
         </label>
-        <label className="flex flex-col gap-1">
+        <label className="tm-tt-label">
           Command
           <textarea
-            className={`${FIELD} font-mono`}
+            className={`${FIELD} tm-textarea tm-tt-code`}
             value={body}
             required
             rows={4}
@@ -97,13 +99,13 @@ export function SnippetEditor({
             onChange={(e) => setBody(e.target.value)}
           />
         </label>
-        <div className="flex justify-end gap-2">
-          <button type="button" className={BUTTON} onClick={onCancel}>
+        <div className="tm-tt-acts justify-end">
+          <Button size="sm" onClick={onCancel}>
             Cancel
-          </button>
-          <button type="submit" className={BUTTON}>
+          </Button>
+          <Button size="sm" type="submit" variant="primary" icon={<Check />}>
             Save
-          </button>
+          </Button>
         </div>
       </fieldset>
     </form>

@@ -46,7 +46,8 @@ updates:
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows, and the composite actions they use.
+    directories: ["/", "/.github/actions/*"]
     schedule:
       interval: weekly
     # Let new releases age a week before adopting them; most malicious or

@@ -5,6 +5,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
+import { Folder } from "@/design/icons.tsx";
+import { FileIcon } from "@/features/inspector/FileIcon.tsx";
 import { MAX_SHOWN, visibleRouteText, visibleText } from "@/features/terminal/visible-text.ts";
 import type { ConflictChoice, CopyConflict, Picked } from "./sftp-copy.ts";
 import { sizeText } from "./transfer-text.ts";
@@ -98,10 +100,11 @@ export function TransferConflicts({
         </>
       }
     >
-      <fieldset className="sftp-actions" aria-label="Apply to all conflicts">
+      <fieldset className="sftp-conflict-all" aria-label="Apply to all conflicts">
         {choices.map(([choice, label]) => (
           <Button
             key={choice}
+            size="sm"
             disabled={
               checking ||
               (choice === "replace" &&
@@ -118,19 +121,28 @@ export function TransferConflicts({
           </Button>
         ))}
       </fieldset>
-      {checking && <output>Verifying the selected destination files…</output>}
-      <ul aria-label="Name conflicts" className="grid gap-3">
+      {checking && <output className="sftp-hint">Verifying the selected destination files…</output>}
+      <ul aria-label="Name conflicts" className="sftp-conflicts">
         {conflicts.map(({ index, incoming, existing, canReplace }) => {
           const incomingName = visibleRouteText(incoming.name, MAX_SHOWN);
           const incomingTime = incoming.modified;
           const existingTime = existing.modified;
           const dates = incomingTime != null && existingTime != null;
           return (
-            <li key={index} className="border-t border-current/10 py-2">
-              <p className="break-all font-medium">{incomingName}</p>
-              <p>Incoming: {details(incoming, dates && incomingTime > existingTime)}</p>
-              <p>Existing: {details(existing, dates && existingTime > incomingTime)}</p>
-              <RadioGroup label={`What to do with ${incomingName}`}>
+            <li key={index} className="sftp-conflict">
+              <span className="sftp-conflict-name">
+                {incoming.kind === "dir" ? (
+                  <Folder aria-hidden="true" className="sftp-folder" />
+                ) : (
+                  <FileIcon name={incoming.name} />
+                )}
+                <span>{incomingName}</span>
+              </span>
+              <span className="sftp-conflict-meta">
+                <small>Incoming: {details(incoming, dates && incomingTime > existingTime)}</small>
+                <small>Existing: {details(existing, dates && existingTime > incomingTime)}</small>
+              </span>
+              <RadioGroup className="sftp-seg" label={`What to do with ${incomingName}`}>
                 {choices.map(([choice, label]) => (
                   <Radio
                     key={choice}

@@ -29,7 +29,7 @@ use crate::ports::{
     BoxFuture, ControlChannel, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection,
     SshConnector, TunnelError,
 };
-use crate::{Connections, LiveKey, SessionConfig};
+use crate::{Connections, LiveKey, SavedLiveKey, SessionConfig};
 
 /// A session of the model.
 #[derive(Debug, Clone)]
@@ -235,11 +235,27 @@ impl Server {
             out.push_str(&rest[..at]);
             let end = matching(&rest[at + 2..]);
             let name = &rest[at + 2..at + 2 + end];
-            out.push_str(&self.variable(name, session));
+            match self.choose(name, session) {
+                Some(branch) => out.push_str(&self.expand(branch, session)),
+                None => out.push_str(&self.variable(name, session)),
+            }
             rest = &rest[at + 2 + end + 1..];
         }
         out.push_str(rest);
         out
+    }
+
+    /// The branch `#{?name,yes,no}` takes: `yes` where the variable is set
+    /// and not `0`. tmux expands only that branch. `None` for another format.
+    fn choose<'a>(&self, inner: &'a str, session: Option<&Sess>) -> Option<&'a str> {
+        let (name, branches) = inner.strip_prefix('?')?.split_once(',')?;
+        let (yes, no) = split_args(branches);
+        let value = self.variable(name, session);
+        Some(if value.is_empty() || value == "0" {
+            no
+        } else {
+            yes
+        })
     }
 
     fn variable(&self, name: &str, session: Option<&Sess>) -> String {
@@ -248,7 +264,11 @@ impl Server {
             "start_time" => self.start.to_string(),
             "version" => self.version.clone(),
             "session_id" => session.map_or_else(String::new, |s| format!("${}", s.id)),
-            "session_created" => session.map_or_else(String::new, |s| s.created.to_string()),
+            // tmux 3.2 ends its server expanding a time with no session.
+            "session_created" => session.map_or_else(
+                || panic!("tmux 3.2 crashes on #{{session_created}} with no session"),
+                |s| s.created.to_string(),
+            ),
             "session_name" => session.map_or_else(String::new, |s| s.name.clone()),
             "pane_id" => format!("%{}", self.eval_pane),
             "pane_pid" => self.pane_pid(self.eval_pane).to_string(),
@@ -264,30 +284,34 @@ impl Server {
         }
     }
 
-    /// The truth of a guard: `#{&&:A,B}` and `#{==:A,B}` over the variables.
-    fn truth(&self, guard: &str, session: &Sess) -> bool {
+    /// The truth of a guard: `#{&&:A,B}`, `#{==:A,B}` and `#{?name,A,B}` over
+    /// the variables of the server and, when the target found one, a session.
+    fn truth(&self, guard: &str, session: Option<&Sess>) -> bool {
         let text = self.eval(guard, session);
         !text.is_empty() && text != "0"
     }
 
-    fn eval(&self, text: &str, session: &Sess) -> String {
+    fn eval(&self, text: &str, session: Option<&Sess>) -> String {
         let Some(inner) = text.strip_prefix("#{").and_then(|t| t.strip_suffix('}')) else {
             return text.to_owned();
         };
         if let Some(args) = inner.strip_prefix("&&:") {
+            // tmux expands both sides, whatever the first one gives.
             let (a, b) = split_args(args);
-            let both = [a, b].iter().all(|x| {
-                let v = self.eval(x, session);
-                !v.is_empty() && v != "0"
-            });
+            let both = [self.eval(a, session), self.eval(b, session)]
+                .iter()
+                .all(|v| !v.is_empty() && v != "0");
             return if both { "1" } else { "0" }.to_owned();
+        }
+        if let Some(branch) = self.choose(inner, session) {
+            return self.eval(branch, session);
         }
         if let Some(args) = inner.strip_prefix("==:") {
             let (a, b) = split_args(args);
             let same = self.eval(a, session) == self.eval(b, session);
             return if same { "1" } else { "0" }.to_owned();
         }
-        self.variable(inner, Some(session))
+        self.variable(inner, session)
     }
 
     /// Runs the arguments after `tmux`. `Attach` for a command line that
@@ -310,7 +334,7 @@ impl Server {
             ["display-message", ..] => self.probe(&args),
             ["new-session", ..] => self.new_session(&args),
             ["list-sessions", "-F", _] => self.list(),
-            ["list-panes", "-a", "-F", _] => self.list_all_panes(),
+            ["list-panes", "-a", "-F", format] => self.list_all_panes(format),
             ["if-shell", "-F", "-t", target, guard, then, otherwise] => {
                 self.guarded(target, guard, then, otherwise)
             }
@@ -364,16 +388,21 @@ impl Server {
     }
 
     /// `list-panes -a`: every pane of every session, in the process format.
-    fn list_all_panes(&self) -> Outcome {
+    fn list_all_panes(&self, format: &str) -> Outcome {
         if !self.running || self.sessions.is_empty() {
             return Outcome::exit(1, NO_SERVER.to_owned());
         }
         let mut out = String::new();
         for s in &self.sessions {
             for pane in &s.pane_ids {
+                assert_eq!(format, crate::host_access::FORMAT_PROCESS);
+                let status = s
+                    .dead
+                    .filter(|(id, _)| id == pane)
+                    .map_or_else(|| "-".to_owned(), |(_, code)| format!("x{code}:"));
                 writeln!(
                     out,
-                    "Q {} {} ${} %{pane} {} -",
+                    "Q {} {} ${} %{pane} {} {status}",
                     self.pid,
                     self.start,
                     s.id,
@@ -383,6 +412,22 @@ impl Server {
             }
         }
         Outcome::exit(0, out)
+    }
+
+    fn launch_wrapper_paths(command: &[String]) -> (usize, &str) {
+        if command[2] == crate::host_access::LAUNCH_WRAPPER {
+            (4, &command[5])
+        } else {
+            // Checked launches enter the pinned folder before the same tagging wrapper.
+            assert!(command[2].ends_with(crate::host_access::LAUNCH_WRAPPER));
+            (
+                command
+                    .iter()
+                    .position(|word| word == "/usr/bin/tmux")
+                    .unwrap(),
+                &command[4],
+            )
+        }
     }
 
     fn new_session(&mut self, args: &[&str]) -> Outcome {
@@ -437,15 +482,14 @@ impl Server {
             && command.get(1).map(String::as_str) == Some("-c")
             && command.get(3).map(String::as_str) == Some("tauminus-launch")
         {
-            assert_eq!(command[2], crate::host_access::LAUNCH_WRAPPER);
-            assert_eq!(command[4], "/usr/bin/tmux", "the host's absolute tmux");
-            let folder = &command[5];
-            if !folder.is_empty() && self.missing_folders.contains(folder) {
+            let (tmux, folder) = Self::launch_wrapper_paths(&command);
+            assert_eq!(command[tmux], "/usr/bin/tmux", "the host's absolute tmux");
+            if !folder.is_empty() && self.missing_folders.iter().any(|missing| missing == folder) {
                 wrapper_exit = Some(97);
             } else {
-                tag = Some(command[6].clone());
+                tag = Some(command[tmux + 2].clone());
             }
-            command[7..].to_vec()
+            command[tmux + 3..].to_vec()
         } else {
             command
         };
@@ -514,13 +558,15 @@ impl Server {
         self.eval_pane = by_pane.map_or(0, |(_, n)| n);
         let found = by_pane.map(|(s, _)| s).or(by_name);
         let Some(mut session) = found.or_else(|| self.find(target)).cloned() else {
+            // The guard is still expanded, with no session to read from.
+            assert!(!self.truth(guard, None), "{guard}");
             assert!(otherwise.contains("MISMATCH"), "{otherwise}");
             return Outcome::Mismatch;
         };
         if by_pane.is_none() && !target.starts_with('%') {
             self.eval_pane = session.pane_ids.first().copied().unwrap_or(0);
         }
-        if !self.truth(guard, &session) {
+        if !self.truth(guard, Some(&session)) {
             assert!(otherwise.contains("MISMATCH"), "{otherwise}");
             return Outcome::Mismatch;
         }
@@ -1437,7 +1483,7 @@ impl LoginSource for NoLogins {
     fn live_key<'a>(
         &'a self,
         _: &'a tauminus_domain::HostId,
-    ) -> BoxFuture<'a, Result<LiveKey, String>> {
+    ) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async { Err("no background login".into()) })
     }
 }
@@ -1452,15 +1498,15 @@ struct Rig {
     topology: Topology,
     /// The pane the last agent start answered with.
     pane: StdMutex<Option<LaunchPane>>,
-    /// What admits an agent start: open until a test turns the guard on.
+    /// What admits an agent start: open until a test removes the host.
     admission: Arc<Admission>,
 }
 
-/// The saved hosts' decision whether an agent may start: the guard is off
-/// until [`Admission::guard`] turns it on, which also bumps the revision the
-/// decision's fence watches, as an edit of the host list does.
+/// The saved hosts' decision whether an agent may start: the host is there
+/// until [`Admission::remove_host`] removes it, which also bumps the revision
+/// the decision's fence watches, as an edit of the host list does.
 struct Admission {
-    guarded: StdMutex<bool>,
+    removed: StdMutex<bool>,
     revision: tokio::sync::watch::Sender<u64>,
     /// The lock the list publishes a change under, which the fence holds from
     /// its check to the end of the queueing.
@@ -1470,9 +1516,9 @@ struct Admission {
 }
 
 impl Admission {
-    fn guard(&self) {
+    fn remove_host(&self) {
         let _order = lock(&self.order);
-        *lock(&self.guarded) = true;
+        *lock(&self.removed) = true;
         self.revision.send_modify(|revision| *revision += 1);
         lock(&self.log).push("edit published");
     }
@@ -1491,9 +1537,9 @@ impl crate::ports::AgentAdmission for Admission {
         _host: &'a tauminus_domain::HostId,
     ) -> BoxFuture<'a, Result<crate::ports::AdmissionFence, crate::ports::AgentRuntimeError>> {
         Box::pin(async move {
-            if *lock(&self.guarded) {
+            if *lock(&self.removed) {
                 return Err(crate::ports::AgentRuntimeError::Unavailable(
-                    "agents wait for the guard on guarded hosts".into(),
+                    "the host was removed".into(),
                 ));
             }
             Ok(crate::ports::AdmissionFence::new(
@@ -1509,7 +1555,7 @@ fn rig(server: Server) -> Rig {
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let connections = Arc::new(Connections::new(Arc::new(Connector(host.clone()))));
     let admission = Arc::new(Admission {
-        guarded: StdMutex::new(false),
+        removed: StdMutex::new(false),
         revision: tokio::sync::watch::channel(0).0,
         order: Arc::default(),
         log: StdMutex::default(),
@@ -2633,12 +2679,12 @@ async fn interrupted(act: Act, cause: Revoke, after_send: bool) -> (Result<(), T
                 }
                 Act::Start | Act::Cancel => {
                     drop(dial);
-                    let link = crate::host_access::AgentLink {
-                        host: login.host.clone(),
-                        connection: rig.link().await,
-                        mode: rig.connections.gate(&login.host).mode.subscribe(),
-                        sign_in: Some(LiveKey::of(&login)),
-                    };
+                    let link = crate::host_access::AgentLink::unpinned_fixture(
+                        login.host.clone(),
+                        rig.link().await,
+                        rig.connections.gate(&login.host).mode.subscribe(),
+                        Some(LiveKey::of(&login)),
+                    );
                     if matches!(act, Act::Start) {
                         rig.access
                             .start_on(&link, &agent::start_of(&["/usr/bin/claude"]))
@@ -3734,6 +3780,8 @@ mod agent {
 
     pub(super) fn start_of(argv: &[&str]) -> AgentTmuxStart {
         AgentTmuxStart {
+            worker_dispatch: None,
+            checked_checkout: None,
             name: SessionName::parse("tauminus-agent-01234567").unwrap(),
             folder: Some("/srv/web".into()),
             session: LaunchToken::parse(SESSION).unwrap(),
@@ -3763,12 +3811,12 @@ mod agent {
         /// A link as the app takes one: open, with the host's epoch and the
         /// sign-in to race an action against.
         pub(super) async fn agent_link(&self) -> crate::host_access::AgentLink {
-            crate::host_access::AgentLink {
-                host: self.login.host.clone(),
-                connection: self.link().await,
-                mode: self.connections.gate(&self.login.host).mode.subscribe(),
-                sign_in: Some(LiveKey::of(&self.login)),
-            }
+            crate::host_access::AgentLink::unpinned_fixture(
+                self.login.host.clone(),
+                self.link().await,
+                self.connections.gate(&self.login.host).mode.subscribe(),
+                Some(LiveKey::of(&self.login)),
+            )
         }
 
         async fn start_agent(
@@ -3965,6 +4013,7 @@ mod agent {
         fn reconcile_one<'a>(
             &'a self,
             _: &'a HostRef,
+            _binding: Option<&'a str>,
         ) -> BoxFuture<'a, Result<Option<crate::ports::Reconciled>, AgentRuntimeError>> {
             Box::pin(async { Ok(None) })
         }
@@ -4023,6 +4072,51 @@ mod agent {
         ) -> Arc<dyn crate::ports::OutputTap> {
             Arc::new(ReadsTap(signals))
         }
+    }
+
+    #[tokio::test]
+    async fn a_reattached_control_pane_marks_its_captured_screen_for_the_view() {
+        let mut server = Server::new("3.4");
+        let session = server.add("work", &[1]);
+        let (key, witness) = server.key(&session);
+        let rig = rig(server);
+        let first = rig.attach(&key, Some(witness)).await.unwrap();
+        rig.close(&first);
+
+        let attached = rig.attach(&key, Some(witness)).await.unwrap();
+        let AttachedHow::Control(opened) = &attached.how else {
+            panic!("a single-pane session attaches in control mode");
+        };
+        let tmux = rig.host.state().controls.last().unwrap().clone();
+        let window = &opened.windows[0];
+        tmux.state()
+            .screens
+            .insert(window.pane.0, vec!["still running".to_owned()]);
+        let agents = Arc::new(crate::agents::AgentSessions::new(
+            Arc::new(NoRuntime),
+            Arc::clone(&rig.sessions),
+            || tauminus_domain::agent_status::HostTime(1),
+        ));
+        let view = Sink::default();
+        agents
+            .show_pane(
+                &rig.tmuxes,
+                &Reads,
+                opened.control,
+                window.window,
+                window.pane,
+                TerminalSize::default(),
+                view.clone(),
+            )
+            .await
+            .unwrap();
+        tests::until("the view received the first screen", || {
+            !view.drawn().is_empty()
+        })
+        .await;
+        let drawn = view.drawn()[0];
+        assert!(String::from_utf8_lossy(&view.bytes()[..drawn]).contains("still running"));
+        rig.close(&attached);
     }
 
     /// The production path of an agent started by the app and shown with no journal
@@ -4598,6 +4692,7 @@ mod agent {
             &rig.access,
             &HostRef::Local,
             None,
+            None,
             &start_of(&["/usr/bin/codex"]),
         )
         .await;
@@ -4611,8 +4706,14 @@ mod agent {
     async fn a_host_that_is_not_connected_is_unavailable_and_nothing_is_sent() {
         let rig = rig(Server::new("3.4"));
         let host = HostRef::Saved(rig.login.host.clone());
-        let started =
-            AgentTmux::start(&rig.access, &host, None, &start_of(&["/usr/bin/codex"])).await;
+        let started = AgentTmux::start(
+            &rig.access,
+            &host,
+            None,
+            Some("offline"),
+            &start_of(&["/usr/bin/codex"]),
+        )
+        .await;
         assert!(
             matches!(started, Err(AgentRuntimeError::Unavailable(_))),
             "{started:?}"
@@ -4822,12 +4923,12 @@ mod agent {
         assert!(matches!(failed, Err(TmuxError::Unconfirmed)), "{failed:?}");
         assert_eq!(made(&rig), (1, 1), "the session does exist");
         // The link is still down: a look for it settles nothing.
-        let link = crate::host_access::AgentLink {
-            host: rig.login.host.clone(),
-            connection: Arc::new(rig.host.clone()),
-            mode: rig.connections.gate(&rig.login.host).mode.subscribe(),
-            sign_in: None,
-        };
+        let link = crate::host_access::AgentLink::unpinned_fixture(
+            rig.login.host.clone(),
+            Arc::new(rig.host.clone()),
+            rig.connections.gate(&rig.login.host).mode.subscribe(),
+            None,
+        );
         let token = start_of(&["/usr/bin/claude"]).session;
         assert!(
             rig.access
@@ -5038,9 +5139,9 @@ mod agent {
     /// that came before, the host was still one that takes agents. The
     /// decision is a fence on the whole start, not a check made first.
     #[tokio::test]
-    async fn a_guard_turned_on_while_the_preflight_is_paused_sends_nothing() {
+    async fn a_host_removed_while_the_preflight_is_paused_sends_nothing() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             let rig = Arc::new(rig(Server::new("3.4")));
@@ -5066,13 +5167,13 @@ mod agent {
             assert!(!rig.host.created_any());
             assert!(rig.server().sessions.is_empty());
         }
-        // Once the guard is on, a start is refused at the decision, before the
-        // host is asked anything.
+        // Once the host is removed, a start is refused at the decision, before
+        // the host is asked anything.
         let rig = rig(Server::new("3.4"));
-        rig.admission.guard();
+        rig.admission.remove_host();
         let refused = rig.start_agent(&start_of(&["/usr/bin/claude"])).await;
         assert!(
-            matches!(&refused, Err(TmuxError::CheckFailed(why)) if why.contains("guard")),
+            matches!(&refused, Err(TmuxError::CheckFailed(why)) if why.contains("removed")),
             "{refused:?}"
         );
         assert_eq!(rig.host.seen(), []);
@@ -5084,7 +5185,7 @@ mod agent {
     #[tokio::test]
     async fn an_edit_after_the_send_leaves_the_start_to_finish_with_a_row() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             let rig = rig(Server::new("3.4"));
@@ -5126,7 +5227,7 @@ mod agent {
     #[tokio::test]
     async fn a_change_published_between_the_fence_poll_and_the_queueing_sends_nothing() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             for nth in [1, 2, 3] {
@@ -5151,7 +5252,7 @@ mod agent {
     #[tokio::test]
     async fn a_change_published_as_the_create_is_handed_to_the_channel_sends_nothing() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             let rig = rig(Server::new("3.4"));
@@ -5169,6 +5270,65 @@ mod agent {
         }
     }
 
+    async fn granted_worker(
+        rig: &Rig,
+        link: &crate::host_access::AgentLink,
+    ) -> (
+        Arc<crate::agents::AgentSessions>,
+        SessionKey,
+        AgentTmuxStart,
+    ) {
+        use crate::agents::{OrchestrationStart, StartRequest, WorkerDispatch};
+        use tauminus_domain::agent_launch::{AgentCli, AgentMode};
+        let host = HostRef::Saved(link.host.clone());
+        let id = tauminus_domain::ProjectId::parse("project").unwrap();
+        let sessions = crate::agents::test_sessions();
+        let parent = sessions
+            .start(StartRequest {
+                host: host.clone(),
+                cli: AgentCli::Codex,
+                mode: AgentMode::Supervised,
+                args: Vec::new(),
+                project: Some(id.clone()),
+                folder: Some("/srv/web".into()),
+                executable: None,
+                orchestration: Some(OrchestrationStart::default()),
+            })
+            .await
+            .unwrap();
+        let permit = sessions.test_worker_permit(&parent);
+        let endpoint = LiveKey::of(&rig.login);
+        let binding =
+            crate::preflight::target_binding(&endpoint.target, endpoint.identity.as_ref());
+        let mut start = start_of(&["/usr/bin/claude"]);
+        start.checked_checkout = Some(
+            crate::ports::CheckedAgentCheckout::for_test_directory("/srv/web")
+                .for_test_connection(Arc::clone(&link.connection), &binding),
+        );
+        start.worker_dispatch = Some(WorkerDispatch {
+            permit,
+            host_binding: Some(binding),
+        });
+        (sessions, parent, start)
+    }
+
+    #[tokio::test]
+    async fn revoking_the_parent_before_ssh_enqueue_starts_no_worker() {
+        let rig = rig(Server::new("3.4"));
+        let link = rig.agent_link().await;
+        let (sessions, parent, start) = granted_worker(&rig, &link).await;
+        rig.host.state().before_enqueue = Some(Box::new(move || {
+            assert!(sessions.revoke_orchestration(&parent));
+        }));
+        let result = rig.access.start_on(&link, &start).await;
+        assert!(
+            matches!(result, Err(TmuxError::CheckFailed(_))),
+            "{result:?}"
+        );
+        assert!(!rig.host.created_any());
+        assert!(rig.server().sessions.is_empty());
+    }
+
     /// The other order: a change that comes while the create is being queued
     /// does not interleave with it. It is published on another thread, which
     /// waits for the queueing to end, so the start was admitted before it, and
@@ -5177,7 +5337,7 @@ mod agent {
     #[tokio::test]
     async fn a_change_that_comes_while_the_create_is_queued_waits_for_it_and_follows_it() {
         for edit in [
-            Admission::guard as fn(&Admission),
+            Admission::remove_host as fn(&Admission),
             Admission::unrelated_edit,
         ] {
             let rig = rig(Server::new("3.4"));
@@ -5218,7 +5378,7 @@ mod agent {
         let admission = Arc::clone(&rig.admission);
         // The change comes as the fourth channel opens: the probe after the
         // create, long after the command was queued.
-        rig.host.state().edit_on_open = Some((4, Box::new(move || admission.guard())));
+        rig.host.state().edit_on_open = Some((4, Box::new(move || admission.remove_host())));
         let made = rig.start_agent(&start_of(&["/usr/bin/claude"])).await;
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(rig.server().sessions.len(), 1);
@@ -5228,12 +5388,12 @@ mod agent {
     async fn without_an_admission_no_agent_starts() {
         let rig = rig(Server::new("3.4"));
         let bare = SshHosts::new(Arc::new(NoLogins), Arc::clone(&rig.connections));
-        let link = crate::host_access::AgentLink {
-            host: rig.login.host.clone(),
-            connection: rig.link().await,
-            mode: rig.connections.gate(&rig.login.host).mode.subscribe(),
-            sign_in: None,
-        };
+        let link = crate::host_access::AgentLink::unpinned_fixture(
+            rig.login.host.clone(),
+            rig.link().await,
+            rig.connections.gate(&rig.login.host).mode.subscribe(),
+            None,
+        );
         let refused = bare.start_on(&link, &start_of(&["/usr/bin/claude"])).await;
         assert!(
             matches!(refused, Err(TmuxError::CheckFailed(_))),

@@ -66,6 +66,11 @@ pub enum VaultError {
     /// unlocks.
     #[error("{0}; the master password still unlocks the vault")]
     Presence(PresenceError),
+    /// Sharing was asked for an identity that stays on this device.
+    #[error(
+        "This identity held an agent token copied to a host. Agent tokens never sync, so it stays on this device."
+    )]
+    DeviceOnly,
 }
 
 /// Why the OS did not confirm the user is present.
@@ -213,6 +218,10 @@ pub struct Identity {
     /// This device shares it through sync. Its own choice: nothing from
     /// the target turns it on for an identity this device holds.
     pub sync: bool,
+    /// It stays on this device for good: it held an agent token that was
+    /// copied to a host (spec 27-R9). It is never shared through sync, and
+    /// sharing cannot be turned on for it.
+    pub device_only: bool,
     /// The secrets a password manager holds in place of the vault.
     pub references: SecretRefs,
 }
@@ -226,6 +235,7 @@ impl std::fmt::Debug for Identity {
             .field("password", &self.password.as_ref().map(|_| ".."))
             .field("private_key", &self.private_key.as_ref().map(|_| ".."))
             .field("sync", &self.sync)
+            .field("device_only", &self.device_only)
             .field("references", &self.references)
             .finish_non_exhaustive()
     }
@@ -233,6 +243,10 @@ impl std::fmt::Debug for Identity {
 
 /// What the view may see of an identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts the view shows, not a state machine"
+)]
 pub struct IdentitySummary {
     pub id: String,
     pub name: String,
@@ -242,6 +256,8 @@ pub struct IdentitySummary {
     pub public_key: Option<String>,
     pub certificate: Option<String>,
     pub sync: bool,
+    /// Never shared through sync: see [`Identity::device_only`].
+    pub device_only: bool,
     /// Where a password manager holds a secret: names, never the secret.
     pub references: SecretRefs,
 }
@@ -257,7 +273,9 @@ impl From<&Identity> for IdentitySummary {
             has_key: identity.private_key.is_some() || refs.private_key.is_some(),
             public_key: identity.public_key.clone(),
             certificate: identity.certificate.clone(),
-            sync: identity.sync,
+            // Never shown as shared: a sharing flag from older data does not export it.
+            sync: identity.sync && !identity.device_only,
+            device_only: identity.device_only,
             references: refs.clone(),
         }
     }
@@ -850,6 +868,30 @@ impl Vault {
         .await
     }
 
+    /// Keeps identity `id` on this device for good, unless this device shares it through
+    /// sync, and returns what the view may see of it: `sync` set means it was not marked.
+    /// The check and the mark are one vault operation, so sharing cannot be turned on
+    /// between them, and every later edit keeps the mark. O(log n) and one save when the
+    /// mark is new.
+    ///
+    /// # Errors
+    /// The vault locked, the identity gone, or not saving.
+    pub async fn keep_on_device(&self, id: &str) -> Result<IdentitySummary, VaultError> {
+        let id = id.to_owned();
+        self.with_open(move |vault| {
+            let mut identity = vault
+                .identity(&id)?
+                .ok_or_else(|| VaultError::NoSuchIdentity(id.clone()))?;
+            if !identity.device_only && !identity.sync {
+                identity.device_only = true;
+                vault.put_identity(&identity)?;
+                saved(vault)?;
+            }
+            Ok(IdentitySummary::from(&identity))
+        })
+        .await
+    }
+
     pub async fn delete_identity(&self, id: String) -> Result<(), VaultError> {
         let revision = self.authorization.clone();
         let identities = Arc::clone(&self.identities);
@@ -1355,9 +1397,15 @@ fn save_into(
         .unwrap_or_default();
     let references = references_after(input, &old_refs)?;
     let key_changed = input.private_key.is_some() || references.private_key != old_refs.private_key;
-    let sync = input
-        .sync
-        .unwrap_or_else(|| old.as_ref().is_some_and(|o| o.sync));
+    // An identity kept on this device never turns sharing on, whatever an edit asks.
+    let device_only = old.as_ref().is_some_and(|o| o.device_only);
+    if device_only && input.sync == Some(true) {
+        return Err(VaultError::DeviceOnly.into());
+    }
+    let sync = !device_only
+        && input
+            .sync
+            .unwrap_or_else(|| old.as_ref().is_some_and(|o| o.sync));
     let identity = Identity {
         id: input.id.clone().unwrap_or(new_id),
         name: input.name.trim().to_owned(),
@@ -1390,6 +1438,7 @@ fn save_into(
             old.and_then(|o| o.public_key)
         },
         sync,
+        device_only,
         references,
     };
     let mut identity = identity;

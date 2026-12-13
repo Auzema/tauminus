@@ -8,7 +8,7 @@ use tauminus_app::ports::{
     ConnectError, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnector,
     TerminalStream, TunnelError,
 };
-use tauminus_app::{LiveKey, Login};
+use tauminus_app::{LiveKey, Login, SavedLiveKey};
 use tauminus_domain::{
     AuthOptions, Endpoint, Forward, HostName, Route, SessionOptions, SshTarget, TerminalSize,
     UserName,
@@ -84,10 +84,10 @@ impl LoginSource for Logins {
         })
     }
 
-    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<LiveKey, String>> {
+    fn live_key<'a>(&'a self, host: &'a HostId) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async move {
             let login = Self::configured_login(host).with_sign_in_sources(self.review.clone());
-            Ok(LiveKey::of(&login))
+            Ok(SavedLiveKey::from_login(&login))
         })
     }
 }
@@ -571,12 +571,12 @@ async fn capture(hosts: &Arc<SshHostFs>, host: &HostRef) -> Arc<dyn HostFs> {
     };
     let key = hosts.logins.live_key(id).await.unwrap();
     let epoch = hosts.connections.host_epoch(id);
-    let live = hosts
+    let (key, live) = hosts
         .connections
-        .authorized_live_by(&key, epoch)
+        .authorized_saved_target_by(&key, epoch)
         .unwrap()
         .unwrap();
-    hosts.captured(key, epoch, live)
+    hosts.captured(key, epoch, live.connection)
 }
 
 #[tokio::test]

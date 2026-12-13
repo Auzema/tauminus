@@ -1,1 +1,138 @@
-{"n":["sed"],"d":"Stream editor","s":[{"n":["a"],"d":"Appends `text` after a line","a":[{"n":"text"}]},{"n":["b"],"d":"Branch unconditionally to `label`","a":[{"n":"label","o":1}]},{"n":["c"],"d":"Replace (change) lines with `text`","a":[{"n":"text"}]},{"n":["d"],"d":"Delete the pattern space; immediately start next cycle"},{"n":["D"],"d":"If pattern space contains newlines, delete text in the pattern space up to the first newline, and restart cycle with th…"},{"n":["e"],"d":"Executes the command that is found in pattern space and replaces the pattern space with the output; a trailing newline …","a":[{"n":"command","o":1,"c":1}]},{"n":["F"],"d":"Prints the file name of the current input file"},{"n":["g"],"d":"Replaces the contents of the pattern space with the contents of the hold space"},{"n":["G"],"d":"Appends a newline to the contents of the pattern space, and then appends the contents of the hold space to that of the …"},{"n":["h"],"d":"Replaces the contents of the hold space with the contents of the pattern space"},{"n":["H"],"d":"Appends a newline to the contents of the hold space, and then appends the contents of the pattern space to that of the …"},{"n":["i"],"d":"Insert text before a line","a":[{"n":"text"}]},{"n":["l"],"d":"Prints the pattern space in an unambiguous form"},{"n":["n"],"d":"Prints the pattern space, then, regardless, replaces the pattern space with the next line of input. If there is no more…"},{"n":["N"],"d":"Adds a newline to the pattern space, then appends the next line of input to the pattern space. If there is no more inpu…"},{"n":["p"],"d":"Prints the pattern space"},{"n":["P"],"d":"Prints the pattern space up to the first newline"},{"n":["q"],"d":"Exit sed without processing any more commands or input","a":[{"n":"Exit Code","o":1}]},{"n":["Q"],"d":"This command is the same as q, but will not print the contents of pattern space","a":[{"n":"Exit Code","o":1}]},{"n":["r"],"d":"Reads file","a":[{"n":"filename","t":"f"}]},{"n":["R"],"d":"Queue a line of filename to be read and inserted into the output stream at the end of the current cycle, or when the ne…","a":[{"n":"filename","t":"f"}]},{"n":["s","regexp","replacement"],"d":"Match the regular-expression against the content of the pattern space. If found, replace matched string with replacement"},{"n":["t"],"d":"(test) Branch to label only if there has been a successful substitution since the last input line was read or condition…","a":[{"n":"label","o":1}]},{"n":["T"],"d":"(test) Branch to label only if there have been no successful substitutions since the last input line was read or condit…","a":[{"n":"label","o":1}]},{"n":["v"],"d":"Makes sed fail if GNU sed extensions are not supported, or if the requested version is not available","a":[{"n":"version","o":1}]},{"n":["w"],"d":"Writes the pattern space to the file","a":[{"n":"filename","t":"f"}]},{"n":["W"],"d":"Writes to the given filename the portion of the pattern space up to the first newline","a":[{"n":"filename","t":"f"}]},{"n":["x"],"d":"Exchanges the contents of the hold and pattern spaces"},{"n":["y","src","dst"],"d":"Transliterate any characters in the pattern space which match any of the source-chars with the corresponding character …"},{"n":["z"],"d":"(zap) Empties the content of pattern space"},{"n":["#"],"d":"Comment until the next newline"}],"o":[{"n":["-E"],"d":"Interprets regular expressions as extended (modern) regular expressions rather than basic regular expressions"},{"n":["-a"],"d":"Causes sed to delay opening each file until a command containing the related ``w'' function is applied to a line of inp…"},{"n":["-e"],"d":"Appends the editing commands specified by the command argument to the list of commands","a":[{"n":"command"}]},{"n":["-f"],"d":"Appends the editing commands found in the file command_file to the list of commands. The editing commands should each b…","a":[{"n":"command_file","t":"f"}]},{"n":["-I"],"d":"Edits files in-place, saving backups with the specified extension. If a zero-length extension is given, no backup will …","a":[{"n":"extension"}]},{"n":["-i"],"d":"Edits files in-place similarly to `-I`, but treats each file independently from other files. In particular, line number…","a":[{"n":"extension"}]},{"n":["-l"],"d":"Makes output line buffered"},{"n":["-n"],"d":"By default, each line of input is echoed to the standard output after all of the commands have been applied to it. The …"},{"n":["-r"],"d":"Same as `-E` for compatibility with GNU sed"},{"n":["-u"],"d":"Makes output unbuffered"}],"a":[{"n":"command"},{"n":"file","o":1,"v":1,"t":"f"}]}
+{
+  "n": ["sed"],
+  "d": "Stream editor",
+  "s": [
+    { "n": ["a"], "d": "Appends `text` after a line", "a": [{ "n": "text" }] },
+    { "n": ["b"], "d": "Branch unconditionally to `label`", "a": [{ "n": "label", "o": 1 }] },
+    { "n": ["c"], "d": "Replace (change) lines with `text`", "a": [{ "n": "text" }] },
+    { "n": ["d"], "d": "Delete the pattern space; immediately start next cycle" },
+    {
+      "n": ["D"],
+      "d": "If pattern space contains newlines, delete text in the pattern space up to the first newline, and restart cycle with th…"
+    },
+    {
+      "n": ["e"],
+      "d": "Executes the command that is found in pattern space and replaces the pattern space with the output; a trailing newline …",
+      "a": [{ "n": "command", "o": 1, "c": 1 }]
+    },
+    { "n": ["F"], "d": "Prints the file name of the current input file" },
+    {
+      "n": ["g"],
+      "d": "Replaces the contents of the pattern space with the contents of the hold space"
+    },
+    {
+      "n": ["G"],
+      "d": "Appends a newline to the contents of the pattern space, and then appends the contents of the hold space to that of the …"
+    },
+    {
+      "n": ["h"],
+      "d": "Replaces the contents of the hold space with the contents of the pattern space"
+    },
+    {
+      "n": ["H"],
+      "d": "Appends a newline to the contents of the hold space, and then appends the contents of the pattern space to that of the …"
+    },
+    { "n": ["i"], "d": "Insert text before a line", "a": [{ "n": "text" }] },
+    { "n": ["l"], "d": "Prints the pattern space in an unambiguous form" },
+    {
+      "n": ["n"],
+      "d": "Prints the pattern space, then, regardless, replaces the pattern space with the next line of input. If there is no more…"
+    },
+    {
+      "n": ["N"],
+      "d": "Adds a newline to the pattern space, then appends the next line of input to the pattern space. If there is no more inpu…"
+    },
+    { "n": ["p"], "d": "Prints the pattern space" },
+    { "n": ["P"], "d": "Prints the pattern space up to the first newline" },
+    {
+      "n": ["q"],
+      "d": "Exit sed without processing any more commands or input",
+      "a": [{ "n": "Exit Code", "o": 1 }]
+    },
+    {
+      "n": ["Q"],
+      "d": "This command is the same as q, but will not print the contents of pattern space",
+      "a": [{ "n": "Exit Code", "o": 1 }]
+    },
+    { "n": ["r"], "d": "Reads file", "a": [{ "n": "filename", "t": "f" }] },
+    {
+      "n": ["R"],
+      "d": "Queue a line of filename to be read and inserted into the output stream at the end of the current cycle, or when the ne…",
+      "a": [{ "n": "filename", "t": "f" }]
+    },
+    {
+      "n": ["s", "regexp", "replacement"],
+      "d": "Match the regular-expression against the content of the pattern space. If found, replace matched string with replacement"
+    },
+    {
+      "n": ["t"],
+      "d": "(test) Branch to label only if there has been a successful substitution since the last input line was read or condition…",
+      "a": [{ "n": "label", "o": 1 }]
+    },
+    {
+      "n": ["T"],
+      "d": "(test) Branch to label only if there have been no successful substitutions since the last input line was read or condit…",
+      "a": [{ "n": "label", "o": 1 }]
+    },
+    {
+      "n": ["v"],
+      "d": "Makes sed fail if GNU sed extensions are not supported, or if the requested version is not available",
+      "a": [{ "n": "version", "o": 1 }]
+    },
+    {
+      "n": ["w"],
+      "d": "Writes the pattern space to the file",
+      "a": [{ "n": "filename", "t": "f" }]
+    },
+    {
+      "n": ["W"],
+      "d": "Writes to the given filename the portion of the pattern space up to the first newline",
+      "a": [{ "n": "filename", "t": "f" }]
+    },
+    { "n": ["x"], "d": "Exchanges the contents of the hold and pattern spaces" },
+    {
+      "n": ["y", "src", "dst"],
+      "d": "Transliterate any characters in the pattern space which match any of the source-chars with the corresponding character …"
+    },
+    { "n": ["z"], "d": "(zap) Empties the content of pattern space" },
+    { "n": ["#"], "d": "Comment until the next newline" }
+  ],
+  "o": [
+    {
+      "n": ["-E"],
+      "d": "Interprets regular expressions as extended (modern) regular expressions rather than basic regular expressions"
+    },
+    {
+      "n": ["-a"],
+      "d": "Causes sed to delay opening each file until a command containing the related ``w'' function is applied to a line of inp…"
+    },
+    {
+      "n": ["-e"],
+      "d": "Appends the editing commands specified by the command argument to the list of commands",
+      "a": [{ "n": "command" }]
+    },
+    {
+      "n": ["-f"],
+      "d": "Appends the editing commands found in the file command_file to the list of commands. The editing commands should each b…",
+      "a": [{ "n": "command_file", "t": "f" }]
+    },
+    {
+      "n": ["-I"],
+      "d": "Edits files in-place, saving backups with the specified extension. If a zero-length extension is given, no backup will …",
+      "a": [{ "n": "extension" }]
+    },
+    {
+      "n": ["-i"],
+      "d": "Edits files in-place similarly to `-I`, but treats each file independently from other files. In particular, line number…",
+      "a": [{ "n": "extension" }]
+    },
+    { "n": ["-l"], "d": "Makes output line buffered" },
+    {
+      "n": ["-n"],
+      "d": "By default, each line of input is echoed to the standard output after all of the commands have been applied to it. The …"
+    },
+    { "n": ["-r"], "d": "Same as `-E` for compatibility with GNU sed" },
+    { "n": ["-u"], "d": "Makes output unbuffered" }
+  ],
+  "a": [{ "n": "command" }, { "n": "file", "o": 1, "v": 1, "t": "f" }]
+}

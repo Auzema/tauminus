@@ -1,0 +1,391 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Keys & vaults in Host tools, after the reference: a head line, one section
+   per vault under a hairline, flat full-width rows, short labels, and the
+   long explanations in tooltips. Colours are tokens only. */
+
+.tm-keys {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-3);
+  min-width: 0;
+}
+.tm-keys :is(h3, h4) {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  margin: 0;
+}
+.tm-keys h3 {
+  font-size: var(--tm-fs-lg);
+  font-weight: 600;
+}
+.tm-keys h4 {
+  font-size: var(--tm-fs-md);
+  font-weight: 500;
+}
+.tm-keys-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-3);
+}
+.tm-keys-head > :last-child:not(:first-child) {
+  margin-left: auto;
+}
+.tm-keys-note {
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.tm-keys-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-2);
+}
+
+/* Identities | Known hosts: one segmented control. */
+.tm-keys-seg {
+  display: inline-flex;
+  min-width: 0;
+  margin: 0;
+  align-self: flex-start;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  background: var(--tm-bg);
+}
+.tm-keys-seg > button {
+  min-height: var(--tm-ctl-h-sm);
+  padding: 0 var(--tm-space-2);
+  border-radius: var(--tm-radius-sm);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+  white-space: nowrap;
+}
+.tm-keys-seg > button:hover {
+  color: var(--tm-text);
+}
+.tm-keys-seg > button[aria-pressed="true"] {
+  background: var(--tm-select);
+  color: var(--tm-text);
+  font-weight: 500;
+}
+
+/* A vault: header line, then its body. */
+.tm-vault {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-3);
+  padding-top: var(--tm-space-3);
+  border-top: 1px solid var(--tm-line);
+}
+.tm-vault > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tm-space-2);
+}
+.tm-vault > header > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--tm-muted);
+}
+.tm-vault-scope {
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+.tm-vault-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: var(--tm-fs-xs);
+  font-weight: 500;
+}
+.tm-vault-st::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+.tm-vault-st[data-state="unlocked"] {
+  color: var(--tm-green);
+}
+.tm-vault-st[data-state="locked"] {
+  color: var(--tm-amber);
+}
+.tm-vault-st[data-state="none"] {
+  color: var(--tm-dim);
+}
+
+/* Fields: a label over a field, in tidy rows. */
+.tm-keys-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-3);
+  max-width: 520px;
+}
+.tm-keys-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--tm-space-2);
+}
+.tm-keys-row > .tm-keys-field,
+.tm-keys-row > .tm-select {
+  flex: 1 1 220px;
+}
+.tm-keys-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.tm-keys-field > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+  font-weight: 500;
+}
+.tm-keys-hint {
+  margin: 0;
+  overflow: hidden;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-keys-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  font-size: var(--tm-fs-sm);
+}
+/* The (i) beside a label or a check: its tooltip holds the explanation. */
+.tm-keys-info {
+  display: inline-flex;
+  color: var(--tm-dim);
+}
+.tm-keys-info svg {
+  width: 13px;
+  height: 13px;
+}
+.tm-keys-info:hover,
+.tm-keys-info:focus-visible {
+  color: var(--tm-text);
+}
+.tm-keys-error {
+  margin: 0;
+  color: var(--tm-red);
+  font-size: var(--tm-fs-xs);
+}
+.tm-keys-done {
+  color: var(--tm-green);
+  font-size: var(--tm-fs-xs);
+}
+
+/* Identities and known hosts: flat rows between hairlines. */
+.tm-keys-rows {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--tm-line);
+  list-style: none;
+}
+.tm-keys-rows > li {
+  border-bottom: 1px solid var(--tm-line);
+}
+.tm-keys-rowbtn,
+.tm-keys-rowline {
+  display: flex;
+  align-items: center;
+  gap: var(--tm-space-3);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--tm-space-2);
+  font-size: var(--tm-fs-sm);
+  text-align: left;
+}
+.tm-keys-rowbtn:hover {
+  background: var(--tm-hover);
+}
+.tm-keys-rowbtn > svg,
+.tm-keys-rowline > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--tm-muted);
+}
+.tm-keys-rowbtn > span:first-of-type,
+.tm-keys-rowline > span:first-of-type {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.tm-keys-rowbtn small,
+.tm-keys-rowline small {
+  overflow: hidden;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A fingerprint or a path: a dim mono chip, whole in its tooltip. */
+.tm-keys-chip {
+  flex: none;
+  max-width: 220px;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: var(--tm-radius-sm);
+  background: var(--tm-fill);
+  color: var(--tm-muted);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-keys-st-ok {
+  color: var(--tm-green);
+}
+.tm-keys-st-warn {
+  color: var(--tm-amber);
+}
+.tm-keys-st-bad {
+  color: var(--tm-red);
+}
+
+.tm-keys-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--tm-space-2);
+  padding: var(--tm-space-4);
+  border: 1px dashed var(--tm-line);
+  border-radius: var(--tm-radius);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}
+.tm-keys-empty > svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* An identity: back link, name, then a definition grid. */
+.tm-keys-back {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--tm-ctl-h-sm);
+  padding: 0 4px;
+  border-radius: var(--tm-radius-sm);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.tm-keys-back:hover {
+  color: var(--tm-text);
+}
+.tm-keys-back svg {
+  width: 13px;
+  height: 13px;
+}
+.tm-keys dl {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: var(--tm-space-2) var(--tm-space-4);
+  margin: 0;
+  font-size: var(--tm-fs-sm);
+}
+.tm-keys dl > div {
+  display: contents;
+}
+.tm-keys dt {
+  padding-top: 2px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
+}
+.tm-keys dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tm-keys-mono {
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+}
+.tm-keys-pub {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+  padding: var(--tm-space-3);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  background: var(--tm-bg);
+}
+.tm-keys-pub > code {
+  max-height: 4.8em;
+  overflow: auto;
+  color: var(--tm-muted);
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-xs);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.tm-keys-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tm-space-2);
+  margin: 0;
+  padding: var(--tm-space-3);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+}
+.tm-keys-confirm > p {
+  margin: 0;
+}
+
+/* Vault settings: a quiet disclosure. */
+.tm-keys-settings > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-2);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+  cursor: pointer;
+  list-style: none;
+}
+.tm-keys-settings > summary::-webkit-details-marker {
+  display: none;
+}
+.tm-keys-settings > summary svg {
+  width: 14px;
+  height: 14px;
+}
+.tm-keys-settings[open] > summary {
+  margin-bottom: var(--tm-space-3);
+  color: var(--tm-text);
+}
+
+/* One slot: where it comes from, beside its fields. */
+.tm-keys-slot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--tm-space-3) var(--tm-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.tm-keys-slot > .tm-keys-field {
+  flex: 1 1 220px;
+}
+.tm-keys-slot > .tm-keys-check {
+  flex-basis: 100%;
+}

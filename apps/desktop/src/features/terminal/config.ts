@@ -67,7 +67,7 @@ export const TERMINAL_READS = [
 ] as const;
 
 /** Where the terminal limits are, as the backend registry has them. */
-const SIZE_RANGE = { min: 10, max: 20 } as const;
+export const SIZE_RANGE = { min: 10, max: 20 } as const;
 const SCROLLBACK_RANGE = { min: 1_000, max: 100_000 } as const;
 
 const FONTS = ["JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas"] as const;

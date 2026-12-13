@@ -14,6 +14,8 @@ import { EMPTY, typeaheadMatch, typeaheadPush } from "./typeahead.ts";
 export interface SelectOption {
   value: string;
   label: string;
+  /** Text matched when typing in the list. Defaults to the visible label. */
+  searchLabel?: string;
   disabled?: boolean;
   /** Why the option is unavailable, shown beside its label. */
   reason?: string;
@@ -23,6 +25,8 @@ interface SelectProps {
   value: string | undefined;
   onChange: (value: string) => void;
   options: readonly SelectOption[];
+  /** Announce the current choice alongside a separate field label. */
+  describeValue?: boolean;
   /** Unavailable. The trigger stays focusable (aria-disabled) so `reason` can show. */
   disabled?: boolean;
   reason?: string;
@@ -51,6 +55,7 @@ export function Select({
   value,
   onChange,
   options,
+  describeValue,
   disabled = false,
   reason,
   id,
@@ -70,6 +75,7 @@ export function Select({
   const reasonId = useId();
   const fallbackId = useId();
   const triggerId = id ?? fallbackId;
+  const valueId = describeValue ? `${triggerId}-value` : undefined;
   const listId = useId();
   const keys = uniqueKeys(options.map((o) => o.value));
   const enabled = options.flatMap((o, i) => (o.disabled ? [] : [i]));
@@ -169,7 +175,7 @@ export function Select({
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       typed.current = typeaheadPush(typed.current, e.key, e.timeStamp);
       const n = typeaheadMatch(
-        options.map((o) => o.label),
+        options.map((o) => o.searchLabel ?? o.label),
         options.map((o) => o.disabled === true),
         hi,
         typed.current.text,
@@ -188,7 +194,11 @@ export function Select({
         className={cx("tm-select", className)}
         aria-disabled={disabled || undefined}
         data-reason={disabled ? reason : undefined}
-        aria-describedby={describedBy(ariaDescribedBy, disabled && reason ? reasonId : undefined)}
+        aria-describedby={describedBy(
+          valueId,
+          ariaDescribedBy,
+          disabled && reason ? reasonId : undefined,
+        )}
         // WAI-ARIA 1.2 lists aria-invalid for the button role as inherited and
         // deprecated, which is what this lint rule reports. It stays because a
         // Field passes its invalid state to the control it wraps and assistive
@@ -199,6 +209,8 @@ export function Select({
         // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- deprecated inherited aria-invalid, kept on purpose (see above)
         aria-invalid={ariaInvalid || undefined}
         data-invalid={ariaInvalid || undefined}
+        // The picked value, for tests and styling; the label is what is read out.
+        data-value={value}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
@@ -212,7 +224,9 @@ export function Select({
           }
         }}
       >
-        <span className="tm-select-value">{options[current]?.label ?? placeholder}</span>
+        <span id={valueId} className="tm-select-value">
+          {options[current]?.label ?? placeholder}
+        </span>
         <ChevronDown className="tm-select-chev" />
       </button>
       {disabled && reason ? (
@@ -240,6 +254,7 @@ export function Select({
                   key={keys[i]}
                   id={`${listId}-${i}`}
                   data-i={i}
+                  data-value={o.value}
                   role="option"
                   aria-selected={i === current}
                   aria-disabled={o.disabled || undefined}

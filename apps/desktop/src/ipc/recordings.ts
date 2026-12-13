@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Channel } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 import {
   type ActiveRecording,
@@ -12,6 +12,7 @@ import {
   type RecordingView,
   commands,
 } from "./bindings.ts";
+import { isCommandError } from "./command-error.ts";
 import { SessionCommandError } from "./sessions.ts";
 
 export type { BookmarkSpec, RecordingView };
@@ -60,6 +61,52 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 
 const decoder = new TextDecoder();
 
+declare global {
+  interface Window {
+    __TAURI_INTERNALS__: { unregisterCallback(id: number): void };
+  }
+}
+
+/** A command may return before the WebView fetches its queued binary messages. */
+async function receiveRecording<T>(
+  request: (channel: Channel<ArrayBuffer>) => Promise<T>,
+  receive: (buffer: ArrayBuffer) => boolean,
+  expectsData: (reply: T) => boolean,
+): Promise<T> {
+  const channel = new Channel<ArrayBuffer>();
+  let resetDeadline: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const delivered = new Promise<void>((resolve) => {
+    channel.onmessage = (buffer) => {
+      if (receive(buffer)) resolve();
+      else resetDeadline?.();
+    };
+  });
+  try {
+    const reply = await request(channel);
+    if (expectsData(reply)) {
+      const deadline = new Promise<never>((_, reject) => {
+        resetDeadline = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => reject(new Error("Recording channel timed out")), 30_000);
+        };
+        resetDeadline();
+      });
+      await Promise.race([delivered, deadline]);
+    }
+    return reply;
+  } catch (error) {
+    // Tauri normally unregisters an ordered channel on end. A lost message
+    // leaves end waiting behind its index, so release the callback ourselves.
+    const { __TAURI_INTERNALS__: runtime } = window;
+    runtime.unregisterCallback(channel.id);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    channel.onmessage = () => {};
+  }
+}
+
 export const tauriRecordings: RecordingsClient = {
   start: (session, size, title, host, initial, project, sessionKey) =>
     unwrap(
@@ -78,22 +125,38 @@ export const tauriRecordings: RecordingsClient = {
   list: () => unwrap(commands.recordingsList()),
   importCast: () => unwrap(commands.recordingImport()),
   read: async (id, onChunk) => {
-    const channel = new Channel<ArrayBuffer>();
-    channel.onmessage = (buffer) => onChunk(new Uint8Array(buffer));
-    const done = await unwrap(commands.recordingRead(id, channel));
+    const done = await receiveRecording(
+      (channel) => unwrap(commands.recordingRead(id, channel)),
+      (buffer) => {
+        // The zero-length message follows every cast chunk on this channel.
+        if (buffer.byteLength === 0) return true;
+        onChunk(new Uint8Array(buffer));
+        return false;
+      },
+      () => true,
+    );
     return done.complete;
   },
   checkpoints: async (id) => {
     let text: string | null = null;
-    const channel = new Channel<ArrayBuffer>();
-    channel.onmessage = (buffer) => {
-      text = decoder.decode(buffer);
-    };
-    const sent = await unwrap(commands.recordingCheckpoints(id, channel));
-    return sent ? text : null;
+    await receiveRecording(
+      (channel) => unwrap(commands.recordingCheckpoints(id, channel)),
+      (buffer) => {
+        text = decoder.decode(buffer);
+        return true;
+      },
+      (sent) => sent,
+    );
+    return text;
   },
   saveCheckpoints: async (id, checkpoints) => {
-    await unwrap(commands.recordingSaveCheckpoints(id, checkpoints));
+    try {
+      // The transport reserves capacity before encoding and preserves save order.
+      await invoke<void>("recording_save_checkpoints", { id, checkpoints });
+    } catch (error) {
+      if (isCommandError(error)) throw new SessionCommandError(error);
+      throw error;
+    }
   },
   bookmarks: (id) => unwrap(commands.recordingBookmarks(id)),
   saveBookmarks: async (id, bookmarks) => {

@@ -69,6 +69,7 @@ fn context(root: &Path) -> Arc<Prepared> {
         project: Some(ProjectId::parse("restart-project").unwrap()),
         folder: Some(folder.to_str().unwrap().into()),
         executable: None,
+        orchestration: None,
     };
     let raw = LocalShell {
         program: Some(root.join("sdk").to_str().unwrap().into()),
@@ -79,6 +80,7 @@ fn context(root: &Path) -> Arc<Prepared> {
             SID.into(),
         ],
         cwd: Some(folder),
+        integration: false,
         env: vec![
             (
                 "CLAUDE_CONFIG_DIR".into(),

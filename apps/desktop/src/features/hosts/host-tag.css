@@ -1,0 +1,37 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* Host tags, as the reference: mono text, quiet by default; the user picks
+   one of six colours. A tint of the colour behind the text, no border. */
+.tm-host-tag {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-family: var(--tm-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  letter-spacing: 0;
+  white-space: nowrap;
+  --tag: var(--tm-muted);
+  color: var(--tag);
+  background: color-mix(in oklch, var(--tag) 14%, transparent);
+}
+.tm-host-tag[data-color="neutral"] {
+  background: color-mix(in oklch, var(--tm-text) 8%, transparent);
+}
+.tm-host-tag[data-color="red"] {
+  --tag: var(--tm-red);
+}
+.tm-host-tag[data-color="amber"] {
+  --tag: var(--tm-amber);
+}
+.tm-host-tag[data-color="green"] {
+  --tag: var(--tm-green);
+}
+.tm-host-tag[data-color="blue"] {
+  --tag: var(--tm-accent);
+}
+.tm-host-tag[data-color="purple"] {
+  --tag: var(--tm-syn-kw);
+}

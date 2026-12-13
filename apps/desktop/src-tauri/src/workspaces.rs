@@ -209,9 +209,13 @@ pub(crate) enum PaneLaunchSpec {
 pub(crate) enum PaneTreeSpec {
     Pane {
         launch: PaneLaunchSpec,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     Split {
         direction: SplitDirectionSpec,
+        #[serde(default, rename = "focusedChild")]
+        focused_child: u8,
         sizes: Vec<f64>,
         children: Vec<PaneTreeSpec>,
     },
@@ -397,9 +401,13 @@ fn launch_of(spec: PaneLaunchSpec) -> Result<PaneLaunch, CommandError> {
 /// bounds what reaches here.
 fn tree_of(spec: PaneTreeSpec) -> Result<PaneTree, CommandError> {
     Ok(match spec {
-        PaneTreeSpec::Pane { launch } => PaneTree::Pane(launch_of(launch)?),
+        PaneTreeSpec::Pane { launch, name } => PaneTree::Pane {
+            launch: launch_of(launch)?,
+            name,
+        },
         PaneTreeSpec::Split {
             direction,
+            focused_child,
             sizes,
             children,
         } => PaneTree::Split {
@@ -407,6 +415,7 @@ fn tree_of(spec: PaneTreeSpec) -> Result<PaneTree, CommandError> {
                 SplitDirectionSpec::Row => Direction::Row,
                 SplitDirectionSpec::Column => Direction::Column,
             },
+            focused_child,
             sizes,
             children: children
                 .into_iter()
@@ -541,11 +550,13 @@ fn launch_spec(launch: PaneLaunch) -> PaneLaunchSpec {
 
 fn tree_spec(tree: PaneTree) -> PaneTreeSpec {
     match tree {
-        PaneTree::Pane(launch) => PaneTreeSpec::Pane {
+        PaneTree::Pane { launch, name } => PaneTreeSpec::Pane {
             launch: launch_spec(launch),
+            name,
         },
         PaneTree::Split {
             direction,
+            focused_child,
             sizes,
             children,
         } => PaneTreeSpec::Split {
@@ -553,6 +564,7 @@ fn tree_spec(tree: PaneTree) -> PaneTreeSpec {
                 Direction::Row => SplitDirectionSpec::Row,
                 Direction::Column => SplitDirectionSpec::Column,
             },
+            focused_child,
             sizes,
             children: children.into_iter().map(tree_spec).collect(),
         },
@@ -793,8 +805,8 @@ mod tests {
           "tabs": [{
             "id": "t1", "title": "api", "hostId": "web", "projectId": "alpha",
             "kind": "agent",
-            "tree": {"kind": "split", "direction": "row", "sizes": [1, 1], "children": [
-              {"kind": "pane", "launch": {"kind": "session", "hostId": "web",
+            "tree": {"kind": "split", "direction": "row", "focusedChild": 1, "sizes": [1, 1], "children": [
+              {"kind": "pane", "name": "Build", "launch": {"kind": "session", "hostId": "web",
                 "instance": "tmux:1:1", "runtimeId": "$2", "witness": 5, "detached": true,
                 "conversation": {"cli":"codex","id":"thread-7","hostId":"web"}}},
               {"kind": "pane", "launch": {"kind": "unavailable", "label": "x",
@@ -808,7 +820,11 @@ mod tests {
         let doc = doc_of(spec).unwrap();
         let back = workspace_spec(doc.clone());
         let persisted = serde_json::to_value(&back).unwrap();
-        let launch = &persisted["tabs"][0]["tree"]["children"][0]["launch"];
+        assert_eq!(persisted["tabs"][0]["tree"]["focusedChild"], 1);
+        let panes = &persisted["tabs"][0]["tree"]["children"];
+        assert_eq!(panes[0]["name"], "Build");
+        assert!(panes[1].get("name").is_none());
+        let launch = &panes[0]["launch"];
         assert_eq!(
             launch["conversation"],
             serde_json::json!({"cli":"codex","id":"thread-7","hostId":"web"})

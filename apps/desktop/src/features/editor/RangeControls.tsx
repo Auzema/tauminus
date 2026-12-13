@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { Select } from "@/design/Select.tsx";
 import type { EditorStore } from "./editor-store.ts";
 
 const PAGE = 1024 * 1024;
@@ -129,23 +130,16 @@ export function RangeControls({
       </form>
       {searched && <output>{hits.length} matches</output>}
       {hits.length > 0 && (
-        <select
+        <Select
           aria-label="Search matches"
           value=""
-          onChange={(e) => {
-            const at = Number(e.target.value);
+          placeholder="Go to match"
+          options={hits.map((hit) => ({ value: String(hit), label: `Byte ${hit + 1}` }))}
+          onChange={(value) => {
+            const at = Number(value);
             void move(at, at);
           }}
-        >
-          <option value="" disabled>
-            Go to match
-          </option>
-          {hits.map((hit) => (
-            <option key={hit} value={hit}>
-              Byte {hit + 1}
-            </option>
-          ))}
-        </select>
+        />
       )}
       {error && <span role="alert">{error}</span>}
     </section>

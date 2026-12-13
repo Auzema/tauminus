@@ -29,6 +29,23 @@ struct MemoryProjects {
 }
 
 impl ProjectStore for MemoryProjects {
+    fn read_committed(&self) -> BoxFuture<'_, Result<ProjectList, StoreError>> {
+        Box::pin(async { Ok(self.saved.lock().unwrap().clone().unwrap_or_default()) })
+    }
+
+    fn hold_project<'a>(
+        &'a self,
+        id: &'a ProjectId,
+    ) -> BoxFuture<'a, Result<(crate::ports::StoreLock, Option<Project>), StoreError>> {
+        let project = self
+            .saved
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|saved| saved.get(id).cloned());
+        Box::pin(async move { Ok((Box::new(()) as _, project)) })
+    }
+
     fn hold_membership<'a>(
         &'a self,
         id: &'a ProjectId,
@@ -238,7 +255,12 @@ impl HostExec for FakeExec {
         let sub = request
             .argv
             .iter()
-            .find(|a| *a == "rev-parse" || *a == "symbolic-ref" || *a == "get-url")
+            .find(|a| {
+                matches!(
+                    a.as_str(),
+                    "rev-parse" | "symbolic-ref" | "get-url" | "api" | "config"
+                )
+            })
             .cloned()
             .unwrap_or_default();
         self.calls.lock().unwrap().push((host.clone(), request));
@@ -654,7 +676,7 @@ async fn project_removal_clears_only_its_notes_after_a_successful_save() {
     r.store.fail.store(false, Ordering::Relaxed);
     r.projects.remove(&a, &notes).await.unwrap();
     assert!(r.projects.save_diff_note(&notes, note(&a)).await.is_err());
-    assert!(notes.list(a.as_str().into()).await.unwrap().is_empty());
+    assert_eq!(notes.list(a.as_str().into()).await.unwrap(), []);
     assert_eq!(notes.list(b.as_str().into()).await.unwrap().len(), 1);
 
     // Emulate a prior removal that persisted the project list before a
@@ -664,7 +686,7 @@ async fn project_removal_clears_only_its_notes_after_a_successful_save() {
         .await
         .unwrap();
     r.projects.remove(&b, &notes).await.unwrap();
-    assert!(notes.list(b.as_str().into()).await.unwrap().is_empty());
+    assert_eq!(notes.list(b.as_str().into()).await.unwrap(), []);
     assert!(r.projects.remove(&b, &notes).await.is_err());
 }
 
@@ -702,7 +724,7 @@ async fn a_second_open_projects_service_cannot_restore_deleted_notes() {
         other.save_diff_note(&notes, late).await,
         Err(ProjectsError::Project(ProjectError::NoSuch(_)))
     ));
-    assert!(notes.list(id.as_str().into()).await.unwrap().is_empty());
+    assert_eq!(notes.list(id.as_str().into()).await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -1660,4 +1682,32 @@ async fn a_new_path_may_keep_the_project_s_own_folder_but_not_take_another() {
         r.projects.check_new_path(&api.id, "/srv/x").await,
         Err(PathRefusal::Projects(e)) if matches!(*e, ProjectsError::HostGone(_))
     ));
+}
+
+#[tokio::test]
+async fn the_folder_dialog_starts_only_at_a_folder_the_guarded_check_reads() {
+    let r = rig().await;
+    // A readable folder, even one that is a project already (Change path).
+    add(&r, &HostRef::Local, "/srv/api").await.unwrap();
+    assert_eq!(
+        r.projects
+            .local_start("/srv/api")
+            .await
+            .map(|p| p.as_str().to_owned()),
+        Some("/srv/api".to_owned())
+    );
+    // Missing, unreadable, relative or not a path at all: the dialog chooses.
+    assert_eq!(r.projects.local_start("/srv/gone").await, None);
+    r.folders.set(
+        &HostRef::Local,
+        "/srv/locked",
+        Err(FolderProblem::Unreadable("permission denied".into())),
+    );
+    assert_eq!(r.projects.local_start("/srv/locked").await, None);
+    assert_eq!(r.projects.local_start("relative/dir").await, None);
+    // A share is refused before the host is asked anything.
+    r.folders.windows.lock().unwrap().push(HostRef::Local);
+    let asked = r.folders.probes.load(Ordering::Relaxed);
+    assert_eq!(r.projects.local_start(r"\\server\share\code").await, None);
+    assert_eq!(r.folders.probes.load(Ordering::Relaxed), asked);
 }

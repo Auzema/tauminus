@@ -224,7 +224,7 @@ describe("AppUpdateSection", () => {
           if (mode === "failed") {
             throw new SessionCommandError({
               code: "protocol_error",
-              message: "Release manifest returned HTTP 500",
+              message: "the request to the update server failed",
             });
           }
           return { current: "0.14.0", update: null };
@@ -246,7 +246,11 @@ describe("AppUpdateSection", () => {
 
     mode = "failed";
     await screen.getByRole("button", { name: "Retry" }).click();
-    await expect.element(screen.getByText("Release manifest returned HTTP 500")).toBeVisible();
+    await expect
+      .element(
+        screen.getByText("Could not check for updates: the request to the update server failed."),
+      )
+      .toBeVisible();
 
     mode = "ok";
     await screen.getByRole("button", { name: "Retry" }).click();

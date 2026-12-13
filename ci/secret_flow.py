@@ -24,7 +24,6 @@ NATIVE = (
     "update::tests::signed::a_delayed_recovery_read_preserves_the_replacement_bundle",
     "ipc_tests::the_reply_check_detects_an_escaped_marker_in_a_returned_host_label",
     "ipc_tests::identity_delete::identity_delete_checks_effective_assignments_and_requires_the_current_labels",
-    "the_helper_never_writes_the_command_outside_the_desktop_link",
     "ipc_tests::recording_playback::recording_read_streams_only_output_and_sends_no_chunks_when_locked",
     "ipc_tests::recording_playback::snippet::saved_snippet_output_reaches_the_recording_export",
     "ipc_tests::password_fill::a_saved_password_reaches_only_the_terminal_writer_once_after_unlock",
@@ -49,7 +48,7 @@ NATIVE = (
     "ipc_tests::a_shared_identity_syncs_and_its_change_waits_for_review",
     "ipc_tests::shared_settings_syncs_through_the_vault_and_holds_clipboard_access_for_review",
     "ipc_tests::project_move_relative_resolves_anchor_after_a_concurrent_sync",
-    "ipc_tests::project_order_syncs_to_disk_after_a_host_policy_revision_advances",
+    "ipc_tests::project_order_syncs_to_disk_after_a_local_host_edit",
     "ipc_tests::inspector_reads::only_public_file_contents_reach_the_inspector",
     "ipc_tests::fs_commands_list_read_write_and_confine_paths_over_raw_ipc",
     "ipc_tests::inspector_write_saves_in_the_scope_it_read_and_refuses_a_stale_one",
@@ -80,7 +79,6 @@ NATIVE = (
     "ipc_tests::herdr_attach::selected_herdr_terminal_delivers_its_key_and_screen_to_the_webview",
     "connection::exec_capture_tests::an_agent_pty_never_requests_forwarding_on_a_capable_connection",
     "vault::tests::a_locked_vault_gives_nothing_out",
-    "guard_events::tests::locked_writes_reopen_with_the_vault_in_session_order",
     "recording::tests::a_recording_is_the_output_as_asciicast_until_stopped",
     "recording::tests::a_locked_vault_records_once_its_key_exists_but_plays_back_only_open",
     "recordings::tests::a_recording_is_listed_while_written_and_reads_back_sealed",
@@ -91,8 +89,8 @@ NATIVE = (
 DIAGNOSTICS = "keeps saved identity and host details out of displayed and copied diagnostics"
 DIAGNOSTICS_FILE = "src/features/settings-dialog/AboutDiagnostics.test.tsx"
 EPIC = (
-    "the project keeps its tmux session through a guard review, "
-    "commit, transfer, preview and postponed update"
+    "the project keeps its tmux session through a commit, transfer, preview "
+    "and postponed update"
 )
 EPIC_FILE = "demo-epic.spec.ts"
 

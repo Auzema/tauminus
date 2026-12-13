@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{
-    Discarded, Files, FilesError, Inner, Item, LocalOs, ProjectTransfer, Prompter, QueuedTarget,
-    SftpError, SftpPort, State, Target, TransferJob, TransferProgress, TransferStatus,
-    TransferTransitionError, ValidateName, check_source, checked_component, discard_and_report,
-    discard_directory, discard_target, local_name, pump, release_key, remote_join, remote_key,
-    signal, supersede, take_for_discard, target_key,
+    Discarded, Files, FilesError, Inner, Item, LocalOs, OpenTransferFile, ProjectTransfer,
+    Prompter, QueuedTarget, SftpError, SftpPort, State, Target, TransferJob, TransferLocalPath,
+    TransferProgress, TransferStatus, TransferTransitionError, ValidateName, check_source,
+    checked_component, discard_and_report, discard_directory, discard_target, local_name, pump,
+    release_key, remote_join, remote_key, signal, supersede, take_for_discard, target_key,
 };
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use tauminus_domain::remote_parent;
 use tokio::sync::watch;
@@ -38,12 +38,22 @@ impl FileVersion {
     /// # Errors
     /// The file's contents or metadata could not be read.
     pub fn read_local(path: &Path) -> Result<Option<Self>, SftpError> {
-        Self::read_local_until(path, || false)
+        Self::read_local_with(path, |path| std::fs::File::open(path))
+    }
+
+    /// Fingerprint through the caller's regular-file opener. Native transfer
+    /// callers supply the adapter's no-follow open on the held parent.
+    pub fn read_local_with(
+        path: &Path,
+        open: fn(&Path) -> std::io::Result<std::fs::File>,
+    ) -> Result<Option<Self>, SftpError> {
+        Self::read_local_until(path, || false, open)
     }
 
     fn read_local_until(
         path: &Path,
         stopped: impl Fn() -> bool,
+        open: OpenTransferFile,
     ) -> Result<Option<Self>, SftpError> {
         use sha2::{Digest as _, Sha256};
         use std::io::Read as _;
@@ -53,7 +63,7 @@ impl FileVersion {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let mut file = std::fs::File::open(path)?;
+        let mut file = open(path)?;
         if !Self::same_local_file(&file.metadata()?, &inspected) {
             return Ok(None);
         }
@@ -208,12 +218,13 @@ impl FileVersion {
 }
 
 pub(super) async fn local_version(
-    path: &Path,
+    path: &TransferLocalPath,
     stop: watch::Receiver<()>,
+    open: OpenTransferFile,
 ) -> Result<Option<FileVersion>, SftpError> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
-        FileVersion::read_local_until(&path, || stop.has_changed().unwrap_or(true))
+        FileVersion::read_local_until(&path, || stop.has_changed().unwrap_or(true), open)
     })
     .await
     .map_err(std::io::Error::other)?
@@ -259,12 +270,13 @@ pub(super) async fn fingerprint(
     let result = match target {
         PathOrRemote::Local(path) => {
             let supported = inner.local_replacement_supported;
+            let open = inner.fingerprint_reader();
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 if !path.parent().is_some_and(supported) {
                     return Ok(None);
                 }
-                FileVersion::read_local_until(&path, || stop.has_changed().unwrap_or(true))
+                FileVersion::read_local_until(&path, || stop.has_changed().unwrap_or(true), open)
             })
             .await
             .ok()
@@ -308,7 +320,7 @@ pub(super) async fn fingerprint(
 }
 
 pub(super) enum PathOrRemote {
-    Local(PathBuf),
+    Local(TransferLocalPath),
     Remote(Arc<dyn SftpPort>, String),
 }
 
@@ -508,7 +520,9 @@ fn apply_conflict_choice(
             let key = format!("directory/{}/{destination}", item.session);
             (destination, key)
         }
-        QueuedTarget::Project(ProjectTransfer::Upload { .. }) | QueuedTarget::Directory(None) => {
+        QueuedTarget::Finished(_)
+        | QueuedTarget::Project(ProjectTransfer::Upload { .. })
+        | QueuedTarget::Directory(None) => {
             return Err(FilesError::NoTransfer);
         }
     };
@@ -604,9 +618,9 @@ fn original_copy_name(item: &Item) -> &str {
                 .unwrap_or(&item.name),
             TransferJob::Copy(job) => job.from.rsplit('/').next().unwrap_or(&item.name),
         },
-        QueuedTarget::Project(ProjectTransfer::Upload { .. }) | QueuedTarget::Directory(_) => {
-            &item.name
-        }
+        QueuedTarget::Finished(_)
+        | QueuedTarget::Project(ProjectTransfer::Upload { .. })
+        | QueuedTarget::Directory(_) => &item.name,
     }
 }
 
@@ -655,7 +669,9 @@ async fn next_copy_name(
                 },
             )
         }
-        QueuedTarget::Project(ProjectTransfer::Upload { .. }) | QueuedTarget::Directory(None) => {
+        QueuedTarget::Finished(_)
+        | QueuedTarget::Project(ProjectTransfer::Upload { .. })
+        | QueuedTarget::Directory(None) => {
             return Err(FilesError::NoTransfer);
         }
     };

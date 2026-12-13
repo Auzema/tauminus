@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field } from "@/design/Field.tsx";
+import { Select } from "@/design/Select.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 import type { LocalDeviceViewClient, LocalDeviceViewTarget } from "@/ipc/device-view.ts";
@@ -127,19 +128,19 @@ export function DeviceViewDialog({
         <div className="flex items-end gap-2">
           <Field label="Running device" className="min-w-0 flex-1">
             {(control) => (
-              <select
+              <Select
                 {...control}
-                className="tm-input"
+                className="w-full"
                 value={selected}
-                onChange={(event) => select(event.target.value)}
-              >
-                <option value="">Choose a device</option>
-                {devices?.map((device) => (
-                  <option key={keyOf(device)} value={keyOf(device)}>
-                    {device.name} ({device.platform === "ios" ? "iOS" : "Android"}, {device.id})
-                  </option>
-                ))}
-              </select>
+                options={[
+                  { value: "", label: "Choose a device" },
+                  ...(devices ?? []).map((device) => ({
+                    value: keyOf(device),
+                    label: `${device.name} (${device.platform === "ios" ? "iOS" : "Android"}, ${device.id})`,
+                  })),
+                ]}
+                onChange={select}
+              />
             )}
           </Field>
           <Button onClick={refresh} disabled={devices === undefined && !error}>

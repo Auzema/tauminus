@@ -245,7 +245,7 @@ async fn serve(socket: TcpStream, dir: PathBuf, serial: u16) {
                 _ => panic!("unexpected RPC"),
             }
             let mut data = vec![0];
-            data.extend_from_slice(&(message.len() as u32).to_be_bytes());
+            data.extend_from_slice(&u32::try_from(message.len()).unwrap().to_be_bytes());
             data.extend_from_slice(&message);
             let headers = tauri::http::Response::builder()
                 .header("content-type", "application/grpc")
@@ -283,17 +283,16 @@ async fn emulator_process() {
     } else {
         None
     };
-    let socket = match socket {
-        Some(s) => s,
-        None => {
-            let port = std::env::var("TAUMINUS_TEST_GRPC_PORT")
-                .ok()
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(0);
-            TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-                .await
-                .unwrap()
-        }
+    let socket = if let Some(socket) = socket {
+        socket
+    } else {
+        let port = std::env::var("TAUMINUS_TEST_GRPC_PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap()
     };
     let grpc = socket.local_addr().unwrap().port();
     let pid = std::process::id();
@@ -341,6 +340,10 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "two emulators on one fake gRPC fixture, checked socket by socket"
+)]
 async fn shared_wifi_keeps_each_emulator_on_its_own_control_socket() {
     let fixture =
         Fixture(std::env::temp_dir().join(format!("tauminus-avd-{:x}", rand::random::<u128>())));
@@ -666,7 +669,10 @@ async fn open_control_endpoint_is_bound_to_the_verified_process_lifetime() {
             .await
             .is_err()
     );
-    assert!(list(LISTING, dirs).await.unwrap().is_empty());
+    assert_eq!(
+        list(LISTING, dirs).await.unwrap(),
+        Vec::<LocalDeviceViewTarget>::new()
+    );
     fs::remove_file(dir.join("auth-required")).unwrap();
     let record = dir.join(format!("pid_{first_pid}.ini"));
     let raw = fs::read_to_string(&record).unwrap();
@@ -678,7 +684,10 @@ async fn open_control_endpoint_is_bound_to_the_verified_process_lifetime() {
         "grpc.port=1\n",
     ] {
         fs::write(&record, format!("{raw}{malformed}")).unwrap();
-        assert!(list(LISTING, dirs).await.unwrap().is_empty());
+        assert_eq!(
+            list(LISTING, dirs).await.unwrap(),
+            Vec::<LocalDeviceViewTarget>::new()
+        );
     }
     fs::write(&record, &raw).unwrap();
     first.kill().await.unwrap();
@@ -715,7 +724,10 @@ async fn open_control_endpoint_is_bound_to_the_verified_process_lifetime() {
         .unwrap()
         .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
         .unwrap();
-    assert!(list(LISTING, dirs).await.unwrap().is_empty());
+    assert_eq!(
+        list(LISTING, dirs).await.unwrap(),
+        Vec::<LocalDeviceViewTarget>::new()
+    );
     assert_eq!(
         fs::read_to_string(dir.join("events-5558"))
             .unwrap()

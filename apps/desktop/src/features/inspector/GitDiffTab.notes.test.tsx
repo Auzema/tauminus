@@ -21,10 +21,12 @@ import { fakeDiffNotes } from "@/ipc/fake-diff-notes.ts";
 import { FakeGitClient } from "@/ipc/fake-git.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
+import { fakeHostLinks, setFakeLink } from "@/ipc/fake-host-links.ts";
+import { FakeSessionInventory } from "@/ipc/fake-inventory.ts";
 import { fakeProjects, type FakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
-import type { GitDiffHunkView } from "@/ipc/git.ts";
+import type { GitDiffHunkView, GitDiffView } from "@/ipc/git.ts";
 import {
   MAX_DIFF_NOTE_BYTES,
   type AgentKeyView,
@@ -39,6 +41,10 @@ import {
   type DiffNoteReceiver,
 } from "./diff-note-delivery.ts";
 import type { UserSendOutcome } from "@/features/terminal/auto-input.ts";
+import { CompareTaskWorktrees } from "@/features/hosts/CompareTaskWorktrees.tsx";
+import { TaskWorktreeDetails } from "@/features/hosts/TaskWorktreesDialog.tsx";
+import type { TaskCheckoutSelection } from "@/ipc/projects.ts";
+import { TaskFileReview } from "@/features/hosts/TaskFileReview.tsx";
 
 const shells: Workbench[] = [];
 
@@ -57,22 +63,40 @@ interface AgentHarness {
   readonly hosts: ReturnType<typeof fakeHosts>;
   readonly writesBySession: Map<number, string[]>;
   readonly sessionsById: Map<number, TerminalSession>;
+  readonly disconnect: Map<number, () => void>;
   openAgent(options: {
     hostId: string | null;
     hostLabel: string;
     projectId: string;
     label: string;
+    folder?: string;
+    taskCheckout?: TaskCheckoutSelection;
     activity?: "idle" | "working" | "needsInput" | "unknown" | "starting";
     bracketedPaste?: boolean;
   }): { tabId: string; paneId: string; getKey: () => AgentKeyView };
 }
 
+/** Runs `during` once, after a send is admitted and before its bytes are written. */
+function beforeWrite(harness: AgentHarness, session: number, during: () => Promise<void>): void {
+  const inner = harness.sessionsById.get(session)!;
+  const write = inner.writeUserSend!.bind(inner);
+  let done = false;
+  inner.writeUserSend = async (...args) => {
+    if (!done) {
+      done = true;
+      await during();
+    }
+    return write(...args);
+  };
+}
+
 function createHarness(options?: {
-  guardedHost?: boolean;
   files?: FilesClient;
   clipboard?: TextClipboard;
   chat?: AgentChatClient;
   bracketedTmuxPane?: number;
+  inventory?: FakeSessionInventory;
+  awaitUserAdmission?: () => Promise<void>;
 }): AgentHarness {
   const agents = new FakeAgents();
   const diffNotes = fakeDiffNotes();
@@ -89,6 +113,7 @@ function createHarness(options?: {
   });
   const writesBySession = new Map<number, string[]>();
   const sessionsById = new Map<number, TerminalSession>();
+  const disconnect = new Map<number, () => void>();
   const pendingActivities = new Map<
     string,
     "idle" | "working" | "needsInput" | "unknown" | "starting"
@@ -130,6 +155,10 @@ function createHarness(options?: {
         if (enableBracketed) {
           events.onOutput(new TextEncoder().encode("\u001b[?2004h"));
         }
+        disconnect.set(inner.id, () => {
+          agents.unbindSession(inner.id);
+          events.onExit(null, true);
+        });
         agents.bindSession(inner.id, key);
         sessionsById.set(inner.id, inner);
         writesBySession.set(inner.id, []);
@@ -169,10 +198,14 @@ function createHarness(options?: {
     sessions,
     ...(options?.chat ? { chat: options.chat } : {}),
     runtime: fakeRuntimeClient,
+    ...(options?.inventory ? { inventory: options.inventory, hostLinks: fakeHostLinks } : {}),
     agents: () => Promise.resolve(agents),
     agentSessions: agents,
     gateInput: () => agents.gateInput(),
-    gateUserSend: (session, offerConfirmation) => agents.gateUserSend(session, offerConfirmation),
+    gateUserSend: async (session, offerConfirmation) => {
+      if (options?.awaitUserAdmission) await options.awaitUserAdmission();
+      return agents.gateUserSend(session, offerConfirmation);
+    },
     diffNotes,
     ...(options?.files ? { files: options.files } : {}),
     hosts,
@@ -194,7 +227,17 @@ function createHarness(options?: {
     hosts,
     writesBySession,
     sessionsById,
-    openAgent({ hostId, hostLabel, projectId, label, activity = "idle", bracketedPaste = true }) {
+    disconnect,
+    openAgent({
+      hostId,
+      hostLabel,
+      projectId,
+      label,
+      folder,
+      taskCheckout,
+      activity = "idle",
+      bracketedPaste = true,
+    }) {
       const labelKey = `${projectId}:${label}`;
       pendingActivities.set(labelKey, activity);
       pendingBracketed.set(labelKey, bracketedPaste);
@@ -204,7 +247,8 @@ function createHarness(options?: {
           cli: "claude",
           args: [],
           projectId,
-          folder: null,
+          folder: folder ?? null,
+          ...(taskCheckout ? { taskCheckout } : {}),
           executable: null,
         },
         label,
@@ -881,6 +925,721 @@ describe("GitDiffTab diff line notes", () => {
     },
   );
 
+  it("reviews merge and push separately and sends only the approved destination and preview", async () => {
+    const { shell, projects } = createHarness();
+    const { added } = await projects.add({
+      host: null,
+      path: "/home/me/app",
+      name: "Notes",
+      origin: "manual",
+    });
+    await shell.projects.load();
+    const task = { branch: "task/review", path: "/home/me/app-task-review", identity: "fixture" };
+    vi.spyOn(shell.projects, "taskStatus").mockResolvedValue({
+      reviewId: "fixture",
+      repoRoot: task.path,
+      branch: {
+        name: task.branch,
+        oid: "a".repeat(40),
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+      },
+      stale: false,
+      truncated: false,
+      entries: [],
+    });
+    const previews = {
+      merge: "Advance integration to aaaaaaa",
+      push: "Push task/review to https://example.test/project",
+    };
+    const action = vi
+      .spyOn(shell.projects, "taskBranchAction")
+      .mockImplementation(async (_selection, dest) =>
+        dest === null ? previews.push : previews.merge,
+      );
+    await render(
+      <TaskWorktreeDetails shell={shell} project={added} task={task} onClose={() => {}} />,
+    );
+    const details = page.getByRole("dialog", { name: task.branch });
+    const button = (name: string) => details.getByRole("button", { name, exact: true });
+    await button("Merge task branch").click();
+    await details.getByRole("textbox", { name: "Local integration branch" }).fill("integration");
+    await button("Review merge").click();
+    await expect.element(details.getByText(previews.merge)).toBeVisible();
+    await button("Cancel merge").click();
+    await button("Push task branch").click();
+    await button("Review push").click();
+    await expect.element(details.getByText(previews.push)).toBeVisible();
+    await button("Cancel push").click();
+    await button("Merge task branch").click();
+    await details.getByRole("textbox", { name: "Local integration branch" }).fill("integration");
+    await button("Review merge").click();
+    await button("Confirm merge").click();
+    await expect.element(details.getByText("Integration branch advanced.")).toBeVisible();
+    await button("Push task branch").click();
+    await button("Review push").click();
+    await button("Confirm push").click();
+    await expect.element(details.getByText("Remote branch updated.")).toBeVisible();
+    expect(action.mock.calls.map(([, dest, approval]) => [dest, approval])).toEqual([
+      ["integration", null],
+      [null, null],
+      ["integration", null],
+      ["integration", previews.merge],
+      [null, null],
+      [null, previews.push],
+    ]);
+    expect(
+      action.mock.calls.every(([s]) => s.path === task.path && s.identity === task.identity),
+    ).toBe(true);
+  });
+
+  it("reviews a saved conflict separately from the editable task commit draft", async () => {
+    const { shell, projects } = createHarness();
+    const { added } = await projects.add({
+      host: null,
+      path: "/home/me/app",
+      name: "Notes",
+      origin: "manual",
+    });
+    await shell.projects.load();
+    const task = { branch: "task/review", path: "/home/me/app-task-review", identity: "fixture" };
+    let resolved = false;
+    const read = vi.spyOn(shell.projects, "taskStatus").mockImplementation(async (selection) => ({
+      reviewId: "fixture",
+      repoRoot: selection.path,
+      branch: {
+        name: task.branch,
+        oid: "a".repeat(40),
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+      },
+      stale: false,
+      truncated: false,
+      entries: [
+        {
+          path: "one.txt",
+          origPath: null,
+          exactPath: true,
+          staged: resolved,
+          state: resolved ? "modified" : "conflicted",
+          stats: { additions: 1, deletions: 1, binary: false },
+        },
+      ],
+    }));
+    const approved = "Mark one.txt resolved\n\nsaved contents";
+    const apply = vi
+      .spyOn(shell.projects, "taskConflictResolution")
+      .mockImplementation(async (_selection, _file, preview) => {
+        if (preview === approved) resolved = true;
+        return approved;
+      });
+    vi.spyOn(shell.projects, "taskDiff").mockResolvedValue({
+      path: "one.txt",
+      origPath: null,
+      content: { kind: "empty" },
+    });
+    await render(
+      <TaskWorktreeDetails shell={shell} project={added} task={task} onClose={() => {}} />,
+    );
+    const details = page.getByRole("dialog", { name: task.branch });
+    await details.getByRole("button", { name: /one.txt/ }).click();
+    const review = details.getByRole("button", { name: "Review saved resolution" });
+    await review.click();
+    await details.getByRole("button", { name: "Cancel resolution" }).click();
+    expect(resolved).toBe(false);
+    await review.click();
+    await details.getByRole("button", { name: "Mark resolved" }).click();
+    await details.getByRole("button", { name: "Draft commit message" }).click();
+    const draft = details.getByRole("textbox", { name: "Task commit message" });
+    await expect.element(draft).toHaveValue("Update one.txt\n\n- Update one.txt (+1, -1)");
+    await draft.fill("Handle the conflict");
+    expect(apply.mock.calls.map((call) => call[2])).toEqual([null, null, approved]);
+    expect(
+      read.mock.calls.every(([s]) => s.identity === task.identity && s.path === task.path),
+    ).toBe(true);
+  });
+  it("reviews merge and push for an SSH checkout and sends no approval after a cancel", async () => {
+    const h = createHarness();
+    const { shell } = h;
+    const remote = (await h.hosts.saveHost({ label: "Build SSH", address: "build.test" }))
+      .hosts[0]!;
+    await shell.hosts.load();
+    h.projects.setFolder({ host: remote.id, path: "/srv/app" });
+    const { added } = await h.projects.add({
+      host: remote.id,
+      path: "/srv/app",
+      name: "Remote",
+      origin: "manual",
+    });
+    await shell.projects.load();
+    const task = { branch: "task/review", path: "/srv/app-task-review", identity: "7:fixture" };
+    vi.spyOn(shell.projects, "taskStatus").mockResolvedValue({
+      reviewId: "fixture",
+      repoRoot: task.path,
+      branch: {
+        name: task.branch,
+        oid: "b".repeat(40),
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+      },
+      stale: false,
+      truncated: false,
+      entries: [],
+    });
+    const preview = "Fast-forward integration from aaaa to bbbb";
+    let busy = true;
+    const action = vi
+      .spyOn(shell.projects, "taskBranchAction")
+      .mockImplementation(async (_selection, _dest, approved) => {
+        if (approved !== null && busy) {
+          busy = false;
+          throw new Error("The host is running too many commands. Nothing was changed. Try again.");
+        }
+        return preview;
+      });
+    await render(
+      <TaskWorktreeDetails shell={shell} project={added} task={task} onClose={() => {}} />,
+    );
+    const details = page.getByRole("dialog", { name: task.branch });
+    const button = (name: string) => details.getByRole("button", { name, exact: true });
+    const destination = details.getByRole("textbox", { name: "Integration branch on Build SSH" });
+    await button("Merge task branch").click();
+    await destination.fill("integration");
+    await button("Review merge").click();
+    await expect.element(details.getByText(preview)).toBeVisible();
+    await expect.element(destination).toBeDisabled();
+    await button("Cancel merge").click();
+    await expect.element(details.getByText(preview)).not.toBeInTheDocument();
+    // A changed destination needs its own review: the cancelled preview is never sent.
+    await button("Merge task branch").click();
+    await destination.fill("release");
+    await button("Review merge").click();
+    await button("Confirm merge").click();
+    await expect
+      .element(details.getByRole("status"))
+      .toHaveTextContent("The host is running too many commands. Nothing was changed. Try again.");
+    await expect.element(button("Review merge")).toBeVisible();
+    await button("Review merge").click();
+    await button("Confirm merge").click();
+    await expect.element(details.getByText("Integration branch advanced.")).toBeVisible();
+    await button("Push task branch").click();
+    await button("Review push").click();
+    await button("Cancel push").click();
+    expect(action.mock.calls.map(([, dest, approval]) => [dest, approval])).toEqual([
+      ["integration", null],
+      ["release", null],
+      ["release", preview],
+      ["release", null],
+      ["release", preview],
+      [null, null],
+    ]);
+    expect(
+      action.mock.calls.every(
+        ([s]) => s.projectId === added.id && s.path === task.path && s.identity === task.identity,
+      ),
+    ).toBe(true);
+  });
+
+  it("drops a reviewed SSH merge when another checkout is selected before the confirmation", async () => {
+    const h = createHarness();
+    const { shell } = h;
+    const remote = (await h.hosts.saveHost({ label: "Build SSH", address: "build.test" }))
+      .hosts[0]!;
+    await shell.hosts.load();
+    h.projects.setFolder({ host: remote.id, path: "/srv/app" });
+    const { added } = await h.projects.add({
+      host: remote.id,
+      path: "/srv/app",
+      name: "Remote",
+      origin: "manual",
+    });
+    await shell.projects.load();
+    const tasks = ["first", "second"].map((name) => ({
+      branch: "task/" + name,
+      path: "/srv/app-task-" + name,
+      identity: "7:" + name,
+    }));
+    const first = tasks[0]!,
+      second = tasks[1]!;
+    vi.spyOn(shell.projects, "taskStatus").mockImplementation(async (selection) => ({
+      reviewId: "fixture",
+      repoRoot: selection.path,
+      branch: {
+        name: selection.branch,
+        oid: "c".repeat(40),
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+      },
+      stale: false,
+      truncated: false,
+      entries: [],
+    }));
+    const action = vi
+      .spyOn(shell.projects, "taskBranchAction")
+      .mockImplementation(async (selection) => "Fast-forward integration for " + selection.branch);
+    const view = await render(
+      <TaskWorktreeDetails shell={shell} project={added} task={first} onClose={() => {}} />,
+    );
+    const details = page.getByRole("dialog");
+    const button = (name: string) => details.getByRole("button", { name, exact: true });
+    await button("Merge task branch").click();
+    await details
+      .getByRole("textbox", { name: "Integration branch on Build SSH" })
+      .fill("integration");
+    await button("Review merge").click();
+    await expect.element(button("Confirm merge")).toBeVisible();
+    await view.rerender(
+      <TaskWorktreeDetails shell={shell} project={added} task={second} onClose={() => {}} />,
+    );
+    await expect.element(page.getByRole("dialog", { name: second.branch })).toBeVisible();
+    await expect.element(button("Confirm merge")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByText("Fast-forward integration for task/first"))
+      .not.toBeInTheDocument();
+    expect(action.mock.calls.map(([s, dest, approval]) => [s.identity, dest, approval])).toEqual([
+      [first.identity, "integration", null],
+    ]);
+  });
+
+  it("reviews a saved conflict on an SSH checkout and stages nothing after a cancel", async () => {
+    const h = createHarness();
+    const { shell } = h;
+    const remote = (await h.hosts.saveHost({ label: "Build SSH", address: "build.test" }))
+      .hosts[0]!;
+    await shell.hosts.load();
+    h.projects.setFolder({ host: remote.id, path: "/srv/app" });
+    const { added } = await h.projects.add({
+      host: remote.id,
+      path: "/srv/app",
+      name: "Remote",
+      origin: "manual",
+    });
+    await shell.projects.load();
+    const task = { branch: "task/review", path: "/srv/app-task-review", identity: "7:fixture" };
+    let resolved = false;
+    vi.spyOn(shell.projects, "taskStatus").mockImplementation(async (selection) => ({
+      reviewId: "fixture",
+      repoRoot: selection.path,
+      branch: {
+        name: task.branch,
+        oid: "b".repeat(40),
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+      },
+      stale: false,
+      truncated: false,
+      entries: [
+        {
+          path: "one.txt",
+          origPath: null,
+          exactPath: true,
+          staged: resolved,
+          state: resolved ? "modified" : "conflicted",
+          stats: { additions: 1, deletions: 1, binary: false },
+        },
+      ],
+    }));
+    vi.spyOn(shell.projects, "taskDiff").mockResolvedValue({
+      path: "one.txt",
+      origPath: null,
+      content: { kind: "empty" },
+    });
+    const approved = "Mark one.txt resolved\n\nsaved contents on the host";
+    const apply = vi
+      .spyOn(shell.projects, "taskConflictResolution")
+      .mockImplementation(async (_selection, _file, preview) => {
+        if (preview === approved) resolved = true;
+        return approved;
+      });
+    await render(
+      <TaskWorktreeDetails shell={shell} project={added} task={task} onClose={() => {}} />,
+    );
+    const details = page.getByRole("dialog", { name: task.branch });
+    await details.getByRole("button", { name: /one.txt/ }).click();
+    const review = details.getByRole("button", { name: "Review saved resolution" });
+    await review.click();
+    await details.getByRole("button", { name: "Cancel resolution" }).click();
+    expect(resolved).toBe(false);
+    await review.click();
+    await details.getByRole("button", { name: "Mark resolved" }).click();
+    await expect.poll(() => resolved).toBe(true);
+    expect(apply.mock.calls.map((call) => call[2])).toEqual([null, null, approved]);
+    expect(
+      apply.mock.calls.every(([s]) => s.projectId === added.id && s.identity === task.identity),
+    ).toBe(true);
+  });
+
+  it.each([
+    "deliver",
+    "cancel",
+    "replace checkout",
+    "reconnect",
+    "refuse",
+    "replace range",
+    "change second line",
+    "reopen SSH checkout",
+    "reopen SSH checkout with changed line",
+  ])(
+    "keeps committed line notes in the selected checkout through admission: %s",
+    async (scenario) => {
+      let release!: () => void;
+      const admission = vi.fn<() => Promise<void>>(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const h = createHarness({ awaitUserAdmission: admission });
+      const { shell } = h;
+      const reopen = scenario.startsWith("reopen SSH checkout");
+      const remote =
+        scenario === "reconnect" || reopen
+          ? (await h.hosts.saveHost({ label: "Review SSH", address: "review.test" })).hosts[0]
+          : undefined;
+      await shell.hosts.load();
+      const host = remote?.id ?? null;
+      h.projects.setFolder({ host, path: "/home/me/app" });
+      const { added } = await h.projects.add({
+        host,
+        path: "/home/me/app",
+        name: "Review",
+        origin: "manual",
+      });
+      await shell.projects.load();
+      const tasks = ["first", "second"].map((name) => ({
+        branch: "task/" + name,
+        path: added.path + "-task-" + name,
+        identity: reopen ? "41:" + name : name,
+      }));
+      const first = tasks[0]!,
+        second = tasks[1]!;
+      const select = (task: typeof first) => ({
+        ...task,
+        projectId: added.id,
+        projectPath: added.path,
+      });
+      const place = {
+        hostId: host,
+        hostLabel: remote?.label ?? "This computer",
+        projectId: added.id,
+      };
+      const parent = h.openAgent({ ...place, label: "Parent", folder: added.path });
+      const root = await render(<Root shell={shell} />);
+      const sibling = h.openAgent({
+        ...place,
+        label: "Sibling",
+        folder: second.path,
+        taskCheckout: select(second),
+      });
+      await vi.waitFor(() =>
+        expect(shell.workspace.terminal(sibling.paneId)?.terminal.modes.bracketedPasteMode).toBe(
+          true,
+        ),
+      );
+      const chosen = h.openAgent({
+        ...place,
+        label: "Selected",
+        folder: first.path,
+        taskCheckout: select(first),
+      });
+      const ctl = shell.workspace.terminal(chosen.paneId)!;
+      await vi.waitFor(() => expect(ctl.terminal.modes.bracketedPasteMode).toBe(true));
+      await vi.waitFor(() =>
+        expect(
+          shell.diffNotes.targets(added.id, undefined, select(first)).map((t) => t.paneId),
+        ).toEqual([chosen.paneId]),
+      );
+      const writers = [chosen, sibling, parent].map((p) =>
+        h.writesBySession.get(shell.workspace.terminal(p.paneId)!.sessionId!)!,
+      );
+      vi.spyOn(shell.projects, "taskStatus").mockImplementation(async (s) => ({
+        reviewId: "fixture",
+        repoRoot: s.path,
+        branch: {
+          name: s.branch,
+          oid: s.identity,
+          detached: false,
+          upstream: null,
+          ahead: 0,
+          behind: 0,
+        },
+        entries: [
+          {
+            path: "same.txt",
+            origPath: null,
+            state: "modified",
+            staged: true,
+            exactPath: true,
+            stats: { additions: s.identity === "first" ? 1 : 2, deletions: 1, binary: false },
+          },
+        ],
+        stale: false,
+        truncated: false,
+      }));
+      let ancestor = "common";
+      let secondLineChanged = false;
+      const committedStats = { additions: 1, deletions: 0, binary: false };
+      vi.spyOn(shell.projects, "taskCommittedDiff").mockImplementation(async (s) => ({
+        mergeBase: ancestor,
+        head: s.branch.slice("task/".length),
+        totalFiles: 3,
+        totalKnown: true,
+        truncated: false,
+        files: ["same.txt", "next.txt", "unnoted.txt"].map((path) => ({
+          path,
+          stats: committedStats,
+          unavailable: null,
+        })),
+      }));
+      const compare = vi
+        .spyOn(shell.projects, "taskCommittedFile")
+        .mockImplementation(async (s, _base, path) => ({
+          mergeBase: ancestor,
+          head: s.branch.slice("task/".length),
+          preview: {
+            kind: "diff",
+            file: {
+              path,
+              origPath: null,
+              content: {
+                kind: "patch",
+                stats: committedStats,
+                hunks: [
+                  {
+                    header: "@@ -0,0 +1 @@",
+                    oldStart: 0,
+                    newStart: 1,
+                    oldCount: 0,
+                    newCount: 1,
+                    lines: [
+                      {
+                        kind: "addition",
+                        oldLine: null,
+                        newLine: 1,
+                        text:
+                          secondLineChanged && path === "next.txt"
+                            ? "updated"
+                            : s.branch.slice("task/".length) + " committed " + path,
+                        noNewline: false,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        }));
+      const props = { shell, project: added, onClose: () => {} };
+      let view = await render(<CompareTaskWorktrees {...props} entries={tasks} />);
+      await view.getByRole("textbox", { name: "Base branch for committed changes" }).fill("main");
+      await view.getByRole("button", { name: "Refresh comparison" }).click();
+      let pane = view.getByRole("region", { name: first.branch });
+      await pane.getByRole("button", { name: "Add note on line 1", exact: true }).click();
+      await pane.getByRole("textbox", { name: "Line note" }).fill("Check this line");
+      await pane.getByRole("button", { name: "next.txt", exact: true }).click();
+      await pane.getByRole("button", { name: "Add note on line 1", exact: true }).click();
+      await pane.getByRole("textbox", { name: "Line note" }).fill("Check the second file");
+      await pane.getByRole("button", { name: "same.txt", exact: true }).click();
+      await pane.getByRole("button", { name: "Add note on line 1", exact: true }).click();
+      await expect
+        .element(pane.getByRole("textbox", { name: "Line note" }))
+        .toHaveValue("Check this line");
+      await pane.getByRole("button", { name: "Review 2 line notes" }).click();
+      const dialog = page.getByRole("dialog", { name: "Send task line notes" });
+      const payload =
+        "task/first (common...first)\nsame.txt:L1\n> first committed same.txt\nCheck this line\n\ntask/first (common...first)\nnext.txt:L1\n> first committed next.txt\nCheck the second file";
+      expect(dialog.getByLabelText("Context preview").element().textContent).toBe(payload);
+      // Reopening the SSH checkout keeps its notes for the same checkout only.
+      async function reviewAfterReopen() {
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        await view.unmount();
+        h.disconnect.get(ctl.sessionId!)!();
+        const reopened = tasks.map((task) => ({
+          branch: task.branch,
+          path: task.path,
+          identity: task.identity.replace("41:", "42:"),
+        }));
+        const current = reopened[0]!;
+        const openReview = async (project: typeof added, entries: typeof tasks) => {
+          const mounted = await render(
+            <CompareTaskWorktrees {...props} project={project} entries={entries} />,
+          );
+          await mounted
+            .getByRole("textbox", { name: "Base branch for committed changes" })
+            .fill("main");
+          await mounted.getByRole("button", { name: "Refresh comparison" }).click();
+          const region = mounted.getByRole("region", { name: first.branch });
+          await expect
+            .element(region.getByRole("button", { name: "same.txt", exact: true }))
+            .toBeVisible();
+          return { mounted, region };
+        };
+        // Another host, then a replaced checkout, show none of the notes. One at a time.
+        const expectNoPendingNotes = async (project: typeof added, entries: typeof tasks) => {
+          const { mounted, region } = await openReview(project, entries);
+          expect(
+            region.getByRole("region", { name: "Pending task notes" }).elements(),
+          ).toHaveLength(0);
+          await mounted.unmount();
+        };
+        await expectNoPendingNotes({ ...added, host: "another-saved-host" }, reopened);
+        await expectNoPendingNotes(added, [
+          { ...current, identity: "42:replacement" },
+          reopened[1]!,
+        ]);
+        const fresh = h.openAgent({
+          ...place,
+          label: "Reconnected",
+          folder: current.path,
+          taskCheckout: select(current),
+        });
+        const controller = shell.workspace.terminal(fresh.paneId)!;
+        await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
+        writers.push(h.writesBySession.get(controller.sessionId!)!);
+        const result = await openReview(added, reopened);
+        view = result.mounted;
+        pane = result.region;
+        const pending = pane.getByRole("region", { name: "Pending task notes" });
+        await pending.getByRole("button", { name: /next\.txt/ }).click();
+        await expect
+          .element(pane.getByRole("textbox", { name: "Line note" }))
+          .toHaveValue("Check the second file");
+        await pane.getByRole("button", { name: "Review 2 line notes" }).click();
+        expect(dialog.getByLabelText("Context preview").element().textContent).toBe(payload);
+        compare.mockClear();
+      }
+      if (reopen) await reviewAfterReopen();
+      const send = vi.spyOn(shell.agentContext, "sendAgentContext");
+      const beforeSend = compare.mock.calls.length;
+      await dialog.getByRole("button", { name: "Send to agent" }).click();
+      await vi.waitFor(() => expect(admission).toHaveBeenCalled());
+      if (scenario === "cancel") await dialog.getByRole("button", { name: "Cancel" }).click();
+      if (scenario === "replace checkout")
+        await view.rerender(
+          <CompareTaskWorktrees
+            {...props}
+            entries={[{ ...first, identity: "replacement" }, second]}
+          />,
+        );
+      if (scenario === "reconnect") {
+        const previous = ctl.sessionId!;
+        h.disconnect.get(previous)!();
+        ctl.startNewAgent();
+        await vi.waitFor(() => {
+          if (ctl.sessionId === undefined || ctl.sessionId === previous)
+            throw new Error("Waiting for the replacement session");
+        });
+        writers.push(h.writesBySession.get(ctl.sessionId!)!);
+      }
+      if (scenario === "refuse")
+        compare.mockRejectedValueOnce(new Error("Selected connection changed"));
+      if (scenario === "replace range") ancestor = "replacement ancestor";
+      if (scenario === "change second line" || scenario === "reopen SSH checkout with changed line")
+        secondLineChanged = true;
+      release();
+      await Promise.allSettled([send.mock.results[0]!.value]);
+      expect(writers).toEqual([
+        scenario === "deliver" ? ["\u001b[200~" + payload + "\u001b[201~"] : [],
+        [],
+        [],
+        ...(scenario === "reconnect" ? [[]] : []),
+        ...(reopen
+          ? [scenario === "reopen SSH checkout" ? ["\u001b[200~" + payload + "\u001b[201~"] : []]
+          : []),
+      ]);
+      // Sending re-reads only the noted files, never the whole comparison.
+      const verified = compare.mock.calls.slice(beforeSend).map(([, , path]) => path);
+      expect(verified.filter((path) => path === "unnoted.txt")).toEqual([]);
+      async function checkReopenedReads() {
+        expect(compare.mock.calls.map(([selection]) => selection.identity)).toEqual([
+          "42:first",
+          "42:first",
+        ]);
+        expect(verified.toSorted()).toEqual(["next.txt", "same.txt"]);
+      }
+      async function discardChangedNote() {
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        await pane.getByRole("button", { name: "Discard note" }).click();
+        await expect.element(pane.getByRole("button", { name: "Review line note" })).toBeVisible();
+      }
+      async function reviewAgain() {
+        if (scenario === "refuse") await dialog.getByRole("button", { name: "Cancel" }).click();
+        await pane.getByRole("button", { name: "Review 2 line notes" }).click();
+        expect(dialog.getByLabelText("Context preview").element().textContent).toBe(payload);
+      }
+      async function checkDeliveredReads() {
+        expect(verified.toSorted()).toEqual(["next.txt", "same.txt"]);
+      }
+      if (scenario === "deliver") await checkDeliveredReads();
+      if (reopen) await checkReopenedReads();
+      if (scenario === "reopen SSH checkout with changed line") await discardChangedNote();
+      if (scenario === "cancel" || scenario === "refuse") await reviewAgain();
+      await root.unmount();
+    },
+  );
+
+  it.each([
+    ["first", 1],
+    ["second", 2],
+  ] as const)("edits the commit message generated from task %s", async (name, count) => {
+    const { shell, projects } = createHarness();
+    const { added } = await projects.add({
+      host: null,
+      path: "/home/me/app",
+      name: "Drafts",
+      origin: "manual",
+    });
+    await shell.projects.load();
+    const task = { branch: "task/" + name, path: added.path + "-task-" + name, identity: name };
+    const read = vi.spyOn(shell.projects, "taskStatus").mockImplementation(async (s) => ({
+      reviewId: "fixture",
+      repoRoot: s.path,
+      branch: {
+        name: s.branch,
+        oid: s.identity,
+        detached: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+      },
+      stale: false,
+      truncated: false,
+      entries: [
+        {
+          path: "same.txt",
+          origPath: null,
+          state: "modified",
+          staged: true,
+          exactPath: true,
+          stats: { additions: s.identity === "first" ? 1 : 2, deletions: 1, binary: false },
+        },
+      ],
+    }));
+    const details = await render(
+      <TaskWorktreeDetails shell={shell} project={added} task={task} onClose={() => {}} />,
+    );
+    await details.getByRole("button", { name: "Draft commit message" }).click();
+    const draft = details.getByRole("textbox", { name: "Task commit message" });
+    await expect
+      .element(draft)
+      .toHaveValue("Update same.txt\n\n- Update same.txt (+" + String(count) + ", -1)");
+    await draft.fill("Edited " + task.branch);
+    await expect.element(draft).toHaveValue("Edited " + task.branch);
+    expect(read.mock.calls).toEqual(
+      Array.from({ length: 2 }, () => [{ ...task, projectId: added.id, projectPath: added.path }]),
+    );
+  });
+
   it.each(["admission", "handoff"])(
     "offers the refusing prompt's confirmation at %s and sends only the freshly confirmed path",
     async (boundary) => {
@@ -958,45 +1717,6 @@ describe("GitDiffTab diff line notes", () => {
     },
   );
 
-  it("keeps a broker permission out of the selected path confirmation flow", async () => {
-    const harness = createHarness();
-    const { agents, projects, shell, writesBySession } = harness;
-    const { added } = await projects.add({
-      host: null,
-      path: "/home/me/app",
-      name: "app",
-      origin: "manual",
-    });
-    await shell.projects.load();
-    const agent = harness.openAgent({
-      hostId: null,
-      hostLabel: "This computer",
-      projectId: added.id,
-      label: "Claude Code",
-      activity: "needsInput",
-    });
-    const view = await render(<Root shell={shell} />);
-    const controller = shell.workspace.terminal(agent.paneId)!;
-    await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
-    shell.agentContext.showAgentPath(added.id, "docs/build.md");
-    const dialog = view.getByRole("dialog", { name: "Send path to agent" });
-    const send = dialog.getByRole("button", { name: "Send to agent" });
-    const confirm = dialog.getByRole("button", { name: /Confirm paste into Claude Code/ });
-    await send.click();
-    await expect.element(confirm).toBeVisible();
-    agents.publishHeldPermission(agent.getKey());
-    await confirm.click();
-    await expect
-      .element(dialog.getByRole("alert"))
-      .toHaveTextContent("status changed since confirmation");
-    await send.click();
-    await expect
-      .element(dialog.getByRole("alert"))
-      .toHaveTextContent("the agent is waiting for your input");
-    expect(confirm.elements()).toHaveLength(0);
-    expect(writesBySession.get(controller.sessionId!)).toEqual([]);
-  });
-
   it("pastes the relative path and the reported upload destination into only the selected agent", async () => {
     const files = fakeFiles();
     const remote = "/tmp/tauminus-agent-fixture/flight_plan.txt";
@@ -1039,7 +1759,7 @@ describe("GitDiffTab diff line notes", () => {
     await vi.waitFor(() => expect(writes()).toEqual(["\u001b[200~src/main.rs\u001b[201~"]));
     const [target] = shell.diffNotes.targets(added.id);
     await view.getByRole("button", { name: "More actions for Claude Code" }).click();
-    await view.getByRole("menuitem", { name: "Upload file for agent" }).click();
+    await view.getByRole("menuitem", { name: "Upload File for Agent" }).click();
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await dialog.getByRole("button", { name: "Choose file" }).click();
     await expect
@@ -1140,104 +1860,373 @@ describe("GitDiffTab diff line notes", () => {
     }
   });
 
-  it("uploads from the phone to the agent's project after its tmux pane moves into another project's tab", async () => {
-    const original = { width: window.innerWidth, height: window.innerHeight };
-    await page.viewport(390, 844);
-    try {
-      const remote = "/tmp/agent-upload/moved pane.png";
-      const row = completedUpload(remote);
-      const files = fakeFiles();
-      const pick = vi.fn<NonNullable<FilesClient["uploadForAgent"]>>(async () => [row.id, remote]);
-      files.uploadForAgent = pick;
-      files.transfers = async () => [row];
-      const movedPane = 71;
-      const { shell, hosts, projects, agents, writesBySession } = createHarness({
-        files,
-        bracketedTmuxPane: movedPane,
+  it.each([
+    "reattach in tab",
+    "reopen from Agents",
+    "reopen a replacement",
+    "reconnect SSH",
+    "reconnect with busy SSH slots",
+    "reconnect to a changed checkout",
+  ] as const)("checks the task-note receiver after tmux detach and %s", async (action) => {
+    let release!: () => void;
+    const admission = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      )
+      .mockResolvedValue(undefined);
+    const pane = 71;
+    const harness = createHarness({
+      bracketedTmuxPane: pane,
+      inventory: new FakeSessionInventory(),
+      awaitUserAdmission: admission,
+    });
+    const { shell, hosts, projects, agents, writesBySession } = harness;
+    const host = (await hosts.saveHost({ label: "Task host", address: "task.test" })).hosts[0]!;
+    setFakeLink(host.id, { kind: "connected" });
+    await shell.hosts.load();
+    const folder = { host: host.id, path: "/srv/task-project" };
+    projects.setFolder(folder);
+    const { added } = await projects.add({ ...folder, name: "Task project", origin: "manual" });
+    await shell.projects.load();
+    const selection = {
+      projectId: added.id,
+      projectPath: added.path,
+      branch: "task/review",
+      path: added.path + "-task-review",
+      identity: "3:checkout",
+    };
+    let listed = selection;
+    const lookup = vi.spyOn(projects, "taskWorktrees").mockImplementation(async () => [listed]);
+    const sibling = harness.openAgent({
+      hostId: host.id,
+      hostLabel: host.label,
+      projectId: added.id,
+      label: "Sibling",
+      folder: selection.path + "-sibling",
+      taskCheckout: {
+        ...selection,
+        branch: "task/sibling",
+        path: selection.path + "-sibling",
+        identity: "3:sibling",
+      },
+    });
+    const agent = {
+      hostId: host.id,
+      instance: fakeRuntimeControls.instance(host.id),
+      runtimeId: "$5",
+    };
+    agents.restore(agent, "codex", pane);
+    agents.report(agent, { projectId: added.id, activity: "idle", source: "hook" });
+    const witness = 11;
+    const runningSession = {
+      id: agent.runtimeId,
+      name: "review",
+      witness,
+      windows: [
+        { index: 0, name: "agent", panes: 1, pane },
+        { index: 1, name: "shell", panes: 1, pane: 81 },
+      ],
+    };
+    fakeRuntimeControls.setSessions(host.id, [runningSession]);
+    const view = await render(<Root shell={shell} />);
+    expect(
+      shell.tabs.attachRuntimeSession(host.id, agent, witness, {
+        host: host.id,
+        project: added.id,
+        kind: "agent",
+      }).ok,
+    ).toBe(true);
+    shell.runtimeTabs.rememberTaskCheckout(host.id, agent, witness, selection);
+    const targets = () => shell.diffNotes.targets(added.id, undefined, listed);
+    await expect.poll(() => targets().length).toBe(1);
+    const initial = targets()[0]!;
+    const initialController = shell.workspace.terminal(initial.paneId)!;
+    await expect.poll(() => initialController.agentPasteProblem(false)).toBeUndefined();
+    agents.bindSession(initial.sessionId!, agent);
+    const source = {
+      checkout: selection,
+      sourceProblem: () => undefined,
+      verifySource: vi.fn<() => Promise<undefined>>(async () => undefined),
+    };
+    const pending = shell.agentContext.sendAgentContext(
+      added.id,
+      initial,
+      "Old note",
+      undefined,
+      source,
+    );
+    await vi.waitFor(() => expect(admission).toHaveBeenCalledTimes(1));
+    async function reviewNoteAfterBusyLookup() {
+      expect(targets()).toEqual([]);
+      release();
+      expect((await pending).ok).toBe(false);
+      const file: GitDiffView = {
+        path: "src/api.ts",
+        origPath: null,
+        content: {
+          kind: "patch",
+          stats: { additions: 1, deletions: 0, binary: false },
+          hunks: SAMPLE_HUNKS["src/api.ts"]!,
+        },
+      };
+      vi.spyOn(shell.projects, "taskCommittedFile").mockResolvedValue({
+        mergeBase: "base",
+        head: "head",
+        preview: { kind: "diff", file },
       });
-      const saved = await hosts.saveHost({ label: "dev", address: "reconnect.test" });
-      const host = saved.hosts.find((item) => item.label === "dev")!;
-      await shell.hosts.load();
-      const add = async (name: string) => {
-        const folder = { host: host.id, path: "/srv/" + name };
-        projects.setFolder(folder);
-        return (await projects.add({ ...folder, name, origin: "manual" })).added;
-      };
-      const source = await add("source");
-      const destination = await add("destination");
-      await shell.projects.load();
-      const instance = fakeRuntimeControls.instance(host.id);
-      const agent = { hostId: host.id, instance, runtimeId: "$5" };
-      const key = { instance, runtimeId: "$6" };
-      agents.restore(agent, "codex", movedPane);
-      agents.report(agent, { projectId: source.id, activity: "idle", source: "hook" });
-      // After a tmux pane move, its row keeps the source session key and pane id.
-      fakeRuntimeControls.setSessions(host.id, [
-        {
-          id: agent.runtimeId,
-          name: "source",
-          witness: 11,
-          windows: [{ index: 0, name: "shell", panes: 1, pane: 80 }],
-        },
-        {
-          id: key.runtimeId,
-          name: "destination",
-          witness: 12,
-          windows: [
-            { index: 0, name: "agent", panes: 1, pane: movedPane },
-            { index: 1, name: "shell", panes: 1, pane: 81 },
-          ],
-        },
-      ]);
-      shell.workspace.newTab(
-        { host: host.id, project: destination.id, kind: "terminal" },
-        {
-          kind: "runtime",
-          hostId: host.id,
-          label: host.label,
-          key,
-          witness: 12,
-          project: destination.id,
-        },
-        { folder: destination.path },
+      const review = await render(
+        <TaskFileReview
+          shell={shell}
+          hostId={host.id}
+          selection={listed}
+          path={file.path}
+          scope="head"
+          head="head"
+          comparison={{ base: "main", mergeBase: "base", file }}
+        />,
       );
-      const view = await render(<Root shell={shell} />);
-      const tab = shell.workspace.activeTab!;
-      const terminal = shell.workspace.terminal(tab.focused)!;
-      await expect.poll(() => terminal.tmuxPane).toBe(movedPane);
-      await expect.poll(() => terminal.agentPasteProblem(false)).toBeUndefined();
-      const choosePane = async (number: number) => {
-        await view.getByRole("button", { name: "Show 1 tab" }).click();
-        await view
-          .getByRole("dialog", { name: "Tabs in destination" })
-          .getByRole("button", { name: new RegExp("^Pane " + number + ",") })
-          .click();
-      };
-      await choosePane(2);
-      const sibling = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
-      await expect.poll(() => sibling.tmuxPane).toBe(81);
-      await choosePane(1);
-      expect(shell.workspace.activeTab?.focused).toBe(tab.focused);
-      agents.bindSession(terminal.sessionId!, agent);
-      await view.getByRole("button", { name: "Expand input" }).click();
-      await expect.element(view.getByRole("textbox", { name: "source on dev" })).toBeVisible();
-      await view.getByRole("button", { name: "Upload file or image" }).click();
-      const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
-      await expect.element(dialog.getByText(source.name, { exact: true })).toBeVisible();
-      await dialog.getByRole("button", { name: "Choose file" }).click();
-      await expect.element(dialog.getByText(remote)).toBeVisible();
-      expect(pick.mock.calls).toEqual([[source.id, host.id]]);
-      const receiver = terminal.sessionId!;
-      expect(writesBySession.get(receiver)).toEqual([]);
-      await dialog.getByRole("button", { name: "Paste path" }).click();
+      await review.getByRole("button", { name: "Add note on line 4", exact: true }).click();
+      await review.getByRole("textbox", { name: "Line note" }).fill("Check this retry");
+      let finish!: () => void;
+      lookup.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve([listed]);
+          }),
+      );
+      await review.getByRole("button", { name: "Review line note" }).click();
+      await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+      expect(targets()).toEqual([]);
+      for (const writes of writesBySession.values()) expect(writes).toEqual([]);
+      finish();
+      const dialog = page.getByRole("dialog", { name: "Send task line note" });
+      await expect.element(dialog.getByRole("button", { name: "Send to agent" })).toBeEnabled();
+      const [target] = targets();
+      expect(targets()).toHaveLength(1);
+      expect(target!.sessionId).not.toBe(initial.sessionId);
+      expect(shell.workspace.terminal(target!.paneId)?.tmuxPane).toBe(pane);
+      agents.bindSession(target!.sessionId!, agent);
+      await dialog.getByRole("button", { name: "Send to agent" }).click();
       await expect
-        .poll(() => writesBySession.get(receiver))
-        .toEqual(["\u001b[200~" + remote + "\u001b[201~"]);
-      expect(writesBySession.get(sibling.sessionId!)).toEqual([]);
-    } finally {
-      await page.viewport(original.width, original.height);
+        .poll(() => writesBySession.get(target!.sessionId!))
+        .toEqual([
+          "\u001b[200~task/review (base...head)\nsrc/api.ts:L4\n> const retries = 3;\nCheck this retry\u001b[201~",
+        ]);
+      const otherWrites = [...writesBySession].filter(([id]) => id !== target!.sessionId);
+      expect(otherWrites.flatMap(([, writes]) => writes)).toEqual([]);
+      await review.unmount();
     }
+    async function detachAndReattachInTab() {
+      shell.commands.run("tmux.detach");
+      await expect.poll(() => shell.tabs.focusedDetached()).toBe(true);
+      await expect.poll(() => shell.runtimeTabs.focused()?.kind).not.toBe("control");
+      expect(targets()).toEqual([]);
+      shell.commands.run("tmux.attachAgain");
+    }
+    async function closeTheControlTab() {
+      const tab = shell.workspace.activeTab!;
+      shell.tabs.requestCloseTab(tab.id);
+      await page.getByRole("dialog").getByRole("button", { name: "Detach", exact: true }).click();
+      expect(shell.workspace.getSnapshot().tabs.some((open) => open.id === tab.id)).toBe(false);
+      expect(targets()).toEqual([]);
+    }
+    async function reopenFromAgentsPanel() {
+      await page
+        .getByRole("region", { name: "Agents" })
+        .getByRole("button", { name: /^review/ })
+        .click();
+      await expect.poll(() => shell.runtimeTabs.focused()?.kind).toBe("control");
+    }
+    async function refuseTheReplacement() {
+      expect(targets()).toEqual([]);
+      release();
+      expect((await pending).ok).toBe(false);
+      expect([...writesBySession.values()].flat()).toEqual([]);
+      await view.unmount();
+    }
+    if (action === "reattach in tab") {
+      await detachAndReattachInTab();
+    } else {
+      await closeTheControlTab();
+      if (action.startsWith("reconnect")) {
+        setFakeLink(host.id, { kind: "connecting", syncing: false });
+        fakeRuntimeControls.loseLink(host.id);
+        listed = {
+          ...selection,
+          identity: action === "reconnect to a changed checkout" ? "4:replacement" : "4:checkout",
+        };
+        setFakeLink(host.id, { kind: "connected" });
+      }
+      if (action === "reopen a replacement")
+        fakeRuntimeControls.setSessions(host.id, [{ ...runningSession, witness: witness + 1 }]);
+      await shell.inventory!.scan(host.id);
+      if (action === "reconnect with busy SSH slots")
+        lookup.mockRejectedValueOnce(new Error("All SSH execution slots are in use"));
+      await reopenFromAgentsPanel();
+      if (action === "reconnect with busy SSH slots") {
+        await reviewNoteAfterBusyLookup();
+        await view.unmount();
+        return;
+      }
+      if (action === "reopen a replacement" || action === "reconnect to a changed checkout") {
+        await refuseTheReplacement();
+        return;
+      }
+    }
+    await expect.poll(() => targets().length).toBe(1);
+    const current = targets()[0]!;
+    expect(current.sessionId).not.toBe(initial.sessionId);
+    expect(current.paneId).not.toBe(initial.paneId);
+    const receiver = shell.workspace.terminal(current.paneId)!;
+    await expect.poll(() => receiver.agentPasteProblem(false)).toBeUndefined();
+    expect(receiver.tmuxPane).toBe(pane);
+    agents.bindSession(current.sessionId!, agent);
+    release();
+    expect((await pending).ok).toBe(false);
+    expect(
+      (
+        await shell.agentContext.sendAgentContext(added.id, current, "New note", undefined, {
+          ...source,
+          checkout: listed,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(writesBySession.get(current.sessionId!)).toEqual(["\u001b[200~New note\u001b[201~"]);
+    expect(writesBySession.get(shell.workspace.terminal(sibling.paneId)!.sessionId!)).toEqual([]);
+    expect(
+      [...writesBySession]
+        .filter(([id]) => id !== current.sessionId)
+        .flatMap(([, writes]) => writes),
+    ).toEqual([]);
+    await view.unmount();
   });
+
+  it.each([
+    { change: "its pane moves to another session", sessionId: "$6" },
+    { change: "its session is reassigned without changing ID", sessionId: "$5" },
+  ])(
+    "uploads from the phone to the original agent project after $change",
+    async ({ sessionId }) => {
+      const original = { width: window.innerWidth, height: window.innerHeight };
+      await page.viewport(390, 844);
+      try {
+        const remote = "/tmp/agent-upload/moved pane.png";
+        const row = completedUpload(remote);
+        const files = fakeFiles();
+        const pick = vi.fn<NonNullable<FilesClient["uploadForAgent"]>>();
+        files.uploadForAgent = pick;
+        files.transfers = async () => [row];
+        const movedPane = 71;
+        const { shell, hosts, projects, agents, writesBySession } = createHarness({
+          files,
+          bracketedTmuxPane: movedPane,
+        });
+        const saved = await hosts.saveHost({ label: "dev", address: "reconnect.test" });
+        const host = saved.hosts.find((item) => item.label === "dev")!;
+        await shell.hosts.load();
+        const add = async (name: string) => {
+          const folder = { host: host.id, path: "/srv/" + name };
+          projects.setFolder(folder);
+          return (await projects.add({ ...folder, name, origin: "manual" })).added;
+        };
+        const source = await add("source");
+        const destination = await add("destination");
+        pick.mockImplementation(async (projectId, hostId) =>
+          projectId === source.id && hostId === host.id ? [row.id, remote] : null,
+        );
+        await shell.projects.load();
+        const instance = fakeRuntimeControls.instance(host.id);
+        const agent = { hostId: host.id, instance, runtimeId: "$5" };
+        const key = { instance, runtimeId: sessionId };
+        agents.restore(agent, "codex", movedPane);
+        agents.report(agent, { projectId: source.id, activity: "idle", source: "hook" });
+        const windows = [
+          { index: 0, name: "agent", panes: 1, pane: movedPane },
+          { index: 1, name: "shell", panes: 1, pane: 81 },
+        ];
+        const originalSession = { id: agent.runtimeId, name: "original", witness: 11, windows };
+        fakeRuntimeControls.setSessions(host.id, [originalSession]);
+        const view = await render(<Root shell={shell} />);
+        shell.tabs.attachRuntimeSession(host.id, agent, originalSession.witness, {
+          host: host.id,
+          project: source.id,
+          kind: "terminal",
+        });
+        const originalTab = shell.workspace.activeTab!;
+        const originalPane = shell.workspace.terminal(originalTab.focused)!;
+        await expect.poll(() => originalPane.tmuxPane).toBe(movedPane);
+        const originalReceiver = originalPane.sessionId!;
+        shell.workspace.closeTab(originalTab.id);
+        await originalPane.closed;
+
+        const moved = key.runtimeId !== agent.runtimeId;
+        if (moved) {
+          fakeRuntimeControls.setSessions(host.id, [
+            { ...originalSession, windows: [{ index: 0, name: "shell", panes: 1, pane: 80 }] },
+            { id: key.runtimeId, name: "destination", witness: 12, windows },
+          ]);
+          shell.workspace.newTab(
+            { host: host.id, project: destination.id, kind: "terminal" },
+            {
+              kind: "runtime",
+              hostId: host.id,
+              label: host.label,
+              key,
+              witness: 12,
+              project: destination.id,
+            },
+            { folder: destination.path },
+          );
+        } else {
+          shell.tabs.attachRuntimeSession(host.id, key, originalSession.witness, {
+            host: host.id,
+            project: destination.id,
+            kind: "terminal",
+          });
+        }
+        const tab = shell.workspace.activeTab!;
+        const terminal = shell.workspace.terminal(tab.focused)!;
+        await expect.poll(() => terminal.tmuxPane).toBe(movedPane);
+        await expect.poll(() => terminal.agentPasteProblem(false)).toBeUndefined();
+        const choosePane = async (number: number) => {
+          await view.getByRole("button", { name: "Show 1 tab" }).click();
+          await view
+            .getByRole("dialog", { name: "Tabs in destination" })
+            .getByRole("button", { name: new RegExp("^Pane " + number + ",") })
+            .click();
+        };
+        await choosePane(2);
+        const sibling = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
+        await expect.poll(() => sibling.tmuxPane).toBe(81);
+        await choosePane(1);
+        expect(shell.workspace.activeTab?.focused).toBe(tab.focused);
+        agents.bindSession(terminal.sessionId!, agent);
+        await view.getByRole("button", { name: "Expand input" }).click();
+        await expect.element(view.getByRole("textbox", { name: "source on dev" })).toBeVisible();
+        await view.getByRole("button", { name: "Upload file or image" }).click();
+        const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
+        await expect.element(dialog.getByText(source.name, { exact: true })).toBeVisible();
+        await dialog.getByRole("button", { name: "Choose file" }).click();
+        await expect.element(dialog.getByText(remote)).toBeVisible();
+        expect(pick.mock.calls).toEqual([[source.id, host.id]]);
+        const receiver = terminal.sessionId!;
+        expect(receiver).not.toBe(originalReceiver);
+        expect(writesBySession.get(receiver)).toEqual([]);
+        await dialog.getByRole("button", { name: "Paste path" }).click();
+        await expect
+          .poll(() => writesBySession.get(receiver))
+          .toEqual(["\u001b[200~" + remote + "\u001b[201~"]);
+        expect(writesBySession.get(sibling.sessionId!)).toEqual([]);
+        expect(writesBySession.get(originalReceiver)).toEqual([]);
+      } finally {
+        await page.viewport(original.width, original.height);
+      }
+    },
+  );
 
   it("copies the completed upload location when the selected agent refuses Paste path", async () => {
     const remote = "/tmp/tauminus-agent-copy/flight_plan.txt";
@@ -1274,7 +2263,7 @@ describe("GitDiffTab diff line notes", () => {
     const view = await render(<Root shell={shell} />);
     await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
     await view.getByRole("button", { name: "More actions for Claude Code" }).click();
-    await view.getByRole("menuitem", { name: "Upload file for agent" }).click();
+    await view.getByRole("menuitem", { name: "Upload File for Agent" }).click();
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await dialog.getByRole("button", { name: "Choose file" }).click();
     await dialog.getByRole("button", { name: "Paste path" }).click();
@@ -1721,12 +2710,12 @@ describe("GitDiffTab diff line notes", () => {
     expect(options).toEqual(["App Claude (Failed)"]);
   });
 
-  it("guards notes sent from the active diff to a background pane: denying retains the note and allowing delivers it once (AC #7)", async () => {
+  it("sends notes from the active diff to a background pane on a production host once (AC #7)", async () => {
     const harness = createHarness();
     const savedView = await harness.hosts.saveHost({
       label: "staging-box",
       address: "reconnect.test",
-      settings: { guard: { enabled: true } },
+      tags: ["prod"],
     });
     const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
     await harness.shell.hosts.load();
@@ -1759,53 +2748,23 @@ describe("GitDiffTab diff line notes", () => {
     await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
     await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
     harness.shell.workspace.openDiff(remoteProject, "src/auth.ts");
-    expect(controller.guarded).toBe(true);
+    expect(controller.prod).toBe(true);
     await view.getByRole("button", { name: "Add note on line 10" }).click();
-    await view.getByRole("textbox", { name: "Note" }).fill("Check guarded paste behavior.");
+    await view.getByRole("textbox", { name: "Note" }).fill("Check production paste behavior.");
     await view.getByRole("button", { name: "Save note" }).click();
 
-    // Open Send notes dialog and trigger send -> CommandGuard intercepts as kind: "paste".
     await view.getByRole("button", { name: "Send notes" }).click();
     const sendDialog = view.getByRole("dialog", { name: "Send 1 note" });
     await sendDialog.getByRole("button", { name: "Send notes" }).click();
-
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    const guardDialog = view.getByTestId("guard-dialog");
-    await expect.element(guardDialog).toBeVisible();
-    expect(guardDialog.elements()).toHaveLength(1);
-    expect(harness.shell.workspace.activeTab?.diff?.path).toBe("src/auth.ts");
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-
-    // 1. Deny the guard prompt -> nothing written, notes kept!
-    const guardModal = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModal.getByRole("button", { name: "Cancel" }).click();
-    await expect
-      .element(view.getByTestId("send-notes-error"))
-      .toHaveTextContent("Paste was cancelled");
-    expect(harness.shell.terminalInput.automaticInput.getSnapshot()).toMatchObject([
-      {
-        action: "Paste",
-        reason: "Paste was cancelled",
-        session: controller.sessionId,
-        confirmable: false,
-      },
-    ]);
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-    expect(await harness.diffNotes.list(remoteProject.id)).toHaveLength(1);
-
-    // 2. Retry and allow the guard prompt -> paste delivered, notes cleared!
-    await sendDialog.getByRole("button", { name: "Send notes" }).click();
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    const guardModalRetry = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModalRetry.getByRole("button", { name: "Paste" }).click();
 
     await vi.waitFor(() =>
       expect(harness.writesBySession.get(controller.sessionId!)?.length).toBe(1),
     );
     const [delivered] = harness.writesBySession.get(controller.sessionId!)!;
     expect(delivered).toBe(
-      "\u001b[200~src/auth.ts:L10\n>   if (!token) return false;\nCheck guarded paste behavior.\u001b[201~",
+      "\u001b[200~src/auth.ts:L10\n>   if (!token) return false;\nCheck production paste behavior.\u001b[201~",
     );
+    expect(harness.shell.workspace.activeTab?.diff?.path).toBe("src/auth.ts");
     expect(await harness.diffNotes.list(remoteProject.id)).toHaveLength(0);
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("0 notes");
   });
@@ -2043,7 +3002,7 @@ describe("GitDiffTab diff line notes", () => {
     const savedView = await harness.hosts.saveHost({
       label: "staging-box",
       address: "reconnect.test",
-      settings: { guard: { enabled: true } },
+      tags: ["prod"],
     });
     const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
     await harness.shell.hosts.load();
@@ -2093,25 +3052,23 @@ describe("GitDiffTab diff line notes", () => {
     await view.getByRole("textbox", { name: "Note" }).fill("First snapshot note.");
     await view.getByRole("button", { name: "Save note" }).click();
 
+    // Save an intervening second note after the send is admitted, before its bytes go out.
+    let intervening: Awaited<ReturnType<typeof harness.diffNotes.save>> | undefined;
+    beforeWrite(harness, controller.sessionId!, async () => {
+      intervening = await harness.diffNotes.save({
+        id: null,
+        projectId: project.id,
+        path: "src/api.ts",
+        side: "new",
+        startLine: 4,
+        endLine: 4,
+        quoted: "const retries = 3;",
+        body: "Intervening note added during send.",
+      });
+    });
     await view.getByRole("button", { name: "Send notes" }).click();
     const sendDialog = view.getByRole("dialog", { name: "Send 1 note" });
     await sendDialog.getByRole("button", { name: "Send notes" }).click();
-
-    // While CommandGuard holds the in-flight paste, save an intervening second note.
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    const intervening = await harness.diffNotes.save({
-      id: null,
-      projectId: project.id,
-      path: "src/api.ts",
-      side: "new",
-      startLine: 4,
-      endLine: 4,
-      quoted: "const retries = 3;",
-      body: "Intervening note added during send.",
-    });
-
-    const guardModal = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModal.getByRole("button", { name: "Paste" }).click();
 
     await vi.waitFor(() =>
       expect(harness.writesBySession.get(controller.sessionId!)?.length).toBe(1),
@@ -2122,7 +3079,7 @@ describe("GitDiffTab diff line notes", () => {
 
     // Only the sent note (id, revision) was consumed; the intervening note is preserved!
     const remaining = await harness.diffNotes.list(project.id);
-    expect(remaining.map((note) => note.id)).toEqual([intervening.id]);
+    expect(remaining.map((note) => note.id)).toEqual([intervening!.id]);
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
 
     // Now simulate a post-delivery cleanup failure: delivery succeeds once, dialog closes (non-retryable), and alert warns.
@@ -2133,9 +3090,6 @@ describe("GitDiffTab diff line notes", () => {
     await view.getByRole("button", { name: "Send notes" }).click();
     const secondDialog = view.getByRole("dialog", { name: "Send 1 note" });
     await secondDialog.getByRole("button", { name: "Send notes" }).click();
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    const secondGuard = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await secondGuard.getByRole("button", { name: "Paste" }).click();
 
     await vi.waitFor(() =>
       expect(harness.writesBySession.get(controller.sessionId!)?.length).toBe(2),
@@ -2226,66 +3180,6 @@ describe("GitDiffTab diff line notes", () => {
       reason: "Target session is not an agent in this project",
     });
     expect(harness.writesBySession.get(agentController.sessionId!)).toEqual([]);
-  });
-
-  it("classifies a 1-line explicit paste on a guarded host as kind: 'paste' in CommandGuard (Blocker 4)", async () => {
-    const harness = createHarness();
-    const savedView = await harness.hosts.saveHost({
-      label: "staging-box",
-      address: "reconnect.test",
-      settings: { guard: { enabled: true } },
-    });
-    const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
-    await harness.shell.hosts.load();
-    harness.projects.setFolder({ host: savedHost.id, path: "/srv/app" });
-    const remoteProject = (
-      await harness.projects.add({
-        host: savedHost.id,
-        path: "/srv/app",
-        name: "remote-app",
-        origin: "manual",
-      })
-    ).added;
-    await harness.shell.projects.load();
-
-    const agent = harness.openAgent({
-      hostId: savedHost.id,
-      hostLabel: "staging-box",
-      projectId: remoteProject.id,
-      label: "Remote Claude",
-      activity: "idle",
-    });
-    const controller = harness.shell.workspace.terminal(agent.paneId)!;
-
-    const view = await render(
-      <div style={{ width: 680, height: 240 }}>
-        <TerminalView controller={controller} className="h-full w-full" />
-      </div>,
-    );
-
-    await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
-    await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
-    expect(controller.guarded).toBe(true);
-
-    // 1-line explicit paste through sendDiffNotes -> must still trigger CommandGuard kind: "paste".
-    const sendPromise = harness.shell.diffNotes.send(
-      remoteProject.id,
-      agent.paneId,
-      "src/auth.ts:L10 check token",
-      [],
-    );
-
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    expect(controller.getGuardRequest()?.text).toBe("src/auth.ts:L10 check token");
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-
-    const guardModal = view.getByRole("dialog", { name: "Paste 1 line into staging-box?" });
-    await guardModal.getByRole("button", { name: "Paste" }).click();
-
-    await expect(sendPromise).resolves.toEqual({ ok: true });
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([
-      "\u001b[200~src/auth.ts:L10 check token\u001b[201~",
-    ]);
   });
 
   it("resets notes on project prop change without late-response overwrite and renders delete/preview errors in role='alert' (R3)", async () => {
@@ -2453,93 +3347,12 @@ describe("GitDiffTab diff line notes", () => {
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
   });
 
-  it("refuses delivery at write time when bracketed paste mode is turned off while CommandGuard is open, writing zero bytes and retaining notes (PR #384 Blocker 1b)", async () => {
+  it("preserves a note edited during a send by checking revision on consume (PR #384 Blocker 2a)", async () => {
     const harness = createHarness();
     const savedView = await harness.hosts.saveHost({
       label: "staging-box",
       address: "reconnect.test",
-      settings: { guard: { enabled: true } },
-    });
-    const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
-    await harness.shell.hosts.load();
-    harness.projects.setFolder({ host: savedHost.id, path: "/srv/app" });
-    const project = (
-      await harness.projects.add({
-        host: savedHost.id,
-        path: "/srv/app",
-        name: "remote-app",
-        origin: "manual",
-      })
-    ).added;
-    await harness.shell.projects.load();
-    mockPatch(harness.git, SAMPLE_HUNKS);
-
-    const agent = harness.openAgent({
-      hostId: savedHost.id,
-      hostLabel: "staging-box",
-      projectId: project.id,
-      label: "Remote Claude",
-      activity: "idle",
-      bracketedPaste: true,
-    });
-    const controller = harness.shell.workspace.terminal(agent.paneId)!;
-
-    const view = await render(
-      <div style={{ width: 680, height: 620 }}>
-        <div style={{ height: 120 }}>
-          <TerminalView controller={controller} className="h-full w-full" />
-        </div>
-        <GitDiffTab
-          git={harness.git}
-          project={project.id}
-          path="src/auth.ts"
-          location="staging-box / remote-app"
-          diffNotes={harness.diffNotes}
-          agentTargets={() => harness.shell.diffNotes.noteTargets(project.id)}
-          sendNotes={(target, payload, sentNotes) =>
-            harness.shell.diffNotes.sendNotes(project.id, target, payload, sentNotes)
-          }
-        />
-      </div>,
-    );
-
-    await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
-    await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
-    await view.getByRole("button", { name: "Add note on line 10" }).click();
-    await view.getByRole("textbox", { name: "Note" }).fill("Mode toggled off during guard.");
-    await view.getByRole("button", { name: "Save note" }).click();
-
-    await view.getByRole("button", { name: "Send notes" }).click();
-    const sendDialog = view.getByRole("dialog", { name: "Send 1 note" });
-    await sendDialog.getByRole("button", { name: "Send notes" }).click();
-
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-
-    // Turn off bracketed paste mode in the target terminal while CommandGuard is waiting for approval.
-    await new Promise<void>((resolve) => controller.terminal.write("\u001b[?2004l", resolve));
-    expect(controller.terminal.modes.bracketedPasteMode).toBe(false);
-
-    // Approve CommandGuard -> write-time check refuses cleanly without sending any bytes.
-    const guardModal = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModal.getByRole("button", { name: "Paste" }).click();
-
-    await expect
-      .element(view.getByTestId("send-notes-error"))
-      .toHaveTextContent(
-        "Could not verify bracketed paste. Your notes are saved. Enable bracketed paste in this agent while the tab is open, or choose another agent.",
-      );
-    expect(harness.writesBySession.get(controller.sessionId!)).toEqual([]);
-    expect(await harness.diffNotes.list(project.id)).toHaveLength(1);
-    await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
-  });
-
-  it("preserves a note edited while CommandGuard is open by checking revision on consume (PR #384 Blocker 2a)", async () => {
-    const harness = createHarness();
-    const savedView = await harness.hosts.saveHost({
-      label: "staging-box",
-      address: "reconnect.test",
-      settings: { guard: { enabled: true } },
+      tags: ["prod"],
     });
     const savedHost = savedView.hosts.find((host) => host.label === "staging-box")!;
     await harness.shell.hosts.load();
@@ -2592,31 +3405,28 @@ describe("GitDiffTab diff line notes", () => {
     const [created] = await harness.diffNotes.list(project.id);
     expect(created?.revision).toBe(1);
 
+    // Edit the same note after the send is admitted, incrementing its revision from 1 to 2.
+    let edited: Awaited<ReturnType<typeof harness.diffNotes.save>> | undefined;
+    beforeWrite(harness, controller.sessionId!, async () => {
+      edited = await harness.diffNotes.save({
+        id: created!.id,
+        projectId: project.id,
+        path: created!.path,
+        side: created!.side,
+        startLine: created!.startLine,
+        endLine: created!.endLine,
+        quoted: created!.quoted,
+        body: "Updated revision 2 body edited during the send.",
+      });
+    });
     await view.getByRole("button", { name: "Send notes" }).click();
     const sendDialog = view.getByRole("dialog", { name: "Send 1 note" });
     await sendDialog.getByRole("button", { name: "Send notes" }).click();
 
-    await vi.waitFor(() => expect(controller.getGuardRequest()?.kind).toBe("paste"));
-
-    // Edit the same note while CommandGuard is open, incrementing its revision from 1 to 2.
-    const edited = await harness.diffNotes.save({
-      id: created!.id,
-      projectId: project.id,
-      path: created!.path,
-      side: created!.side,
-      startLine: created!.startLine,
-      endLine: created!.endLine,
-      quoted: created!.quoted,
-      body: "Updated revision 2 body edited while guard was open.",
-    });
-    expect(edited.revision).toBe(2);
-
-    const guardModal = view.getByRole("dialog", { name: /Paste .* into staging-box\?/ });
-    await guardModal.getByRole("button", { name: "Paste" }).click();
-
     await vi.waitFor(() =>
       expect(harness.writesBySession.get(controller.sessionId!)?.length).toBe(1),
     );
+    expect(edited?.revision).toBe(2);
     expect(harness.writesBySession.get(controller.sessionId!)).toEqual([
       "\u001b[200~src/auth.ts:L10\n>   if (!token) return false;\nOriginal revision 1 body.\u001b[201~",
     ]);
@@ -2627,11 +3437,11 @@ describe("GitDiffTab diff line notes", () => {
     expect(remaining[0]).toMatchObject({
       id: created!.id,
       revision: 2,
-      body: "Updated revision 2 body edited while guard was open.",
+      body: "Updated revision 2 body edited during the send.",
     });
     await expect.element(view.getByTestId("diff-note-count")).toHaveTextContent("1 note");
     await expect
-      .element(view.getByText("Updated revision 2 body edited while guard was open."))
+      .element(view.getByText("Updated revision 2 body edited during the send."))
       .toBeVisible();
   });
 

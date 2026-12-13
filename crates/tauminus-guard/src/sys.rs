@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the helper asks of the OS: who it runs as, who is at the other end
-//! of a socket, the folder and socket rules of ADR 0045 ("The socket and its
-//! folder"), private files and `flock(2)` with a deadline. Every call goes
+//! of a socket, the folder rule of ADR 0045 ("The socket and its folder"),
+//! private files and `flock(2)` with a deadline. Every call goes
 //! through `std` or `nix`'s safe wrappers.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -43,11 +43,10 @@ pub(crate) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Unsafe {
     Missing,
-    /// A symbolic link, or not a folder (or not a socket).
+    /// A symbolic link, or not a folder.
     WrongType,
     WrongOwner,
-    /// A group or other permission bit, or for a socket a mode other than
-    /// 0600.
+    /// A group or other permission bit.
     WrongMode,
 }
 
@@ -62,29 +61,6 @@ pub(crate) fn check_folder(path: &Path, uid: u32) -> Result<(), Unsafe> {
         return Err(Unsafe::WrongOwner);
     }
     if meta.mode() & 0o077 != 0 {
-        return Err(Unsafe::WrongMode);
-    }
-    Ok(())
-}
-
-/// The socket rule of the check: `path` is a socket owned by `uid` with mode
-/// 0600. It says who owns the path, not who listens on it; the peer check
-/// after `connect` covers that.
-pub(crate) fn check_socket(path: &Path, uid: u32) -> Result<(), Unsafe> {
-    let meta = fs::symlink_metadata(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            Unsafe::Missing
-        } else {
-            Unsafe::WrongType
-        }
-    })?;
-    if !meta.file_type().is_socket() {
-        return Err(Unsafe::WrongType);
-    }
-    if meta.uid() != uid {
-        return Err(Unsafe::WrongOwner);
-    }
-    if meta.mode() & 0o777 != 0o600 {
         return Err(Unsafe::WrongMode);
     }
     Ok(())
@@ -192,7 +168,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
 
     use crate::testdir::TestDir;
 
@@ -211,27 +186,6 @@ mod tests {
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&folder, &link).unwrap();
         assert_eq!(check_folder(&link, uid), Err(Unsafe::WrongType));
-    }
-
-    #[test]
-    fn socket_rule_wants_a_socket_of_this_user_with_mode_0600() {
-        let dir = TestDir::new();
-        let uid = euid();
-        let path = dir.path().join("s.sock");
-        assert_eq!(check_socket(&path, uid), Err(Unsafe::Missing));
-        let _listener = with_umask(0o177, || UnixListener::bind(&path)).unwrap();
-        assert_eq!(check_socket(&path, uid), Ok(()));
-        // A socket owned by another user than the caller is refused.
-        assert_eq!(check_socket(&path, uid + 1), Err(Unsafe::WrongOwner));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
-        assert_eq!(check_socket(&path, uid), Err(Unsafe::WrongMode));
-        let file = dir.path().join("plain");
-        fs::write(&file, b"").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(check_socket(&file, uid), Err(Unsafe::WrongType));
-        let link = dir.path().join("link.sock");
-        std::os::unix::fs::symlink(&path, &link).unwrap();
-        assert_eq!(check_socket(&link, uid), Err(Unsafe::WrongType));
     }
 
     #[test]

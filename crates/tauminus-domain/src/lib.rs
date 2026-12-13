@@ -10,14 +10,15 @@
 pub mod agent_gate;
 pub mod agent_journal;
 pub mod agent_launch;
+pub mod agent_orchestration;
 pub mod agent_status;
+pub mod agent_token;
 pub mod clipboard;
 pub mod diff_notes;
 mod flow;
 pub mod forge;
 mod forward;
 pub mod git_status;
-mod guard;
 mod history;
 pub mod host_install;
 mod host_status;
@@ -59,16 +60,16 @@ pub mod trzsz;
 pub mod workspace;
 mod zmodem;
 
+pub use agent_orchestration::{
+    AuthorizedWorker, AuthorizedWorktree, OrchestrationError, OrchestrationGrant,
+    WorkerSpawnRequest, WorktreeCreateRequest, authorize_worker_spawn, authorize_worktree_create,
+    resolve_worker_mode,
+};
 pub use flow::{FlowControl, FlowSignal, Watermarks};
 pub use forward::{
     Bind, BindAddress, Destination, Exposure, Forward, ForwardError, ForwardHost, ForwardKind,
     ForwardRule, MAX_FORWARDS, MAX_PROCESS_NAME, PortConflict, PortOwner, ProcessName,
     SUGGESTED_PORTS, ServiceState, clean_text, suggest_port, suggestion_window,
-};
-pub use guard::{
-    CheckFailure, Decision, DenyReason, Finding, GuardSettings, MAX_LINE, MAX_PATTERNS,
-    MAX_POLICY_PATTERNS, Pattern, PatternError, Policy, PolicyRevision, Rule, Verdict,
-    VerdictClass, agent_decision, pane_decision,
 };
 pub use history::{
     EXCERPT_FROM, ExitFilter, HistoryEntry, HistoryHit, HistoryQuery, HistoryQueryError,
@@ -82,7 +83,8 @@ pub use host_status::{
 pub use hosts::{
     Exposed, ForwardId, Group, GroupId, Hop, Host, HostId, HostMoveTarget, HostsError, IdentityId,
     Inventory, Label, MAX_GROUP_DEPTH, MAX_GROUPS, MAX_HOSTS, MAX_LABEL, MAX_ORIGIN, MAX_STARTUP,
-    MAX_TAGS, Origin, PROD_TAG, Protocol, Repair, Settings, SnippetId, Tag, TriggerSetId,
+    MAX_TAGS, Origin, PROD_TAG, Protocol, Repair, SavedEndpoint, Settings, SnippetId, Tag,
+    TriggerSetId,
 };
 pub use keys::{KeyKind, PublicKeyLine, PublicKeyLineError, install_script, names_another_machine};
 pub use link::LinkSettings;
@@ -102,8 +104,8 @@ pub use project::{
     family_of_login_dir, from_sftp_path, to_sftp_path,
 };
 pub use recording::{
-    Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_output,
-    cast_resize,
+    Bookmark, MAX_BOOKMARK_TEXT, MAX_BOOKMARKS, RecordingMeta, Utf8Carry, cast_header, cast_marker,
+    cast_output, cast_resize,
 };
 pub use runtime::{
     AgentRef, MAX_AGENT_REF, RuntimeError, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey,

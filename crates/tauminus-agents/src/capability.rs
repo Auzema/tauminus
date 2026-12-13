@@ -119,35 +119,6 @@ fn claude_code(family: Option<OsFamily>) -> Capabilities {
     }
 }
 
-/// Whether this build can enforce a complete guarded launch (ADR 0045).
-/// A status or command hook by itself does not establish that all tools are held.
-#[must_use]
-pub fn guarded_launch(cli: AgentCli, family: Option<OsFamily>) -> Support {
-    match cli {
-        AgentCli::Codex => match family {
-            Some(OsFamily::Posix) => Support::Available,
-            Some(OsFamily::Windows) => {
-                Support::Unavailable("Codex guarded launch is not supported on Windows hosts yet.")
-            }
-            None => {
-                Support::Limited("POSIX guarded hosts only; not measured on Windows hosts yet.")
-            }
-        },
-        AgentCli::ClaudeCode => {
-            Support::Unavailable(tauminus_app::guard_broker::launch::CLAUDE_GUARD_UNAVAILABLE)
-        }
-        AgentCli::OpenCode => {
-            Support::Unavailable("OpenCode has no verified tool-call guard integration.")
-        }
-        AgentCli::GeminiCli => {
-            Support::Unavailable("Gemini CLI has no verified tool-call guard integration.")
-        }
-        AgentCli::Custom => {
-            Support::Unavailable("A custom command cannot enforce the host's guard policy.")
-        }
-    }
-}
-
 /// Every agent's capabilities on a host of `family`, in [`AgentCli::ALL`]
 /// order.
 #[must_use]

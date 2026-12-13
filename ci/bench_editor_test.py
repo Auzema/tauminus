@@ -12,7 +12,7 @@ from bench_editor import main, measure
 
 
 def report():
-    window = {"durationMs": 1000, "frames": 60, "droppedShare": 0, "emptyRefreshSlots": 0}
+    window = {"source": "xterm", "durationMs": 1000, "frames": 60, "droppedShare": 0, "emptyRefreshSlots": 0}
     return {"editor": {"openMs": 199.99, "unifiedMs": 299.99, "splitMs": 299.99,
                        "keys": {"p95": 15.999, "n": 100},
                        "typing": dict(window), "cat": dict(window)}}
@@ -80,6 +80,15 @@ class EditorGate(unittest.TestCase):
             self.assertIn(reason, (out / "editor.md").read_text(encoding="utf-8"))
             self.assertEqual(summary.read_bytes(), (out / "editor.md").read_bytes())
 
+    def test_window_callbacks_do_not_qualify_as_terminal_redraws(self):
+        for workload in ("typing", "cat"):
+            for source in (None, "window"):
+                with self.subTest(workload=workload, source=source):
+                    data = report()
+                    data["editor"][workload]["source"] = source
+                    rows = measure(data)
+                    self.assertEqual(sum(not row[-1] for row in rows), 2)
+
     def test_missing_or_empty_workload(self):
         with self.assertRaises(KeyError):
             measure({})
@@ -87,7 +96,8 @@ class EditorGate(unittest.TestCase):
         example["editor"]["cat"]["frames"] = 0
         rows = measure(example)
         self.assertTrue(all(row[-1] for row in rows[:-2]))
-        self.assertTrue(all(row[1] is None and not row[-1] for row in rows[-2:]))
+        self.assertEqual(rows[-2][1], 0)
+        self.assertTrue(all(not row[-1] for row in rows[-2:]))
 
     def test_failed_layout_keeps_the_other_layout_and_editor_measurements(self):
         with tempfile.TemporaryDirectory() as folder:

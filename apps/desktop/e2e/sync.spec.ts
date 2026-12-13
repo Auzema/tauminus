@@ -20,7 +20,9 @@ test("sets up sync and reviews another device's host in Security, vault & sync",
 }) => {
   await settings(page).openWithShortcut();
   await settings(page).group("Security, vault & sync");
-  await sync(page).getByRole("button", { name: "Open the vault" }).click();
+  // With no vault yet, the Vault card's Create vault is the one way in.
+  await expect(sync(page).getByRole("button", { name: "Open the vault" })).toHaveCount(0);
+  await sync(page).getByRole("button", { name: "Create vault" }).click();
   await vault(page).getByLabel("Master password").fill("correct horse");
   await vault(page).getByLabel("Repeat it").fill("correct horse");
   await vault(page).getByRole("button", { name: "Create vault" }).click();
@@ -69,5 +71,5 @@ test("the sync command opens the security group in Settings", async ({ page }) =
     "aria-current",
     "page",
   );
-  await expect(sync(page).getByRole("button", { name: "Open the vault" })).toBeVisible();
+  await expect(sync(page).getByRole("button", { name: "Create vault" })).toBeVisible();
 });

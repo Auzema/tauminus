@@ -448,7 +448,7 @@ async fn project_listing_preserves_the_valid_replacement_character_filename() {
     std::fs::create_dir(&root).unwrap();
     let invalid = root.join(OsStr::from_bytes(b"note-\xff.txt"));
     let valid = root.join("note-\u{FFFD}.txt");
-    std::fs::write(&invalid, b"invalid-utf8").unwrap();
+    let made = made_non_utf8(std::fs::write(&invalid, b"invalid-utf8"));
     std::fs::write(&valid, b"valid-replacement").unwrap();
     let root = HostPath::parse(fs.family(), root.to_str().unwrap()).unwrap();
     let files = project_files_for_test(Arc::clone(&fs), tauminus_pty::create_download_stage);
@@ -465,6 +465,9 @@ async fn project_listing_preserves_the_valid_replacement_character_filename() {
         .await
         .unwrap();
     assert_eq!(std::fs::read(valid).unwrap(), b"updated");
+    if !made {
+        return;
+    }
     assert_eq!(std::fs::read(&invalid).unwrap(), b"invalid-utf8");
 
     let link = setup.scratch.path("project/invalid-link");
@@ -537,7 +540,7 @@ fn download(setup: &Setup, remote: &str, local: &str) -> Download {
     Download {
         recovery: None,
         remote: setup.remote(remote),
-        local: setup.scratch.path(local),
+        local: setup.scratch.path(local).into(),
         host: "test".into(),
         overwrite: true,
         resume: true,
@@ -548,7 +551,7 @@ fn download(setup: &Setup, remote: &str, local: &str) -> Download {
 
 fn upload(setup: &Setup, local: &str, remote: &str) -> Upload {
     Upload {
-        local: setup.scratch.path(local),
+        local: setup.scratch.path(local).into(),
         remote: setup.remote(remote),
         host: "test".into(),
         destination_login: None,
@@ -605,6 +608,10 @@ async fn renaming_the_selected_upload_file_stops_publication() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one interrupted upload, its cleanup and the receipt it leaves"
+)]
 async fn unavailable_upload_cleanup_retains_only_a_deletion_receipt() {
     let Some(setup) = setup_with("internal-sftp -P remove").await else {
         return;
@@ -1383,6 +1390,10 @@ async fn cancelling_a_partial_agent_upload_over_openssh_discards_only_its_file()
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one agent upload across a dropped and a new connection"
+)]
 async fn a_disconnected_agent_upload_needs_a_new_selection_on_the_new_connection() {
     use tauminus_app::project_files::contract::project_files_for_test;
     use tauminus_app::{FilesError, ProjectScope, TransferStatus};
@@ -1788,6 +1799,10 @@ async fn sftp_round_trip_reports_public_progress_across_reconnect() {
     eprintln!("{RECONNECT_RECEIPT}");
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one download through a dropped link, then its report on reconnect"
+)]
 async fn verify_report_reconnect(setup: Setup) {
     use tauminus_app::TransferStatus;
 
@@ -3026,7 +3041,7 @@ mod host_to_host {
     /// recorded in `a`'s state folder under host "b".
     async fn interrupted_upload(a: &Setup, b: &Setup, target: &str) {
         let up = Upload {
-            local: a.scratch.path("source"),
+            local: a.scratch.path("source").into(),
             remote: b.remote(target),
             host: "b".into(),
             destination_login: None,
@@ -3151,7 +3166,7 @@ mod host_to_host {
         write_pattern(&a.scratch.path("source"), 64 * MIB).await;
         // A failed upload, then a copy to the same destination.
         let up = Upload {
-            local: a.scratch.path("source"),
+            local: a.scratch.path("source").into(),
             remote: b.remote("target"),
             host: "b".into(),
             destination_login: None,

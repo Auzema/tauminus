@@ -57,8 +57,6 @@ export const SCREENS: readonly Screen[] = [
       await page.keyboard.type("integrate\n");
       await page.keyboard.type("git checkou");
       await expect(frame(page).focusedScreen).toContainText("$ git checkou");
-      await page.keyboard.press("Control+Shift+Space");
-      await expect(page.getByTestId("completion")).toBeVisible();
     },
   },
   { name: "add-host", scenario: "ten-hosts", open: addHost },
@@ -130,6 +128,13 @@ export const SCREENS: readonly Screen[] = [
 async function shot(page: Page, name: string): Promise<void> {
   // Let transitions settle so the image shows the resting state.
   await page.waitForTimeout(250);
+  if (name.startsWith("completion-")) {
+    // A resize closes the cell-anchored list. Open it at the capture size.
+    await frame(page).terminalInput.press("Control+Shift+Space");
+    const checkout = page.getByTestId("completion").getByRole("button", { name: /^checkout/u });
+    await expect(checkout).toBeVisible();
+    await expect(checkout).toBeInViewport({ ratio: 1 });
+  }
   await page.screenshot({ path: `${OUT}/${name}.png` });
 }
 

@@ -30,7 +30,7 @@ use crate::ports::{
     SshConnector, TransferJob, TransferProgress, TunnelError, Upload,
 };
 #[cfg(test)]
-use crate::{Connections, LiveKey, SessionConfig};
+use crate::{Connections, SavedLiveKey, SessionConfig};
 
 #[derive(Debug, Clone)]
 struct Terminal {
@@ -797,7 +797,7 @@ impl LoginSource for NoLogins {
     fn live_key<'a>(
         &'a self,
         _: &'a tauminus_domain::HostId,
-    ) -> BoxFuture<'a, Result<LiveKey, String>> {
+    ) -> BoxFuture<'a, Result<SavedLiveKey, String>> {
         Box::pin(async { Err("no background login".into()) })
     }
 }

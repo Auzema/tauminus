@@ -4,9 +4,9 @@
 //! The text a pane tree is kept as in `state.db`, and the reader for the
 //! workspaces the webview kept in its own storage (ADR 0042).
 //!
-//! A tree is `{"version":1,"tree":…}`. A node is `{"pane":…}` or
-//! `{"split":{"direction","sizes","children"}}`; a pane is tagged by
-//! `kind`. A typed-in connection has no kind here: it was never written, so
+//! A tree is `{"version":1,"tree":…}`. A node is a split, a pane, or a
+//! named pane with an explicit name beside its launch. The launch is tagged
+//! by `kind`. A typed-in connection has no kind here: it was never written, so
 //! nothing read back can open one. A pane this build does not know, or a
 //! newer version, fails to decode and the use case shows a placeholder.
 
@@ -41,8 +41,18 @@ struct TreeFile {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 enum Node {
     Pane(Launch),
+    NamedPane {
+        name: String,
+        launch: Launch,
+    },
     Split {
         direction: DirectionRecord,
+        #[serde(
+            default,
+            rename = "focusedChild",
+            skip_serializing_if = "is_first_child"
+        )]
+        focused_child: u8,
         sizes: Vec<f64>,
         children: Vec<Node>,
     },
@@ -162,6 +172,14 @@ enum Launch {
     },
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_first_child(index: &u8) -> bool {
+    *index == 0
+}
+
 impl PaneTreeCodec for JsonPaneTrees {
     fn encode(&self, tree: &PaneTree) -> String {
         let file = TreeFile {
@@ -183,9 +201,17 @@ impl PaneTreeCodec for JsonPaneTrees {
 
 fn node_of(tree: &PaneTree) -> Node {
     match tree {
-        PaneTree::Pane(launch) => Node::Pane(launch_of(launch)),
+        PaneTree::Pane { launch, name: None } => Node::Pane(launch_of(launch)),
+        PaneTree::Pane {
+            launch,
+            name: Some(name),
+        } => Node::NamedPane {
+            name: name.clone(),
+            launch: launch_of(launch),
+        },
         PaneTree::Split {
             direction,
+            focused_child,
             sizes,
             children,
         } => Node::Split {
@@ -193,6 +219,7 @@ fn node_of(tree: &PaneTree) -> Node {
                 Direction::Row => DirectionRecord::Row,
                 Direction::Column => DirectionRecord::Column,
             },
+            focused_child: *focused_child,
             // A size that is not finite is written as an equal share; the
             // tree's check repairs the rest.
             sizes: sizes
@@ -283,9 +310,14 @@ fn launch_of(launch: &PaneLaunch) -> Launch {
 
 fn tree_of(node: Node) -> Result<PaneTree, String> {
     Ok(match node {
-        Node::Pane(launch) => PaneTree::Pane(launch_from(launch)?),
+        Node::Pane(launch) => PaneTree::pane(launch_from(launch)?),
+        Node::NamedPane { name, launch } => PaneTree::Pane {
+            launch: launch_from(launch)?,
+            name: Some(name),
+        },
         Node::Split {
             direction,
+            focused_child,
             sizes,
             children,
         } => PaneTree::Split {
@@ -293,6 +325,7 @@ fn tree_of(node: Node) -> Result<PaneTree, String> {
                 DirectionRecord::Row => Direction::Row,
                 DirectionRecord::Column => Direction::Column,
             },
+            focused_child,
             sizes,
             children: children
                 .into_iter()

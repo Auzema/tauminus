@@ -67,10 +67,13 @@ impl Dacl {
         let mut defaulted = 0;
         let mut acl: *mut ACL = ptr::null_mut();
         // SAFETY: sd is a valid security descriptor for the lifetime of descriptor.
-        if unsafe { GetSecurityDescriptorControl(sd, &raw mut control, &raw mut revision) } == 0
-            || unsafe {
-                GetSecurityDescriptorDacl(sd, &raw mut present, &raw mut acl, &raw mut defaulted)
-            } == 0
+        if unsafe { GetSecurityDescriptorControl(sd, &raw mut control, &raw mut revision) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: sd is still valid, and acl is set to point into it, not to new memory.
+        if unsafe {
+            GetSecurityDescriptorDacl(sd, &raw mut present, &raw mut acl, &raw mut defaulted)
+        } == 0
         {
             return Err(io::Error::last_os_error());
         }
@@ -163,6 +166,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn replacing_a_file_preserves_its_protected_dacl() {
         use tauminus_app::FileVersion;
         let folder = tempfile::tempdir().unwrap();

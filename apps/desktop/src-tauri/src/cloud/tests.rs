@@ -175,9 +175,8 @@ async fn a_preview_plans_against_what_another_window_saved_since() {
     assert_eq!(first.snapshot().await.hosts().count(), 1);
 }
 
-/// A book whose host `database` is at guard policy revision 3, over a file
-/// an older build (format 14, which keeps no revisions) wrote since: taking
-/// the file in would need a repair save. The file's bytes are returned.
+/// A book with the host `database`, over a file an older build (format
+/// 14) wrote since with another host added. The file's bytes are returned.
 async fn behind_a_legacy_file(file: &std::path::Path) -> (HostBook, Vec<u8>) {
     let book = HostBook::open(Arc::new(tauminus_store::JsonHostStore::new(
         file.to_owned(),
@@ -191,21 +190,6 @@ async fn behind_a_legacy_file(file: &std::path::Path) -> (HostBook, Vec<u8>) {
     );
     let id = host.id.clone();
     book.edit(|i| i.put_host(host)).await.unwrap();
-    for pattern in ["drop *", "rm -rf *"] {
-        book.edit(|i| {
-            let mut host = i.host(&id).unwrap().clone();
-            host.settings.guard = tauminus_domain::GuardSettings::new(
-                Some(true),
-                vec![],
-                vec![tauminus_domain::Pattern::parse(pattern).unwrap()],
-            )
-            .unwrap();
-            i.put_host(host)
-        })
-        .await
-        .unwrap();
-    }
-    assert_eq!(book.policy_revision(&id).await.unwrap().get(), 3);
     let legacy = format!(
         r#"{{"version":14,"hosts":[{{"id":"{}","label":"database","address":"db.internal"}},{{"id":"legacy-storage","label":"storage","address":"192.168.1.20"}}]}}"#,
         id.as_str()
@@ -215,7 +199,8 @@ async fn behind_a_legacy_file(file: &std::path::Path) -> (HostBook, Vec<u8>) {
 }
 
 /// A preview reads the file and writes nothing (ADR 0032), even when
-/// another build's older file would need its policy revisions repaired.
+/// another build wrote it in an older format. The book takes the file's list
+/// in, in memory.
 #[tokio::test]
 async fn a_preview_of_a_legacy_file_leaves_its_bytes() {
     let dir = std::env::temp_dir().join(format!("tauminus-cloud-legacy-{}", std::process::id()));
@@ -223,7 +208,6 @@ async fn a_preview_of_a_legacy_file_leaves_its_bytes() {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("hosts.json");
     let (book, legacy) = behind_a_legacy_file(&file).await;
-    let held = book.snapshot().await;
     let cloud = Cloud::with(Box::new(One), Box::new(|_| String::new()));
 
     let shown = list(&cloud, &book, ask(None)).await;
@@ -232,5 +216,5 @@ async fn a_preview_of_a_legacy_file_leaves_its_bytes() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(shown.unwrap().counts.add, 1);
     assert_eq!(bytes.unwrap(), legacy);
-    assert_eq!(book.snapshot().await, held);
+    assert_eq!(book.snapshot().await.hosts().count(), 2);
 }

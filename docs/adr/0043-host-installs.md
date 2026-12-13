@@ -1,6 +1,6 @@
 # ADR 0043: Installing tmux and Herdr Core on a host
 
-- Status: accepted, amended 2026-12-04 (the Homebrew path is manual only, accepted by the repository owner on 2026-12-04) and 2026-12-05 (Alpine, multicall layouts and FreeBSD are manual only, accepted by the repository owner on 2026-12-05), see the last sections
+- Status: accepted, amended 2026-12-04 (the Homebrew path is manual only, accepted by the repository owner on 2026-12-04) and 2026-12-05 (Alpine, multicall layouts and FreeBSD are manual only, accepted by the repository owner on 2026-12-05) and 2026-12-11 (the typed host name on a `prod` host is deferred to #814), see the last sections
 - Date: 2026-12-01
 
 ## Context
@@ -561,3 +561,11 @@ command.
 
 Unchanged: the other managers of the table, the refusal for a manual or unowned tmux, MacPorts on
 macOS (whose process listing is the BSD one), and Herdr Core.
+
+## Amendment: the typed host name is deferred to #814
+
+Amended 2026-12-11 for issue #815, which takes the prod guard out of the first
+release. A host tagged `prod` no longer asks for the typed host name before an
+install, and the plan carries no guard policy revision; both return with
+[#814](https://github.com/KKloudTarus/tauminus/issues/814). The dialog, the
+plan digest and the single-use claim are unchanged.

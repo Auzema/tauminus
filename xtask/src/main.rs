@@ -217,14 +217,31 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "zeroize",
         ],
     ),
-    // The helper that runs on a guarded host (ADR 0045): a binary of its
-    // own that reuses the domain's guard and depends on no adapter, the app
-    // crate or an async runtime. nix: peer credentials, flock and umask
-    // through safe wrappers. serde and serde_json: the strict wire format.
-    // sha2: the spool's command digests and the helper's own hash.
+    // The helper that runs on a host for agent status, the journal,
+    // supervised Codex and agent runs (ADR 0045): a binary of its own that
+    // depends on no adapter, the app crate or an async runtime. nix: peer
+    // credentials, flock and umask through safe wrappers. rustix provides
+    // Linux pidfds and socket messages with owned descriptors. serde and
+    // serde_json: the journal and the Codex app-server messages. sha2: the
+    // run ticket digest. On Windows only: windows-sys for the job object,
+    // the socket folder's ACL and the pinned Codex image, uds_windows for the
+    // AF_UNIX socket supervised Codex talks over, and getrandom for that
+    // socket's unguessable name. embed-resource, a Windows build
+    // dependency, compiles the helper's version information (ADR 0033).
     (
         "tauminus-guard",
-        &["nix", "serde", "serde_json", "sha2", "tauminus-domain"],
+        &[
+            "embed-resource",
+            "getrandom",
+            "nix",
+            "rustix",
+            "serde",
+            "serde_json",
+            "sha2",
+            "tauminus-domain",
+            "uds_windows",
+            "windows-sys",
+        ],
     ),
 ];
 
@@ -328,6 +345,7 @@ const ADAPTERS: &[&str] = &[
     "tauminus-fido",
     "tauminus-forge",
     "tauminus-import",
+    "tauminus-managed",
     "tauminus-mosh",
     "tauminus-presence",
     "tauminus-pty",
@@ -351,6 +369,7 @@ const LEAVES: &[&str] = &[
 
 /// Edges where one transport is built on another: `(from, to)` (ADR 0003).
 const COMPOSITION_EDGES: &[(&str, &str)] = &[
+    ("tauminus-managed", "tauminus-cloud"),
     ("tauminus-ssh", "tauminus-pty"),
     ("tauminus-ssh", "tauminus-mosh"),
     ("tauminus-mosh", "tauminus-pty"),
@@ -472,6 +491,7 @@ mod tests {
             { "name": "tauminus-guard", "dependencies": [
                 { "name": "tauminus-domain", "kind": null },
                 { "name": "nix", "kind": null },
+                { "name": "rustix", "kind": null, "target": "cfg(target_os = \"linux\")" },
             ] },
         ] })
     }
@@ -655,6 +675,7 @@ mod tests {
     #[test]
     fn the_listed_adapter_edges_pass() {
         let edges = [
+            ("tauminus-managed", "tauminus-cloud"),
             ("tauminus-ssh", "tauminus-pty"),
             ("tauminus-ssh", "tauminus-mosh"),
             ("tauminus-ssh", "tauminus-fido"),

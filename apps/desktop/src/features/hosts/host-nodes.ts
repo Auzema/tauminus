@@ -12,14 +12,14 @@ import type { HostView } from "@/ipc/index.ts";
 
 import type { HostNode, TabRef } from "./host-tree.ts";
 import { unlistedHosts } from "./host-tree.ts";
-import type { HostsState } from "./hosts-store.ts";
+import { type HostsState, isProd } from "./hosts-store.ts";
 
 export const THIS_COMPUTER = "This computer";
 
 const LOCAL: HostNode = {
   id: null,
   label: THIS_COMPUTER,
-  guarded: false,
+  prod: false,
   saved: undefined,
 };
 
@@ -80,7 +80,7 @@ export function hostNodes({
     ? unlistedHosts(new Set(saved.map((host) => host.id)), tabs).map((id): HostNode => ({
         id,
         label: hostLabels.get(id) ?? "Saved host",
-        guarded: false,
+        prod: false,
         saved: undefined,
         gone: why,
       }))
@@ -90,7 +90,7 @@ export function hostNodes({
     ...listed.map((host): HostNode => ({
       id: host.id,
       label: host.label,
-      guarded: host.guarded,
+      prod: isProd(host),
       saved: host,
     })),
     ...gone,

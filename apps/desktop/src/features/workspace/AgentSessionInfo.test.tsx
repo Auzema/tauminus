@@ -47,7 +47,7 @@ it("explains the agent in the open tab as reports arrive and the connection goes
       .getByRole("tablist")
       .getByRole("button", { name: /^More actions/ })
       .click();
-    await page.getByRole("menuitem", { name: "Session info" }).click();
+    await page.getByRole("menuitem", { name: "Session Info" }).click();
     const section = page.getByRole("region", { name: "Agent status" });
     await vi.waitFor(() =>
       expect(section.element().textContent).toContain("Status shows Unknown until one reports."),

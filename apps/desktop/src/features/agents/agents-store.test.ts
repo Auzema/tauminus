@@ -231,30 +231,6 @@ describe("AgentsStore", () => {
     }
   });
 
-  it("keeps the cancel timeout when the broker publishes a permission", async () => {
-    vi.useFakeTimers();
-    const client = new FakeAgents();
-    const store = new AgentsStore(client);
-    try {
-      store.start();
-      const { key } = session("$1", 1);
-      client.restore(key, "codex");
-      client.report(key, { activity: "working" });
-      const reason = vi.fn<(message: string) => void>();
-      await store.cancel(key, reason);
-      vi.advanceTimersByTime(9_000);
-      client.publishHeldPermission(key);
-      vi.advanceTimersByTime(1_000);
-      expect(reason).toHaveBeenCalledExactlyOnceWith(
-        "Cancel not confirmed: no response from the agent within 10 seconds",
-      );
-      expect(store.getSnapshot().needsInput).toBe(1);
-    } finally {
-      store.dispose();
-      vi.useRealTimers();
-    }
-  });
-
   it("takes every row the fake streams and groups them", async () => {
     const fake = new FakeAgents();
     const store = new AgentsStore(fake);
@@ -459,5 +435,31 @@ describe("AgentsStore", () => {
     await settle();
     expect(store.getSnapshot().error).toBe("nope");
     expect(store.getSnapshot().loaded).toBe(true);
+  });
+
+  it("opens the stream again on Retry after a rejection, and only then", async () => {
+    let fails = true;
+    let lists = 0;
+    class FlakyAgents extends FakeAgents {
+      override list(): Promise<() => void> {
+        lists += 1;
+        return fails ? Promise.reject(new Error("nope")) : Promise.resolve(() => {});
+      }
+    }
+    const store = new AgentsStore(new FlakyAgents());
+    store.retry();
+    expect(lists).toBe(0);
+    store.start();
+    await settle();
+    fails = false;
+    store.retry();
+    expect(store.getSnapshot()).toMatchObject({ loaded: false, error: undefined });
+    await settle();
+    expect(lists).toBe(2);
+    expect(store.getSnapshot().error).toBeUndefined();
+    // The stream is open: Retry does nothing more.
+    store.retry();
+    expect(lists).toBe(2);
+    store.dispose();
   });
 });

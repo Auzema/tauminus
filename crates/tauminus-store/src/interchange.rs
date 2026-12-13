@@ -48,7 +48,6 @@ pub fn hosts_to_json(inventory: &Inventory) -> Result<Vec<u8>, String> {
 /// A record that is not valid on its own, or more hosts or groups than
 /// the limits.
 pub fn hosts_from_json(bytes: &[u8]) -> Result<(Inventory, Vec<Repair>), String> {
-    // A wire object holds no policy revision; each device numbers its own.
     let crate::format::Parts {
         groups,
         hosts,
@@ -134,6 +133,8 @@ pub fn hosts_version(bytes: &[u8]) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use tauminus_domain::{Group, GroupId, Host, HostId, HostName, Label, Snippet, SnippetId};
 
     use super::*;
@@ -194,29 +195,8 @@ mod tests {
         let read = snippets_from_json(&upgraded).unwrap();
         assert_eq!(read.get(&id).unwrap().description(), "Working directory");
         assert_eq!(
-            read.get(&id).unwrap().command(&Default::default()).unwrap(),
+            read.get(&id).unwrap().command(&BTreeMap::new()).unwrap(),
             "pwd\r"
-        );
-    }
-
-    /// Each device numbers its own policies: the wire carries no revision,
-    /// and a list read from it has every host at the first.
-    #[test]
-    fn the_wire_carries_no_policy_revision() {
-        let mut inventory = host_with_rule(None);
-        let id = HostId::parse("h1").unwrap();
-        let revision = tauminus_domain::PolicyRevision::new(9).unwrap();
-        inventory.set_policy_revision(&id, revision).unwrap();
-        let bytes = hosts_to_json(&inventory).unwrap();
-        assert!(
-            !String::from_utf8(bytes.clone())
-                .unwrap()
-                .contains("policyRevision")
-        );
-        let (read, _) = hosts_from_json(&bytes).unwrap();
-        assert_eq!(
-            read.policy_revision(&id).unwrap(),
-            tauminus_domain::PolicyRevision::FIRST
         );
     }
 
@@ -264,7 +244,7 @@ mod tests {
         // keeps the build's version.
         let bytes = hosts_to_json(&host_with_rule(None)).unwrap();
         assert_eq!(hosts_version(&bytes), Some(12));
-        assert_eq!(HOSTS_VERSION, 19);
+        assert_eq!(HOSTS_VERSION, 20);
     }
 
     #[test]

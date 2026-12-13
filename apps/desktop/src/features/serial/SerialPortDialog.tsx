@@ -6,6 +6,7 @@ import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from 
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
+import { Select } from "@/design/Select.tsx";
 
 import type {
   EncodingSpec,
@@ -151,82 +152,70 @@ export function SerialPortDialog({
           </ul>
         )}
         <div className="grid grid-cols-2 gap-2">
-          <label className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1" htmlFor={`${formId}-baud`}>
             Speed (baud)
-            <select
-              className="tm-input"
-              value={baud}
-              onChange={(e) => setBaud(Number(e.target.value))}
-            >
-              {rates.map((rate) => (
-                <option key={rate} value={rate}>
-                  {rate}
-                </option>
-              ))}
-            </select>
+            <Select
+              id={`${formId}-baud`}
+              value={String(baud)}
+              options={rates.map((rate) => ({ value: String(rate), label: String(rate) }))}
+              onChange={(v) => setBaud(Number(v))}
+            />
           </label>
-          <label className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1" htmlFor={`${formId}-bits`}>
             Data bits
-            <select
-              className="tm-input"
-              value={dataBits}
-              onChange={(e) => setDataBits(Number(e.target.value))}
-            >
-              {[8, 7, 6, 5].map((bits) => (
-                <option key={bits} value={bits}>
-                  {bits}
-                </option>
-              ))}
-            </select>
+            <Select
+              id={`${formId}-bits`}
+              value={String(dataBits)}
+              options={[8, 7, 6, 5].map((bits) => ({ value: String(bits), label: String(bits) }))}
+              onChange={(v) => setDataBits(Number(v))}
+            />
           </label>
-          <label className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1" htmlFor={`${formId}-parity`}>
             Parity
-            <select
-              className="tm-input"
+            <Select
+              id={`${formId}-parity`}
               value={parity}
-              onChange={(e) => setParity(parityChoice(e.target.value))}
-            >
-              <option value="none">None</option>
-              <option value="odd">Odd</option>
-              <option value="even">Even</option>
-            </select>
+              options={[
+                { value: "none", label: "None" },
+                { value: "odd", label: "Odd" },
+                { value: "even", label: "Even" },
+              ]}
+              onChange={(v) => setParity(parityChoice(v))}
+            />
           </label>
-          <label className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1" htmlFor={`${formId}-stop`}>
             Stop bits
-            <select
-              className="tm-input"
-              value={stopBits}
-              onChange={(e) => setStopBits(Number(e.target.value))}
-            >
-              <option value={1}>1</option>
-              <option value={2}>2</option>
-            </select>
+            <Select
+              id={`${formId}-stop`}
+              value={String(stopBits)}
+              options={[
+                { value: "1", label: "1" },
+                { value: "2", label: "2" },
+              ]}
+              onChange={(v) => setStopBits(Number(v))}
+            />
           </label>
-          <label className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1" htmlFor={`${formId}-flow`}>
             Flow control
-            <select
-              className="tm-input"
+            <Select
+              id={`${formId}-flow`}
               value={flow}
-              onChange={(e) => setFlow(flowChoice(e.target.value))}
-            >
-              <option value="none">None</option>
-              <option value="software">XON/XOFF</option>
-              <option value="hardware">RTS/CTS</option>
-            </select>
+              options={[
+                { value: "none", label: "None" },
+                { value: "software", label: "XON/XOFF" },
+                { value: "hardware", label: "RTS/CTS" },
+              ]}
+              onChange={(v) => setFlow(flowChoice(v))}
+            />
           </label>
-          <label className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1" htmlFor={`${formId}-charset`}>
             Character set
-            <select
-              className="tm-input"
+            <Select
+              id={`${formId}-charset`}
               value={encoding}
-              onChange={(e) => setEncoding(encodingChoice(e.target.value))}
-            >
-              {ENCODINGS.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
+              options={ENCODINGS.map((name) => ({ value: name, label: name }))}
+              onChange={(v) => setEncoding(encodingChoice(v))}
+            />
           </label>
         </div>
       </form>

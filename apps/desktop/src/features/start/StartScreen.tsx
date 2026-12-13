@@ -53,11 +53,11 @@ export function StartScreen({ shell }: { shell: Workbench }) {
   return (
     <Region
       aria-label={embedded ? undefined : "Start"}
-      className="flex min-h-0 flex-1 justify-center overflow-auto bg-background px-4 pt-14 pb-4"
+      className="flex min-h-0 flex-1 justify-center overflow-auto bg-background px-3 pt-14 pb-3"
     >
       <div className="w-full max-w-[640px]">
-        <h2 className="mb-0.5 text-[15px] font-semibold">Start</h2>
-        <p className="mb-4 text-[13px] text-muted">
+        <h2 className="mb-0.5 text-[14px] font-semibold">Start</h2>
+        <p className="mb-3 text-[12px] text-muted">
           Pick up where you left off, or open something new.
         </p>
         <Way
@@ -66,7 +66,7 @@ export function StartScreen({ shell }: { shell: Workbench }) {
           text="A shell on This computer in your home folder. No account or SSH needed."
           action={
             <Button
-              size="sm"
+              className={START_ACTION}
               // The first way in takes the keyboard when Start opens.
               // oxlint-disable-next-line jsx-a11y/no-autofocus -- Start is opened on purpose and replaces the work area
               autoFocus
@@ -85,7 +85,7 @@ export function StartScreen({ shell }: { shell: Workbench }) {
           text="Add an SSH host to connect to. Or import hosts from ~/.ssh/config."
           action={
             <Button
-              size="sm"
+              className={START_ACTION}
               onClick={() => {
                 shell.savedWorkspaces.closeStart(false);
                 run("hosts.add");
@@ -100,13 +100,13 @@ export function StartScreen({ shell }: { shell: Workbench }) {
           title="Open project"
           text="Recent projects across hosts."
           action={
-            <Button size="sm" onClick={() => run("palette.projects")}>
+            <Button className={START_ACTION} onClick={() => run("palette.projects")}>
               Browse…
             </Button>
           }
         >
           {recents.kind === "failed" ? (
-            <p className="mt-1 text-[13px] text-muted">
+            <p className="mt-1 text-[12px] text-muted">
               Recent projects could not be read: {recents.message}
             </p>
           ) : rows.length > 0 ? (
@@ -115,7 +115,7 @@ export function StartScreen({ shell }: { shell: Workbench }) {
                 <li key={project.id}>
                   <button
                     type="button"
-                    className="flex w-full items-baseline gap-2 rounded-sm px-1 py-1 text-left text-[13px] hover:bg-hover focus-visible:bg-hover"
+                    className="flex w-full items-baseline gap-1.5 rounded-sm px-1 py-1 text-left text-[12px] hover:bg-hover focus-visible:bg-hover"
                     onClick={() => {
                       shell.savedWorkspaces.closeStart(false);
                       shell.tabs.selectProject(project);
@@ -123,7 +123,7 @@ export function StartScreen({ shell }: { shell: Workbench }) {
                     }}
                   >
                     <span className="truncate">{project.name}</span>
-                    <span className="truncate font-mono text-[12px] text-muted">
+                    <span className="truncate text-[11px] text-muted">
                       {project.path} on {where}
                     </span>
                   </button>
@@ -133,11 +133,11 @@ export function StartScreen({ shell }: { shell: Workbench }) {
           ) : null}
           {recents.kind === "ready" &&
             (listProblem ? (
-              <p className="mt-1 text-[13px] text-muted">
+              <p className="mt-1 text-[12px] text-muted">
                 Some recent projects may be missing: {listProblem}
               </p>
             ) : rows.length === 0 && !listsLoading ? (
-              <p className="mt-1 text-[13px] text-muted">No recent projects yet.</p>
+              <p className="mt-1 text-[12px] text-muted">No recent projects yet.</p>
             ) : null)}
         </Way>
         <Way
@@ -146,7 +146,7 @@ export function StartScreen({ shell }: { shell: Workbench }) {
           text="Reopen the tabs and panes this device kept when the app last closed."
           action={
             <Button
-              size="sm"
+              className={START_ACTION}
               disabled={unavailable !== undefined}
               {...(unavailable ? { reason: unavailable } : {})}
               onClick={() => void shell.savedWorkspaces.restoreSession()}
@@ -155,9 +155,9 @@ export function StartScreen({ shell }: { shell: Workbench }) {
             </Button>
           }
         >
-          {note && <output className="mt-1 block text-[13px] text-muted">{note}.</output>}
+          {note && <output className="mt-1 block text-[12px] text-muted">{note}.</output>}
         </Way>
-        <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3 text-[13px] text-muted">
+        <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2 text-[12px] text-muted">
           <span>
             {shell.settings.launchMode === "restore"
               ? "Launch restores the last workspace."
@@ -167,7 +167,7 @@ export function StartScreen({ shell }: { shell: Workbench }) {
           <Button
             size="sm"
             variant="ghost"
-            className="ml-auto"
+            className="ml-auto px-1 text-[12px] font-normal text-muted hover:text-foreground"
             onClick={() => shell.savedWorkspaces.closeStart()}
           >
             Close
@@ -190,6 +190,9 @@ function focusWork(shell: Workbench): void {
   });
 }
 
+/** A Start action, as the reference draws it: a full-height control in regular weight. */
+const START_ACTION = "px-2 text-[12px] font-normal";
+
 /** One way in: an icon, what it does, its action, and what it lists. */
 function Way({
   icon,
@@ -208,14 +211,14 @@ function Way({
   return (
     <section
       aria-labelledby={heading}
-      className="grid grid-cols-[20px_1fr_auto] gap-x-3 gap-y-1 border-t border-line py-3"
+      className="grid grid-cols-[20px_1fr_auto] gap-x-2 gap-y-1 border-t border-line py-2"
     >
-      <span className="mt-0.5 text-muted">{icon}</span>
+      <span className="mt-0.5 text-muted [&_svg]:size-4">{icon}</span>
       <div className="min-w-0">
-        <h3 id={heading} className="text-[14px] font-semibold">
+        <h3 id={heading} className="text-[13px] font-semibold">
           {title}
         </h3>
-        <p className="mt-0.5 text-[13px] text-muted">{text}</p>
+        <p className="mt-0.5 text-[12px] text-muted">{text}</p>
       </div>
       <div className="self-start">{action}</div>
       {children && <div className="col-start-2 col-end-4 min-w-0">{children}</div>}

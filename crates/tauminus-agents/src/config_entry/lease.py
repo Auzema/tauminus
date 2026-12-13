@@ -9,18 +9,17 @@ import subprocess
 import sys
 import tempfile
 
-if sys.platform == 'darwin':
-    # XNU F_SETLEASE defaults to one expected open for a write lease.
-    set_lease = 106
-elif sys.platform.startswith('linux') and hasattr(fcntl, 'F_SETLEASE'):
-    set_lease = fcntl.F_SETLEASE
-else:
+# Only Linux grants an unprivileged process an exclusive write lease. XNU
+# answers F_SETLEASE with EPERM unless the caller holds Apple's private
+# com.apple.private.vfs.file-leases entitlement, which no host tool on macOS
+# has, so a Mac refuses here like any other host without lease support.
+if not (sys.platform.startswith('linux') and hasattr(fcntl, 'F_SETLEASE')):
     sys.exit(9)
 
 
 def acquire_exclusive(original):
     try:
-        fcntl.fcntl(original, set_lease, fcntl.F_WRLCK)
+        fcntl.fcntl(original, fcntl.F_SETLEASE, fcntl.F_WRLCK)
     except OSError as error:
         sys.exit(8 if error.errno in (errno.EAGAIN, errno.EBUSY) else 9)
 
@@ -28,43 +27,14 @@ def acquire_exclusive(original):
 def access_controls(file):
     fd = file.fileno()
     info = os.fstat(fd)
-    if sys.platform == "darwin":
-        import ctypes
-        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-        lib.acl_get_fd_np.argtypes = (ctypes.c_int, ctypes.c_int)
-        lib.acl_get_fd_np.restype = ctypes.c_void_p
-        lib.acl_size.argtypes = (ctypes.c_void_p,)
-        lib.acl_size.restype = ctypes.c_ssize_t
-        lib.acl_copy_ext.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ssize_t)
-        lib.acl_copy_ext.restype = ctypes.c_ssize_t
-        lib.acl_free.argtypes = (ctypes.c_void_p,)
-        acl = lib.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED
-        if acl:
-            try:
-                size = lib.acl_size(acl)
-                if size < 0:
-                    sys.exit(9)
-                buffer = ctypes.create_string_buffer(size)
-                count = lib.acl_copy_ext(buffer, acl, size)
-                if count < 0:
-                    sys.exit(9)
-                policy = buffer.raw
-            finally:
-                lib.acl_free(acl)
-        elif ctypes.get_errno() in (errno.ENOENT, errno.ENOTSUP):
-            policy = None
-        else:
-            sys.exit(9)
-    else:
-        # POSIX ACL mask bits overlap the group mode bits. Compare the actual
-        # entries and security labels, even when st_mode is unchanged.
-        policy = {
-            name: os.getxattr(fd, name)
-            for name in os.listxattr(fd)
-            if name == "system.posix_acl_access" or name.startswith("security.")
-        }
-    return (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid,
-            getattr(info, "st_flags", 0), policy)
+    # POSIX ACL mask bits overlap the group mode bits. Compare the actual
+    # entries and security labels, even when st_mode is unchanged.
+    policy = {
+        name: os.getxattr(fd, name)
+        for name in os.listxattr(fd)
+        if name == "system.posix_acl_access" or name.startswith("security.")
+    }
+    return stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid, policy
 
 
 if len(sys.argv) == 2:
