@@ -115,16 +115,16 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if(!in_paste && (byte==1 || byte==5 || byte==21)){
+                    if(byte==5){
+                        while(cursor<n && input[cursor]!='\n')cursor++;
+                        continue;
+                    }
                     struct winsize size;
                     if(ioctl(STDIN_FILENO,TIOCGWINSZ,&size) || size.ws_col<=4)return 98;
                     size_t width=size.ws_col-4;
                     size_t start=cursor;
                     while(start && input[start-1]!='\n')start--;
                     while(start+width<cursor || (start+width==cursor && cursor<n && input[cursor]!='\n'))start+=width;
-                    if(byte==5){
-                        while(cursor<n && cursor<start+width && input[cursor]!='\n')cursor++;
-                        continue;
-                    }
                     if(byte==21){
                         memmove(input+start,input+cursor,n-cursor);
                         n-=cursor-start;
@@ -226,6 +226,7 @@ fn register_fixture_cli(app: &tauri::App<tauri::test::MockRuntime>, executable: 
                 name: "claude".into(),
                 path: executable.to_str().unwrap().into(),
                 version: Some("2.1.286".into()),
+                distro_id: None,
                 signed_in: SignIn::Unknown,
                 login: false,
                 args: vec![],
@@ -392,7 +393,7 @@ def hold_stop():
     while not pathlib.Path("release-note-stop").exists():
         if time.monotonic()>=deadline: raise TimeoutError("waiting for note check")
         time.sleep(.01)
-if case=="wrapped-ctrl-u-overlap" and body=="wait for note check":
+if case in ("wrapped-ctrl-u-overlap","wrapped-ctrl-e-overlap") and body=="wait for note check":
     held=json.loads(pathlib.Path("held-stop.json").read_text())
     notify(held)
     notify(held)
@@ -403,7 +404,8 @@ with transcript.open("a") as f:
 pathlib.Path("fixture-index").write_text(json.dumps(dict(record=record,key=key)))
 if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Path("missing-stop").exists():
     event=dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)
-    if body=="hold first Stop" or (case=="wrapped-ctrl-u-overlap" and body=="x"*116):
+    if (body=="hold first Stop" or (case=="wrapped-ctrl-u-overlap" and body=="x"*116)
+            or (case=="wrapped-ctrl-e-overlap" and body=="x"*115+"\\q")):
         pathlib.Path("held-stop.json").write_text(json.dumps(event))
     elif body=="release overlapping Stops":
         held=json.loads(pathlib.Path("held-stop.json").read_text())
@@ -546,6 +548,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "first-changed",
         "first-queued-busy",
         "first-queued-changed",
+        "first-queued-chat",
         "multiline-raw",
         "escaped-enter",
         "escaped-enter-backspace",
@@ -561,11 +564,13 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-ctrl-u-exact",
         "idle-ctrl-u-wide",
         "wrapped-ctrl-u-overlap",
+        "wrapped-ctrl-e-overlap",
         "idle-ctrl-u-at-limit",
         "idle-ctrl-u-clipped",
         "idle-ctrl-u-second-line",
         "idle-ctrl-u-second-line-home",
         "idle-ctrl-a",
+        "idle-ctrl-a-refused",
         "notes-pending-stop",
         "escaped-enter-cap-below",
         "escaped-enter-cap-above",

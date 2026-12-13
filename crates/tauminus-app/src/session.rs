@@ -23,6 +23,7 @@ use crate::ports::{
 };
 
 mod chat_input;
+pub(crate) use chat_input::PasteDelivery;
 pub use chat_input::{CHAT_TURN_LIMIT, ChatInput, SubmittedPrompt};
 
 /// Limits and timings for terminal sessions.
@@ -553,6 +554,22 @@ impl SessionManager {
         text: String,
         nonblocking: bool,
         check: (crate::ports::BeginWrite, crate::ports::ReportWrite),
+        complete: Option<crate::ports::ReportComplete>,
+    ) -> Result<bool, SessionError> {
+        let (begin, report) = check;
+        self.admit_guarded_text(id, permit, text, nonblocking, (|_| begin, report), complete)
+    }
+
+    pub(crate) fn admit_guarded_text(
+        &self,
+        id: SessionId,
+        permit: mpsc::OwnedPermit<TerminalInput>,
+        text: String,
+        nonblocking: bool,
+        check: (
+            impl FnOnce(Option<PasteDelivery>) -> crate::ports::BeginWrite,
+            crate::ports::ReportWrite,
+        ),
         mut complete: Option<crate::ports::ReportComplete>,
     ) -> Result<bool, SessionError> {
         let interrupt = text.contains(char::from(3));
@@ -565,14 +582,15 @@ impl SessionManager {
             if input.is_closed() {
                 return Err(SessionError::NotFound(id));
             }
-            let paste_delivered = control
+            let paste = control
                 .chat_input
                 .as_ref()
-                .and_then(|chat| chat.paste_completion(&text, &mut complete));
+                .and_then(|_| ChatInput::paste_completion(&text, &mut complete));
+            let (begin, report) = check;
             let Some(delivery) = InputDelivery::reserve_with_completion(
                 &control.pending_writes,
                 nonblocking,
-                Some(check),
+                Some((begin(paste.clone()), report)),
                 complete,
             ) else {
                 return Ok(false);
@@ -582,7 +600,7 @@ impl SessionManager {
             }
             let message = TerminalInput::Text(text);
             if let Some(chat) = &control.chat_input
-                && !chat.record_delivery(&message, paste_delivered)
+                && !chat.record_delivery(&message, paste)
             {
                 return Err(SessionError::NotFound(id));
             }

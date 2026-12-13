@@ -5,8 +5,8 @@
 use crate::ports::{ReportComplete, TerminalInput};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use tauminus_domain::TerminalSize;
 
 mod raw_draft;
@@ -37,6 +37,21 @@ enum Phase {
     Retired,
 }
 
+enum PasteOutcome {
+    Refused,
+    Complete,
+    Incomplete,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PasteDelivery(Arc<OnceLock<PasteOutcome>>);
+
+impl PasteDelivery {
+    pub(crate) fn refused(&self) {
+        let _ = self.0.set(PasteOutcome::Refused);
+    }
+}
+
 #[derive(Default)]
 struct Input {
     phase: Phase,
@@ -47,7 +62,7 @@ struct Input {
     pending_stops: u64,
     raw_draft: RawDraft,
     raw_keys: vte::Parser,
-    paste_delivered: Option<Arc<AtomicBool>>,
+    pending_paste: Option<(PasteDelivery, RawDraft)>,
     uncertain: bool,
     touched: bool,
     parser: vte::Parser,
@@ -55,6 +70,32 @@ struct Input {
 }
 
 impl Input {
+    // Keep the original phase until the writer decides. Never restore a phase:
+    // other input, conflicting evidence or retirement may already have changed it.
+    fn settle_paste(&mut self, intervening_input: bool) {
+        let Some((delivery, before)) = self
+            .pending_paste
+            .take_if(|(delivery, _)| intervening_input || delivery.0.get().is_some())
+        else {
+            return;
+        };
+        match delivery.0.get() {
+            Some(PasteOutcome::Refused) => {
+                self.raw_draft = before;
+                return;
+            }
+            Some(PasteOutcome::Complete) => {}
+            Some(PasteOutcome::Incomplete) | None => self.raw_draft.forget_prefix(),
+        }
+        if !matches!(self.phase, Phase::Retired) {
+            self.phase = Phase::Ambiguous;
+        }
+    }
+
+    fn has_submission(&self) -> bool {
+        self.pending_paste.is_none() && matches!(self.phase, Phase::Complete)
+    }
+
     fn raw_turn(&self) -> Option<u64> {
         (!self.uncertain
             && self.pending_stops == 0
@@ -86,6 +127,12 @@ impl std::fmt::Debug for ChatInput {
 }
 
 impl ChatInput {
+    fn state(&self) -> MutexGuard<'_, Input> {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.settle_paste(false);
+        state
+    }
+
     pub fn new(size: TerminalSize) -> Self {
         Self(Mutex::new(Input {
             raw_draft: RawDraft::new(size),
@@ -95,7 +142,7 @@ impl ChatInput {
 
     /// The PTY output pump observes queries before exposing their bytes to the view.
     pub(super) fn output(&self, bytes: &[u8]) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
         if matches!(state.phase, Phase::Ambiguous | Phase::Retired) {
             return;
         }
@@ -110,7 +157,7 @@ impl ChatInput {
 
     /// Only xterm's response-specific input path can answer a pending query.
     pub(super) fn record_reply(&self, msg: &TerminalInput) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
         if !state.admit() {
             return false;
         }
@@ -127,16 +174,23 @@ impl ChatInput {
     /// A guarded paste can be refused after queue admission. Only trust its
     /// effect on the cursor once the transport has written the complete frame.
     pub(super) fn paste_completion(
-        &self,
         text: &str,
         complete: &mut Option<ReportComplete>,
-    ) -> Option<Arc<AtomicBool>> {
-        text.strip_prefix("\x1b[200~")?.strip_suffix("\x1b[201~")?;
-        let delivered = Arc::new(AtomicBool::new(false));
-        let mark = Arc::clone(&delivered);
+    ) -> Option<PasteDelivery> {
+        let body = text.strip_prefix("\x1b[200~")?.strip_suffix("\x1b[201~")?;
+        if body.contains('\x1b') {
+            return None;
+        }
+        let delivered = PasteDelivery::default();
+        let mark = delivered.clone();
         let previous = complete.take();
         *complete = Some(Box::new(move |sent| {
-            mark.store(sent, Ordering::Release);
+            // A failed completion may have written a partial frame.
+            let _ = mark.0.set(if sent {
+                PasteOutcome::Complete
+            } else {
+                PasteOutcome::Incomplete
+            });
             if let Some(report) = previous {
                 report(sent);
             }
@@ -151,9 +205,9 @@ impl ChatInput {
     pub(super) fn record_delivery(
         &self,
         msg: &TerminalInput,
-        delivered: Option<Arc<AtomicBool>>,
+        delivered: Option<PasteDelivery>,
     ) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
         if !state.admit() {
             return false;
         }
@@ -162,9 +216,13 @@ impl ChatInput {
             TerminalInput::Text(v) => v.as_bytes(),
             TerminalInput::Resize(size) => {
                 state.raw_draft.resize(*size);
+                if let Some((_, before)) = &mut state.pending_paste {
+                    before.resize(*size);
+                }
                 return true;
             }
             _ => {
+                state.pending_paste = None;
                 state.phase = Phase::Ambiguous;
                 state.uncertain = true;
                 return true;
@@ -176,17 +234,15 @@ impl ChatInput {
             .strip_prefix(b"\x1b[200~")
             .and_then(|s| s.strip_suffix(b"\x1b[201~"));
         if !data.is_empty() {
-            if state
-                .paste_delivered
-                .take()
-                .is_some_and(|sent| !sent.load(Ordering::Acquire))
-            {
-                state.raw_draft.forget_prefix();
-            }
-            state.paste_delivered = delivered;
+            state.settle_paste(true);
         }
         if let Some(body) = paste.filter(|body| !body.contains(&0x1b)) {
+            state.pending_paste = delivered.map(|delivery| (delivery, state.raw_draft.clone()));
             state.raw_draft.paste(body);
+            if state.pending_paste.is_some() {
+                // A refused frame never reaches the editor, including its ESC.
+                return true;
+            }
         } else {
             state.touched |= !data.is_empty();
             let Input {
@@ -236,7 +292,8 @@ impl ChatInput {
     /// Account for one distinct launch-scoped Stop. Raw may queue prompts, while a
     /// destructive handoff also requires ordered prompts and verified saved messages.
     pub fn acknowledge(&self) {
-        let mut s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut s = self.state();
+        s.settle_paste(true);
         s.raw_epoch = s.raw_epoch.saturating_add(1);
         if let Some(pending) = s.pending_stops.checked_sub(1) {
             s.pending_stops = pending;
@@ -252,7 +309,8 @@ impl ChatInput {
 
     /// Conflicting or malformed evidence cannot authorize a paste or a handoff.
     pub fn invalidate_raw_turn(&self) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
+        state.pending_paste = None;
         state.uncertain = true;
         if !matches!(state.phase, Phase::Retired) {
             state.phase = Phase::Ambiguous;
@@ -262,7 +320,7 @@ impl ChatInput {
     /// Revalidate any lease obtained before a repeated Stop narrowed the known
     /// process ancestry. It supplies no credit for another pending submission.
     pub fn replay_stop(&self) {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
         if state.admit() {
             state.raw_epoch = state.raw_epoch.saturating_add(1);
         }
@@ -271,24 +329,19 @@ impl ChatInput {
     /// Epoch zero denotes an untouched launch. A completed turn is independent of
     /// whether its input could be reconstructed for a destructive Chat handoff.
     pub fn raw_turn(&self) -> Option<u64> {
-        let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        s.raw_turn()
+        self.state().raw_turn()
     }
 
     pub(super) fn with_raw_turn<T>(&self, epoch: u64, action: impl FnOnce() -> T) -> Option<T> {
-        let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let s = self.state();
         (s.raw_turn() == Some(epoch)).then(action)
     }
 
     pub fn permanently_unavailable(&self) -> bool {
-        matches!(
-            self.0.lock().unwrap_or_else(PoisonError::into_inner).phase,
-            Phase::Ambiguous | Phase::Retired
-        )
+        matches!(self.state().phase, Phase::Ambiguous | Phase::Retired)
     }
     pub fn has_submission(&self) -> bool {
-        let s = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        matches!(s.phase, Phase::Complete)
+        self.state().has_submission()
     }
     /// Verify a bounded snapshot without blocking the PTY pump or writers. The child
     /// calls `claim` after checking the suspended process, immediately before signalling
@@ -299,8 +352,8 @@ impl ChatInput {
         end: impl FnOnce(&[SubmittedPrompt], &mut dyn FnMut() -> bool) -> bool,
     ) -> bool {
         let (revision, turns) = {
-            let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if !matches!(state.phase, Phase::Complete) || pending.load(Ordering::Acquire) != 0 {
+            let state = self.state();
+            if !state.has_submission() || pending.load(Ordering::Acquire) != 0 {
                 return false;
             }
             (state.revision, state.turns.clone())
@@ -310,9 +363,9 @@ impl ChatInput {
             if claimed.is_some() {
                 return false;
             }
-            let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = self.state();
             if state.revision != revision
-                || !matches!(state.phase, Phase::Complete)
+                || !state.has_submission()
                 || pending.load(Ordering::Acquire) != 0
             {
                 return false;
@@ -463,8 +516,8 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_ctrl_e_only_continues_after_a_backslash_at_the_row_end() {
-        for (tail, continues) in [("\\q", true), ("q\\", false)] {
+    fn wrapped_ctrl_e_only_continues_after_a_backslash_at_the_line_end() {
+        for (tail, continues) in [("\\q", false), ("q\\", true)] {
             let input = ChatInput::new(TerminalSize::new(120, 38).unwrap());
             let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
             record("verified\r");
@@ -475,10 +528,11 @@ mod tests {
             record("\x1b[D\x1b[D");
             record("\x05\r");
             assert_eq!(input.raw_turn(), continues.then_some(prior));
+            assert_eq!(input.with_raw_turn(prior, || ()), continues.then_some(()));
             if continues {
-                record("\x1b[200~fresh note\x1b[201~");
+                record("\x1b[200~row-end note\x1b[201~");
                 assert_eq!(input.raw_turn(), Some(prior));
-                record("second line\r");
+                record("\r");
             }
             assert!(input.raw_turn().is_none());
             input.acknowledge();
@@ -547,7 +601,131 @@ mod tests {
     }
 
     #[test]
-    fn an_undelivered_guarded_paste_cannot_turn_a_submission_into_a_continuation() {
+    fn a_proven_zero_byte_refusal_preserves_only_the_existing_handoff() {
+        let input = ChatInput::default();
+        assert!(input.record(&TerminalInput::Text("saved\r".into())));
+        input.acknowledge();
+        let epoch = input.raw_turn().unwrap();
+        let (paste, complete) = queue_paste(&input);
+        assert!(!input.has_submission());
+        assert!(!end(&input, |_| panic!("the paste is still undecided")));
+        assert_eq!(input.with_raw_turn(epoch, || ()), Some(()));
+
+        // The gate reports refusal before the transport drops the delivery.
+        paste.refused();
+        assert!(!input.permanently_unavailable());
+        assert!(input.has_submission());
+        assert_eq!(input.raw_turn(), Some(epoch));
+        let pending = AtomicUsize::new(1);
+        assert!(!input.end_if(&pending, |_, _| panic!("writer lease still held")));
+        complete(false);
+        assert!(end(&input, |turns| {
+            assert_eq!(turns.len(), 1);
+            turns[0].0 == <[u8; 32]>::from(Sha256::digest(b"saved"))
+        }));
+        paste.refused();
+        assert!(input.permanently_unavailable());
+        assert!(!input.record(&TerminalInput::Text("retired".into())));
+    }
+
+    fn queue_paste(input: &ChatInput) -> (PasteDelivery, ReportComplete) {
+        let text = "\x1b[200~note\x1b[201~";
+        let mut complete = None;
+        let paste = ChatInput::paste_completion(text, &mut complete).unwrap();
+        assert!(input.record_delivery(&TerminalInput::Text(text.into()), Some(paste.clone())));
+        (paste, complete.unwrap())
+    }
+
+    #[test]
+    fn unknown_or_delivered_bytes_never_authorize_a_chat_handoff() {
+        for sent in [false, true] {
+            let input = ChatInput::default();
+            assert!(input.record(&TerminalInput::Text("saved\r".into())));
+            input.acknowledge();
+            let (paste, complete) = queue_paste(&input);
+            complete(sent);
+            paste.refused();
+            assert!(input.permanently_unavailable());
+            assert!(!input.has_submission());
+            assert!(!end(&input, |_| panic!("the writer may have sent bytes")));
+        }
+    }
+
+    #[test]
+    fn a_late_refusal_cannot_reverse_a_stop_or_invalidation() {
+        for stop in [false, true] {
+            let input = ChatInput::default();
+            assert!(input.record(&TerminalInput::Text("saved\r".into())));
+            input.acknowledge();
+            let (paste, complete) = queue_paste(&input);
+            if stop {
+                input.acknowledge();
+            } else {
+                input.invalidate_raw_turn();
+            }
+            paste.refused();
+            complete(false);
+            assert!(input.permanently_unavailable());
+            assert!(!input.has_submission());
+            assert!(input.raw_turn().is_none());
+            assert!(!end(&input, |_| panic!("the original proof is invalid")));
+        }
+    }
+
+    #[test]
+    fn refused_paste_preserves_the_draft_and_the_next_real_submission() {
+        let wrapped = "x".repeat(117);
+        for (draft, keys, submits) in [
+            (wrapped.as_str(), "\x15\r", true),
+            ("", "\x01\r", false),
+            ("earlier", "\r", true),
+            ("earlier\\", "\r", false),
+            ("earlier\\q\x1b[D", "\r", false),
+        ] {
+            let input = ChatInput::new(TerminalSize::new(160, 38).unwrap());
+            let record = |keys: &str| assert!(input.record(&TerminalInput::Text(keys.into())));
+            record("prior\r");
+            input.acknowledge();
+            let idle = input.raw_turn().unwrap();
+            record(draft);
+            let (paste, complete) = queue_paste(&input);
+            assert!(input.record(&TerminalInput::Resize(
+                TerminalSize::new(120, 38).unwrap()
+            )));
+            paste.refused();
+            // The caller can type immediately, before the delivery drops.
+            record(keys);
+            assert_eq!(input.raw_turn(), (!submits).then_some(idle), "{draft:?}");
+            complete(false);
+            if !submits {
+                record("ordinary\r");
+            }
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some_and(|epoch| epoch != idle));
+        }
+    }
+
+    #[test]
+    fn late_refusal_cannot_undo_intervening_input() {
+        let input = ChatInput::default();
+        let record = |keys: &str| assert!(input.record(&TerminalInput::Text(keys.into())));
+        record("prior\r");
+        input.acknowledge();
+        let (paste, complete) = queue_paste(&input);
+        record("later");
+        paste.refused();
+        complete(false);
+        record("\r");
+        assert!(input.raw_turn().is_none());
+        input.acknowledge();
+        assert!(input.raw_turn().is_some());
+        assert!(input.permanently_unavailable());
+        assert!(!end(&input, |_| panic!("there was an intervening edit")));
+    }
+
+    #[test]
+    fn only_a_complete_paste_can_supply_a_continuation_backslash() {
         let text = "\x1b[200~note\\\x1b[201~";
         for sent in [false, true] {
             let input = ChatInput::default();
@@ -555,7 +733,7 @@ mod tests {
             input.acknowledge();
             let verified = input.raw_turn();
             let mut complete = None;
-            let delivered = input.paste_completion(text, &mut complete);
+            let delivered = ChatInput::paste_completion(text, &mut complete);
             input.record_delivery(&TerminalInput::Text(text.into()), delivered);
             complete.unwrap()(sent);
             input.record(&TerminalInput::Text("\r".into()));

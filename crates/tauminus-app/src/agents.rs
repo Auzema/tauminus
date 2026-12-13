@@ -129,7 +129,7 @@ use crate::ports::{
     AgentRuntime, AgentRuntimeError, AgentStart, CancelKey, JournalItem, OutputSink, PaneSignal,
     ProcessCheck, ProcessTarget, ProcessVerdict, Replay, ScreenModel, SinkClosed,
 };
-use crate::session::{SessionManager, TapKind};
+use crate::session::{PasteDelivery, SessionManager, TapKind};
 
 /// Agent sessions attached at once (plan D52: 52 MiB in the worst case).
 pub const MAX_ATTACHED: usize = 64;
@@ -596,6 +596,8 @@ pub struct InputGuard {
     pub seen: Option<u64>,
 }
 
+type RegisteredTurn = dyn Fn(&str) -> Option<u64> + Send + Sync;
+
 /// Bind a queued paste to the verified launch, conversation and completed turn.
 pub struct RawTurnGuard {
     pub key: SessionKey,
@@ -603,7 +605,7 @@ pub struct RawTurnGuard {
     pub conversation: AgentRef,
     pub epoch: u64,
     /// Reads the native registration on the writer thread, outside the input locks.
-    pub registered_turn: Box<dyn Fn(&str) -> Option<u64> + Send + Sync>,
+    pub registered_turn: Box<RegisteredTurn>,
 }
 
 impl std::fmt::Debug for RawTurnGuard {
@@ -692,6 +694,39 @@ struct PendingInput {
 }
 
 impl PendingInput {
+    fn writer(
+        self,
+        agents: Weak<AgentSessions>,
+        paste: Option<PasteDelivery>,
+        decide: impl FnOnce(Result<(), Box<InputRefused>>) + Send + 'static,
+    ) -> crate::ports::BeginWrite {
+        Box::new(move |start| {
+            let Some(agents) = agents.upgrade() else {
+                return false;
+            };
+            // Publish a proven refusal before waking the caller. A pending
+            // first poll sent no bytes, but a ready error is not that proof.
+            let ready = std::cell::Cell::new(false);
+            self.begin(
+                &agents,
+                &mut || {
+                    let first = start();
+                    ready.set(first.is_ready());
+                    first
+                },
+                |result| {
+                    if result.is_err()
+                        && !ready.get()
+                        && let Some(paste) = paste
+                    {
+                        paste.refused();
+                    }
+                    decide(result);
+                },
+            )
+        })
+    }
+
     fn begin(
         self,
         agents: &AgentSessions,
@@ -3376,12 +3411,7 @@ impl AgentSessions {
             };
             let agents = Arc::downgrade(self);
             let decide = answer.clone();
-            let check: crate::ports::BeginWrite = Box::new(move |start| {
-                let Some(agents) = agents.upgrade() else {
-                    return false;
-                };
-                check.begin(&agents, start, decide)
-            });
+            let check = move |paste| check.writer(agents, paste, decide);
             let report: crate::ports::ReportWrite = Box::new(move |sent: bool| {
                 answer(if sent {
                     Ok(())
@@ -3391,7 +3421,7 @@ impl AgentSessions {
             });
             match self
                 .sessions
-                .admit_text(id, permit, text, nonblocking, (check, report), complete)
+                .admit_guarded_text(id, permit, text, nonblocking, (check, report), complete)
             {
                 Ok(true) => {}
                 Ok(false) => return Ok(Err(refused(None, Refusal::Busy))),

@@ -80,7 +80,9 @@ impl Handoff<'_> {
         assert_eq!(changed["status"], "idle");
         assert_eq!(changed["sessionId"], raw["conversation"]);
         match self.scenario {
-            "first-queued-busy" => changed["status"] = json!("busy"),
+            "first-queued-busy" | "first-queued-chat" | "idle-ctrl-a-refused" => {
+                changed["status"] = json!("busy");
+            }
             "first-queued-changed" => changed["sessionId"] = json!(BRANCH_B),
             _ => unreachable!(),
         }
@@ -111,6 +113,11 @@ impl Handoff<'_> {
             Some(note)
         };
         let raw = self.resume_raw(key, generation).unwrap();
+        if self.scenario == "first-queued-chat" {
+            // Capture from the first ordinary Stop. A read marker would edit
+            // the draft and independently disqualify this pane for Chat.
+            fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        }
         self.acknowledge(&raw["session"], "turn A");
         self.report_prompt(&raw, 1, HookReport::Idle);
         if recorded.is_none() {
@@ -126,6 +133,10 @@ impl Handoff<'_> {
         }
         self.save_note(None, 2, "fresh retained revision");
         let preview = self.prepare_notes();
+        if self.scenario == "first-queued-chat" {
+            self.check_refused_handoff(&raw, &preview);
+            return;
+        }
         assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
 
         let index: Value =
@@ -224,6 +235,57 @@ impl Handoff<'_> {
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
     }
 
+    fn check_refused_handoff(&self, raw: &Value, preview: &Value) {
+        let key = &raw["key"];
+        let state = || call(&self.app, "agent_chat_state", json!({"key":key})).unwrap();
+        let wire = self.folder.join("raw-pastes");
+        assert_eq!(state()["available"], true);
+        self.refuse_queued_note(raw, preview);
+        assert!(fs::read(&wire).unwrap().is_empty());
+        assert_eq!(self.prepare_notes(), *preview);
+        assert!(self.raw_receipt(raw, preview).unwrap().is_null());
+        assert_eq!(state()["available"], true);
+        let opened = self.open(key).unwrap();
+        assert_eq!(opened["conversation"], raw["conversation"]);
+        assert!(fs::read(wire).unwrap().is_empty());
+        assert_eq!(self.prepare_notes(), *preview);
+        call(
+            &self.app,
+            "agent_chat_close",
+            json!({"key":key,"generation":opened["generation"]}),
+        )
+        .unwrap();
+    }
+
+    fn refuse_queued_note(&self, raw: &Value, preview: &Value) {
+        let index: Value =
+            serde_json::from_slice(&fs::read(self.folder.join("fixture-index")).unwrap()).unwrap();
+        let registration = PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").unwrap())
+            .join("sessions")
+            .join(index["record"].as_str().unwrap());
+        let original = fs::read(&registration).unwrap();
+        assert!(self.raw_receipt(raw, preview).unwrap().is_null());
+        let paste = format!(
+            "\x1b[200~{}\x1b[201~",
+            preview["payload"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches(['\r', '\n'])
+        );
+        let changed = self.change_registration_at_writer(raw, &registration);
+        let verdict = self.write_note(raw, &paste, &Value::Null).unwrap();
+        assert_eq!(verdict["kind"], "skipped", "{verdict}");
+        assert_eq!(verdict["busy"], false, "handoff timeout: {verdict}");
+        assert_eq!(
+            verdict["reason"],
+            tauminus_domain::agent_gate::Refusal::Retargeted.reason()
+        );
+        let observed: Value = serde_json::from_slice(&fs::read(&registration).unwrap()).unwrap();
+        assert_eq!(observed, changed);
+        assert_eq!(self.prepare_notes(), *preview);
+        fs::write(registration, original).unwrap();
+    }
+
     pub(super) fn check_multiline_turn(&self, key: &Value, generation: &Value) {
         let raw = self.resume_raw(key, generation).unwrap();
         let session = &raw["session"];
@@ -242,7 +304,7 @@ impl Handoff<'_> {
                 .unwrap();
             };
             let mut first_line = match self.scenario {
-                "escaped-enter-wrapped-ctrl-e" => "x".repeat(115),
+                "escaped-enter-wrapped-ctrl-e" => format!("{}q", "x".repeat(115)),
                 "escaped-enter-cap-below" => "x".repeat(8190),
                 "escaped-enter-cap-above" => "x".repeat(8191),
                 _ => String::from("first line"),
@@ -264,7 +326,7 @@ impl Handoff<'_> {
                 write_keys("\\");
                 match self.scenario {
                     "escaped-enter-ctrl-e" => write_keys("\x05"),
-                    "escaped-enter-wrapped-ctrl-e" => write_keys("q\x1b[D\x1b[D\x05"),
+                    "escaped-enter-wrapped-ctrl-e" => write_keys("\x1b[D\x1b[D\x05"),
                     "escaped-enter-backspace"
                     | "escaped-enter-utf8-backspace"
                     | "escaped-enter-cap-below"
@@ -289,7 +351,7 @@ impl Handoff<'_> {
             }
             write_keys("\r");
             let suffix = match self.scenario {
-                "escaped-enter-left" | "escaped-enter-wrapped-ctrl-e" => "q",
+                "escaped-enter-left" => "q",
                 "escaped-enter-grapheme-left" => "e\u{301}q",
                 _ => "",
             };
@@ -307,7 +369,12 @@ impl Handoff<'_> {
                 );
                 std::thread::yield_now();
             }
-            self.save_note(None, 1, "note pasted into unfinished prompt");
+            let (note, extra) = if self.scenario == "escaped-enter-wrapped-ctrl-e" {
+                ("row-end note", "")
+            } else {
+                ("note pasted into unfinished prompt", "second line")
+            };
+            self.save_note(None, 1, note);
             let draft_note = self.prepare_notes();
             eprintln!(
                 "Raw draft witness {}",
@@ -327,13 +394,8 @@ impl Handoff<'_> {
                 .as_str()
                 .unwrap()
                 .trim_end_matches(['\r', '\n']);
-            let prompt = format!("{first_line}\n{body}second line{suffix}");
-            call(
-                &self.app,
-                "session_write",
-                json!({"id":session,"data":"second line\r"}),
-            )
-            .unwrap();
+            let prompt = format!("{first_line}\n{body}{extra}{suffix}");
+            write_keys(&format!("{extra}\r"));
             self.wait_for_ack(&prompt);
             assert_eq!(
                 fs::read(self.folder.join("raw-pastes")).unwrap(),
@@ -351,11 +413,6 @@ impl Handoff<'_> {
                     .unwrap();
             assert_eq!(stopped, [prompt]);
             if self.scenario == "escaped-enter-wrapped-ctrl-e" {
-                // Swap the last two characters. Ctrl+E now lands after q and
-                // Enter submits the complete line, including the backslash.
-                let control = format!("{first_line}q\\");
-                write_keys(&format!("{control}\x1b[D\x1b[D\x05\r"));
-                self.wait_for_ack(&control);
                 let ordinary = "ordinary after wrapped edit";
                 self.acknowledge(session, ordinary);
                 let final_stops = fs::read_to_string(stops).unwrap();
@@ -364,7 +421,7 @@ impl Handoff<'_> {
                         .into_iter()
                         .collect::<Result<_, _>>()
                         .unwrap();
-                assert_eq!(prompts, [control.as_str(), ordinary]);
+                assert_eq!(prompts, [ordinary]);
                 assert_eq!(
                     fs::read(self.folder.join("raw-pastes")).unwrap(),
                     wire.as_bytes()
@@ -408,9 +465,16 @@ impl Handoff<'_> {
                     retained = " ".repeat(8120);
                     (long_line.as_str(), retained.as_str())
                 }
-                "idle-ctrl-a" => ("\x01", ""),
+                "idle-ctrl-a" | "idle-ctrl-a-refused" => ("\x01", ""),
                 _ => unreachable!(),
             };
+            let retained_note = (self.scenario == "idle-ctrl-a-refused").then(|| {
+                self.report_prompt(&raw, 1, HookReport::Idle);
+                self.save_note(None, 1, "note after empty Enter");
+                let preview = self.prepare_notes();
+                self.refuse_queued_note(&raw, &preview);
+                preview
+            });
             call(
                 &self.app,
                 "session_write",
@@ -429,9 +493,16 @@ impl Handoff<'_> {
                 );
                 std::thread::yield_now();
             }
-            self.report_prompt(&raw, 1, HookReport::Idle);
-            self.save_note(None, 1, "note after empty Enter");
-            let fresh = self.prepare_notes();
+            let fresh = if let Some(preview) = retained_note {
+                assert_eq!(fs::read_to_string(&stops).unwrap(), before);
+                assert!(!self.folder.join("raw-pastes").exists());
+                assert_eq!(self.prepare_notes(), preview);
+                preview
+            } else {
+                self.report_prompt(&raw, 1, HookReport::Idle);
+                self.save_note(None, 1, "note after empty Enter");
+                self.prepare_notes()
+            };
             let receipt = self.raw_receipt(&raw, &fresh);
             if receipt.is_err() {
                 assert_eq!(self.prepare_notes(), fresh);
@@ -465,6 +536,7 @@ impl Handoff<'_> {
             );
             self.verify_guarded_paste(&raw, &fresh, &mut wire, &Value::Null);
             assert_eq!(self.consume_notes(&fresh["notes"]), 1);
+            assert_eq!(self.consume_notes(&fresh["notes"]), 0);
             assert!(self.prepare_notes().is_null());
             assert_eq!(fs::read_to_string(&stops).unwrap(), before);
             let prompt = fresh["payload"]
@@ -536,17 +608,27 @@ impl Handoff<'_> {
                 .unwrap()
                 .trim_end_matches(['\r', '\n'])
         );
-        if self.scenario == "wrapped-ctrl-u-overlap" {
+        if matches!(
+            self.scenario,
+            "wrapped-ctrl-u-overlap" | "wrapped-ctrl-e-overlap"
+        ) {
+            let (keys, submitted) = if self.scenario == "wrapped-ctrl-e-overlap" {
+                let prompt = format!("{}\\q", "x".repeat(115));
+                (format!("{prompt}\x1b[D\x1b[D\x05\r"), prompt)
+            } else {
+                (format!("{}\x15\r", "x".repeat(117)), "x".repeat(116))
+            };
             call(
                 &self.app,
                 "session_write",
-                json!({"id":raw["session"],"data":format!("{}\x15\r", "x".repeat(117))}),
+                json!({"id":raw["session"],"data":keys}),
             )
             .unwrap();
-            self.wait_for_ack(&"x".repeat(116));
+            self.wait_for_ack(&submitted);
             assert!(self.folder.join("held-stop.json").exists());
             assert!(self.raw_receipt(&raw, &note).is_err());
             assert!(self.write_note(&raw, &frame, &Value::Null).is_err());
+            assert!(!self.folder.join("raw-pastes").exists());
             assert_eq!(self.prepare_notes(), note);
         }
         call(

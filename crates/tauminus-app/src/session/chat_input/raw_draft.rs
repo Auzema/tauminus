@@ -15,6 +15,7 @@ fn has_text(symbols: &str) -> bool {
         .is_empty()
 }
 
+#[derive(Clone)]
 struct ClippedPrefix {
     nonblank: bool,
     line_columns: Option<usize>,
@@ -65,7 +66,7 @@ fn edit_symbol(ch: char) -> char {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct RawDraft {
     symbols: String,
     cursor: usize,
@@ -169,20 +170,19 @@ impl RawDraft {
         }
     }
 
-    fn row_target(&self, end: bool) -> Option<usize> {
+    fn edit_target(&self, end: bool) -> Option<usize> {
         let width = usize::from(self.size.cols().checked_sub(PROMPT_COLUMNS)?);
         if width == 0 {
             return None;
         }
-        let (start, clipped) = match self.symbols[..self.cursor].rfind('\n') {
-            Some(at) => (at + 1, 0),
-            None => {
-                let columns = self
-                    .left_edge
-                    .as_ref()
-                    .map_or(Some(0), |edge| edge.line_columns)?;
-                (0, columns)
-            }
+        let (start, clipped) = if let Some(at) = self.symbols[..self.cursor].rfind('\n') {
+            (at + 1, 0)
+        } else {
+            let columns = self
+                .left_edge
+                .as_ref()
+                .map_or(Some(0), |edge| edge.line_columns)?;
+            (0, columns)
         };
         let limit = match self.symbols[self.cursor..].find('\n') {
             Some(offset) => self.cursor + offset,
@@ -194,19 +194,18 @@ impl RawDraft {
             let upper: usize = line.chars().map(|ch| 1 + usize::from(!ch.is_ascii())).sum();
             return (clipped == 0 && upper <= width).then_some(if end { limit } else { start });
         }
+        // In Claude 2.1.286 Ctrl+E crosses a soft wrap to the line end.
+        // Ctrl+U and Ctrl+A still depend on the current visual row.
+        if end {
+            return Some(limit);
+        }
         let offset = clipped.checked_add(self.cursor - start)?;
         let column = if self.cursor == limit && offset != 0 {
             (offset - 1) % width + 1
         } else {
             offset % width
         };
-        if end {
-            // Ctrl+E stops at the visual row boundary even when the next
-            // character continues the same logical line on another row.
-            Some(limit.min(self.cursor + (width - column)))
-        } else {
-            self.cursor.checked_sub(column)
-        }
+        self.cursor.checked_sub(column)
     }
 
     fn edit_row(&mut self, byte: u8) {
@@ -217,7 +216,7 @@ impl RawDraft {
         {
             return;
         }
-        let Some(target) = self.row_target(end) else {
+        let Some(target) = self.edit_target(end) else {
             self.lose_position(self.nonblank());
             return;
         };
@@ -317,7 +316,7 @@ impl vte::Perform for RawDraft {
         if ignore
             || !intermediates.is_empty()
             || params.len() != 1
-            || !matches!(params.iter().next(), Some([0] | [1]))
+            || !matches!(params.iter().next(), Some([0 | 1]))
         {
             self.forget_prefix();
             return;
@@ -408,8 +407,8 @@ mod tests {
             ("x".repeat(116), "\\\x01\x05\r", 0),
             ("x".repeat(115), "\\q\x15\r", 0),
             ("x".repeat(115), "\\q\x01\r", 0),
-            ("x".repeat(115), "\\q\x1b[D\x1b[D\x05\r", 0),
-            ("x".repeat(115), "q\\\x1b[D\x1b[D\x05\r", 1),
+            ("x".repeat(115), "\\q\x1b[D\x1b[D\x05\r", 1),
+            ("x".repeat(115), "q\\\x1b[D\x1b[D\x05\r", 0),
             (" ".repeat(116), "x\x15\r", 0),
             (" ".repeat(116), "xy\x1b[D\x15\r", 1),
             ("x".repeat(DRAFT_WINDOW + 1), "\x15\x01\r", 1),
