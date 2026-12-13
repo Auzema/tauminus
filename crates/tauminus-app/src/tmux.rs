@@ -472,8 +472,8 @@ struct Control {
     shown: AtomicBool,
     /// The windows were listed at start: listings before that are its own.
     started: AtomicBool,
-    /// A detach is waiting out its grace.
-    grace: AtomicBool,
+    /// The deadline of the latest close. One task waits for it per client.
+    grace: StdMutex<Option<tokio::time::Instant>>,
     /// The person detached it. The client ends when tmux says so, a round
     /// trip later, and until then its key is free for the next attach.
     closing: AtomicBool,
@@ -525,7 +525,7 @@ impl Control {
             terminator: Box::new(Nothing),
             shown: AtomicBool::new(false),
             started: AtomicBool::new(true),
-            grace: AtomicBool::new(false),
+            grace: StdMutex::new(None),
             closing: AtomicBool::new(false),
             attach_seq: Arc::default(),
             total: AtomicUsize::new(0),
@@ -743,7 +743,7 @@ impl TmuxSessions {
             terminator: stream.terminator,
             shown: AtomicBool::new(false),
             started: AtomicBool::new(false),
-            grace: AtomicBool::new(false),
+            grace: StdMutex::new(None),
             closing: AtomicBool::new(false),
             attach_seq: Arc::default(),
             total: AtomicUsize::new(0),
@@ -1844,22 +1844,35 @@ impl Control {
             self.send(TmuxCommand::Detach);
             return;
         }
-        if self.grace.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let control = Arc::downgrade(self);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            self.grace.store(false, Ordering::Release);
             self.send(TmuxCommand::Detach);
             return;
         };
+        // A second switch can leave the client unseen again just as the
+        // first timer expires. Give each switch its full grace.
+        let mut deadline = tokio::time::Instant::now() + UNSEEN_GRACE;
+        if lock(&self.grace).replace(deadline).is_some() {
+            return;
+        }
+        let control = Arc::downgrade(self);
         runtime.spawn(async move {
-            tokio::time::sleep(UNSEEN_GRACE).await;
-            if let Some(control) = control.upgrade() {
-                control.grace.store(false, Ordering::Release);
-                if !control.shows_any() {
-                    control.send(TmuxCommand::Detach);
+            loop {
+                tokio::time::sleep_until(deadline).await;
+                let Some(client) = control.upgrade() else {
+                    return;
+                };
+                let mut grace = lock(&client.grace);
+                if let Some(later) = *grace
+                    && later > deadline
+                {
+                    deadline = later;
+                    continue;
                 }
+                *grace = None;
+                if !client.shows_any() {
+                    client.send(TmuxCommand::Detach);
+                }
+                return;
             }
         });
     }

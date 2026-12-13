@@ -128,8 +128,8 @@ pub(super) struct State {
     pub(super) guarded: Option<bool>,
     pub(super) to_app: Option<mpsc::Sender<TerminalEvent>>,
     pub(super) next_window: u32,
-    /// The next capture is answered as it was asked, and its reply, and every
-    /// reply after it, wait for `release`: tmux answers in order.
+    /// The next capture reply, including a refusal, and every subsequent
+    /// reply wait for `release`. tmux answers in order.
     pub(super) hold_capture: bool,
     /// The reply to the next `list-panes` waits for `release` too.
     pub(super) hold_list_panes: bool,
@@ -230,7 +230,8 @@ impl FakeTmux {
                 let line = line.as_str();
                 number += 1;
                 let (lines, ok, after) = self.answer(line);
-                let held = (line.starts_with("capture-pane")
+                let held = ((line.starts_with("capture-pane")
+                    || line.starts_with("display-message -p 'tauminus-guard-refused "))
                     && std::mem::take(&mut self.state().hold_capture))
                     || (line.starts_with("list-panes")
                         && std::mem::take(&mut self.state().hold_list_panes));
@@ -3198,6 +3199,32 @@ async fn closing_the_shown_pane_session_keeps_the_client_for_the_next_one() {
     assert_eq!(detaches(&world), 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_second_close_gets_its_own_grace_before_detaching() {
+    let world = world("3.4", &["@1 %1 1 shell"]);
+    let control = world.open().await.unwrap().control;
+    let show = || {
+        world
+            .tmuxes
+            .attach_pane(control, PaneId(1), TerminalSize::default(), Sink::default())
+    };
+    let client = world.tmuxes.control(control).unwrap();
+    let first = show().await.unwrap();
+    world.sessions.close(first).unwrap();
+    until("first close", || !client.shows_any()).await;
+    tokio::time::sleep(UNSEEN_GRACE / 2).await;
+    let second = show().await.unwrap();
+    world.sessions.close(second).unwrap();
+    until("second close", || !client.shows_any()).await;
+    // Past the first deadline, but still within the second close's grace.
+    tokio::time::sleep(UNSEEN_GRACE * 3 / 4).await;
+    assert_eq!(detaches(&world), 0);
+    until("one detach after the second grace", || {
+        detaches(&world) == 1
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn closing_the_last_shown_tab_detaches_and_the_end_reaches_all() {
     let world = world("3.4", &["@1 %1 1 shell"]);
@@ -4341,6 +4368,7 @@ async fn a_swap_before_the_layout_update_refuses_the_capture_and_the_keys_and_th
     // and 2, and the layout notification is held: the app still maps window 1
     // to pane 1, and the check of the attach passes on that map.
     swap_host_panes(&world, 1, 2);
+    world.tmux.state().hold_capture = true;
     let sink = Sink::default();
     let id = world
         .tmuxes
@@ -4355,6 +4383,7 @@ async fn a_swap_before_the_layout_update_refuses_the_capture_and_the_keys_and_th
         .unwrap();
     // Typed at once, before anything was answered: keys queue behind the capture.
     world.sessions.write(id, "typed\r".into()).await.unwrap();
+    world.tmux.state().release.notify_one();
     until("the refusal ends the session", || {
         !lock(&sink.exits).is_empty()
     })
@@ -4646,13 +4675,18 @@ async fn input_waits_then_the_showing_ends(how: EndsBefore) {
         tokio::time::sleep(Duration::from_millis(5)).await;
         assert!(alive_tasks() > waiting);
         world.tmux.state().to_app = None;
+    } else {
+        // The refusal must reach the reader only after input is queued.
+        world.tmux.state().release.notify_one();
     }
     until(&format!("{how:?}: the showing ends"), || {
         !lock(&sink.exits).is_empty()
     })
     .await;
-    // The held reply is let go, so the fake's own task ends too.
-    world.tmux.state().release.notify_one();
+    if matches!(how, EndsBefore::Disconnect) {
+        // Let the fake finish once the disconnected session has ended.
+        world.tmux.state().release.notify_one();
+    }
     until(&format!("{how:?}: the tasks finish"), || {
         Arc::strong_count(&client) <= strong && alive_tasks() <= waiting
     })
