@@ -419,7 +419,7 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
         notify(event)
         if case!="overlap-missing": notify(held)
     else:
-        if body=="wait for note check" and case=="notes-pending-stop":
+        if (case,body) in (("notes-pending-stop","wait for note check"),("notes-split-paste","scratch\rx")):
             hold_stop()
         notify(event)
         # Switch the same receiver after A's Stop, before the PTY acknowledges it.
@@ -432,7 +432,7 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
             (path/(selected+".jsonl")).touch()
             current["sessionId"]=selected
             registration.write_text(json.dumps(current))
-        if case and (case.startswith(("escaped-enter","idle-ctrl-")) or case in ("idle-empty-enter","idle-feff-enter")):
+        if case and (case.startswith(("escaped-enter","idle-ctrl-")) or case in ("idle-empty-enter","idle-feff-enter","notes-split-paste")):
             with open("stopped-prompts","a") as f: print(json.dumps(body),file=f)
         if body=="ready" and case in ("replay-stop","conflicting-replay"):
             if case=="conflicting-replay": event["last_assistant_message"]="different reply"
@@ -579,6 +579,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-ctrl-a",
         "idle-ctrl-a-refused",
         "notes-pending-stop",
+        "notes-split-paste",
         "escaped-enter-cap-below",
         "escaped-enter-cap-above",
         "replay-stop",

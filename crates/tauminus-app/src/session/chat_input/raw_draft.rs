@@ -8,6 +8,17 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const DRAFT_WINDOW: usize = 8192;
 const PROMPT_COLUMNS: u16 = 4;
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+const INLINE_LIMIT: usize = 800;
+
+#[derive(Clone, Default)]
+struct Paste {
+    length: usize,
+    breaks: usize,
+    after_cr: bool,
+    collapsed: bool,
+}
 
 fn has_text(symbols: &str) -> bool {
     !symbols
@@ -75,6 +86,8 @@ pub(super) struct RawDraft {
     size: TerminalSize,
     submissions: u64,
     application_cursor: bool,
+    marker: usize,
+    paste: Option<Paste>,
 }
 
 impl RawDraft {
@@ -220,45 +233,111 @@ impl RawDraft {
         self.cursor = target;
     }
 
-    pub(super) fn keys(&mut self, parser: &mut vte::Parser, bytes: &[u8]) -> u64 {
-        parser.advance(self, bytes);
+    pub(super) fn pasting(&self) -> bool {
+        self.paste.is_some()
+    }
+
+    pub(super) fn keys(&mut self, parser: &mut vte::Parser, mut bytes: &[u8]) -> u64 {
+        // Match the exact delimiters across writes. Keep only a prefix length,
+        // replaying non-paste escapes to the ordinary key parser unchanged.
+        while let Some(&byte) = bytes.first() {
+            if self.marker == 0 && byte != 0x1b {
+                let end = bytes.iter().position(|&b| b == 0x1b).unwrap_or(bytes.len());
+                // At most three UTF-8 bytes per inline UTF-16 unit, even
+                // allowing for CRLF. Skip oversized bodies up to the next ESC.
+                if let Some(paste) = &mut self.paste
+                    && end > INLINE_LIMIT * 3
+                {
+                    paste.collapsed = true;
+                    self.forget_prefix();
+                } else if !self.paste.as_ref().is_some_and(|paste| paste.collapsed) {
+                    parser.advance(self, &bytes[..end]);
+                }
+                bytes = &bytes[end..];
+                continue;
+            }
+            let marker = if self.pasting() {
+                PASTE_END
+            } else {
+                PASTE_START
+            };
+            if byte != marker[self.marker] {
+                let prefix = std::mem::take(&mut self.marker);
+                // Defused paste bodies cannot contain an unrelated escape.
+                if self.paste.take().is_some() {
+                    self.forget_prefix();
+                }
+                parser.advance(self, &marker[..prefix]);
+                continue;
+            }
+            self.marker += 1;
+            bytes = &bytes[1..];
+            if self.marker == marker.len() {
+                self.marker = 0;
+                self.application_cursor = false;
+                *parser = vte::Parser::default();
+                self.paste = (!self.pasting()).then(Paste::default);
+            }
+        }
         std::mem::take(&mut self.submissions)
     }
 
     pub(super) fn paste(&mut self, body: &[u8]) {
-        // Claude 2.1.286 collapses long pastes into an editable placeholder.
-        // Allow only text whose normalized size fits its inline limits.
-        let max_breaks = usize::from(self.size.rows().saturating_sub(10).min(2));
-        let mut breaks = 0;
-        let mut length = 0;
         let Ok(text) = std::str::from_utf8(body) else {
             self.forget_prefix();
             return;
         };
-        let mut chars = text.chars().peekable();
-        while let Some(mut ch) = chars.next() {
-            if ch == '\r' {
-                chars.next_if_eq(&'\n');
-                ch = '\n';
-            }
-            breaks += usize::from(ch == '\n');
-            length += if ch == '\t' { 4 } else { ch.len_utf16() };
-            if length > 800 || breaks > max_breaks {
-                self.forget_prefix();
-                return;
-            }
-            match ch {
-                '\t' => (0..4).for_each(|_| self.insert(' ')),
-                '\n' => self.insert(ch),
-                _ if ch.is_control() => self.forget_prefix(),
-                _ => self.insert(ch),
+        // A guarded write can be refused. Keep any manual frame fenced until
+        // the writer decides whether to restore the draft snapshot.
+        let previous = self.paste.replace(Paste::default());
+        self.marker = 0;
+        self.application_cursor = false;
+        for ch in text.chars() {
+            self.paste_char(ch);
+            if self.paste.as_ref().is_some_and(|paste| paste.collapsed) {
+                break;
             }
         }
+        self.paste = previous;
+    }
+
+    // Keep the same normalized inline limits across all fragments. Once the
+    // editor collapses a paste, even a trailing backslash belongs to the body.
+    fn paste_char(&mut self, ch: char) -> bool {
+        let Some(paste) = &mut self.paste else {
+            return false;
+        };
+        if paste.collapsed {
+            return true;
+        }
+        let after_cr = std::mem::replace(&mut paste.after_cr, ch == '\r');
+        if after_cr && ch == '\n' {
+            return true;
+        }
+        let ch = if ch == '\r' { '\n' } else { ch };
+        paste.breaks += usize::from(ch == '\n');
+        paste.length += if ch == '\t' { 4 } else { ch.len_utf16() };
+        let max_breaks = usize::from(self.size.rows().saturating_sub(10).min(2));
+        if paste.length > INLINE_LIMIT || paste.breaks > max_breaks {
+            paste.collapsed = true;
+            self.forget_prefix();
+            return true;
+        }
+        match ch {
+            '\t' => (0..4).for_each(|_| self.insert(' ')),
+            '\n' => self.insert(ch),
+            _ if ch.is_control() => self.forget_prefix(),
+            _ => self.insert(ch),
+        }
+        true
     }
 }
 
 impl vte::Perform for RawDraft {
     fn print(&mut self, ch: char) {
+        if self.paste_char(ch) {
+            return;
+        }
         if std::mem::take(&mut self.application_cursor) {
             match ch {
                 'D' => self.left(false),
@@ -273,6 +352,9 @@ impl vte::Perform for RawDraft {
     }
 
     fn execute(&mut self, byte: u8) {
+        if self.paste_char(char::from(byte)) {
+            return;
+        }
         self.application_cursor = false;
         match byte {
             b'\r' if self.symbols[..self.cursor].ends_with('\\') => {
@@ -491,6 +573,15 @@ mod tests {
             ("first\\q\x1b[D\r", 0),
             ("first\\q\x1b[D\x1b[C\r", 1),
             ("first\\q\x1bOD\r", 0),
+            ("first\\q\x1b[1D\r", 0),
+            ("first\\q\x1b[2D\r", 1),
+            ("\x1b[20Xordinary\r", 1),
+            ("\x1b[0200~ordinary\r", 1),
+            ("\x1b[200~draft\\\x1b[201Xordinary\r", 1),
+            ("\x1b[200~draft\\\x1b[Dordinary\r", 1),
+            ("\x1b[200~a\rb\x1b[201~\x1b[200~c\rd\x1b[201~\r", 1),
+            ("\x1b[200~a\r\nb\r\nc\\\x1b[201~\r", 0),
+            ("\x1b[200~a\\👩‍💻\x1b[201~\x7f\r", 0),
             ("first\\é\x7f\r", 0),
             ("first\\e\u{301}q\x1b[D\x1b[D\r", 0),
             ("first\\e\u{301}\x7f\r", 0),

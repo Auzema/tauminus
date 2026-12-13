@@ -626,6 +626,74 @@ impl Handoff<'_> {
         Some((format!("{prompt}\x1b[D\x1b[D\x05\r"), prompt))
     }
 
+    fn submit_pending_turn(&self, session: &Value) -> (&'static str, &'static str) {
+        let write = |data: &str| {
+            let args = json!({"id":session,"data":data});
+            call(&self.app, "session_write", args).unwrap();
+        };
+        if self.scenario == "notes-split-paste" {
+            // Same split as the 256 KiB queue case within the PTY editor's limit.
+            let manual = "\x1b[200~ratch\rx\x1b[201~";
+            let (head, tail) = manual.split_at(manual.len() - 1);
+            for part in ["s", "c", head, tail, "\r"] {
+                write(part);
+            }
+            ("scratch\rx", manual)
+        } else {
+            write("wait for note check\r");
+            ("wait for note check", "")
+        }
+    }
+
+    fn check_held_turn(&self, raw: &Value, note: &Value, frame: &str) -> &'static str {
+        let stops = self.folder.join("stopped-prompts");
+        let split = self.scenario == "notes-split-paste";
+        let before = split.then(|| fs::read_to_string(&stops).unwrap());
+        let (prompt, manual) = self.submit_pending_turn(&raw["session"]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !self.folder.join("note-turn-pending").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing ordinary turn"
+            );
+            std::thread::yield_now();
+        }
+        let captured = self.folder.join("raw-pastes");
+        if manual.is_empty() {
+            assert!(!captured.exists());
+        } else {
+            assert_eq!(fs::read(captured).unwrap(), manual.as_bytes());
+        }
+        assert!(self.raw_receipt(raw, note).is_err());
+        assert!(self.write_note(raw, frame, &Value::Null).is_err());
+        const MARKER: &str = "NOTE-READ-BARRIER";
+        call(
+            &self.app,
+            "session_write",
+            json!({"id":raw["session"],"data":MARKER}),
+        )
+        .unwrap();
+        let observed = self.folder.join("pending-pane");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !observed.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing PTY read barrier"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(fs::read(observed).unwrap(), MARKER.as_bytes());
+        assert_eq!(&self.prepare_notes(), note);
+        fs::write(self.folder.join("release-note-stop"), []).unwrap();
+        self.wait_for_ack(prompt);
+        if let Some(before) = before {
+            let after = fs::read_to_string(stops).unwrap();
+            let stopped = after.strip_prefix(&before).unwrap();
+            assert_eq!(serde_json::from_str::<String>(stopped).unwrap(), prompt);
+        }
+        manual
+    }
+
     pub(super) fn check_pending_note(&self, key: &Value, generation: &Value) {
         let raw = self.resume_raw(key, generation).unwrap();
         self.acknowledge(&raw["session"], "enable multiline input");
@@ -654,48 +722,12 @@ impl Handoff<'_> {
             assert!(!self.folder.join("raw-pastes").exists());
             assert_eq!(self.prepare_notes(), note);
         }
-        call(
-            &self.app,
-            "session_write",
-            json!({"id":raw["session"],"data":"wait for note check\r"}),
-        )
-        .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !self.folder.join("note-turn-pending").exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "missing ordinary turn"
-            );
-            std::thread::yield_now();
-        }
-        assert!(!self.folder.join("raw-pastes").exists());
-        assert!(self.raw_receipt(&raw, &note).is_err());
-        assert!(self.write_note(&raw, &frame, &Value::Null).is_err());
-        const MARKER: &str = "NOTE-READ-BARRIER";
-        call(
-            &self.app,
-            "session_write",
-            json!({"id":raw["session"],"data":MARKER}),
-        )
-        .unwrap();
-        let observed = self.folder.join("pending-pane");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !observed.exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "missing PTY read barrier"
-            );
-            std::thread::yield_now();
-        }
-        assert_eq!(fs::read(observed).unwrap(), MARKER.as_bytes());
-        assert_eq!(self.prepare_notes(), note);
-        fs::write(self.folder.join("release-note-stop"), []).unwrap();
-        self.wait_for_ack("wait for note check");
+        let manual = self.check_held_turn(&raw, &note, &frame);
         self.report_prompt(&raw, 2, HookReport::Idle);
         assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
-        let mut wire = String::new();
+        let mut wire = manual.to_owned();
         self.verify_guarded_paste(&raw, &note, &mut wire, &Value::Null);
-        assert_eq!(wire, frame);
+        assert_eq!(wire, format!("{manual}{frame}"));
         assert_eq!(self.consume_notes(&note["notes"]), 1);
         assert_eq!(self.consume_notes(&note["notes"]), 0);
         assert!(self.prepare_notes().is_null());
@@ -710,6 +742,9 @@ impl Handoff<'_> {
         )
         .unwrap();
         self.wait_for_ack(&format!("{body}post-delivery marker"));
+        if !manual.is_empty() {
+            self.acknowledge(&raw["session"], "ordinary after split paste");
+        }
         self.report_prompt(&raw, 3, HookReport::Idle);
         self.save_note(None, 2, "next revision after delivery");
         let next = self.prepare_notes();
@@ -717,12 +752,18 @@ impl Handoff<'_> {
         assert!(self.raw_receipt(&raw, &next).unwrap().is_null());
         assert_eq!(
             fs::read(self.folder.join("raw-pastes")).unwrap(),
-            frame.as_bytes()
+            wire.as_bytes()
         );
-        eprintln!(
-            "Post-Stop delivery: wire={wire:?} consumed={}",
-            note["notes"]
-        );
+        if manual.is_empty() {
+            eprintln!(
+                "Post-Stop delivery: wire={wire:?} consumed={}",
+                note["notes"]
+            );
+        } else {
+            self.verify_guarded_paste(&raw, &next, &mut wire, &Value::Null);
+            assert_eq!(self.consume_notes(&next["notes"]), 1);
+            assert!(self.prepare_notes().is_null());
+        }
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
     }
 

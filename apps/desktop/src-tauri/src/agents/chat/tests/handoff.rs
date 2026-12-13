@@ -99,6 +99,7 @@ pub(super) fn run(scenario: &str) {
     if matches!(
         scenario,
         "notes-pending-stop"
+            | "notes-split-paste"
             | "wrapped-ctrl-u-overlap"
             | "wrapped-ctrl-e-overlap"
             | "wrapped-ctrl-e-utf8-overlap"

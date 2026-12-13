@@ -98,6 +98,7 @@ impl Input {
 
     fn raw_turn(&self) -> Option<u64> {
         (!self.uncertain
+            && !self.raw_draft.pasting()
             && self.pending_stops == 0
             && self.raw_epoch != u64::MAX
             && (self.raw_epoch != 0 || !self.touched)
@@ -241,15 +242,16 @@ impl ChatInput {
                 return true;
             }
         };
-        // A complete, defused bracketed paste edits the draft. Its embedded newlines
-        // do not submit a turn until the user presses Enter.
+        // Guarded pastes have a separate write outcome. A manual paste can span
+        // several ordinary writes, including a split inside either delimiter.
         let paste = data
             .strip_prefix(b"\x1b[200~")
             .and_then(|s| s.strip_suffix(b"\x1b[201~"));
         if !data.is_empty() {
             state.settle_paste(true);
         }
-        if let Some(body) = paste.filter(|body| !body.contains(&0x1b)) {
+        let standalone = delivered.is_some() || !state.raw_draft.pasting();
+        if let Some(body) = paste.filter(|body| standalone && !body.contains(&0x1b)) {
             state.pending_paste = delivered.map(|delivery| (delivery, state.raw_draft.clone()));
             state.raw_draft.paste(body);
             if state.pending_paste.is_some() {
@@ -490,6 +492,97 @@ mod tests {
     #[test]
     fn ctrl_a_then_enter_preserves_pending_stops() {
         check_edited_empty_enter("\x01\r");
+    }
+
+    #[test]
+    fn manual_paste_across_the_input_queue_limit_needs_only_one_stop() {
+        const CHUNK: usize = 256 * 1024;
+        for count in [262_126, 262_127] {
+            let input = ChatInput::default();
+            let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
+            record("verified\r");
+            input.acknowledge();
+            let idle = input.raw_turn().unwrap();
+            // The queue isolates the paste behind the blocked "s" and queued "c".
+            // xterm has already converted the clipboard LF to CR.
+            record("s");
+            record("c");
+            let frame = format!("\x1b[200~ratch\r{}\x1b[201~", "x".repeat(count));
+            let (head, tail) = frame.split_at(CHUNK);
+            record(head);
+            if !tail.is_empty() {
+                assert_eq!(tail, "~");
+                assert_eq!(input.state().pending_stops, 0);
+                assert!(input.with_raw_turn(idle, || ()).is_none());
+                record(tail);
+            }
+            assert_eq!(input.raw_turn(), Some(idle));
+            record("\r");
+            assert_eq!(input.state().pending_stops, 1);
+            assert!(input.with_raw_turn(idle, || ()).is_none());
+            input.acknowledge();
+            let next = input.raw_turn().unwrap();
+            assert_ne!(next, idle);
+            assert!(input.with_raw_turn(idle, || ()).is_none());
+            record("ordinary\r");
+            assert!(input.with_raw_turn(next, || ()).is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some());
+        }
+    }
+
+    #[test]
+    fn fragmented_pastes_keep_editing_and_outstanding_stops_independent() {
+        let inline = format!("{}😀\\", "x".repeat(797));
+        let collapsed = format!("x{inline}");
+        for (body, edit, submits) in [
+            ("ratch", "\x15\r", false),
+            ("x\r\ny\rz\\", "\r", false),
+            ("x\r\ny\rz\r\\", "\r", true),
+            ("a\\👩‍💻", "\x7f\r", false),
+            ("one\rtwo", "\r", true),
+            (inline.as_str(), "\r", false),
+            (collapsed.as_str(), "\r", true),
+        ] {
+            let keys = format!("sc\x1b[200~{body}\x1b[201~{edit}");
+            for split in 0..=keys.len() {
+                let input = ChatInput::new(TerminalSize::new(120, 38).unwrap());
+                assert!(input.record(&TerminalInput::Text("pending\r".into())));
+                let (first, second) = keys.as_bytes().split_at(split);
+                for part in [first, second] {
+                    assert!(input.record(&TerminalInput::Data(part.to_vec())));
+                }
+                assert!(input.raw_turn().is_none());
+                input.acknowledge();
+                assert_eq!(input.raw_turn().is_none(), submits, "split at {split}");
+                if submits {
+                    input.acknowledge();
+                }
+                assert!(input.raw_turn().is_some());
+                assert!(input.permanently_unavailable());
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_manual_paste_fences_notes_even_after_a_stop_or_refusal() {
+        let input = ChatInput::default();
+        let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
+        record("pending\r");
+        record("\x1b[200~first\r");
+        input.acknowledge();
+        assert!(input.raw_turn().is_none());
+        let (paste, complete) = queue_paste(&input);
+        assert!(input.raw_turn().is_none());
+        paste.refused();
+        complete(false);
+        assert!(input.raw_turn().is_none());
+        record("second\x1b[201");
+        assert!(input.raw_turn().is_none());
+        record("~\r");
+        assert!(input.raw_turn().is_none());
+        input.acknowledge();
+        assert!(input.raw_turn().is_some());
     }
 
     #[test]
