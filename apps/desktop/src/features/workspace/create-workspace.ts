@@ -62,6 +62,7 @@ export function createWorkspace(
           : undefined;
       const controller = new TerminalController(options.sessions, {
         resumeConversation: () => resumeLostPane(app, paneId),
+        hasChatDraft: () => Boolean(app.chat.snapshot(paneId)?.draft),
         restoredLocal: app.savedWorkspaces.openingSaved && spec?.kind === "local",
         ...(chooseProjectFolder ? { chooseFolder: chooseProjectFolder } : {}),
         ...((spec?.kind === "host" && (spec.folder !== undefined || spec.restoreProjectFolder)) ||

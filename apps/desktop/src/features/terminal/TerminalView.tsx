@@ -4,6 +4,8 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 
 import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
+import { Button } from "@/design/Button.tsx";
+import { Dialog } from "@/design/Dialog.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
 import { terminalWheelZoom } from "./wheel-zoom.ts";
@@ -57,6 +59,7 @@ export function TerminalView({
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const status = useSyncExternalStore(controller.subscribe, controller.getStatus);
+  const [confirmResume, setConfirmResume] = useState<() => void>();
   const conversation = useSyncExternalStore(
     controller.subscribeSpec,
     () => controller.lostConversation,
@@ -140,10 +143,38 @@ export function TerminalView({
         <button
           type="button"
           className="tm-btn tm-btn-primary mx-2 my-1 self-start"
-          onClick={controller.resumeConversation}
+          onClick={() => {
+            const confirm = controller.resumeConversation?.();
+            if (confirm) setConfirmResume(() => confirm);
+          }}
         >
           Resume conversation
         </button>
+      )}
+      {confirmResume && (
+        <Dialog
+          title="Discard unsent chat draft?"
+          size="sm"
+          destructive
+          onClose={() => setConfirmResume(undefined)}
+          footer={
+            <>
+              <Button onClick={() => setConfirmResume(undefined)}>Cancel</Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setConfirmResume(undefined);
+                  confirmResume();
+                }}
+              >
+                Discard and resume
+              </Button>
+            </>
+          }
+        >
+          Resuming replaces this pane and discards its unsent chat draft, even if the agent fails to
+          start.
+        </Dialog>
       )}
       {status.kind === "starting" && remote && !prompt && (
         <output className="absolute top-2 right-3 flex items-center gap-2 rounded-full border border-line bg-surface-3 px-3 py-1 text-xs text-muted shadow-lg">

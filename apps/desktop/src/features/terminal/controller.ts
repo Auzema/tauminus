@@ -543,8 +543,9 @@ export class TerminalController {
   readonly chooseFolder: (() => void) | undefined;
   readonly changeSavedFolder: ((path: string) => string | undefined) | undefined;
   readonly #checkRestoreFolder: (() => Promise<void>) | undefined;
-  /** Resumes the saved conversation after this pane's own session has ended. */
-  readonly resumeConversation: (() => void) | undefined;
+  /** Returns the action to confirm when resuming would discard an unsent draft. */
+  readonly resumeConversation: (() => void | (() => void)) | undefined;
+  readonly #hasChatDraft: (() => boolean) | undefined;
   /** Starts a new session after the key this pane held stopped answering. */
   readonly newSession: (() => void) | undefined;
   /** Reads the host's sessions again: what an unconfirmed request did. */
@@ -869,7 +870,8 @@ export class TerminalController {
       runtime?: RuntimeEvents;
       /** Starts a new session in this pane's place, offered once its session is gone. */
       newSession?: () => void;
-      resumeConversation?: () => void;
+      resumeConversation?: () => void | (() => void);
+      hasChatDraft?: () => boolean;
       rescan?: () => void;
       /** Runs Start core on the host of this pane's Herdr session, asking SSH questions through `ask`. */
       startHerdr?: (
@@ -945,6 +947,7 @@ export class TerminalController {
     this.#runtime = options.runtime;
     this.newSession = options.newSession;
     this.resumeConversation = options.resumeConversation;
+    this.#hasChatDraft = options.hasChatDraft;
     this.rescan = options.rescan;
     const startHerdr = options.startHerdr;
     this.startHerdr = startHerdr
@@ -1337,8 +1340,12 @@ export class TerminalController {
       )
         return;
       if (query && !fromUser && query.reply.test(raw)) {
-        if (!this.#screenLocked && !this.#transferring() && query.epoch === this.#openEpoch)
-          this.#input.push({ kind: "reply", data: raw, epoch: query.epoch });
+        if (this.#emulatorLocked || this.#transferring() || query.epoch !== this.#openEpoch) return;
+        const pending = this.#resumeReplies;
+        if (pending) {
+          // The native recorder tracks up to 32 unanswered queries per session.
+          if (pending.data.length < 32) pending.data.push(raw);
+        } else this.#input.push({ kind: "reply", data: raw, epoch: query.epoch });
         return;
       }
       // A key for the shell ends the choice a jump made.
@@ -1479,7 +1486,7 @@ export class TerminalController {
   lockUntilFreshScreen(): void {
     if (this.#staleScreen) return;
     this.#staleScreen = true;
-    this.terminal.options.disableStdin = this.#screenLocked;
+    this.terminal.options.disableStdin = this.#emulatorLocked;
     this.#notify();
   }
 
@@ -1719,7 +1726,7 @@ export class TerminalController {
     if (this.#status.kind === "cached") {
       this.#setStatus({ kind: "running" });
     } else {
-      this.terminal.options.disableStdin = this.#screenLocked;
+      this.terminal.options.disableStdin = this.#emulatorLocked;
       this.#notify();
     }
   }
@@ -1938,6 +1945,7 @@ export class TerminalController {
   }
 
   #chatLocked = false;
+  #resumeReplies: { epoch: number; data: string[] } | undefined;
 
   /** Prevent queued keys and delayed confirmations crossing a process handoff. */
   async setChatInputLocked(locked: boolean): Promise<void> {
@@ -1947,18 +1955,38 @@ export class TerminalController {
         "Raw input is pending. Finish typing or resolve the confirmation before opening Chat.",
       );
     }
+    const replies = this.#resumeReplies;
+    this.#resumeReplies = undefined;
     this.#chatLocked = locked;
     this.#input.clear();
     this.#clearPasteQueue();
     this.#accepting = undefined;
-    this.terminal.options.disableStdin = this.#screenLocked;
+    this.terminal.options.disableStdin = this.#emulatorLocked;
+    if (
+      replies?.epoch === this.#openEpoch &&
+      this.#session &&
+      !this.#screenLocked &&
+      !this.#transferring()
+    ) {
+      for (const data of replies.data)
+        this.#input.push({ kind: "reply", data, epoch: replies.epoch });
+    }
     this.#notify();
     if (locked) await this.invalidateInput();
   }
 
   get #screenLocked(): boolean {
+    return this.#chatLocked || this.#emulatorLocked;
+  }
+
+  /** xterm suppresses its own device replies with stdin disabled. During Raw startup
+   * keep all user input locked, but let the parser identify replies for the new PTY. */
+  get #emulatorLocked(): boolean {
     return (
-      this.#chatLocked || this.#afterLoss || this.#staleScreen || this.#status.kind === "cached"
+      (this.#chatLocked && !this.#resumeReplies) ||
+      this.#afterLoss ||
+      this.#staleScreen ||
+      this.#status.kind === "cached"
     );
   }
 
@@ -3816,7 +3844,7 @@ export class TerminalController {
   /** An ordinary shell, serial connection or agent process stays alive after its tab leaves the view.
    * Runtime clients attach to persistent sessions and may release that attachment. */
   get keepsProcessOnSwitch(): boolean {
-    if (this.#chatLocked) return true;
+    if (this.#chatLocked || this.#hasChatDraft?.()) return true;
     return (
       this.#started &&
       this.#spec.kind !== "runtime" &&
@@ -4001,6 +4029,8 @@ export class TerminalController {
     this.#nextDirectory = undefined;
     this.#promptDirectory = undefined;
     const epoch = ++this.#openEpoch;
+    this.#resumeReplies = fromChat && this.#chatLocked ? { epoch, data: [] } : undefined;
+    this.terminal.options.disableStdin = this.#emulatorLocked;
     const current = () => epoch === this.#openEpoch && !this.#disposed;
     /** This session already ended, perhaps before `open` returned. */
     let ended = false;
@@ -4534,12 +4564,13 @@ export class TerminalController {
 
   #setStatus(status: TerminalStatus): void {
     this.#status = status;
+    if (status.kind === "failed" || status.kind === "exited") this.#resumeReplies = undefined;
     if (status.kind !== "running") {
       this.#accepting = undefined;
       this.#clearGhost();
       this.#suggestCache = undefined;
     }
-    this.terminal.options.disableStdin = this.#screenLocked;
+    this.terminal.options.disableStdin = this.#emulatorLocked;
     // A recording ends with the session it records.
     if (status.kind !== "running") {
       this.#recording = undefined;

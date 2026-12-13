@@ -61,8 +61,8 @@ class FakeSessions implements SessionClient {
     });
   }
 
-  resolveOpen() {
-    this.#resolve?.(this.session);
+  resolveOpen(session: TerminalSession = this.session) {
+    this.#resolve?.(session);
   }
 
   rejectOpen(error: unknown) {
@@ -1391,7 +1391,57 @@ describe("TerminalController with TerminalView", () => {
     );
   });
 
-  it("drops retired agent queries and starts a fresh query parser for the resumed PTY", async () => {
+  it("answers only current Raw queries across the Chat input lock and the next cursor report", async () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "original" };
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "plain-agent",
+        hostId: null,
+        hostLabel: "This computer",
+        label: "Claude",
+        key,
+        conversation: { id: "conversation", cli: "claude-code", hostId: null },
+      },
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const encoder = new TextEncoder();
+    const retired = sessions.events;
+    await controller.setChatInputLocked(true);
+    retired.onOutput(encoder.encode("\x1b[?6n\x1b[5n\x1b["));
+    // Resume before xterm's scheduled parse of the old output.
+    const resuming = controller.resumeFromChat({ key, generation: "handoff" });
+    const replacement = new FakeSessions().session;
+    replacement.id = 2;
+    expect(controller.inputLocked).toBe(true);
+    sessions.events.onOutput(encoder.encode("6n\x1b[5n\x1b[>c"));
+    retired.onOutput(encoder.encode("\x1b[c"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    await view.getByTestId("terminal-host").click();
+    await userEvent.keyboard("early{Shift>}{F3}{/Shift}");
+    controller.terminal.input("\x1b[>0;276;0c", true);
+    controller.terminal.input("\x1b[3;5R", false);
+    expect(replacement.writeReply).not.toHaveBeenCalled();
+    sessions.resolveOpen(replacement);
+    await resuming;
+    expect(controller.inputLocked).toBe(true);
+    controller.terminal.input("still locked", true);
+    await controller.setChatInputLocked(false);
+    retired.onOutput(encoder.encode("\x1b[6n"));
+    sessions.events.onOutput(encoder.encode("\x1b[3;5H\x1b[6n"));
+    await vi.waitFor(() =>
+      expect(replacement.writeReply.mock.calls).toEqual([["\x1b[>0;276;0c"], ["\x1b[3;5R"]]),
+    );
+    expect(replacement.write).not.toHaveBeenCalled();
+    expect(replacement.writeBytes).not.toHaveBeenCalled();
+    expect(sessions.session.writeReply).not.toHaveBeenCalled();
+    expect(sessions.session.write).not.toHaveBeenCalled();
+    await controller.setChatInputLocked(true);
+    expect(controller.inputLocked).toBe(true);
+  });
+
+  it("drops an early device reply if Raw fails to open before a retry", async () => {
     const key = { hostId: null, instance: "plain", runtimeId: "original" };
     const { sessions, controller } = setup({
       spec: {
@@ -1406,17 +1456,22 @@ describe("TerminalController with TerminalView", () => {
     await mount(controller);
     sessions.resolveOpen();
     await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    const encoder = new TextEncoder();
-    sessions.events.onOutput(encoder.encode("\x1b[?6n\x1b[5n\x1b["));
-    // Resume before xterm's scheduled parse of the old output.
-    const resuming = controller.resumeFromChat({ key, generation: "handoff" });
-    sessions.events.onOutput(encoder.encode("6n\x1b[>c"));
-    await new Promise<void>((done) => controller.terminal.write("", done));
+    await controller.setChatInputLocked(true);
+    const receiver = { key, generation: "handoff" };
+    const failed = controller.resumeFromChat(receiver);
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[>c"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    sessions.rejectOpen(new SessionCommandError({ code: "limit_reached", message: "No slot" }));
+    await expect(failed).rejects.toThrow("No slot");
+    expect(controller.inputLocked).toBe(true);
+    expect(controller.terminal.options.disableStdin).toBe(true);
+    const retry = controller.resumeFromChat(receiver);
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[1;2H\x1b[6n"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
     sessions.resolveOpen();
-    await resuming;
-    await vi.waitFor(() =>
-      expect(sessions.session.writeReply.mock.calls).toEqual([["\x1b[>0;276;0c"]]),
-    );
+    await retry;
+    await controller.setChatInputLocked(false);
+    await vi.waitFor(() => expect(sessions.session.writeReply.mock.calls).toEqual([["\x1b[1;2R"]]));
     expect(sessions.session.write).not.toHaveBeenCalled();
   });
 

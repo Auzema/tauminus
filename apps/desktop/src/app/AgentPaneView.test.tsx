@@ -9,6 +9,7 @@ import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
+import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { SessionCommandError, type SessionClient, type TerminalSession } from "@/ipc/sessions.ts";
 import type { AgentChatClient } from "@/ipc/agent-chat.ts";
@@ -489,7 +490,7 @@ it("asks before closing a chat split and ends only its receiver when focus chang
   expect(other.getStatus().kind).toBe("running");
 });
 
-it("protects the unsent chat draft after the resumed raw CLI exits", async () => {
+async function rawWithDraft() {
   const f = await fixture();
   f.finish();
   await page.getByRole("button", { name: "Chat", exact: true }).click();
@@ -497,7 +498,13 @@ it("protects the unsent chat draft after the resumed raw CLI exits", async () =>
   await page.getByRole("button", { name: "Raw CLI", exact: true }).click();
   await vi.waitFor(() => expect(f.app.chat.snapshot(f.pane)?.view).toBe("cli"));
   const resumed = f.open.mock.calls.find(([spec]) => spec.kind === "plain-agent" && spec.fromChat)!;
-  resumed[2].onExit(0, false);
+  const controller = f.app.workspace.terminal(f.pane)!;
+  return { ...f, controller, exitRaw: () => resumed[2].onExit(0, false) };
+}
+
+it("protects the unsent chat draft after the resumed raw CLI exits", async () => {
+  const f = await rawWithDraft();
+  f.exitRaw();
   expect(f.app.workspace.terminal(f.pane)?.getStatus().kind).toBe("exited");
   const tab = page.getByRole("tab", { selected: true });
   const dialog = page.getByRole("dialog");
@@ -507,12 +514,138 @@ it("protects the unsent chat draft after the resumed raw CLI exits", async () =>
     .toBeVisible();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
+  expect(f.app.workspace.terminal(f.pane)).toBe(f.controller);
   await tab.click({ button: "middle" });
   await dialog.getByRole("button", { name: "Close tab" }).click();
   expect(f.app.workspace.terminal(f.pane)).toBeUndefined();
   expect(f.app.chat.snapshot(f.pane)).toBeUndefined();
   expect(f.close).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.rawWrites).toEqual([]);
 });
+
+it.each(["same", "different"])(
+  "asks before replacing an exited Raw pane with a draft (%s conversation resume)",
+  async (outcome) => {
+    const f = await rawWithDraft();
+    const workspace = f.app.workspace;
+    const id = outcome === "different" ? "5bfe6164-6610-4fd5-86ff-9b4d4ec0f0ad" : thread.id;
+    f.controller.rememberConversation({ ...thread, id });
+    f.exitRaw();
+    const resume = page.getByRole("button", { name: "Resume conversation", exact: true });
+    const dialog = page.getByRole("dialog", { name: "Discard unsent chat draft?" });
+    const opens = f.open.mock.calls.length;
+    await resume.click();
+    const cancel = dialog.getByRole("button", { name: "Cancel" });
+    await expect.element(cancel).toHaveFocus();
+    await cancel.click();
+    expect(workspace.terminal(f.pane)).toBe(f.controller);
+    expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
+    expect(f.open).toHaveBeenCalledTimes(opens);
+    expect(f.send).not.toHaveBeenCalled();
+    await resume.click();
+    await dialog.getByRole("button", { name: "Discard and resume" }).click();
+    await vi.waitFor(() => expect(f.app.activeController()?.getStatus().kind).toBe("running"));
+    const replacement = f.app.activeController()!;
+    expect(replacement).not.toBe(f.controller);
+    expect(workspace.terminal(f.pane)).toBeUndefined();
+    expect(f.app.chat.snapshot(f.pane)).toBeUndefined();
+    expect(f.app.chat.snapshot(workspace.activeTab!.focused)).toBeUndefined();
+    expect(replacement.spec).toMatchObject({ kind: "plain-agent", conversation: { id } });
+    expect(fakeAgents.starts.at(-1)?.args).toEqual(["--resume", id]);
+    f.chatOpen.mockImplementationOnce(async () => {
+      await f.exitOriginal();
+      return { generation: "receiver-b", conversation: id };
+    });
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(f.app.chat.snapshot(workspace.activeTab!.focused)).toMatchObject({
+        view: "chat",
+        identity: JSON.stringify([f.project.id, id]),
+        pending: false,
+        draft: "",
+      }),
+    );
+    expect(f.chatOpen.mock.calls.at(-1)?.[0]).not.toEqual(f.key);
+    await expect.element(page.getByRole("textbox", { name: "Message" })).toHaveValue("");
+    expect(f.close).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.rawWrites).toEqual([]);
+  },
+);
+
+it("requires consent even when Resume falls back to a shell and never writes the draft there", async () => {
+  const f = await rawWithDraft();
+  f.exitRaw();
+  f.open.mockRejectedValueOnce(new Error("Agent unavailable"));
+  await page.getByRole("button", { name: "Resume conversation" }).click();
+  const dialog = page.getByRole("dialog", { name: "Discard unsent chat draft?" });
+  await expect.element(dialog.getByText(/even if the agent fails to start/)).toBeVisible();
+  expect(f.app.workspace.terminal(f.pane)).toBe(f.controller);
+  expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
+  await dialog.getByRole("button", { name: "Discard and resume" }).click();
+  await vi.waitFor(() => expect(f.app.activeController()?.getStatus().kind).toBe("running"));
+  expect(f.app.activeController()?.spec.kind).toBe("local");
+  expect(f.app.workspace.terminal(f.pane)).toBeUndefined();
+  expect(f.app.chat.snapshot(f.pane)).toBeUndefined();
+  expect(f.app.chat.snapshot(f.app.workspace.activeTab!.focused)).toBeUndefined();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.rawWrites).toEqual([]);
+});
+
+it("does not apply a stale discard decision to a changed conversation or draft", async () => {
+  const f = await rawWithDraft();
+  f.exitRaw();
+  const resume = page.getByRole("button", { name: "Resume conversation", exact: true });
+  const confirm = page.getByRole("button", { name: "Discard and resume" });
+  const opens = f.open.mock.calls.length;
+  await resume.click();
+  f.controller.rememberConversation({ ...thread, id: "5bfe6164-6610-4fd5-86ff-9b4d4ec0f0ad" });
+  await confirm.click();
+  expect(f.app.workspace.terminal(f.pane)).toBe(f.controller);
+  await resume.click();
+  f.app.chat.draft(f.pane, "newer draft");
+  await confirm.click();
+  expect(f.app.workspace.terminal(f.pane)).toBe(f.controller);
+  expect(f.app.chat.snapshot(f.pane)?.draft).toBe("newer draft");
+  expect(f.open).toHaveBeenCalledTimes(opens);
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.rawWrites).toEqual([]);
+});
+
+it.each(["before", "after"])(
+  "retains the original split and its draft when Raw exits %s a named workspace switch",
+  async (when) => {
+    const f = await rawWithDraft();
+    const workspace = f.app.workspace;
+    workspace.split("row", { kind: "local", project: f.project.id });
+    const sibling = workspace.activeTab!.focused;
+    const other = workspace.terminal(sibling)!;
+    await vi.waitFor(() => expect(other.getStatus().kind).toBe("running"));
+    const store = fakeWorkspace();
+    await f.app.savedWorkspaces.restoreWorkspace(store);
+    await store.saveNamed("Empty", { tabs: [], activeTab: null });
+    const [named] = await store.listNamed();
+    if (when === "before") f.exitRaw();
+    f.app.savedWorkspaces.setWorkspaceAction("open");
+    expect(await f.app.savedWorkspaces.openNamedWorkspace(named!.id)).toBe(true);
+    f.app.savedWorkspaces.setWorkspaceAction(undefined);
+    if (when === "after") f.exitRaw();
+    const retained = (id: string) =>
+      workspace.getRetainedTerminals().find((entry) => entry.paneId === id)?.terminal;
+    expect(retained(f.pane)).toBe(f.controller);
+    expect(retained(sibling)).toBe(other);
+    expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
+    workspace.returnRetained(f.pane);
+    expect(f.app.activeController()).toBe(f.controller);
+    await page.getByRole("button", { name: "Resume conversation" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
+    expect(retained(sibling)).toBe(other);
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.rawWrites).toEqual([]);
+  },
+);
 
 it("saves the verified branch and requires a choice before using an older draft there", async () => {
   const f = await fixture();
