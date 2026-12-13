@@ -56,7 +56,9 @@ async function pane(spec: SessionSpec = SSH) {
   const copied: string[] = [];
   const controller = new TerminalController(sessions, {
     spec,
-    copy: (text) => copied.push(text),
+    writeBlockText: async (text) => {
+      copied.push(text);
+    },
   });
   controllers.push(controller);
   const screen = await render(
@@ -345,9 +347,12 @@ describe("moving between commands", () => {
     await vi.waitFor(() => expect(screen.container.querySelector(".tm-block-bar")).not.toBeNull());
     const button = () =>
       screen.container.querySelector<HTMLButtonElement>('[aria-label="Copy output"]')!;
+    const said = () => screen.container.querySelector('[aria-live="polite"]')?.textContent;
+    // The keyboard copy above shows the same feedback as a toolbar click.
+    await vi.waitFor(() => expect(said()).toBe("Copied output"));
+    await vi.waitFor(() => expect(said()).toBe(""), { timeout: 3000 });
     const icon = button().innerHTML;
     button().click();
-    const said = () => screen.container.querySelector('[aria-live="polite"]')?.textContent;
     await vi.waitFor(() => expect(said()).toBe("Copied output"));
     expect(button().innerHTML).not.toBe(icon);
     // The same copy again is a new message, so it is said again.

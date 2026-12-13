@@ -4,6 +4,22 @@
 /* The hover actions of a command's block (the reference's .td-blk-*). Colours
    come from tokens.css only. */
 
+.tm-block-feedback {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  z-index: 4;
+  max-width: calc(100% - 16px);
+  border: 1px solid var(--tm-line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: var(--tm-elev);
+  color: var(--tm-text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
 /* A finished command under the pointer: a quiet tint over its rows, actions on its first. */
 .tm-block-tint {
   position: absolute;
