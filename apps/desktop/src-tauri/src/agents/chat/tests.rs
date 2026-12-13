@@ -36,6 +36,7 @@ fn fixture(root: &Path) -> PathBuf {
 #include <termios.h>
 #include <stdlib.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -99,8 +100,8 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if(!in_paste && byte=='\r'){
-                    if(!n || (n==3 && !memcmp(input,"\xef\xbb\xbf",3)) ||
-                       (n==2 && !memcmp(input," \n",2))){
+                    input[n]=0;
+                    if(strspn(input," \n")==n || (n==3 && !memcmp(input,"\xef\xbb\xbf",3))){
                         FILE *idle=fopen("empty-enter-seen","wb");
                         if(!idle || fwrite(input,1,n,idle)!=n || fclose(idle))return 97;
                         cursor=n=0;
@@ -113,13 +114,17 @@ int main(int argc, char **argv) {
                        fwrite(input,1,n,draft)!=n || fclose(draft))return 97;
                     continue;
                 }
-                if(!in_paste && byte==5){
-                    while(cursor<n && input[cursor]!='\n')cursor++;
-                    continue;
-                }
-                if(!in_paste && (byte==1 || byte==21)){
+                if(!in_paste && (byte==1 || byte==5 || byte==21)){
+                    struct winsize size;
+                    if(ioctl(STDIN_FILENO,TIOCGWINSZ,&size) || size.ws_col<=4)return 98;
+                    size_t width=size.ws_col-4;
                     size_t start=cursor;
                     while(start && input[start-1]!='\n')start--;
+                    while(start+width<cursor || (start+width==cursor && cursor<n && input[cursor]!='\n'))start+=width;
+                    if(byte==5){
+                        while(cursor<n && cursor<start+width && input[cursor]!='\n')cursor++;
+                        continue;
+                    }
                     if(byte==21){
                         memmove(input+start,input+cursor,n-cursor);
                         n-=cursor-start;
@@ -367,43 +372,50 @@ if not pathlib.Path("keep-registration").exists():
 else:
     sid="bcdbefbf-4144-497f-9104-7e31fc769e8f"
 transcript=path/(sid+".jsonl");prompt=str(uuid.uuid4());uid=str(uuid.uuid4());reply="synthetic complete reply"
+case=os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")
+def notify(e):
+    cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
+    subprocess.run(cmd,shell=True,check=True,input=json.dumps(e).encode())
+def hold_stop():
+    import select,time
+    pathlib.Path("note-turn-pending").touch()
+    deadline=time.monotonic()+15
+    seen=b""
+    while not seen.endswith(b"NOTE-READ-BARRIER"):
+        ready,_,_=select.select([0],[],[],max(0,deadline-time.monotonic()))
+        if not ready: raise TimeoutError("waiting for read barrier")
+        chunk=os.read(0,4096)
+        if not chunk: raise EOFError("lost original pane")
+        seen+=chunk
+    pathlib.Path("pending-pane.tmp").write_bytes(seen)
+    pathlib.Path("pending-pane.tmp").rename("pending-pane")
+    while not pathlib.Path("release-note-stop").exists():
+        if time.monotonic()>=deadline: raise TimeoutError("waiting for note check")
+        time.sleep(.01)
+if case=="wrapped-ctrl-u-overlap" and body=="wait for note check":
+    held=json.loads(pathlib.Path("held-stop.json").read_text())
+    notify(held)
+    notify(held)
+    hold_stop()
 with transcript.open("a") as f:
     print(json.dumps(dict(type="user",cwd=cwd,sessionId=sid,promptId=prompt,uuid=uid,message=dict(role="user",content=body))),file=f)
     print(json.dumps(dict(type="assistant",cwd=cwd,sessionId=sid,parentUuid=uid,uuid=str(uuid.uuid4()),message=dict(role="assistant",stop_reason="end_turn",content=[dict(type="text",text=reply)]))),file=f)
 pathlib.Path("fixture-index").write_text(json.dumps(dict(record=record,key=key)))
 if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Path("missing-stop").exists():
-    cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
     event=dict(hook_event_name="Stop",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),last_assistant_message=reply)
-    def notify(e): subprocess.run(cmd,shell=True,check=True,input=json.dumps(e).encode())
-    if body=="hold first Stop":
+    if body=="hold first Stop" or (case=="wrapped-ctrl-u-overlap" and body=="x"*116):
         pathlib.Path("held-stop.json").write_text(json.dumps(event))
     elif body=="release overlapping Stops":
         held=json.loads(pathlib.Path("held-stop.json").read_text())
-        case=os.environ["TAUMINUS_CHAT_SENTINEL_CHILD"]
         if case=="overlap-mismatch": event["transcript_path"]+=".other"
         # Deliver the second Stop first. Replaying it cannot settle the missing first Stop.
         notify(event)
         notify(event)
         if case!="overlap-missing": notify(held)
     else:
-        if body=="wait for note check" and os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")=="notes-pending-stop":
-            import select,time
-            pathlib.Path("note-turn-pending").touch()
-            deadline=time.monotonic()+15
-            seen=b""
-            while not seen.endswith(b"NOTE-READ-BARRIER"):
-                ready,_,_=select.select([0],[],[],max(0,deadline-time.monotonic()))
-                if not ready: raise TimeoutError("waiting for read barrier")
-                chunk=os.read(0,4096)
-                if not chunk: raise EOFError("lost original pane")
-                seen+=chunk
-            pathlib.Path("pending-pane.tmp").write_bytes(seen)
-            pathlib.Path("pending-pane.tmp").rename("pending-pane")
-            while not pathlib.Path("release-note-stop").exists():
-                if time.monotonic()>=deadline: raise TimeoutError("waiting for note check")
-                time.sleep(.01)
+        if body=="wait for note check" and case=="notes-pending-stop":
+            hold_stop()
         notify(event)
-        case=os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")
         if case and (case.startswith(("escaped-enter","idle-ctrl-")) or case in ("idle-empty-enter","idle-feff-enter")):
             with open("stopped-prompts","a") as f: print(json.dumps(body),file=f)
         if body=="ready" and case in ("replay-stop","conflicting-replay"):
@@ -532,6 +544,9 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-empty-enter",
         "idle-feff-enter",
         "idle-ctrl-u",
+        "idle-ctrl-u-exact",
+        "idle-ctrl-u-wide",
+        "wrapped-ctrl-u-overlap",
         "idle-ctrl-u-at-limit",
         "idle-ctrl-u-clipped",
         "idle-ctrl-u-second-line",

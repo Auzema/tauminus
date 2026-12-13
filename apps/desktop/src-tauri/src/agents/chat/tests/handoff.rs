@@ -72,6 +72,8 @@ pub(super) fn run(scenario: &str) {
             | "idle-empty-enter"
             | "idle-feff-enter"
             | "idle-ctrl-u"
+            | "idle-ctrl-u-exact"
+            | "idle-ctrl-u-wide"
             | "idle-ctrl-a"
             | "idle-ctrl-u-at-limit"
             | "idle-ctrl-u-clipped"
@@ -92,7 +94,7 @@ pub(super) fn run(scenario: &str) {
         fixture.check_overlapping_turns(old, first);
         return;
     }
-    if scenario == "notes-pending-stop" {
+    if matches!(scenario, "notes-pending-stop" | "wrapped-ctrl-u-overlap") {
         fixture.check_pending_note(old, first);
         return;
     }
@@ -292,6 +294,14 @@ impl<'a> Handoff<'a> {
 
     fn resume_raw(&self, key: &Value, generation: &Value) -> Result<Value, Value> {
         let mut back = Self::channels();
+        if self.scenario.starts_with("idle-ctrl-u") || self.scenario == "wrapped-ctrl-u-overlap" {
+            let cols = if self.scenario == "idle-ctrl-u-wide" {
+                160
+            } else {
+                120
+            };
+            back["size"] = json!({"cols":cols,"rows":38});
+        }
         back["key"] = key.clone();
         back["generation"] = generation.clone();
         call(&self.app, "agent_chat_resume_raw", back)

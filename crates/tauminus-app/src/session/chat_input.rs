@@ -430,6 +430,56 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_edits_reserve_their_own_stop_before_any_callback() {
+        for (cols, count, submits) in [
+            (120, 115, false),
+            (120, 116, false),
+            (120, 117, true),
+            (160, 117, false),
+        ] {
+            let input = ChatInput::new(TerminalSize::new(cols, 38).unwrap());
+            let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
+            record("verified\r");
+            input.acknowledge();
+            let prior = input.raw_turn().unwrap();
+            record(&"x".repeat(count));
+            record("\x15\r");
+            assert_eq!(input.with_raw_turn(prior, || ()), (!submits).then_some(()));
+            record("second\r");
+            if submits {
+                input.acknowledge();
+                assert!(input.raw_turn().is_none());
+                input.replay_stop();
+            }
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some());
+            assert!(input.with_raw_turn(prior, || ()).is_none());
+            record("next\r");
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some());
+        }
+    }
+
+    #[test]
+    fn row_edits_reflow_inline_pastes_at_the_current_pane_width() {
+        for (before, after, submits) in [(160, 120, true), (120, 160, false)] {
+            let input = ChatInput::new(TerminalSize::new(before, 38).unwrap());
+            assert!(input.record(&TerminalInput::Text("prior\r".into())));
+            input.acknowledge();
+            let prior = input.raw_turn().unwrap();
+            let paste = format!("\x1b[200~{}\x1b[201~", "x".repeat(117));
+            assert!(input.record(&TerminalInput::Text(paste)));
+            assert!(input.record(&TerminalInput::Resize(
+                TerminalSize::new(after, 38).unwrap()
+            )));
+            assert!(input.record(&TerminalInput::Text("\x15\r".into())));
+            assert_eq!(input.raw_turn(), (!submits).then_some(prior));
+        }
+    }
+
+    #[test]
     fn empty_enter_preserves_the_idle_lease_and_cannot_clear_an_in_flight_turn() {
         let input = ChatInput::default();
         let record = |text: &str| input.record(&TerminalInput::Text(text.into()));

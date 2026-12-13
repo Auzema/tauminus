@@ -7,64 +7,29 @@ use tauminus_domain::TerminalSize;
 use unicode_segmentation::UnicodeSegmentation;
 
 const DRAFT_WINDOW: usize = 8192;
+const PROMPT_COLUMNS: u16 = 4;
 
 fn has_text(symbols: &str) -> bool {
-    !symbols.trim_matches([' ', '\n', '\u{feff}']).is_empty()
+    !symbols
+        .trim_matches([' ', '\n', '\u{feff}', '\u{3000}'])
+        .is_empty()
 }
 
-#[derive(Default)]
-enum LeftEdge {
-    #[default]
-    Start,
-    // Ctrl+U preserves earlier lines. If the clipped prefix then ends in a
-    // newline, its boundary is also a known Ctrl+A destination.
-    Clipped {
-        nonblank: bool,
-        through_newline: Option<bool>,
-        ends_at_newline: bool,
-    },
-    Unknown,
+struct ClippedPrefix {
+    nonblank: bool,
+    line_columns: Option<usize>,
 }
 
-impl LeftEdge {
-    fn clip(&mut self, symbols: &str) {
-        if symbols.is_empty() {
-            return;
-        }
-        let (nonblank, mut through_newline) = match *self {
-            Self::Start => (false, None),
-            Self::Clipped {
-                nonblank,
-                through_newline,
-                ..
-            } => (nonblank, through_newline),
-            Self::Unknown => return,
+impl ClippedPrefix {
+    fn extend(&mut self, symbols: &str) {
+        self.nonblank |= has_text(symbols);
+        let (prior, tail) = match symbols.rsplit_once('\n') {
+            Some((_, tail)) => (Some(0), tail),
+            None => (self.line_columns, symbols),
         };
-        if let Some((lines, _)) = symbols.rsplit_once('\n') {
-            through_newline = Some(nonblank || has_text(lines));
-        }
-        *self = Self::Clipped {
-            nonblank: nonblank || has_text(symbols),
-            through_newline,
-            ends_at_newline: symbols.ends_with('\n'),
-        };
-    }
-
-    fn erase_to_line_start(&mut self) {
-        if let Self::Clipped {
-            nonblank,
-            through_newline,
-            ends_at_newline,
-        } = self
-        {
-            match *through_newline {
-                Some(earlier_text) => {
-                    *nonblank = earlier_text;
-                    *ends_at_newline = true;
-                }
-                None => *self = Self::Start,
-            }
-        }
+        self.line_columns = prior
+            .filter(|_| tail.is_ascii())
+            .and_then(|cols| cols.checked_add(tail.len()));
     }
 }
 
@@ -75,7 +40,7 @@ fn edit_symbol(ch: char) -> char {
     use IndicConjunctBreak as I;
     match ch {
         '\\' | '\n' | ' ' | '\u{feff}' => return ch,
-        _ if ch.is_whitespace() => return ' ',
+        _ if ch.is_whitespace() => return '\u{3000}',
         _ if ch.is_ascii() => return 'x',
         _ => {}
     }
@@ -83,7 +48,7 @@ fn edit_symbol(ch: char) -> char {
     match CodePointMapData::<G>::new().get(ch) {
         G::Other if indic == I::Consonant => 'क',
         G::Other if CodePointSetData::new::<ExtendedPictographic>().contains(ch) => '😀',
-        G::Other => 'x',
+        G::Other => 'é',
         G::Extend if indic == I::Linker => '\u{94d}',
         G::Extend if indic == I::Extend => '\u{301}',
         G::Extend => '\u{200c}',
@@ -96,7 +61,7 @@ fn edit_symbol(ch: char) -> char {
         G::T => '\u{11a8}',
         G::LV => '가',
         G::LVT => '각',
-        _ => '\u{0}',
+        _ => '\u{80}',
     }
 }
 
@@ -104,8 +69,8 @@ fn edit_symbol(ch: char) -> char {
 pub(super) struct RawDraft {
     symbols: String,
     cursor: usize,
-    left_edge: LeftEdge,
-    unknown_right: bool,
+    left_edge: Option<ClippedPrefix>,
+    right_nonblank: Option<bool>,
     size: TerminalSize,
     submissions: u64,
     application_cursor: bool,
@@ -124,10 +89,23 @@ impl RawDraft {
     }
 
     pub(super) fn forget_prefix(&mut self) {
+        self.lose_position(true);
+    }
+
+    fn nonblank(&self) -> bool {
+        self.left_edge.as_ref().is_some_and(|edge| edge.nonblank)
+            || self.right_nonblank == Some(true)
+            || has_text(&self.symbols)
+    }
+
+    fn lose_position(&mut self, nonblank: bool) {
         self.symbols.clear();
         self.cursor = 0;
-        self.left_edge = LeftEdge::Unknown;
-        self.unknown_right = true;
+        self.left_edge = Some(ClippedPrefix {
+            nonblank,
+            line_columns: None,
+        });
+        self.right_nonblank = Some(nonblank);
         self.application_cursor = false;
     }
 
@@ -150,8 +128,17 @@ impl RawDraft {
                 .last()
                 .unwrap_or(0);
             let end = self.cursor + retained;
-            self.left_edge.clip(&self.symbols[..start]);
-            self.unknown_right |= end < self.symbols.len();
+            if start != 0 {
+                self.left_edge
+                    .get_or_insert(ClippedPrefix {
+                        nonblank: false,
+                        line_columns: Some(0),
+                    })
+                    .extend(&self.symbols[..start]);
+            }
+            if end < self.symbols.len() {
+                *self.right_nonblank.get_or_insert(false) |= has_text(&self.symbols[end..]);
+            }
             self.symbols.truncate(end);
             self.symbols.drain(..start);
             self.cursor -= start;
@@ -169,17 +156,73 @@ impl RawDraft {
                 self.symbols.drain(at..self.cursor);
             }
             self.cursor = at;
-        } else if !matches!(self.left_edge, LeftEdge::Start) {
-            self.forget_prefix();
+        } else if self.left_edge.is_some() {
+            self.lose_position(self.nonblank());
         }
     }
 
     fn right(&mut self) {
         if let Some(next) = self.symbols[self.cursor..].graphemes(true).next() {
             self.cursor += next.len();
-        } else if self.unknown_right {
-            self.forget_prefix();
+        } else if self.right_nonblank.is_some() {
+            self.lose_position(self.nonblank());
         }
+    }
+
+    fn row_target(&self, end: bool) -> Option<usize> {
+        let width = usize::from(self.size.cols().checked_sub(PROMPT_COLUMNS)?);
+        if width == 0 {
+            return None;
+        }
+        let (start, clipped) = match self.symbols[..self.cursor].rfind('\n') {
+            Some(at) => (at + 1, 0),
+            None => {
+                let columns = self
+                    .left_edge
+                    .as_ref()
+                    .map_or(Some(0), |edge| edge.line_columns)?;
+                (0, columns)
+            }
+        };
+        let limit = match self.symbols[self.cursor..].find('\n') {
+            Some(offset) => self.cursor + offset,
+            None if self.right_nonblank.is_some() => return None,
+            None => self.symbols.len(),
+        };
+        let line = &self.symbols[start..limit];
+        if !line.is_ascii() {
+            let upper: usize = line.chars().map(|ch| 1 + usize::from(!ch.is_ascii())).sum();
+            return (clipped == 0 && upper <= width).then_some(if end { limit } else { start });
+        }
+        let offset = clipped.checked_add(self.cursor - start)?;
+        let column = if self.cursor == limit && offset != 0 {
+            (offset - 1) % width + 1
+        } else {
+            offset % width
+        };
+        if end {
+            (limit - self.cursor <= width - column).then_some(limit)
+        } else {
+            self.cursor.checked_sub(column)
+        }
+    }
+
+    fn edit_row(&mut self, byte: u8) {
+        let end = byte == 0x05;
+        if end
+            && (self.symbols[self.cursor..].starts_with('\n')
+                || (self.cursor == self.symbols.len() && self.right_nonblank.is_none()))
+        {
+            return;
+        }
+        let Some(target) = self.row_target(end) else {
+            self.lose_position(self.nonblank());
+            return;
+        };
+        if byte == 0x15 {
+            self.symbols.drain(target..self.cursor);
+        }
+        self.cursor = target;
     }
 
     pub(super) fn keys(&mut self, parser: &mut vte::Parser, bytes: &[u8]) -> u64 {
@@ -246,54 +289,16 @@ impl vte::Perform for RawDraft {
                 // A gap in our bounded window may still contain submitted text.
                 // Claude also treats U+FEFF as blank. Keep its editing boundary
                 // in the draft until Enter, so cursor movement still sees it.
-                let left_has_text = matches!(
-                    self.left_edge,
-                    LeftEdge::Unknown | LeftEdge::Clipped { nonblank: true, .. }
-                );
-                if left_has_text || self.unknown_right || has_text(&self.symbols) {
+                if self.nonblank() {
                     self.submissions += 1;
                     self.symbols.clear();
                     self.cursor = 0;
-                    self.left_edge = LeftEdge::Start;
-                    self.unknown_right = false;
+                    self.left_edge = None;
+                    self.right_nonblank = None;
                 }
             }
             b'\n' => self.insert('\n'),
-            0x01 | 0x15 => {
-                // Ctrl+A moves to the beginning of the current line. Ctrl+U
-                // also removes the text between that position and the cursor.
-                let start = self.symbols[..self.cursor].rfind('\n').map(|at| at + 1);
-                if byte == 0x15 {
-                    if start.is_none() {
-                        self.left_edge.erase_to_line_start();
-                    }
-                    let start = start.unwrap_or(0);
-                    self.symbols.drain(start..self.cursor);
-                    self.cursor = start;
-                } else if let Some(start) = start {
-                    self.cursor = start;
-                } else if matches!(
-                    self.left_edge,
-                    LeftEdge::Start
-                        | LeftEdge::Clipped {
-                            ends_at_newline: true,
-                            ..
-                        }
-                ) {
-                    self.cursor = 0;
-                } else {
-                    self.forget_prefix();
-                }
-            }
-            0x05 => {
-                if let Some(offset) = self.symbols[self.cursor..].find('\n') {
-                    self.cursor += offset;
-                } else if self.unknown_right {
-                    self.forget_prefix();
-                } else {
-                    self.cursor = self.symbols.len();
-                }
-            }
+            0x01 | 0x05 | 0x15 => self.edit_row(byte),
             0x08 => self.left(true),
             _ => self.forget_prefix(),
         }
@@ -377,7 +382,7 @@ mod tests {
                 for home in ["", "\x01"] {
                     let mut draft = RawDraft::default();
                     let mut parser = vte::Parser::default();
-                    let keys = format!("{prior}{}{suffix}\x15{home}\r", "a".repeat(length));
+                    let keys = format!("{prior}{}{suffix}\x15{home}\r", " ".repeat(length));
                     assert_eq!(
                         draft.keys(&mut parser, keys.as_bytes()),
                         expected,
@@ -386,6 +391,61 @@ mod tests {
                     assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn row_edits_preserve_only_proven_blank_or_continued_drafts() {
+        for (prefix, keys, expected) in [
+            ("x".repeat(117), "\x7f\x15\r", 0),
+            ("x".repeat(118), "\x08\x15\r", 1),
+            ("x".repeat(117), "\x01\x7f\x15\r", 1),
+            ("x".repeat(117), "\x15\x15\r", 0),
+            ("x".repeat(116), "\\\x01\r", 1),
+            ("x".repeat(116), "\\\x05\r", 0),
+            ("x".repeat(116), "\\\x01\x05\r", 0),
+            ("x".repeat(115), "\\q\x15\r", 0),
+            ("x".repeat(115), "\\q\x01\r", 0),
+            ("x".repeat(115), "q\\\x1b[D\x1b[D\x05\r", 1),
+            (" ".repeat(116), "x\x15\r", 0),
+            (" ".repeat(116), "xy\x1b[D\x15\r", 1),
+            ("x".repeat(DRAFT_WINDOW + 1), "\x15\x01\r", 1),
+            (" ".repeat(DRAFT_WINDOW + 1), "\x01\r", 0),
+            (format!("x{}", " ".repeat(DRAFT_WINDOW)), "\x15\r", 1),
+            ("界".repeat(59), "\x15\r", 1),
+            ("界".repeat(58), "\x15\r", 0),
+            ("界".repeat(59), "\x7f\x15\r", 0),
+            ("😀".repeat(60), "\x15\r", 1),
+            ("\u{3000}".repeat(90), "\x15\x01\r", 0),
+        ] {
+            let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
+            let mut parser = vte::Parser::default();
+            assert_eq!(draft.keys(&mut parser, prefix.as_bytes()), 0);
+            assert_eq!(
+                draft.keys(&mut parser, keys.as_bytes()),
+                expected,
+                "{} {keys:?}",
+                prefix.len()
+            );
+            assert_eq!(draft.keys(&mut parser, b"next\r"), 1);
+        }
+    }
+
+    #[test]
+    fn clipped_row_deletion_keeps_the_full_wrapped_prefix() {
+        let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
+        let mut parser = vte::Parser::default();
+        for (length, retained) in [(115, 0), (116, 0), (117, 116), (8193, 8120)] {
+            for _ in 0..length {
+                assert_eq!(draft.keys(&mut parser, b"x"), 0);
+            }
+            assert_eq!(draft.keys(&mut parser, b"\x15"), 0);
+            let clipped = draft
+                .left_edge
+                .as_ref()
+                .map_or(0, |edge| edge.line_columns.unwrap());
+            assert_eq!(clipped + draft.cursor, retained);
+            assert_eq!(draft.keys(&mut parser, b"\r"), u64::from(retained != 0));
         }
     }
 

@@ -265,18 +265,29 @@ impl Handoff<'_> {
             let stops = self.folder.join("stopped-prompts");
             let before = fs::read_to_string(&stops).unwrap();
             let long_line;
+            let retained;
             let (keys, draft) = match self.scenario {
                 "idle-empty-enter" => ("", ""),
                 "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
                 "idle-ctrl-u" => ("scratch\x15", ""),
+                "idle-ctrl-u-exact" | "idle-ctrl-u-wide" => {
+                    let count = if self.scenario == "idle-ctrl-u-exact" {
+                        116
+                    } else {
+                        117
+                    };
+                    long_line = format!("{}\x15", "x".repeat(count));
+                    (long_line.as_str(), "")
+                }
                 "idle-ctrl-u-second-line" | "idle-ctrl-u-second-line-home" => {
                     let home = if self.scenario.ends_with("-home") {
                         "\x01"
                     } else {
                         ""
                     };
-                    long_line = format!(" \n{}\x15{home}", "x".repeat(8193));
-                    (long_line.as_str(), " \n")
+                    long_line = format!(" \n{}\x15{home}", " ".repeat(8193));
+                    retained = format!(" \n{}", " ".repeat(8120));
+                    (long_line.as_str(), retained.as_str())
                 }
                 "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped" => {
                     let length = if self.scenario == "idle-ctrl-u-at-limit" {
@@ -284,8 +295,9 @@ impl Handoff<'_> {
                     } else {
                         8193
                     };
-                    long_line = format!("{}\x15", "x".repeat(length));
-                    (long_line.as_str(), "")
+                    long_line = format!("{}\x15", " ".repeat(length));
+                    retained = " ".repeat(8120);
+                    (long_line.as_str(), retained.as_str())
                 }
                 "idle-ctrl-a" => ("\x01", ""),
                 _ => unreachable!(),
@@ -408,6 +420,26 @@ impl Handoff<'_> {
         self.save_note(None, 1, "note retained until Stop");
         let note = self.prepare_notes();
         assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
+        let frame = format!(
+            "\x1b[200~{}\x1b[201~",
+            note["payload"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches(['\r', '\n'])
+        );
+        if self.scenario == "wrapped-ctrl-u-overlap" {
+            call(
+                &self.app,
+                "session_write",
+                json!({"id":raw["session"],"data":format!("{}\x15\r", "x".repeat(117))}),
+            )
+            .unwrap();
+            self.wait_for_ack(&"x".repeat(116));
+            assert!(self.folder.join("held-stop.json").exists());
+            assert!(self.raw_receipt(&raw, &note).is_err());
+            assert!(self.write_note(&raw, &frame, &Value::Null).is_err());
+            assert_eq!(self.prepare_notes(), note);
+        }
         call(
             &self.app,
             "session_write",
@@ -422,13 +454,7 @@ impl Handoff<'_> {
             );
             std::thread::yield_now();
         }
-        let frame = format!(
-            "\x1b[200~{}\x1b[201~",
-            note["payload"]
-                .as_str()
-                .unwrap()
-                .trim_end_matches(['\r', '\n'])
-        );
+        assert!(!self.folder.join("raw-pastes").exists());
         assert!(self.raw_receipt(&raw, &note).is_err());
         assert!(self.write_note(&raw, &frame, &Value::Null).is_err());
         const MARKER: &str = "NOTE-READ-BARRIER";
@@ -457,6 +483,7 @@ impl Handoff<'_> {
         self.verify_guarded_paste(&raw, &note, &mut wire, &Value::Null);
         assert_eq!(wire, frame);
         assert_eq!(self.consume_notes(&note["notes"]), 1);
+        assert_eq!(self.consume_notes(&note["notes"]), 0);
         assert!(self.prepare_notes().is_null());
         let body = note["payload"]
             .as_str()
@@ -469,6 +496,11 @@ impl Handoff<'_> {
         )
         .unwrap();
         self.wait_for_ack(&format!("{body}post-delivery marker"));
+        self.report_prompt(&raw, 3, HookReport::Idle);
+        self.save_note(None, 2, "next revision after delivery");
+        let next = self.prepare_notes();
+        assert_ne!(next["notes"], note["notes"]);
+        assert!(self.raw_receipt(&raw, &next).unwrap().is_null());
         assert_eq!(
             fs::read(self.folder.join("raw-pastes")).unwrap(),
             frame.as_bytes()

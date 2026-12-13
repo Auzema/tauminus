@@ -75,8 +75,10 @@ ADR. Dev-dependencies are not checked.
 
 The app crate uses the workspace `vte` parser to recognize terminal queries across
 PTY output chunks. The session matches their replies before deciding whether it
-can hand user input over to Chat. The parser consumes bytes in memory and has
-no access to the PTY or filesystem.
+can hand user input over to Chat. For Raw edits, `icu_properties` classifies
+characters without retaining prompt text, and `unicode-segmentation` locates
+grapheme boundaries in the bounded draft. All three operate in memory without
+access to the PTY or filesystem.
 
 Amended 2026-12-03: `tauminus-forge` is the forge adapter ADR 0036 names.
 It fetches GitHub owner avatars over HTTPS and caches them on disk (issue
