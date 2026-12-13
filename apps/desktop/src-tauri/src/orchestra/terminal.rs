@@ -280,7 +280,7 @@ fn report(screen: &str, tag: &str) -> Option<String> {
 fn room() -> bool {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut info = MEMORYSTATUSEX {
-        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
     // SAFETY: info is a live, sized output struct for the duration of this call.
@@ -359,7 +359,51 @@ pub(super) async fn run(
     )
     .await
     .map_err(|e| Failure::Other(e.message))?;
-    drive(job, index, stream, &tag, size).await
+    drive(
+        job,
+        index,
+        stream,
+        &tag,
+        size,
+        cfg!(windows) && dest.host == HostRef::Local,
+    )
+    .await
+}
+
+/// Windows starts each local pseudoconsole with INHERIT_CURSOR. ConPTY
+/// blocks the child until the terminal replies to its initial DSR. A worker
+/// can have no viewer, so handle that one query on the owning side. Never
+/// answer queries from SSH, history, or later application output.
+struct InitialCursor {
+    matched: usize,
+    remaining: usize,
+}
+
+impl InitialCursor {
+    fn new(local_windows: bool) -> Self {
+        Self {
+            matched: 0,
+            remaining: if local_windows { 4096 } else { 0 },
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Option<TerminalInput> {
+        const QUERY: &[u8] = b"\x1b[6n";
+        for &byte in bytes.iter().take(self.remaining) {
+            self.remaining -= 1;
+            if byte == QUERY[self.matched] {
+                self.matched += 1;
+                if self.matched == QUERY.len() {
+                    self.remaining = 0;
+                    // A fresh worker grid starts in its top-left cell.
+                    return Some(TerminalInput::Data(b"\x1b[1;1R".to_vec()));
+                }
+            } else {
+                self.matched = usize::from(byte == QUERY[0]);
+            }
+        }
+        None
+    }
 }
 
 async fn drive(
@@ -368,7 +412,9 @@ async fn drive(
     mut stream: TerminalStream,
     tag: &str,
     size: TerminalSize,
+    local_windows: bool,
 ) -> Result<String, Failure> {
+    let mut cursor = InitialCursor::new(local_windows);
     let id = job.node(index, |n| n.id.clone());
     job.terminals.attach(&id, stream.input.clone());
     job.node(index, |n| {
@@ -405,6 +451,11 @@ async fn drive(
             },
             event=stream.events.recv()=>match event{
                 Some(TerminalEvent::Output(bytes))=>{
+                    if let Some(reply) = cursor.feed(&bytes)
+                        && stream.input.try_send(reply).is_err()
+                    {
+                        break Err(fail("Could not initialize the Windows worker terminal."));
+                    }
                     job.terminals.append(&id,&bytes);
                     screen.feed(&bytes);
                     dirty=true;
@@ -545,6 +596,65 @@ mod tests {
         );
     }
 
+    #[test]
+    fn local_conpty_gets_one_startup_reply_even_without_a_viewer() {
+        let prefix = b"\x1b[?25l\x1b[6n";
+        for cut in 0..prefix.len() {
+            let mut cursor = InitialCursor::new(true);
+            assert_eq!(cursor.feed(&prefix[..cut]), None);
+            assert_eq!(
+                cursor.feed(&prefix[cut..]),
+                Some(TerminalInput::Data(b"\x1b[1;1R".to_vec()))
+            );
+            assert_eq!(cursor.feed(prefix), None);
+        }
+        let mut remote = InitialCursor::new(false);
+        assert_eq!(remote.feed(prefix), None);
+        let mut late = InitialCursor::new(true);
+        assert_eq!(late.feed(&[b' '; 4096]), None);
+        assert_eq!(late.feed(prefix), None);
+    }
+
+    #[tokio::test]
+    async fn startup_query_unblocks_the_cli_before_a_viewer_subscribes() {
+        let job = job("/tmp");
+        let (tx, events) = mpsc::channel(5);
+        let (input, mut keys) = mpsc::channel(4);
+        let stream = TerminalStream {
+            input,
+            events,
+            terminator: Box::new(Closed),
+        };
+        tx.send(TerminalEvent::Output(b"\x1b[".to_vec()))
+            .await
+            .unwrap();
+        tx.send(TerminalEvent::Output(b"6n".to_vec()))
+            .await
+            .unwrap();
+        let task = tokio::spawn(async move {
+            drive(
+                &job,
+                1,
+                stream,
+                "T1",
+                TerminalSize::new(COLS, ROWS).unwrap(),
+                true,
+            )
+            .await
+        });
+        let response = tokio::time::timeout(Duration::from_secs(3), keys.recv())
+            .await
+            .unwrap();
+        assert_eq!(response, Some(TerminalInput::Data(b"\x1b[1;1R".to_vec())));
+        tx.send(TerminalEvent::Output(b"RESULTT1 started ENDT1".to_vec()))
+            .await
+            .unwrap();
+        tx.send(TerminalEvent::Exited { code: Some(0) })
+            .await
+            .unwrap();
+        assert_eq!(task.await.unwrap().unwrap(), "started");
+    }
+
     struct Closed;
     impl Terminator for Closed {
         fn terminate(&self) {}
@@ -567,6 +677,7 @@ mod tests {
             stream,
             "T1",
             TerminalSize::new(COLS, ROWS).unwrap(),
+            false,
         )
         .await;
         assert!(result.unwrap_err().message().contains("disconnected"));
@@ -584,7 +695,7 @@ mod tests {
             .launch(&shell, size)
             .unwrap();
         let copy = job.clone();
-        let task = tokio::spawn(async move { drive(&copy, 1, stream, "T1", size).await });
+        let task = tokio::spawn(async move { drive(&copy, 1, stream, "T1", size, false).await });
         tokio::time::timeout(Duration::from_secs(4), job.terminals.wait(&job, false))
             .await
             .unwrap();
