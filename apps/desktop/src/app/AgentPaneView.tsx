@@ -12,8 +12,10 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Button } from "@/design/Button.tsx";
+import { Textarea } from "@/design/Field.tsx";
 import { paneAgent } from "@/features/agents/pane-agent.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { PaneId } from "@/features/workspace/layout.ts";
 import type { Workbench } from "./workbench.ts";
 
@@ -65,7 +67,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
   }>();
   const view = state?.view ?? "cli";
   useEffect(() => {
-    if (view === "chat") return undefined;
+    if (view === "chat" || state?.recovery) return undefined;
     let active = true;
     void shell.chat.availability(controller).then(
       (result) => {
@@ -88,7 +90,23 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
     return () => {
       active = false;
     };
-  }, [controller, shell, spec, status, view]);
+  }, [controller, shell, spec, state?.recovery, status, view]);
+  if (state?.recovery) {
+    const { folder, conversation } = state.recovery;
+    return (
+      <>
+        <div className="min-w-0 px-3 py-2 text-sm">
+          <p role="alert" className="max-h-24 overflow-auto break-all">
+            The project folder changed. Copy this draft before closing the pane. Conversation{" "}
+            {visibleText(conversation)}
+            {folder && " in " + visibleText(folder)}.
+          </p>
+          <Textarea aria-label="Unsent chat draft" rows={3} value={state.draft} readOnly />
+        </div>
+        {children}
+      </>
+    );
+  }
   const capability = checked?.spec === spec && checked.status === status ? checked : undefined;
   const pending = state?.pending ?? false;
   return (

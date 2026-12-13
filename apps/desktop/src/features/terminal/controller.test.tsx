@@ -1391,6 +1391,22 @@ describe("TerminalController with TerminalView", () => {
     );
   });
 
+  it("drops a buffered Raw reply when the pane retires", async () => {
+    const { sessions, controller } = setup({
+      spec: { kind: "plain-agent", hostId: null, hostLabel: "This computer", label: "Claude" },
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    await controller.setChatInputLocked(true);
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[>c"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    await controller.setChatInputLocked(false, "retire");
+    controller.type("next");
+    await vi.waitFor(() => expect(sessions.session.write.mock.calls).toEqual([["next"]]));
+    expect(sessions.session.writeReply).not.toHaveBeenCalled();
+  });
+
   it("answers only current Raw queries across the Chat input lock and the next cursor report", async () => {
     const key = { hostId: null, instance: "plain", runtimeId: "original" };
     const { sessions, controller } = setup({
@@ -1409,6 +1425,10 @@ describe("TerminalController with TerminalView", () => {
     const encoder = new TextEncoder();
     const retired = sessions.events;
     await controller.setChatInputLocked(true);
+    // A parsed reply for the original PTY must not survive a successful handoff.
+    retired.onOutput(encoder.encode("\x1b[c"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    expect(sessions.session.writeReply).not.toHaveBeenCalled();
     retired.onOutput(encoder.encode("\x1b[?6n\x1b[5n\x1b["));
     // Resume before xterm's scheduled parse of the old output.
     const resuming = controller.resumeFromChat({ key, generation: "handoff" });

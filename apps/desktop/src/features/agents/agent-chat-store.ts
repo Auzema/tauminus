@@ -17,6 +17,8 @@ interface PaneChatState {
   readonly status: "ready" | "failed";
   readonly error?: string | undefined;
   readonly draft: string;
+  /** Copy only. A saved folder change retired the original receiver. */
+  readonly recovery?: { folder: string | undefined; conversation: string };
   /** An unsent draft from another branch requires an explicit decision before reuse. */
   readonly draftOrigin?: string | undefined;
   readonly events: readonly ChatEvent[];
@@ -27,11 +29,11 @@ type ChatTerminal = Pick<
   "spec" | "setChatInputLocked" | "resumeFromChat" | "rememberConversation"
 >;
 
-interface PaneContext {
+// An unavailable target can still own a draft. Only a verified folder permits delivery.
+type PaneContext = {
   controller: ChatTerminal;
   project: string;
-  folder: string | undefined;
-}
+} & ({ folder: string | undefined } | { unavailable: true });
 
 export function chatPaneContext(shell: Workbench, pane: PaneId): PaneContext | undefined {
   const retained = shell.workspace.getRetainedTerminals().find((entry) => entry.paneId === pane);
@@ -51,7 +53,7 @@ export function chatPaneContext(shell: Workbench, pane: PaneId): PaneContext | u
     target.host !== spec.hostId ||
     (spec.folder && target.path && spec.folder !== target.path)
   )
-    return undefined;
+    return { controller, project, unavailable: true };
   return { controller, project, folder: target.path };
 }
 
@@ -89,10 +91,11 @@ const historyTextLimit = 256 * 1024;
 /** One conversation per pane, including while its tab is unmounted. */
 export class AgentChatStore {
   readonly #panes = new Map<PaneId, Conversation>();
+  readonly #recovered = new Map<PaneId, Pick<Conversation, "controller" | "project" | "state">>();
   readonly #listeners = new Set<() => void>();
   #sequence = 0;
 
-  readonly #lookup: (pane: PaneId) => PaneContext | undefined;
+  readonly #owner: (pane: PaneId) => PaneContext | undefined;
   readonly #report: (message: string) => void;
   readonly #client: AgentChatClient | undefined;
 
@@ -101,7 +104,7 @@ export class AgentChatStore {
     report: (message: string) => void,
     client?: AgentChatClient,
   ) {
-    this.#lookup = lookup;
+    this.#owner = lookup;
     this.#report = report;
     this.#client = client;
   }
@@ -111,7 +114,20 @@ export class AgentChatStore {
     return () => this.#listeners.delete(listener);
   };
 
-  snapshot = (pane: PaneId) => this.#panes.get(pane)?.state;
+  snapshot = (pane: PaneId) => this.#panes.get(pane)?.state ?? this.#recovered.get(pane)?.state;
+
+  protectsProject(project: string): boolean {
+    for (const entry of this.#panes.values()) {
+      const { view, pending, draft } = entry.state;
+      if (entry.project === project && (view === "chat" || pending || draft)) return true;
+    }
+    return false;
+  }
+
+  #lookup(pane: PaneId) {
+    const owner = this.#owner(pane);
+    return owner && !("unavailable" in owner) ? owner : undefined;
+  }
 
   async availability(controller: TerminalController) {
     const spec = controller.spec;
@@ -188,9 +204,10 @@ export class AgentChatStore {
     const { controller, project, folder } = context;
     let entry = this.#panes.get(pane);
     if (entry && !this.#matches(pane, entry)) {
-      this.#forget(pane, entry);
+      this.#retire(pane, entry);
       entry = undefined;
     }
+    if (this.#recovered.has(pane)) return;
     if (entry?.state.pending || entry?.sending || entry?.state.view === "chat") return;
     if (!entry) {
       entry = {
@@ -404,8 +421,11 @@ export class AgentChatStore {
     text: string,
     versions: readonly DiffNoteVersionSpec[],
   ) {
-    const spec = this.#lookup(pane)?.controller.spec;
+    const context = this.#lookup(pane);
+    const spec = context?.controller.spec;
+    const recovery = this.#recovered.get(pane)?.state.recovery;
     if (
+      (recovery && recovery.folder !== context?.folder) ||
       this.current(project, pane)?.token !== token ||
       spec?.kind !== "plain-agent" ||
       !spec.key ||
@@ -484,20 +504,56 @@ export class AgentChatStore {
   }
 
   reconcile() {
-    for (const [pane, entry] of this.#panes) {
-      if (!this.#matches(pane, entry)) this.#forget(pane, entry);
+    for (const [pane, saved] of this.#recovered) {
+      const owner = this.#owner(pane);
+      if (owner?.controller === saved.controller && owner.project === saved.project) continue;
+      this.#recovered.delete(pane);
+      for (const listener of this.#listeners) listener();
     }
+    for (const [pane, entry] of this.#panes) {
+      if (!this.#matches(pane, entry)) this.#retire(pane, entry);
+    }
+  }
+
+  #retire(pane: PaneId, entry: Conversation) {
+    const owner = this.#owner(pane);
+    const { controller, project, folder, state } = entry;
+    if (
+      state.draft &&
+      owner?.controller === controller &&
+      owner.project === project &&
+      ("unavailable" in owner || owner.folder !== folder)
+    ) {
+      // A refresh from another window can bypass Change path. Publish the draft
+      // before unlocking, since an exited background pane can be released on unlock.
+      const conversation = state.draftOrigin ?? entry.conversation;
+      this.#recovered.set(pane, {
+        controller,
+        project,
+        state: {
+          identity: JSON.stringify([project, conversation]),
+          recovery: { folder, conversation },
+          draft: state.draft,
+          view: "cli",
+          pending: false,
+          status: "failed",
+          events: [],
+        },
+      });
+    }
+    this.#forget(pane, entry);
   }
 
   #forget(pane: PaneId, entry: Conversation) {
     this.#panes.delete(pane);
     if (entry.receiver)
       void this.#client?.close(entry.receiver).catch((error) => this.#report(detail(error)));
-    void entry.controller.setChatInputLocked(false);
+    void entry.controller.setChatInputLocked(false, "retire");
     for (const listener of this.#listeners) listener();
   }
 
   dispose() {
+    this.#recovered.clear();
     for (const [pane, entry] of this.#panes) this.#forget(pane, entry);
     this.#listeners.clear();
   }

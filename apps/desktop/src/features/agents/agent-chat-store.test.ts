@@ -189,13 +189,32 @@ describe("agent chat ownership", () => {
   });
 
   it("retires the receiver when the saved project folder changes", async () => {
-    const { store, client, move } = fixture();
+    const { store, client, move, replace } = fixture();
     await store.open(pane);
+    store.draft(pane, "original draft");
     const token = store.current("project", pane)!.token;
     move();
+    store.reconcile();
+    expect(store.snapshot(pane)).toMatchObject({
+      identity: JSON.stringify(["project", "conversation"]),
+      draft: "original draft",
+      recovery: { folder: "/project", conversation: "conversation" },
+    });
+    const fresh = store.current("project", pane)!;
+    expect(fresh.token).not.toBe(token);
+    await expect(
+      store.rawNoteReceipt("project", pane, fresh.token, 42, "old notes", versions),
+    ).rejects.toThrow("changed");
+    await store.open(pane);
+    expect(client.open).toHaveBeenCalledOnce();
+    await expect(store.submit(pane, "original draft")).rejects.toThrow("changed");
     expect((await store.send("project", pane, token, "old notes", versions)).ok).toBe(false);
     expect(client.send).not.toHaveBeenCalled();
     expect(client.close).toHaveBeenCalledOnce();
+    replace();
+    expect(store.snapshot(pane)).toBeUndefined();
+    await store.open(pane);
+    expect(store.snapshot(pane)?.draft).toBe("");
   });
 
   it("keeps the receiver, answer and draft when Raw refuses an acknowledged unfinished turn", async () => {

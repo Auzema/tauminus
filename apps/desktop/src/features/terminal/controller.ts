@@ -1341,7 +1341,7 @@ export class TerminalController {
         return;
       if (query && !fromUser && query.reply.test(raw)) {
         if (this.#emulatorLocked || this.#transferring() || query.epoch !== this.#openEpoch) return;
-        const pending = this.#resumeReplies;
+        const pending = this.#handoffReplies;
         if (pending) {
           // The native recorder tracks up to 32 unanswered queries per session.
           if (pending.data.length < 32) pending.data.push(raw);
@@ -1945,24 +1945,35 @@ export class TerminalController {
   }
 
   #chatLocked = false;
-  #resumeReplies: { epoch: number; data: string[] } | undefined;
+  #handoffReplies: { epoch: number; data: string[] } | undefined;
 
   /** Prevent queued keys and delayed confirmations crossing a process handoff. */
-  async setChatInputLocked(locked: boolean): Promise<void> {
+  async setChatInputLocked(
+    locked: boolean,
+    release: "resume" | "retire" = "resume",
+  ): Promise<void> {
     if (this.#chatLocked === locked || this.#disposed) return;
     if (locked && (!this.#input.idle || this.#pasteQueue.length > 0 || this.#accepting)) {
       throw new Error(
         "Raw input is pending. Finish typing or resolve the confirmation before opening Chat.",
       );
     }
-    const replies = this.#resumeReplies;
-    this.#resumeReplies = undefined;
+    const replies = this.#handoffReplies;
+    // Raw can still issue queries while the user decides whether to trust Chat.
+    // A replacement starts its own buffer in #open, even if the old exit is late.
+    this.#handoffReplies =
+      locked && this.#spec.kind === "plain-agent" && this.#session
+        ? { epoch: this.#openEpoch, data: [] }
+        : undefined;
     this.#chatLocked = locked;
     this.#input.clear();
     this.#clearPasteQueue();
     this.#accepting = undefined;
     this.terminal.options.disableStdin = this.#emulatorLocked;
     if (
+      !locked &&
+      release === "resume" &&
+      this.#status.kind === "running" &&
       replies?.epoch === this.#openEpoch &&
       this.#session &&
       !this.#screenLocked &&
@@ -1979,11 +1990,11 @@ export class TerminalController {
     return this.#chatLocked || this.#emulatorLocked;
   }
 
-  /** xterm suppresses its own device replies with stdin disabled. During Raw startup
-   * keep all user input locked, but let the parser identify replies for the new PTY. */
+  /** xterm suppresses its own replies with stdin disabled. Only the handoff's
+   * buffered PTY may collect them while user input stays locked. */
   get #emulatorLocked(): boolean {
     return (
-      (this.#chatLocked && !this.#resumeReplies) ||
+      (this.#chatLocked && !this.#handoffReplies) ||
       this.#afterLoss ||
       this.#staleScreen ||
       this.#status.kind === "cached"
@@ -4029,7 +4040,7 @@ export class TerminalController {
     this.#nextDirectory = undefined;
     this.#promptDirectory = undefined;
     const epoch = ++this.#openEpoch;
-    this.#resumeReplies = fromChat && this.#chatLocked ? { epoch, data: [] } : undefined;
+    this.#handoffReplies = fromChat && this.#chatLocked ? { epoch, data: [] } : undefined;
     this.terminal.options.disableStdin = this.#emulatorLocked;
     const current = () => epoch === this.#openEpoch && !this.#disposed;
     /** This session already ended, perhaps before `open` returned. */
@@ -4564,7 +4575,7 @@ export class TerminalController {
 
   #setStatus(status: TerminalStatus): void {
     this.#status = status;
-    if (status.kind === "failed" || status.kind === "exited") this.#resumeReplies = undefined;
+    if (status.kind === "failed" || status.kind === "exited") this.#handoffReplies = undefined;
     if (status.kind !== "running") {
       this.#accepting = undefined;
       this.#clearGhost();

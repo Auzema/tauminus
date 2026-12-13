@@ -14,6 +14,7 @@ import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { SessionCommandError, type SessionClient, type TerminalSession } from "@/ipc/sessions.ts";
 import type { AgentChatClient } from "@/ipc/agent-chat.ts";
 import { plainAgentSpec } from "./agent-conversation.ts";
+import { ProjectDialog } from "@/features/hosts/ProjectDialog.tsx";
 import { workspaceSpecOf } from "@/features/workspace/persist.ts";
 import { Workbench } from "./workbench.ts";
 import { Root } from "./Root.tsx";
@@ -24,6 +25,7 @@ const thread = {
   hostId: null,
 };
 const path = "/work/chat-project";
+const moved = "/work/other-project";
 let workbench: Workbench | undefined;
 afterEach(async () => {
   workbench?.dispose();
@@ -36,10 +38,17 @@ afterEach(async () => {
 });
 
 async function fixture(reason?: string) {
-  const projects = fakeProjects({ home: "/home/owner", folders: [{ host: null, path }] });
+  const projects = fakeProjects({
+    home: "/home/owner",
+    folders: [
+      { host: null, path },
+      { host: null, path: moved },
+    ],
+  });
   const { added: project } = await projects.add({ host: null, name: "Conversation project", path });
   const base = fakeSessionsOver(projects);
   const rawWrites: string[] = [];
+  const writeReply = vi.fn<(data: string) => Promise<void>>(async () => {});
   let rawSession: TerminalSession | undefined;
   const open = vi.fn<SessionClient["open"]>(async (spec, size, events) => {
     const result =
@@ -49,7 +58,10 @@ async function fixture(reason?: string) {
             conversation: spec.conversation ?? thread,
           })
         : await base.open(spec, size, events);
-    if (spec.kind === "plain-agent" && !spec.fromChat) rawSession = result;
+    if (spec.kind === "plain-agent" && !spec.fromChat) {
+      rawSession = result;
+      rawSession.writeReply = writeReply;
+    }
     const write = result.write.bind(result);
     result.write = (text) => {
       rawWrites.push(text);
@@ -125,6 +137,8 @@ async function fixture(reason?: string) {
     open,
     finish,
     rawWrites,
+    writeReply,
+    projects,
     key,
     pane,
     project,
@@ -502,6 +516,125 @@ async function rawWithDraft() {
   return { ...f, controller, exitRaw: () => resumed[2].onExit(0, false) };
 }
 
+async function changePath(f: Awaited<ReturnType<typeof fixture>>) {
+  const close = vi.fn();
+  const view = await render(
+    <ProjectDialog shell={f.app} mode={{ kind: "path", project: f.project }} onClose={close} />,
+  );
+  const dialog = page.getByRole("dialog", { name: "Change path of Conversation project" });
+  await dialog.getByRole("textbox", { name: "Folder" }).fill(moved);
+  const save = dialog.getByRole("button", { name: "Save" });
+  await expect.element(save).not.toHaveAttribute("aria-disabled");
+  await save.click();
+  return { view, dialog, close };
+}
+
+async function refusePathChange(f: Awaited<ReturnType<typeof fixture>>) {
+  const savePath = vi.spyOn(f.projects, "setPath");
+  const { view, dialog, close } = await changePath(f);
+  await expect.element(dialog.getByRole("alert")).toHaveTextContent(/unsent drafts/);
+  expect(close).not.toHaveBeenCalled();
+  expect(savePath).not.toHaveBeenCalled();
+  expect(f.app.diffNotes.resolveTargetProject(f.project.id)?.path).toBe(path);
+  await view.unmount();
+  savePath.mockRestore();
+}
+
+it("refuses Change path during Chat handoff and while the receiver owns the pane", async () => {
+  const f = await fixture();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await vi.waitFor(() => expect(f.chatOpen).toHaveBeenCalledOnce());
+  await refusePathChange(f);
+  f.finish();
+  await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
+  await refusePathChange(f);
+  expect(f.close).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.app.chat.snapshot(f.pane)).toMatchObject({ view: "chat", pending: false });
+});
+
+it("keeps a live Raw draft on refused Change path and allows a change once cleared", async () => {
+  const f = await rawWithDraft();
+  await refusePathChange(f);
+  expect(f.app.workspace.terminal(f.pane)).toBe(f.controller);
+  expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
+  f.app.chat.draft(f.pane, "");
+  const { close } = await changePath(f);
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(f.app.diffNotes.resolveTargetProject(f.project.id)?.path).toBe(moved);
+  expect(f.app.chat.current(f.project.id, f.pane)).toBeUndefined();
+  expect(f.controller.getStatus().kind).toBe("running");
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.rawWrites).toEqual([]);
+});
+
+it("keeps a copy-only draft after another window moves the project", async () => {
+  const f = await fixture();
+  f.finish();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
+  const draft = "unsent text for the original folder";
+  await page.getByRole("textbox", { name: "Message" }).fill(draft);
+  const token = f.app.chat.current(f.project.id, f.pane)!.token;
+  const [preview] = f.app.diffNotes.noteTargets(f.project.id);
+  expect(preview?.receiver?.token).toBe(token);
+  await f.projects.setPath(f.project.id, moved);
+  await f.app.projects.load();
+  expect(f.app.diffNotes.resolveTargetProject(f.project.id)?.path).toBe(moved);
+  const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+  await expect.element(copy).toHaveValue(draft);
+  await expect.element(copy).toHaveAttribute("readonly");
+  expect(f.close).toHaveBeenCalledExactlyOnceWith({ key: f.key, generation: "receiver-a" });
+  expect(f.app.chat.current(f.project.id, f.pane)).toBeUndefined();
+  expect(f.app.diffNotes.noteTargets(f.project.id)).toEqual([]);
+  const notes = [{ id: "old", revision: 1 }];
+  const result = await f.app.diffNotes.sendNotes(f.project.id, preview!, "old notes", notes);
+  expect(result.ok).toBe(false);
+  await expect(f.app.chat.submit(f.pane, draft)).rejects.toThrow("changed");
+  await f.app.chat.open(f.pane);
+  expect(f.chatOpen).toHaveBeenCalledOnce();
+  expect(f.send).not.toHaveBeenCalled();
+  expect(f.rawWrites).toEqual([]);
+});
+
+it("returns expected replies to Raw on cancelled trust, then opens Chat on retry", async () => {
+  const f = await fixture();
+  let cancel!: () => void;
+  f.chatOpen.mockReturnValueOnce(
+    new Promise((_resolve, reject) => {
+      cancel = () => reject(new SessionCommandError({ code: "cancelled", message: "Cancelled" }));
+    }),
+  );
+  const controller = f.app.workspace.terminal(f.pane)!;
+  const original = f.open.mock.calls.find(([spec]) => spec.kind === "plain-agent")![2];
+  const output = (data: string) => original.onOutput(new TextEncoder().encode(data));
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await vi.waitFor(() => expect(f.chatOpen).toHaveBeenCalledOnce());
+  expect(controller.inputLocked).toBe(true);
+  output("\x1b[>");
+  output("c\x1b[5n");
+  await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+  controller.terminal.input("ordinary key", true);
+  controller.terminal.input("\x1b[>0;276;0c", true);
+  controller.terminal.input("\x1b[3;5R", false);
+  expect(f.writeReply).not.toHaveBeenCalled();
+  expect(f.rawWrites).toEqual([]);
+  cancel();
+  await expect.element(page.getByRole("button", { name: "Retry chat" })).toBeVisible();
+  expect(controller.inputLocked).toBe(false);
+  await vi.waitFor(() => expect(f.writeReply.mock.calls).toEqual([["\x1b[>0;276;0c"]]));
+  output("\x1b[3;5H\x1b[6n");
+  await vi.waitFor(() =>
+    expect(f.writeReply.mock.calls).toEqual([["\x1b[>0;276;0c"], ["\x1b[3;5R"]]),
+  );
+  expect(f.rawWrites).toEqual([]);
+  f.finish();
+  await page.getByRole("button", { name: "Retry chat" }).click();
+  await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
+  expect(f.chatOpen.mock.calls.map(([key]) => key)).toEqual([f.key, f.key]);
+  expect(f.send).not.toHaveBeenCalled();
+});
+
 it("protects the unsent chat draft after the resumed raw CLI exits", async () => {
   const f = await rawWithDraft();
   f.exitRaw();
@@ -613,9 +746,14 @@ it("does not apply a stale discard decision to a changed conversation or draft",
   expect(f.rawWrites).toEqual([]);
 });
 
-it.each(["before", "after"])(
-  "retains the original split and its draft when Raw exits %s a named workspace switch",
-  async (when) => {
+it.each([
+  ["before", false],
+  ["after", false],
+  ["before", true],
+  ["after", true],
+] as const)(
+  "retains a split draft when Raw exits %s a named switch (folder change %s)",
+  async (when, change) => {
     const f = await rawWithDraft();
     const workspace = f.app.workspace;
     workspace.split("row", { kind: "local", project: f.project.id });
@@ -630,6 +768,13 @@ it.each(["before", "after"])(
     f.app.savedWorkspaces.setWorkspaceAction("open");
     expect(await f.app.savedWorkspaces.openNamedWorkspace(named!.id)).toBe(true);
     f.app.savedWorkspaces.setWorkspaceAction(undefined);
+    if (change) {
+      await refusePathChange(f);
+      // An independent update bypasses the dialog and triggers the project subscription.
+      await f.projects.setPath(f.project.id, moved);
+      await f.app.projects.load();
+      expect(f.app.chat.current(f.project.id, f.pane)).toBeUndefined();
+    }
     if (when === "after") f.exitRaw();
     const retained = (id: string) =>
       workspace.getRetainedTerminals().find((entry) => entry.paneId === id)?.terminal;
@@ -638,6 +783,11 @@ it.each(["before", "after"])(
     expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
     workspace.returnRetained(f.pane);
     expect(f.app.activeController()).toBe(f.controller);
+    if (change) {
+      await expect
+        .element(page.getByRole("textbox", { name: "Unsent chat draft" }))
+        .toHaveValue("unfinished after resume");
+    }
     await page.getByRole("button", { name: "Resume conversation" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
     expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
