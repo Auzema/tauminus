@@ -26,12 +26,7 @@ impl ChatTrust for Approval {
 
 // The same foreground process waits in raw mode and starts the JSON peer in
 // structured mode. The kernel lock catches any overlap in either direction.
-fn fixture(root: &Path) -> PathBuf {
-    let program = root.join("claude-fixture");
-    let source = root.join("agent.c");
-    fs::write(
-        &source,
-        r#"
+const RAW_PEER: &str = r#"
 #include <fcntl.h>
 #include <termios.h>
 #include <stdlib.h>
@@ -183,13 +178,20 @@ int main(int argc, char **argv) {
         printf("RAW-ACK:%s",input);fflush(stdout);
     }
 }
-"#,
-    )
-    .unwrap();
-    let pango = Command::new("pkg-config")
-        .args(["--cflags", "--libs", "pango"])
-        .output()
-        .unwrap();
+"#;
+
+fn fixture(root: &Path) -> PathBuf {
+    let program = root.join("claude-fixture");
+    let source = root.join("agent.c");
+    fs::write(&source, RAW_PEER).unwrap();
+    let pango = tauri::async_runtime::block_on(async {
+        tokio::process::Command::new("pkg-config")
+            .args(["--cflags", "--libs", "pango"])
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap()
+    });
     assert!(pango.status.success());
     assert!(
         Command::new("cc")

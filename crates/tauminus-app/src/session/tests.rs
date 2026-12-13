@@ -251,7 +251,10 @@ async fn tracked_resize_and_ctrl_u_reach_the_writer_in_recorded_order() {
             .unwrap();
         next.await.unwrap();
         for expected in [first, second] {
-            assert_eq!(remote.input.try_recv().unwrap().split_delivery().0, expected);
+            assert_eq!(
+                remote.input.try_recv().unwrap().split_delivery().0,
+                expected
+            );
         }
         assert!(remote.input.try_recv().is_err());
         assert_eq!(chat.raw_turn(), (!submits).then_some(idle));

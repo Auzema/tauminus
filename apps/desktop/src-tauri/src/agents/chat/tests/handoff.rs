@@ -13,7 +13,7 @@ use std::sync::mpsc::Receiver;
 struct Handoff<'a> {
     scenario: &'a str,
     app: tauri::App<tauri::test::MockRuntime>,
-    _scratch: Scratch,
+    scratch: Scratch,
     folder: PathBuf,
     executable: PathBuf,
     project: Value,
@@ -89,7 +89,7 @@ pub(super) fn run(scenario: &str) {
     if scenario == "cold-seed" {
         fixture.seed_cold_resume(old, first, &raw["conversation"], &transcript);
         // The next test process reopens this same application data and project.
-        std::mem::forget(fixture._scratch);
+        std::mem::forget(fixture.scratch);
         return;
     }
     if scenario.starts_with("overlap-") {
@@ -115,60 +115,68 @@ pub(super) fn run(scenario: &str) {
         fixture.check_growing_history(old, first, &transcript);
         return;
     }
-    fixture.replace_executable();
-    fixture.check_chat_turns(old, first);
-    let notes = fixture.interrupt_delivery(old, first);
+    fixture.check_round_trip(&raw, first, &transcript);
+}
 
-    let replacement = fixture.resume_raw(old, first).unwrap();
-    assert_eq!(replacement["conversation"], raw["conversation"]);
-    wait_launches(&fixture.folder, 3);
-    let new_key = &replacement["key"];
-    fixture.acknowledge(&replacement["session"], "resumed ready");
-    if let Some(original) = &notes {
-        fixture.check_raw_receipt(&replacement, original);
-    }
-    let reopened = fixture.open(new_key).unwrap();
-    assert_eq!(reopened["conversation"], raw["conversation"]);
-    let second = &reopened["generation"];
-    call(
-        &fixture.app,
-        "agent_chat_close",
-        json!({"key":old,"generation":first}),
-    )
-    .unwrap();
-    if let Some(original) = notes {
-        fixture.retry_notes(new_key, second, &original);
-        fixture.check_note_transcript(&transcript, &raw["conversation"]);
-        assert!(fixture.prepare_notes().is_null());
-    }
-
-    let resumed = fixture.resume_after_replay(new_key, second);
-    wait_launches(&fixture.folder, 5);
-    fixture.acknowledge(&resumed["session"], "again ready");
-    let fresh = &resumed["key"];
-    let opened = fixture.open(fresh).unwrap();
-    let third = &opened["generation"];
-    match scenario {
-        "added" => close_during_raw(
-            &fixture.app,
-            &fixture.folder,
-            fresh,
-            third,
-            &Handoff::channels(),
-        ),
-        "idle-close" => {
-            fixture.check_idle_close(fresh, third);
-            eprintln!("Idle close refused the next send and kept six launches");
-        }
-        "oversize" => fixture.check_oversized_history(fresh, third, &transcript),
-        _ => {
-            fixture.resume_before_replay(fresh, third);
-            fixture.check_launch_history(&raw["conversation"]);
-        }
-    }
+// The parent includes the child's stderr when a scenario fails.
+fn witness(message: impl std::fmt::Display) {
+    use std::io::Write as _;
+    writeln!(std::io::stderr().lock(), "{message}").unwrap();
 }
 
 impl<'a> Handoff<'a> {
+    fn check_round_trip(&self, raw: &Value, first: &Value, transcript: &Path) {
+        let old = &raw["key"];
+        self.replace_executable();
+        self.check_chat_turns(old, first);
+        let notes = self.interrupt_delivery(old, first);
+
+        let replacement = self.resume_raw(old, first).unwrap();
+        assert_eq!(replacement["conversation"], raw["conversation"]);
+        wait_launches(&self.folder, 3);
+        let new_key = &replacement["key"];
+        self.acknowledge(&replacement["session"], "resumed ready");
+        if let Some(original) = &notes {
+            self.check_raw_receipt(&replacement, original);
+        }
+        let reopened = self.open(new_key).unwrap();
+        assert_eq!(reopened["conversation"], raw["conversation"]);
+        let second = &reopened["generation"];
+        call(
+            &self.app,
+            "agent_chat_close",
+            json!({"key":old,"generation":first}),
+        )
+        .unwrap();
+        if let Some(original) = notes {
+            self.retry_notes(new_key, second, &original);
+            self.check_note_transcript(transcript, &raw["conversation"]);
+            assert!(self.prepare_notes().is_null());
+        }
+
+        let resumed = self.resume_after_replay(new_key, second);
+        wait_launches(&self.folder, 5);
+        self.acknowledge(&resumed["session"], "again ready");
+        let fresh = &resumed["key"];
+        let opened = self.open(fresh).unwrap();
+        let third = &opened["generation"];
+        match self.scenario {
+            "added" => {
+                let channels = Self::channels();
+                close_during_raw(&self.app, &self.folder, fresh, third, &channels);
+            }
+            "idle-close" => {
+                self.check_idle_close(fresh, third);
+                witness("Idle close refused the next send and kept six launches");
+            }
+            "oversize" => self.check_oversized_history(fresh, third, transcript),
+            _ => {
+                self.resume_before_replay(fresh, third);
+                self.check_launch_history(&raw["conversation"]);
+            }
+        }
+    }
+
     fn new(scenario: &'a str) -> Self {
         let allow = Arc::new(AtomicBool::new(false));
         let (stdout, raw_output) = std::sync::mpsc::channel();
@@ -197,7 +205,7 @@ impl<'a> Handoff<'a> {
             return Self {
                 scenario,
                 app,
-                _scratch: scratch,
+                scratch,
                 executable: root.join("claude"),
                 folder,
                 project: saved["project"].clone(),
@@ -229,7 +237,7 @@ impl<'a> Handoff<'a> {
         Self {
             scenario,
             app,
-            _scratch: scratch,
+            scratch,
             folder,
             executable,
             project: added["added"]["id"].clone(),

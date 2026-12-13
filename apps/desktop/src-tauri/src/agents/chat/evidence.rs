@@ -143,7 +143,7 @@ mod linux {
                 path,
                 root,
                 #[cfg(test)]
-                after_scan: Default::default(),
+                after_scan: std::sync::Mutex::default(),
             })
         }
 
@@ -735,7 +735,7 @@ mod linux {
             let config = Config {
                 path: tmp.path().into(),
                 root: OnceLock::new(),
-                after_scan: Default::default(),
+                after_scan: std::sync::Mutex::default(),
             };
             let projects = tmp.path().join("projects");
             let project = projects.join("project");

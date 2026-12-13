@@ -342,6 +342,7 @@ fn the_release_workflow_puts_the_helpers_in_the_bundled_folder() {
 #[test]
 fn the_helpers_are_signed_before_upload_and_every_bundle_checks_their_bytes() {
     const FLOW: &str = include_str!("../../../../../.github/workflows/release.yml");
+    const CHECK: &str = include_str!("../../../../../ci/check-guard-helpers.sh");
     // A job runs from its key, two spaces in, to the next key at that depth.
     let job = |name: &str| {
         let start = FLOW
@@ -390,7 +391,6 @@ fn the_helpers_are_signed_before_upload_and_every_bundle_checks_their_bytes() {
     );
     assert!(check < script && script < tauri);
     // The script makes a native helper executable only once its bytes match.
-    const CHECK: &str = include_str!("../../../../../ci/check-guard-helpers.sh");
     let compared = at(CHECK, r#"if [ "$got" != "$want" ]; then"#);
     let executable = at(CHECK, r#"chmod 755 "$helper""#);
     assert!(

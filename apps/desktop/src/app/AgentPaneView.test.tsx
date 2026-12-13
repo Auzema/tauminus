@@ -517,7 +517,7 @@ async function rawWithDraft() {
 }
 
 async function changePath(f: Awaited<ReturnType<typeof fixture>>) {
-  const close = vi.fn();
+  const close = vi.fn<() => void>();
   const view = await render(
     <ProjectDialog shell={f.app} mode={{ kind: "path", project: f.project }} onClose={close} />,
   );
@@ -532,7 +532,7 @@ async function changePath(f: Awaited<ReturnType<typeof fixture>>) {
 async function refusePathChange(f: Awaited<ReturnType<typeof fixture>>) {
   const savePath = vi.spyOn(f.projects, "setPath");
   const { view, dialog, close } = await changePath(f);
-  await expect.element(dialog.getByRole("alert")).toHaveTextContent(/unsent drafts/);
+  await expect.element(dialog.getByRole("alert")).toHaveTextContent("unsent drafts");
   expect(close).not.toHaveBeenCalled();
   expect(savePath).not.toHaveBeenCalled();
   expect(f.app.diffNotes.resolveTargetProject(f.project.id)?.path).toBe(path);
@@ -746,54 +746,67 @@ it("does not apply a stale discard decision to a changed conversation or draft",
   expect(f.rawWrites).toEqual([]);
 });
 
-it.each([
-  ["before", false],
-  ["after", false],
-  ["before", true],
-  ["after", true],
-] as const)(
-  "retains a split draft when Raw exits %s a named switch (folder change %s)",
-  async (when, change) => {
-    const f = await rawWithDraft();
-    const workspace = f.app.workspace;
-    workspace.split("row", { kind: "local", project: f.project.id });
-    const sibling = workspace.activeTab!.focused;
-    const other = workspace.terminal(sibling)!;
-    await vi.waitFor(() => expect(other.getStatus().kind).toBe("running"));
-    const store = fakeWorkspace();
-    await f.app.savedWorkspaces.restoreWorkspace(store);
-    await store.saveNamed("Empty", { tabs: [], activeTab: null });
-    const [named] = await store.listNamed();
-    if (when === "before") f.exitRaw();
-    f.app.savedWorkspaces.setWorkspaceAction("open");
-    expect(await f.app.savedWorkspaces.openNamedWorkspace(named!.id)).toBe(true);
-    f.app.savedWorkspaces.setWorkspaceAction(undefined);
-    if (change) {
-      await refusePathChange(f);
-      // An independent update bypasses the dialog and triggers the project subscription.
-      await f.projects.setPath(f.project.id, moved);
-      await f.app.projects.load();
-      expect(f.app.chat.current(f.project.id, f.pane)).toBeUndefined();
-    }
+async function switchWithSplitDraft(when: "before" | "after") {
+  const f = await rawWithDraft();
+  const workspace = f.app.workspace;
+  workspace.split("row", { kind: "local", project: f.project.id });
+  const sibling = workspace.activeTab!.focused;
+  const other = workspace.terminal(sibling)!;
+  await vi.waitFor(() => expect(other.getStatus().kind).toBe("running"));
+  const store = fakeWorkspace();
+  await f.app.savedWorkspaces.restoreWorkspace(store);
+  await store.saveNamed("Empty", { tabs: [], activeTab: null });
+  const [named] = await store.listNamed();
+  if (when === "before") f.exitRaw();
+  f.app.savedWorkspaces.setWorkspaceAction("open");
+  expect(await f.app.savedWorkspaces.openNamedWorkspace(named!.id)).toBe(true);
+  f.app.savedWorkspaces.setWorkspaceAction(undefined);
+  const retained = (id: string) =>
+    workspace.getRetainedTerminals().find((entry) => entry.paneId === id)?.terminal;
+  const returnToDraft = () => {
     if (when === "after") f.exitRaw();
-    const retained = (id: string) =>
-      workspace.getRetainedTerminals().find((entry) => entry.paneId === id)?.terminal;
     expect(retained(f.pane)).toBe(f.controller);
     expect(retained(sibling)).toBe(other);
     expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
     workspace.returnRetained(f.pane);
     expect(f.app.activeController()).toBe(f.controller);
-    if (change) {
-      await expect
-        .element(page.getByRole("textbox", { name: "Unsent chat draft" }))
-        .toHaveValue("unfinished after resume");
-    }
+  };
+  const cancelResume = async () => {
     await page.getByRole("button", { name: "Resume conversation" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
     expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
     expect(retained(sibling)).toBe(other);
     expect(f.send).not.toHaveBeenCalled();
     expect(f.rawWrites).toEqual([]);
+  };
+  return { f, returnToDraft, cancelResume };
+}
+
+it.each(["before", "after"] as const)(
+  "retains a split draft when Raw exits %s a named switch (folder change false)",
+  async (when) => {
+    const { returnToDraft, cancelResume } = await switchWithSplitDraft(when);
+    returnToDraft();
+    const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+    await expect.element(copy).not.toBeInTheDocument();
+    await cancelResume();
+  },
+);
+
+it.each(["before", "after"] as const)(
+  "retains a split draft when Raw exits %s a named switch (folder change true)",
+  async (when) => {
+    const { f, returnToDraft, cancelResume } = await switchWithSplitDraft(when);
+    await refusePathChange(f);
+    // An independent update bypasses the dialog and triggers the project subscription.
+    await f.projects.setPath(f.project.id, moved);
+    await f.app.projects.load();
+    expect(f.app.chat.current(f.project.id, f.pane)).toBeUndefined();
+    returnToDraft();
+    const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+    await expect.element(copy).toHaveValue("unfinished after resume");
+    await expect.element(copy).toHaveAttribute("readonly");
+    await cancelResume();
   },
 );
 
