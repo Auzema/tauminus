@@ -1,7 +1,8 @@
 # ADR 0033: Updates from the project's releases
 
 - Status: accepted, amended 2026-11-30 (restart flow from the functional spec, 22.3),
-  amended 2026-12-13 (bundles served from the download host)
+  amended 2026-12-13 (bundles served from the download host; Windows signed
+  through SignPath)
 - Date: 2026-10-26
 
 ## Context
@@ -141,3 +142,85 @@ and `latest.json` names the bundles there.
 - Whoever controls the Cloudflare account can replace a bundle, but not
   make the app install it; the worst they can do is make an update
   fail its signature check.
+
+## Amendment 2026-12-13: Windows signed through SignPath
+
+Windows warns before it runs an unsigned installer, and Smart App Control
+can block unsigned programs. The Windows binaries and installers are
+now signed with Authenticode through SignPath, with the certificate
+SignPath Foundation gives open-source projects for free, once the
+project's application is approved.
+
+- The release signs on a pushed `v*` tag when the
+  `SIGNPATH_ORGANIZATION_ID` repository variable is set, and builds
+  unsigned otherwise, as before; the condition is the same
+  `push`-and-tag test as every other publishing step.
+  The first Windows job reads that once and every later one follows its
+  output, so a variable changed during a run, or before a rerun of its
+  failed jobs, cannot mix signed and unsigned steps.
+  The API token, `SIGNPATH_API_TOKEN`, is a secret of the `release`
+  environment only; the build jobs cannot read it, so the variable is the
+  switch they can see, and a missing token fails the signing job instead
+  of shipping unsigned.
+- Signing rewrites a file, so Windows builds in three steps with a
+  signing job after each, every step building from the last one's signed
+  output. The local approval helper comes first, because the app pins its
+  SHA-256 when it compiles. The app comes next, in two copies: tauri
+  writes the installer kind into the app binary as it packs each
+  installer, which the updater reads to pick `windows-x86_64-msi` or
+  `-nsis`, and which would break a signature, so the release marks one
+  copy per installer (`ci/bundle_type.py`, checked against the binary
+  tauri itself packs), signs both, and packs each installer from its copy
+  with `tauri bundle --no-binary-patching`. The installers come last, as
+  files of their own: SignPath cannot open an NSIS installer.
+- The update signatures, `latest.json` and the upload to the download
+  host come after the last signing, so they cover the signed bytes. The
+  signed installers go through the same guarded upload and public
+  download check as every other bundle.
+- SignPath takes the file as a workflow artifact of this repository,
+  checks that every job leading to the request ran on a GitHub-hosted
+  runner, checks the product name and version of every file against the
+  release's, and an approver confirms each request in SignPath. The
+  artifact configurations are kept in `.signpath/artifact-configurations/`,
+  one per slug; SignPath holds its own copy, which must match.
+- Each signing job checks that the same files came back, with a valid,
+  timestamped signature whose certificate is SignPath Foundation's, and
+  that a signed `.exe` is the file sent with a signature added. The bundle
+  job refuses an unsigned app or helper in a signing run, and checks that
+  both installers, unpacked, hold the app and every helper byte for
+  byte.
+
+Rejected:
+
+- Signing only the installers: SmartScreen and Smart App Control
+  judge the program that runs, so the app and the helper need signatures
+  of their own.
+- One signed app binary for both installers, left unmarked: the updater
+  would read it as neither kind and take `windows-x86_64`, the NSIS
+  installer, so an MSI install would update through NSIS.
+- Azure Trusted Signing (Artifact Signing): a monthly fee, identity
+  validation of the publisher that the project would have to pass and
+  keep current, and signing tied to an Azure subscription.
+- An OV or EV certificate from a certificate authority: a few hundred
+  dollars a year, a hardware token or cloud HSM to hold the key, and
+  either a self-hosted runner or another signing service to reach it.
+- `bundle.windows.signCommand`: tauri would sign during the build, so
+  the build job, which runs every npm and cargo build script, would hold
+  the signing credential, and SignPath's origin check works on uploaded
+  workflow artifacts, not on files a build hands it.
+
+Consequences:
+
+- A tag that signs waits for four approvals of the `release` environment
+  (three signing jobs and the update signing) and three in SignPath, each
+  within an hour of its job starting. A manual run, on a branch or a
+  tag, never signs; it builds unsigned through the same steps, and is the
+  way to try them before a tag.
+- The uninstaller an NSIS installer writes at install time is unsigned:
+  NSIS makes it inside the installer, out of SignPath's reach.
+- The helper now carries Windows version information (product Tauminus,
+  the release's version), which SignPath Foundation requires of every
+  signed file.
+- SignPath Foundation may revoke the certificate or end the service if
+  its terms are broken; the release then builds unsigned again once the
+  variable is removed.

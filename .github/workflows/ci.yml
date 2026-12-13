@@ -439,6 +439,10 @@ jobs:
         if: success() || failure()
         run: python ci/secret_flow_test.py
 
+      - name: Test the release's Windows bundle marking
+        if: success() || failure()
+        run: python -B ci/bundle_type_test.py
+
   workflows:
     name: Workflow security
     runs-on: ubuntu-24.04
@@ -459,3 +463,21 @@ jobs:
         with:
           advanced-security: false
           persona: pedantic
+
+  # The check of the files SignPath returns runs only on a release tag;
+  # this runs it here, on files signed with a test root it trusts for the
+  # run, which needs an elevated Windows session like this runner's.
+  signed-files:
+    name: Signed-file check (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the signed-file check
+        shell: pwsh
+        run: ./ci/test-check-signed.ps1

@@ -384,6 +384,17 @@ fn the_helpers_are_signed_before_upload_and_every_bundle_checks_their_bytes() {
     );
     let tauri = at(build, "tauri-apps/tauri-action");
     assert!(at(build, "pattern: guard-sums-*") < check && check < tauri);
-    let executable = at(build, r#"chmod 755 "$helper""#);
-    assert!(check < executable && executable < tauri);
+    let script = at(
+        build,
+        "run: bash ci/check-guard-helpers.sh apps/desktop/src-tauri/guard-helper",
+    );
+    assert!(check < script && script < tauri);
+    // The script makes a native helper executable only once its bytes match.
+    const CHECK: &str = include_str!("../../../../../ci/check-guard-helpers.sh");
+    let compared = at(CHECK, r#"if [ "$got" != "$want" ]; then"#);
+    let executable = at(CHECK, r#"chmod 755 "$helper""#);
+    assert!(
+        compared < executable,
+        "a helper made executable before its check"
+    );
 }

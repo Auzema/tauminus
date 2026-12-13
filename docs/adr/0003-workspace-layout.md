@@ -114,6 +114,11 @@ the socket folder's access list and the pinned Codex image), `uds_windows`
 socket's unguessable name). They are allowlisted in `LAYER_RULES` with the
 others.
 
+Amended 2026-12-13 for Windows code signing (ADR 0033): on a Windows host
+the helper also has `embed-resource` as a build dependency, which compiles
+the version information SignPath requires of every file it signs. It is
+allowlisted in `LAYER_RULES` with the others.
+
 ### Managed worktree VM service and client
 
 The `tauminus-managed` operator service composes its SQLite lease ledger and

@@ -224,10 +224,12 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
     // run ticket digest. On Windows only: windows-sys for the job object,
     // the socket folder's ACL and the pinned Codex image, uds_windows for the
     // AF_UNIX socket supervised Codex talks over, and getrandom for that
-    // socket's unguessable name.
+    // socket's unguessable name. embed-resource, a Windows build
+    // dependency, compiles the helper's version information (ADR 0033).
     (
         "tauminus-guard",
         &[
+            "embed-resource",
             "getrandom",
             "nix",
             "rustix",
