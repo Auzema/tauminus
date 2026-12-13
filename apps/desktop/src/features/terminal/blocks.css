@@ -23,8 +23,6 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  /* Leave the command room on its row, even when the folder spans the pane. */
-  max-width: clamp(4rem, 50%, 18rem);
   max-height: 22px;
   padding: 0 2px 0 8px;
   border-radius: 6px;

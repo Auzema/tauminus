@@ -44,11 +44,29 @@ export function BlockLayer({
       let next: Shown = {};
       // Layout is read only when there is something to place.
       if (screen && (block || sticky)) {
+        const grid = screen.getBoundingClientRect();
+        const cell = controller.cellSize();
+        const buffer = controller.terminal.buffer.active;
+        const line =
+          block && block.firstRow >= 0 && buffer.getLine(buffer.viewportY + block.firstRow);
+        // A wide glyph also occupies the cell after its start.
+        let end = 0;
+        if (line) {
+          const cellData = buffer.getNullCell();
+          for (let col = line.length - 1; col >= 0; col--) {
+            const char = line.getCell(col, cellData);
+            if (char?.getChars().trim()) {
+              end = col + char.getWidth();
+              break;
+            }
+          }
+        }
         next = {
           ...(block ? { block } : {}),
           ...(sticky ? { sticky } : {}),
-          top: screen.getBoundingClientRect().top - root.getBoundingClientRect().top,
-          cell: controller.cellSize().height,
+          top: grid.top - root.getBoundingClientRect().top,
+          cell: cell.height,
+          space: Math.floor(grid.width - end * cell.width),
         };
       }
       // The same view keeps the same state: writes come often.
@@ -82,6 +100,7 @@ export function BlockLayer({
     root.addEventListener("pointerleave", leave);
     const scrolled = controller.terminal.onScroll(update);
     const written = controller.terminal.onWriteParsed(update);
+    const resized = controller.terminal.onResize(update);
     const chosen = controller.onChosen(chosenNow);
     return () => {
       cancelAnimationFrame(frame);
@@ -89,6 +108,7 @@ export function BlockLayer({
       root.removeEventListener("pointerleave", leave);
       scrolled.dispose();
       written.dispose();
+      resized.dispose();
       chosen();
     };
   }, [area, controller]);
@@ -137,7 +157,11 @@ export function BlockLayer({
           role="toolbar"
           className="tm-block-bar"
           aria-label={label(block)}
-          style={{ top: top + block.firstRow * cell, height: cell }}
+          style={{
+            top: top + block.firstRow * cell,
+            height: cell,
+            maxWidth: `clamp(4rem, ${shown.space}px, 18rem)`,
+          }}
         >
           <Head block={block} />
           <button
@@ -211,6 +235,7 @@ interface Shown {
   readonly sticky?: { block: BlockView; command: string };
   readonly top?: number;
   readonly cell?: number;
+  readonly space?: number;
 }
 
 function same(a: Shown, b: Shown): boolean {
@@ -218,6 +243,7 @@ function same(a: Shown, b: Shown): boolean {
     // A hidden pane measures NaN, which is never `===` itself.
     Object.is(a.top, b.top) &&
     Object.is(a.cell, b.cell) &&
+    Object.is(a.space, b.space) &&
     sameBlock(a.block, b.block) &&
     sameBlock(a.sticky?.block, b.sticky?.block) &&
     a.sticky?.command === b.sticky?.command

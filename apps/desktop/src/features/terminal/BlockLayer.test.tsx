@@ -93,13 +93,14 @@ describe("a command's block", () => {
   it.each([
     { width: 240, length: "long" },
     { width: 320, length: "long" },
-    { width: 704, length: "long" },
+    { width: 320, length: "long", promptText: "QA_PS_PROFILE> " },
+    { width: 704, length: "long", promptText: "QA_PS_PROFILE> " },
     { width: 960, length: "long" },
     { width: 320, length: "short" },
     { width: 960, length: "short" },
   ])(
-    "keeps a hovered command readable at $width px with a $length folder (#899)",
-    async ({ width, length }) => {
+    "keeps a hovered command readable at $width px with a $length folder (#899, case $i)",
+    async ({ width, length, promptText = "$ " }) => {
       const folder = length === "long" ? longFolder : "/srv";
       const { screen, controller, show, copied } = await pane();
       const view = screen.getByTestId("terminal-host").element().parentElement!;
@@ -110,7 +111,6 @@ describe("a command's block", () => {
         expect(Math.abs(width - grid.getBoundingClientRect().width)).toBeLessThan(40),
       );
 
-      const promptText = width === 704 ? "QA_PS_PROFILE> " : "$ ";
       const markedPrompt = prompt(folder).replace("$ ", promptText);
       const command = width === 704 ? "Write-Output OUT_2989bf_powershell" : "echo report";
       await show(
