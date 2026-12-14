@@ -703,6 +703,40 @@ describe("maximise and restore", () => {
     expect(app.getState().maximized).toBeUndefined();
   });
 
+  it("keeps the active broadcast status on a pane resized to the fallback minimum (#921)", async () => {
+    const { app } = await opened();
+    app.windowLayout.setSidebarForm("rail");
+    await split(app, "row");
+    await split(app, "row");
+    const ids = paneIds(tab(app).root);
+    expect(ids).toHaveLength(3);
+    app.terminalInput.broadcast.set(ids);
+    const pane = section(ids[0]!);
+    await document.fonts.ready;
+    container().style.width = "760px";
+    await expect.poll(() => container().clientWidth).toBe(760);
+    const separator = container().querySelector<HTMLElement>('[role="separator"]')!;
+    await expect
+      .poll(() => separator.getAttribute("aria-valuemin"))
+      .toBe(fallbackMinimum(3).slice(0, -1));
+    separator.focus();
+    await userEvent.keyboard("{Home}");
+    await expect.poll(() => pane.getBoundingClientRect().width).toBeLessThan(62);
+    const label = pane.querySelector<HTMLElement>('[data-testid="broadcast-badge"]')!;
+    await expect.element(label).toBeVisible();
+    const box = pane.getBoundingClientRect();
+    const badge = label.getBoundingClientRect();
+    await expect.element(label.querySelector("svg")!).toBeVisible();
+    expect(badge.top).toBeGreaterThanOrEqual(
+      pane.querySelector("[data-pane-controls]")!.getBoundingClientRect().bottom,
+    );
+    expect(badge.bottom).toBeLessThanOrEqual(box.bottom);
+    expect(badge.left).toBeGreaterThanOrEqual(box.left);
+    expect(badge.right).toBeLessThanOrEqual(box.right);
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    expect(label.textContent).toBe("Broadcast");
+  });
+
   it.each([404, 760])(
     "keeps broadcast status clear of pane controls at %ipx (#921)",
     async (width) => {
@@ -720,6 +754,7 @@ describe("maximise and restore", () => {
         const controls = pane.querySelector<HTMLElement>("[data-pane-controls]")!;
         await expect.element(status).toBeVisible();
         expect(status.textContent).toBe(caption);
+        expect(status.querySelector("svg")?.getBoundingClientRect().width ?? 0).toBe(0);
         await userEvent.hover(pane);
         await vi.waitFor(() => expect(getComputedStyle(controls).pointerEvents).toBe("auto"));
         const buttons = Array.from(controls.querySelectorAll("button"));

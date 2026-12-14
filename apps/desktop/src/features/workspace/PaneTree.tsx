@@ -21,7 +21,7 @@ import type { SessionSpec } from "@/ipc/index.ts";
 
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
-import { Close, Maximize, Restore } from "@/design/icons.tsx";
+import { BroadcastIcon, Close, Maximize, Restore } from "@/design/icons.tsx";
 import { type PaneAttention, mostUrgent } from "@/features/terminal/activity.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { TerminalView } from "@/features/terminal/TerminalView.tsx";
@@ -518,7 +518,7 @@ function TerminalPane({
       inert={hidden}
       className={cx(
         // A card: rounded, no border; the space around it sets it apart.
-        "group/pane flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px] bg-terminal",
+        "@container/pane group/pane flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px] bg-terminal",
         // The containing block is the tab's container: the groups between are static.
         fills ? "absolute inset-0 z-10" : "relative h-full",
         hidden && "invisible",
@@ -539,17 +539,25 @@ function TerminalPane({
           data-block-obstacle
           className={cx(
             "pointer-events-none absolute z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-black",
-            // Reserve the controls' row even when they fade out. Keep the
-            // right edge free for the recording indicator on the next row.
+            // Leave the controls' row clear. In a narrow split the badge
+            // fits below REC instead of beside it.
             split && (onMaximize || onClosePane)
-              ? sharePreview
-                ? "top-16 right-16 pointer-coarse:top-20"
-                : "top-9 right-16 pointer-coarse:top-13"
+              ? cx(
+                  sharePreview ? "top-16 pointer-coarse:top-20" : "top-9 pointer-coarse:top-13",
+                  "right-16 @max-[12rem]/pane:right-1 @max-[12rem]/pane:mt-6",
+                )
               : "top-2 right-3",
           )}
         >
           {/* The panes it types to are hidden, so it types to none. */}
-          {fills ? "Broadcast paused" : "Broadcast"}
+          {fills ? (
+            "Broadcast paused"
+          ) : (
+            <>
+              <span className="@max-[6rem]/pane:sr-only">Broadcast</span>
+              <BroadcastIcon className="hidden @max-[6rem]/pane:block" />
+            </>
+          )}
         </span>
       )}
       <TerminalView
