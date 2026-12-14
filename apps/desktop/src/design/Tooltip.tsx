@@ -120,7 +120,8 @@ export function TooltipLayer() {
           hide();
           return;
         }
-        const r = el.getBoundingClientRect();
+        // A stacked group can keep the tooltip clear of all its buttons.
+        const r = (el.closest("[data-tip-bounds]") ?? el).getBoundingClientRect();
         visible = true;
         setTip({
           text,

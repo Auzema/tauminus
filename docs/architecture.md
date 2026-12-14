@@ -45,7 +45,7 @@ apps/desktop/
     features/              one folder per feature, listed in "The view side"
     ipc/                   the only code that imports @tauri-apps; bindings.ts is generated; fake-*.ts for tests
   e2e/                     Playwright specs against the fakes
-xtask/                     `cargo xtask ci | rust | web | deps | bindings`
+xtask/                     `cargo xtask ci | rust | web | deps | bindings | guard-helper | flood | updater-sign`
 docs/                      spec, ADRs, plan, roadmap, benchmarks
 ```
 
@@ -126,6 +126,7 @@ crates.
 | `tauminus-fido` | none (leaf) |
 | `tauminus-forge` | app, domain |
 | `tauminus-import` | app, charset, domain |
+| `tauminus-managed` | cloud |
 | `tauminus-mosh` | app, domain, pty |
 | `tauminus-presence` | app |
 | `tauminus-pty` | app, domain |
@@ -140,14 +141,17 @@ crates.
 
 Leaves any adapter may use: `tauminus-charset`, `tauminus-cli`,
 `tauminus-fido`, `tauminus-team`. Composition edges, each allowed in one
-direction only: `ssh` to `pty`, `ssh` to `mosh`, `mosh` to `pty`, `sync` to
-`store`. SSH downloads use the PTY adapter for native local publication. The
+direction only: `managed` to `cloud`, `ssh` to `pty`, `ssh` to `mosh`,
+`mosh` to `pty`, `sync` to `store` (`COMPOSITION_EDGES`). The managed VM
+service builds on the cloud adapter's machine and wire types. SSH downloads use the PTY adapter for native local publication. The
 `ssh` to `mosh` edge is allowed and unused today. Any other edge between adapters needs the ADR 0003 list changed first.
 
 `tauminus-desktop` composes the adapters and registers the Tauri commands. It is the only workspace crate that depends on
 Tauri or Specta.
 The host runs `tauminus-guard` as a separate executable. It serves the agent
-status hook, the journal stream and supervised Codex. Its broker and check
+status hook, the journal stream and supervised Codex. It is not an adapter:
+`cargo xtask deps` lists it in `NOT_ADAPTERS`, and its `LAYER_RULES` entry
+allows `tauminus-domain` as its only workspace dependency. Its broker and check
 modes are deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814). [ADR 0045](adr/0045-guard-helper.md)
 
 ### Removed in the rebuild
@@ -169,7 +173,7 @@ The comparison starts at `0ac58f03`, the parent of the commit introducing the re
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. Lefthook, its 11 platform binaries and react-resizable-panels were checked on 2026-12-14. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. Lefthook, its 11 platform binaries and react-resizable-panels were checked on 2026-12-14. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. The **Last activity** date is the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
@@ -180,322 +184,322 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 <details>
 <summary>Rust packages (133)</summary>
 
-| Package and resolved version | Purpose | Declared SPDX licence | Maintenance · date | Bytes |
-| --- | --- | --- | --- | ---: |
-| `anyhow@1.0.105` | Flexible concrete Error type built on std::error::Error | MIT OR Apache-2.0 | Active · 2026-12-06 | 49,005 |
-| `apple-native-keyring-store@1.0.3` | Apple-native credential store for keyring | MIT OR Apache-2.0 | Active · 2026-12-02 | 29,317 |
-| `arrayvec@0.7.9` | A vector with fixed capacity, backed by an array (it can be stored on the stack too). Implements fixed capacity ArrayVec and ArrayString | MIT OR Apache-2.0 | Active · 2026-11-28 | 35,336 |
-| `atk@0.19.0` | Rust bindings for the ATK library | MIT | Active · 2026-12-01 | 34,729 |
-| `atk-sys@0.19.0` | FFI bindings to libatk-1 | MIT | Active · 2026-12-01 | 26,099 |
-| `base64@0.21.7` | encodes and decodes base64 as bytes or utf8 | MIT OR Apache-2.0 | Active · 2026-11-19 | 82,576 |
-| `base64@0.23.1` | encodes and decodes base64 as bytes or utf8 | MIT OR Apache-2.0 | Active · 2026-11-19 | 93,605 |
-| `bit-set@0.11.1` | A set of bits | Apache-2.0 OR MIT | Active · 2026-11-10 | 19,997 |
-| `bit-vec@0.10.2` | A vector of bits | Apache-2.0 OR MIT | Active · 2026-11-10 | 30,676 |
-| `byteorder-lite@0.1.0` | Library for reading/writing numbers in big-endian and little-endian | Unlicense OR MIT | Quiet · 2024-04-07 | 15,909 |
-| `bytes@1.12.2` | Types and traits for working with bytes | MIT | Active · 2026-11-17 | 79,024 |
-| `cairo-rs@0.22.11` | Rust bindings for the Cairo library | MIT | Active · 2026-12-07 | 57,318 |
-| `cairo-sys-rs@0.22.9` | FFI bindings to libcairo | MIT | Active · 2026-12-07 | 14,533 |
-| `cargo-platform@0.3.3` | Cargo's representation of a target platform | MIT OR Apache-2.0 | Active · 2026-12-07 | 13,489 |
-| `cargo_metadata@0.23.1` | structured access to the output of `cargo metadata` | MIT | Active · 2026-04-10 | 30,497 |
-| `cfg-expr@0.20.11` | A parser and evaluator for Rust `cfg()` expressions | MIT OR Apache-2.0 | Active · 2026-11-13 | 45,860 |
-| `cssparser@0.38.0` | Rust implementation of CSS Syntax Level 3 | MPL-2.0 | Active · 2026-11-23 | 57,272 |
-| `ctap-hid-fido2@3.6.1` | Rust FIDO2 CTAP library | MIT | Active · 2026-11-02 | 97,932 |
-| `dom_query@0.30.0` | HTML querying and manipulation with CSS selectors | MIT | Active · 2026-11-26 | 189,197 |
-| `ecdsa@0.17.1` | Signs and verifies ECDSA keys in the SSH stack | Apache-2.0 OR MIT | Active · 2026-12-09 | 38,555 |
-| `elliptic-curve@0.14.3` | Provides elliptic-curve traits and key types used by the SSH stack | Apache-2.0 OR MIT | Active · 2026-12-07 | 51,761 |
-| `encoding_rs@0.8.44` | A Gecko-oriented implementation of the Encoding Standard | (Apache-2.0 OR MIT) AND BSD-3-Clause | Active · 2026-11-18 | 554,960 |
-| `filedescriptor@0.8.3` | More ergonomic wrappers around RawFd and RawHandle | MIT | Active · 2026-12-07 | 12,635 |
-| `flate2@1.1.11` | DEFLATE compression and decompression exposed as Read/BufRead/Write streams. Supports miniz_oxide and multiple zlib implementations. Supports zlib, gzip, and raw deflate streams | MIT OR Apache-2.0 | Active · 2026-11-21 | 89,270 |
-| `gdk@0.19.0` | Rust bindings for the GDK 3 library | MIT | Active · 2026-12-01 | 87,587 |
-| `gdk-pixbuf@0.22.11` | Rust bindings for the GdkPixbuf library | MIT | Active · 2026-12-07 | 21,537 |
-| `gdk-pixbuf-sys@0.22.9` | FFI bindings to libgdk_pixbuf-2.0 | MIT | Active · 2026-12-07 | 13,298 |
-| `gdk-sys@0.19.0` | FFI bindings to libgdk-3 | MIT | Active · 2026-12-01 | 76,667 |
-| `gdkwayland-sys@0.19.0` | FFI bindings to libgdk-3-wayland | MIT | Active · 2026-12-01 | 5,153 |
-| `gdkx11@0.19.0` | Rust bindings for the GDK X11 library | MIT | Active · 2026-12-01 | 12,835 |
-| `gdkx11-sys@0.19.0` | FFI binding for libgdkx11 | MIT | Active · 2026-12-01 | 7,833 |
-| `gio@0.22.11` | Rust bindings for the Gio library | MIT | Active · 2026-12-07 | 252,299 |
-| `gio-sys@0.22.11` | FFI bindings to libgio-2.0 | MIT | Active · 2026-12-07 | 83,117 |
-| `glib@0.22.11` | Rust bindings for the GLib library | MIT | Active · 2026-12-07 | 306,640 |
-| `glib-macros@0.22.11` | Rust bindings for the GLib library, proc macros crate | MIT | Active · 2026-12-07 | 71,788 |
-| `glib-sys@0.22.11` | FFI bindings to libglib-2.0 | MIT | Active · 2026-12-07 | 67,054 |
-| `glob@0.3.4` | Support for matching file paths against Unix shell style patterns | MIT OR Apache-2.0 | Active · 2026-10-08 | 23,511 |
-| `gobject-sys@0.22.9` | FFI bindings to libgobject-2.0 | MIT | Active · 2026-12-07 | 22,055 |
-| `gtk@0.19.0` | GTK 3 bindings, used directly for the Linux window resize border | MIT | Active · 2026-12-01 | 415,169 |
-| `gtk-sys@0.19.0` | FFI bindings to libgtk-3 | MIT | Active · 2026-12-01 | 141,077 |
-| `gtk3-macros@0.19.0` | proc-macro crate for the GTK 3 library Rust bindings | MIT | Active · 2026-12-01 | 6,829 |
-| `html5ever@0.40.1` | High-performance browser-grade HTML5 parser | MIT OR Apache-2.0 | Active · 2026-11-17 | 86,221 |
-| `http-body-util@0.1.5` | Bounds and collects request bodies and constructs responses for the managed VM service | MIT | Active · 2026-11-13 | 18,574 |
-| `httpdate@1.0.3` | Formats HTTP response dates for Hyper's HTTP/1 server | MIT OR Apache-2.0 | Quiet · 2024-12-22 | 10,639 |
-| `hyper@1.12.0` | Serves HTTP/1 requests on the managed operator's loopback listener | MIT | Active · 2026-12-09 | 172,269 |
-| `hyper-util@0.1.21` | Adapts Tokio TCP streams to Hyper's connection interface | MIT | Active · 2026-12-09 | 126,820 |
-| `image-webp@0.2.5` | WebP encoding and decoding in pure Rust | MIT OR Apache-2.0 | Active · 2026-12-02 | 82,670 |
-| `javascriptcore-rs@2.0.0` | Rust bindings for the JavaScriptCore library | MIT | Active · 2026-12-02 | 18,948 |
-| `javascriptcore-rs-sys@2.0.0` | Sys functions for the Rust bindings of the JavaScriptCore library | MIT | Active · 2026-12-02 | 12,620 |
-| `json-patch@5.0.0` | RFC 6902, JavaScript Object Notation (JSON) Patch | MIT OR Apache-2.0 | Active · 2026-12-07 | 18,210 |
-| `jsonptr@0.8.2` | Data structures and logic for resolving, assigning, and deleting by JSON Pointers (RFC 6901) | MIT OR Apache-2.0 | Active · 2026-08-20 | 62,981 |
-| `keyring-core@1.1.0` | Cross-platform library for managing passwords/secrets | MIT OR Apache-2.0 | Active · 2026-11-20 | 37,026 |
-| `libappindicator@0.10.0` | Rust safe bindings for libappindicator | Apache-2.0 OR MIT | Listed · 2026-11-19 | 51,736 |
-| `libappindicator-sys@0.10.0` | Rust sys bindings for libappindicator | Apache-2.0 OR MIT | Listed · 2026-11-19 | 10,040 |
-| `libloading@0.9.1` | Bindings around the platform's dynamic library loading primitives with greatly improved memory safety | ISC | Active · 2026-11-13 | 31,795 |
-| `libyaml-rs@0.3.0` | Parses YAML into the events `yaml_serde` uses to decode GCE operation errors | MIT | Active · 2026-03-11 | 64,160 |
-| `markup5ever@0.40.0` | Common code for xml5ever and html5ever | MIT OR Apache-2.0 | Active · 2026-11-17 | 19,195 |
-| `muda@0.22.0` | Menu Utilities for Desktop Applications | Apache-2.0 OR MIT | Active · 2026-12-05 | 142,713 |
-| `objc2-uniform-type-identifiers@0.3.2` | Bindings to the UniformTypeIdentifiers framework | Zlib OR Apache-2.0 OR MIT | Active · 2026-11-21 | 16,935 |
-| `open@5.4.5` | Open a path or URL using the program configured on the system | MIT | Active · 2026-10-30 | 43,425 |
-| `pango@0.22.9` | Rust bindings for the Pango library | MIT | Active · 2026-12-07 | 50,989 |
-| `pango-sys@0.22.11` | FFI bindings to libpango-1.0 | MIT | Active · 2026-12-07 | 28,889 |
-| `phf@0.14.0` | Runtime support for perfect hash function data structures | MIT | Active · 2026-12-07 | 27,393 |
-| `phf_codegen@0.14.0` | Codegen library for PHF types | MIT | Active · 2026-12-07 | 17,417 |
-| `phf_generator@0.14.0` | PHF generation logic | MIT | Active · 2026-12-07 | 20,446 |
-| `phf_macros@0.14.0` | Macros to generate types in the phf crate | MIT | Active · 2026-12-07 | 23,963 |
-| `phf_shared@0.14.0` | Support code shared by PHF libraries | MIT | Active · 2026-12-07 | 20,291 |
-| `pin-project-lite@0.2.19` | A lightweight version of pin-project written with declarative macros | Apache-2.0 OR MIT | Active · 2026-12-02 | 33,860 |
-| `png@0.18.1` | PNG decoding and encoding library in pure Rust | MIT OR Apache-2.0 | Active · 2026-09-23 | 125,800 |
-| `quick-error@2.0.1` | A macro which makes error types pleasant to write | MIT OR Apache-2.0 | Quiet · 2024-04-21 | 14,265 |
-| `rand@0.10.4` | Random number generators and other randomness functionality | MIT OR Apache-2.0 | Active · 2026-12-06 | 107,579 |
-| `regex@1.13.2` | Matches terminal highlight rules and GCE capacity messages for the requested VM type and zone | MIT OR Apache-2.0 | Active · 2026-11-18 | 162,594 |
-| `regex-automata@0.4.19` | Automata construction and matching using regular expressions | MIT OR Apache-2.0 | Active · 2026-11-18 | 630,798 |
-| `regex-syntax@0.8.12` | A regular expression parser | MIT OR Apache-2.0 | Active · 2026-11-18 | 359,630 |
-| `rfd@0.18.0` | Rusty File Dialog | MIT | Active · 2026-11-28 | 64,282 |
-| `ryu@1.0.23` | Formats floating-point values for `yaml_serde`, the cloud adapter's YAML decoder | Apache-2.0 OR BSL-1.0 | Active · 2026-08-06 | 52,823 |
-| `selectors@0.41.0` | CSS Selectors matching for Rust | MPL-2.0 | Active · 2026-12-06 | 69,626 |
-| `semver@1.0.28` | Parser and evaluator for Cargo's flavor of Semantic Versioning | MIT OR Apache-2.0 | Active · 2026-06-24 | 33,064 |
-| `serde@1.0.230` | Serializes and deserializes settings, stored data and IPC payloads | MIT OR Apache-2.0 | Active · 2026-12-08 | 83,171 |
-| `serde_core@1.0.230` | Provides Serde's serialization and deserialization traits | MIT OR Apache-2.0 | Active · 2026-12-08 | 62,430 |
-| `serde_derive@1.0.230` | Generates Rust implementations of Serialize and Deserialize at build time | MIT OR Apache-2.0 | Active · 2026-12-08 | 59,724 |
-| `serde_json@1.0.157` | A JSON serialization file format | MIT OR Apache-2.0 | Active · 2026-12-07 | 160,492 |
-| `servo_arc@0.5.0` | A fork of std::sync::Arc with some extra functionality and without weak references | MIT OR Apache-2.0 | Active · 2026-12-06 | 18,687 |
-| `soup3@0.9.0` | Soup crate for Rust | MIT | Listed · 2026-03-08 | 3,597,080 |
-| `soup3-sys@0.9.0` | FFI bindings of Soup 3 | MIT | Listed · 2026-03-08 | 25,122 |
-| `string_cache@0.11.0` | A string interning library for Rust, developed as part of the Servo project | MIT OR Apache-2.0 | Active · 2026-11-03 | 18,195 |
-| `string_cache_codegen@0.11.2` | A codegen library for string-cache, developed as part of the Servo project | MIT OR Apache-2.0 | Active · 2026-11-03 | 10,124 |
-| `system-deps@7.0.8` | Discover and configure system dependencies from declarative dependencies in Cargo.toml | MIT OR Apache-2.0 | Active · 2026-12-04 | 30,092 |
-| `system-deps@9.0.1` | Discover and configure system dependencies from declarative dependencies in Cargo.toml | MIT OR Apache-2.0 | Active · 2026-12-04 | 67,081 |
-| `tao@0.38.0` | Cross-platform window manager library | Apache-2.0 | Active · 2026-12-05 | 315,842 |
-| `target-lexicon@0.13.5` | LLVM target triple types | Apache-2.0 WITH LLVM-exception | Active · 2026-11-13 | 26,928 |
-| `tauri@2.13.0` | Make tiny, secure apps for all desktop platforms with Tauri | Apache-2.0 OR MIT | Active · 2026-12-07 | 351,377 |
-| `tauri-build@2.8.0` | build time code to pair with https://crates.io/crates/tauri | Apache-2.0 OR MIT | Active · 2026-12-07 | 45,713 |
-| `tauri-codegen@2.8.0` | code generation meant to be consumed inside of `tauri` through `tauri-build` or `tauri-macros` | Apache-2.0 OR MIT | Active · 2026-12-07 | 39,643 |
-| `tauri-macros@2.8.0` | Macros for the tauri crate | Apache-2.0 OR MIT | Active · 2026-12-07 | 37,828 |
-| `tauri-plugin@2.8.0` | Build script and runtime Tauri plugin definitions | Apache-2.0 OR MIT | Active · 2026-12-07 | 22,875 |
-| `tauri-plugin-dialog@2.9.0` | Native system dialogs for opening and saving files along with message dialogs on your Tauri application | Apache-2.0 OR MIT | Active · 2026-12-08 | 66,993 |
-| `tauri-plugin-fs@2.8.0` | Access the file system | Apache-2.0 OR MIT | Active · 2026-12-08 | 96,517 |
-| `tauri-plugin-notification@2.8.1` | Send desktop and mobile notifications on your Tauri application | Apache-2.0 OR MIT | Active · 2026-12-08 | 91,594 |
-| `tauri-plugin-updater@2.14.1` | In-app updates for Tauri applications | Apache-2.0 OR MIT | Active · 2026-12-08 | 85,603 |
-| `tauri-runtime@2.13.0` | Runtime for Tauri applications | Apache-2.0 OR MIT | Active · 2026-12-07 | 48,185 |
-| `tauri-runtime-wry@2.13.0` | Wry bindings to the Tauri runtime | Apache-2.0 OR MIT | Active · 2026-12-07 | 79,954 |
-| `tauri-utils@2.11.0` | Utilities for Tauri | Apache-2.0 OR MIT | Active · 2026-12-07 | 171,970 |
-| `tempfile@3.27.0` | A library for managing temporary files and directories | MIT OR Apache-2.0 | Active · 2026-12-04 | 44,780 |
-| `time@0.3.55` | Format the Google Cloud VM termination time as an RFC 3339 UTC timestamp | MIT OR Apache-2.0 | Active · 2026-10-16 | 279,955 |
-| `toml@1.1.8+spec-1.1.0` | A native Rust encoder and decoder of TOML-formatted files and streams. Provides implementations of the standard Serialize/Deserialize traits for TOML data to facilitate deserializing and serializing Rust structures | MIT OR Apache-2.0 | Active · 2026-12-01 | 56,518 |
-| `tray-icon@0.27.0` | Create tray icons for desktop applications | MIT OR Apache-2.0 | Active · 2026-12-03 | 68,911 |
-| `unicode-width@0.1.14` | Determine displayed width of `char` and `str` types according to Unicode Standard Annex #11 rules | MIT OR Apache-2.0 | Active · 2026-10-28 | 271,615 |
-| `unicode-width@0.2.3` | Agent screen cell widths, adjusted to match the desktop's xterm Unicode 11 provider | MIT OR Apache-2.0 | Active · 2026-10-28 | 209,503 |
-| `vte@0.15.0` | Parser for implementing terminal emulators | Apache-2.0 OR MIT | Active · 2026-12-02 | 57,487 |
-| `web_atoms@0.3.0` | Atoms for xml5ever and html5ever | MIT OR Apache-2.0 | Active · 2026-11-17 | 27,901 |
-| `webkit2gtk@3.0.0` | Rust bindings for webkit-gtk library | MIT | Active · 2026-12-02 | 79,584 |
-| `webkit2gtk-sys@3.0.0` | Rust binding for webkit-gtk library | MIT | Active · 2026-12-02 | 29,167 |
-| `windows@0.101.0` | Rust for Windows | MIT OR Apache-2.0 | Active · 2026-12-08 | 9,484,221 |
-| `windows-collections@0.101.0` | Windows collection types | MIT OR Apache-2.0 | Active · 2026-12-08 | 27,536 |
-| `windows-core@0.101.0` | Core type support for COM and Windows | MIT OR Apache-2.0 | Active · 2026-12-08 | 51,610 |
-| `windows-future@0.101.0` | Windows async types | MIT OR Apache-2.0 | Active · 2026-12-08 | 18,983 |
-| `windows-implement@0.101.0` | The implement macro for the Windows crates | MIT OR Apache-2.0 | Active · 2026-12-08 | 15,420 |
-| `windows-interface@0.101.0` | The interface macro for the Windows crates | MIT OR Apache-2.0 | Active · 2026-12-08 | 14,488 |
-| `windows-link@0.101.0` | Linking for Windows | MIT OR Apache-2.0 | Active · 2026-12-08 | 7,084 |
-| `windows-numerics@0.101.0` | Windows numeric types | MIT OR Apache-2.0 | Active · 2026-12-08 | 10,978 |
-| `windows-reference@0.101.0` | Windows reference type | MIT OR Apache-2.0 | Active · 2026-12-08 | 12,088 |
-| `windows-result@0.101.0` | Windows error handling | MIT OR Apache-2.0 | Active · 2026-12-08 | 14,276 |
-| `windows-strings@0.101.0` | Windows string types | MIT OR Apache-2.0 | Active · 2026-12-08 | 15,157 |
-| `windows-threading@0.101.0` | Windows threading | MIT OR Apache-2.0 | Active · 2026-12-08 | 11,284 |
-| `windows-time@0.101.0` | Windows time types | MIT OR Apache-2.0 | Active · 2026-12-08 | 12,681 |
-| `wry@0.58.2` | Cross-platform WebView rendering library | Apache-2.0 OR MIT | Active · 2026-12-06 | 235,667 |
-| `x11rb@0.13.2` | Rust bindings to X11 | MIT OR Apache-2.0 | Active · 2026-11-11 | 220,549 |
-| `xattr@1.6.1` | unix extended filesystem attributes | MIT OR Apache-2.0 | Active · 2026-12-01 | 15,952 |
-| `yaml_serde@0.10.7` | Decodes YAML errors from `gcloud` so the cloud adapter can recognize a refused VM launch | MIT OR Apache-2.0 | Active · 2026-08-18 | 72,752 |
-| `zeroize@1.9.2` | Securely clear secrets from memory with a simple trait built on stable Rust primitives which guarantee memory is zeroed using an operation will not be 'optimized away' by the compiler. Uses a portable pure Rust implementation that works everywhere, even WASM, with `asm!` optimizations on select platforms | Apache-2.0 OR MIT | Active · 2026-12-07 | 30,529 |
-| `zune-core@0.5.4` | Core utilities for image processing in the zune family of crates | MIT OR Apache-2.0 OR Zlib | Active · 2026-12-07 | 30,963 |
-| `zune-jpeg@0.5.15` | A fast, correct and safe jpeg decoder | MIT OR Apache-2.0 OR Zlib | Active · 2026-12-07 | 88,879 |
+| Package and resolved version | Purpose | Declared SPDX licence | Maintenance | Last activity | Bytes |
+| --- | --- | --- | --- | --- | ---: |
+| `anyhow@1.0.105` | Flexible concrete Error type built on std::error::Error | MIT OR Apache-2.0 | Active | 2026-12-06 | 49,005 |
+| `apple-native-keyring-store@1.0.3` | Apple-native credential store for keyring | MIT OR Apache-2.0 | Active | 2026-12-02 | 29,317 |
+| `arrayvec@0.7.9` | A vector with fixed capacity, backed by an array (it can be stored on the stack too). Implements fixed capacity ArrayVec and ArrayString | MIT OR Apache-2.0 | Active | 2026-11-28 | 35,336 |
+| `atk@0.19.0` | Rust bindings for the ATK library | MIT | Active | 2026-12-01 | 34,729 |
+| `atk-sys@0.19.0` | FFI bindings to libatk-1 | MIT | Active | 2026-12-01 | 26,099 |
+| `base64@0.21.7` | encodes and decodes base64 as bytes or utf8 | MIT OR Apache-2.0 | Active | 2026-11-19 | 82,576 |
+| `base64@0.23.1` | encodes and decodes base64 as bytes or utf8 | MIT OR Apache-2.0 | Active | 2026-11-19 | 93,605 |
+| `bit-set@0.11.1` | A set of bits | Apache-2.0 OR MIT | Active | 2026-11-10 | 19,997 |
+| `bit-vec@0.10.2` | A vector of bits | Apache-2.0 OR MIT | Active | 2026-11-10 | 30,676 |
+| `byteorder-lite@0.1.0` | Library for reading/writing numbers in big-endian and little-endian | Unlicense OR MIT | Quiet | 2024-04-07 | 15,909 |
+| `bytes@1.12.2` | Types and traits for working with bytes | MIT | Active | 2026-11-17 | 79,024 |
+| `cairo-rs@0.22.11` | Rust bindings for the Cairo library | MIT | Active | 2026-12-07 | 57,318 |
+| `cairo-sys-rs@0.22.9` | FFI bindings to libcairo | MIT | Active | 2026-12-07 | 14,533 |
+| `cargo-platform@0.3.3` | Cargo's representation of a target platform | MIT OR Apache-2.0 | Active | 2026-12-07 | 13,489 |
+| `cargo_metadata@0.23.1` | structured access to the output of `cargo metadata` | MIT | Active | 2026-04-10 | 30,497 |
+| `cfg-expr@0.20.11` | A parser and evaluator for Rust `cfg()` expressions | MIT OR Apache-2.0 | Active | 2026-11-13 | 45,860 |
+| `cssparser@0.38.0` | Rust implementation of CSS Syntax Level 3 | MPL-2.0 | Active | 2026-11-23 | 57,272 |
+| `ctap-hid-fido2@3.6.1` | Rust FIDO2 CTAP library | MIT | Active | 2026-11-02 | 97,932 |
+| `dom_query@0.30.0` | HTML querying and manipulation with CSS selectors | MIT | Active | 2026-11-26 | 189,197 |
+| `ecdsa@0.17.1` | Signs and verifies ECDSA keys in the SSH stack | Apache-2.0 OR MIT | Active | 2026-12-09 | 38,555 |
+| `elliptic-curve@0.14.3` | Provides elliptic-curve traits and key types used by the SSH stack | Apache-2.0 OR MIT | Active | 2026-12-07 | 51,761 |
+| `encoding_rs@0.8.44` | A Gecko-oriented implementation of the Encoding Standard | (Apache-2.0 OR MIT) AND BSD-3-Clause | Active | 2026-11-18 | 554,960 |
+| `filedescriptor@0.8.3` | More ergonomic wrappers around RawFd and RawHandle | MIT | Active | 2026-12-07 | 12,635 |
+| `flate2@1.1.11` | DEFLATE compression and decompression exposed as Read/BufRead/Write streams. Supports miniz_oxide and multiple zlib implementations. Supports zlib, gzip, and raw deflate streams | MIT OR Apache-2.0 | Active | 2026-11-21 | 89,270 |
+| `gdk@0.19.0` | Rust bindings for the GDK 3 library | MIT | Active | 2026-12-01 | 87,587 |
+| `gdk-pixbuf@0.22.11` | Rust bindings for the GdkPixbuf library | MIT | Active | 2026-12-07 | 21,537 |
+| `gdk-pixbuf-sys@0.22.9` | FFI bindings to libgdk_pixbuf-2.0 | MIT | Active | 2026-12-07 | 13,298 |
+| `gdk-sys@0.19.0` | FFI bindings to libgdk-3 | MIT | Active | 2026-12-01 | 76,667 |
+| `gdkwayland-sys@0.19.0` | FFI bindings to libgdk-3-wayland | MIT | Active | 2026-12-01 | 5,153 |
+| `gdkx11@0.19.0` | Rust bindings for the GDK X11 library | MIT | Active | 2026-12-01 | 12,835 |
+| `gdkx11-sys@0.19.0` | FFI binding for libgdkx11 | MIT | Active | 2026-12-01 | 7,833 |
+| `gio@0.22.11` | Rust bindings for the Gio library | MIT | Active | 2026-12-07 | 252,299 |
+| `gio-sys@0.22.11` | FFI bindings to libgio-2.0 | MIT | Active | 2026-12-07 | 83,117 |
+| `glib@0.22.11` | Rust bindings for the GLib library | MIT | Active | 2026-12-07 | 306,640 |
+| `glib-macros@0.22.11` | Rust bindings for the GLib library, proc macros crate | MIT | Active | 2026-12-07 | 71,788 |
+| `glib-sys@0.22.11` | FFI bindings to libglib-2.0 | MIT | Active | 2026-12-07 | 67,054 |
+| `glob@0.3.4` | Support for matching file paths against Unix shell style patterns | MIT OR Apache-2.0 | Active | 2026-10-08 | 23,511 |
+| `gobject-sys@0.22.9` | FFI bindings to libgobject-2.0 | MIT | Active | 2026-12-07 | 22,055 |
+| `gtk@0.19.0` | GTK 3 bindings, used directly for the Linux window resize border | MIT | Active | 2026-12-01 | 415,169 |
+| `gtk-sys@0.19.0` | FFI bindings to libgtk-3 | MIT | Active | 2026-12-01 | 141,077 |
+| `gtk3-macros@0.19.0` | proc-macro crate for the GTK 3 library Rust bindings | MIT | Active | 2026-12-01 | 6,829 |
+| `html5ever@0.40.1` | High-performance browser-grade HTML5 parser | MIT OR Apache-2.0 | Active | 2026-11-17 | 86,221 |
+| `http-body-util@0.1.5` | Bounds and collects request bodies and constructs responses for the managed VM service | MIT | Active | 2026-11-13 | 18,574 |
+| `httpdate@1.0.3` | Formats HTTP response dates for Hyper's HTTP/1 server | MIT OR Apache-2.0 | Quiet | 2024-12-22 | 10,639 |
+| `hyper@1.12.0` | Serves HTTP/1 requests on the managed operator's loopback listener | MIT | Active | 2026-12-09 | 172,269 |
+| `hyper-util@0.1.21` | Adapts Tokio TCP streams to Hyper's connection interface | MIT | Active | 2026-12-09 | 126,820 |
+| `image-webp@0.2.5` | WebP encoding and decoding in pure Rust | MIT OR Apache-2.0 | Active | 2026-12-02 | 82,670 |
+| `javascriptcore-rs@2.0.0` | Rust bindings for the JavaScriptCore library | MIT | Active | 2026-12-02 | 18,948 |
+| `javascriptcore-rs-sys@2.0.0` | Sys functions for the Rust bindings of the JavaScriptCore library | MIT | Active | 2026-12-02 | 12,620 |
+| `json-patch@5.0.0` | RFC 6902, JavaScript Object Notation (JSON) Patch | MIT OR Apache-2.0 | Active | 2026-12-07 | 18,210 |
+| `jsonptr@0.8.2` | Data structures and logic for resolving, assigning, and deleting by JSON Pointers (RFC 6901) | MIT OR Apache-2.0 | Active | 2026-08-20 | 62,981 |
+| `keyring-core@1.1.0` | Cross-platform library for managing passwords/secrets | MIT OR Apache-2.0 | Active | 2026-11-20 | 37,026 |
+| `libappindicator@0.10.0` | Rust safe bindings for libappindicator | Apache-2.0 OR MIT | Listed | 2026-11-19 | 51,736 |
+| `libappindicator-sys@0.10.0` | Rust sys bindings for libappindicator | Apache-2.0 OR MIT | Listed | 2026-11-19 | 10,040 |
+| `libloading@0.9.1` | Bindings around the platform's dynamic library loading primitives with greatly improved memory safety | ISC | Active | 2026-11-13 | 31,795 |
+| `libyaml-rs@0.3.0` | Parses YAML into the events `yaml_serde` uses to decode GCE operation errors | MIT | Active | 2026-03-11 | 64,160 |
+| `markup5ever@0.40.0` | Common code for xml5ever and html5ever | MIT OR Apache-2.0 | Active | 2026-11-17 | 19,195 |
+| `muda@0.22.0` | Menu Utilities for Desktop Applications | Apache-2.0 OR MIT | Active | 2026-12-05 | 142,713 |
+| `objc2-uniform-type-identifiers@0.3.2` | Bindings to the UniformTypeIdentifiers framework | Zlib OR Apache-2.0 OR MIT | Active | 2026-11-21 | 16,935 |
+| `open@5.4.5` | Open a path or URL using the program configured on the system | MIT | Active | 2026-10-30 | 43,425 |
+| `pango@0.22.9` | Rust bindings for the Pango library | MIT | Active | 2026-12-07 | 50,989 |
+| `pango-sys@0.22.11` | FFI bindings to libpango-1.0 | MIT | Active | 2026-12-07 | 28,889 |
+| `phf@0.14.0` | Runtime support for perfect hash function data structures | MIT | Active | 2026-12-07 | 27,393 |
+| `phf_codegen@0.14.0` | Codegen library for PHF types | MIT | Active | 2026-12-07 | 17,417 |
+| `phf_generator@0.14.0` | PHF generation logic | MIT | Active | 2026-12-07 | 20,446 |
+| `phf_macros@0.14.0` | Macros to generate types in the phf crate | MIT | Active | 2026-12-07 | 23,963 |
+| `phf_shared@0.14.0` | Support code shared by PHF libraries | MIT | Active | 2026-12-07 | 20,291 |
+| `pin-project-lite@0.2.19` | A lightweight version of pin-project written with declarative macros | Apache-2.0 OR MIT | Active | 2026-12-02 | 33,860 |
+| `png@0.18.1` | PNG decoding and encoding library in pure Rust | MIT OR Apache-2.0 | Active | 2026-09-23 | 125,800 |
+| `quick-error@2.0.1` | A macro which makes error types pleasant to write | MIT OR Apache-2.0 | Quiet | 2024-04-21 | 14,265 |
+| `rand@0.10.4` | Random number generators and other randomness functionality | MIT OR Apache-2.0 | Active | 2026-12-06 | 107,579 |
+| `regex@1.13.2` | Matches terminal highlight rules and GCE capacity messages for the requested VM type and zone | MIT OR Apache-2.0 | Active | 2026-11-18 | 162,594 |
+| `regex-automata@0.4.19` | Automata construction and matching using regular expressions | MIT OR Apache-2.0 | Active | 2026-11-18 | 630,798 |
+| `regex-syntax@0.8.12` | A regular expression parser | MIT OR Apache-2.0 | Active | 2026-11-18 | 359,630 |
+| `rfd@0.18.0` | Rusty File Dialog | MIT | Active | 2026-11-28 | 64,282 |
+| `ryu@1.0.23` | Formats floating-point values for `yaml_serde`, the cloud adapter's YAML decoder | Apache-2.0 OR BSL-1.0 | Active | 2026-08-06 | 52,823 |
+| `selectors@0.41.0` | CSS Selectors matching for Rust | MPL-2.0 | Active | 2026-12-06 | 69,626 |
+| `semver@1.0.28` | Parser and evaluator for Cargo's flavor of Semantic Versioning | MIT OR Apache-2.0 | Active | 2026-06-24 | 33,064 |
+| `serde@1.0.230` | Serializes and deserializes settings, stored data and IPC payloads | MIT OR Apache-2.0 | Active | 2026-12-08 | 83,171 |
+| `serde_core@1.0.230` | Provides Serde's serialization and deserialization traits | MIT OR Apache-2.0 | Active | 2026-12-08 | 62,430 |
+| `serde_derive@1.0.230` | Generates Rust implementations of Serialize and Deserialize at build time | MIT OR Apache-2.0 | Active | 2026-12-08 | 59,724 |
+| `serde_json@1.0.157` | A JSON serialization file format | MIT OR Apache-2.0 | Active | 2026-12-07 | 160,492 |
+| `servo_arc@0.5.0` | A fork of std::sync::Arc with some extra functionality and without weak references | MIT OR Apache-2.0 | Active | 2026-12-06 | 18,687 |
+| `soup3@0.9.0` | Soup crate for Rust | MIT | Listed | 2026-03-08 | 3,597,080 |
+| `soup3-sys@0.9.0` | FFI bindings of Soup 3 | MIT | Listed | 2026-03-08 | 25,122 |
+| `string_cache@0.11.0` | A string interning library for Rust, developed as part of the Servo project | MIT OR Apache-2.0 | Active | 2026-11-03 | 18,195 |
+| `string_cache_codegen@0.11.2` | A codegen library for string-cache, developed as part of the Servo project | MIT OR Apache-2.0 | Active | 2026-11-03 | 10,124 |
+| `system-deps@7.0.8` | Discover and configure system dependencies from declarative dependencies in Cargo.toml | MIT OR Apache-2.0 | Active | 2026-12-04 | 30,092 |
+| `system-deps@9.0.1` | Discover and configure system dependencies from declarative dependencies in Cargo.toml | MIT OR Apache-2.0 | Active | 2026-12-04 | 67,081 |
+| `tao@0.38.0` | Cross-platform window manager library | Apache-2.0 | Active | 2026-12-05 | 315,842 |
+| `target-lexicon@0.13.5` | LLVM target triple types | Apache-2.0 WITH LLVM-exception | Active | 2026-11-13 | 26,928 |
+| `tauri@2.13.0` | Make tiny, secure apps for all desktop platforms with Tauri | Apache-2.0 OR MIT | Active | 2026-12-07 | 351,377 |
+| `tauri-build@2.8.0` | build time code to pair with https://crates.io/crates/tauri | Apache-2.0 OR MIT | Active | 2026-12-07 | 45,713 |
+| `tauri-codegen@2.8.0` | code generation meant to be consumed inside of `tauri` through `tauri-build` or `tauri-macros` | Apache-2.0 OR MIT | Active | 2026-12-07 | 39,643 |
+| `tauri-macros@2.8.0` | Macros for the tauri crate | Apache-2.0 OR MIT | Active | 2026-12-07 | 37,828 |
+| `tauri-plugin@2.8.0` | Build script and runtime Tauri plugin definitions | Apache-2.0 OR MIT | Active | 2026-12-07 | 22,875 |
+| `tauri-plugin-dialog@2.9.0` | Native system dialogs for opening and saving files along with message dialogs on your Tauri application | Apache-2.0 OR MIT | Active | 2026-12-08 | 66,993 |
+| `tauri-plugin-fs@2.8.0` | Access the file system | Apache-2.0 OR MIT | Active | 2026-12-08 | 96,517 |
+| `tauri-plugin-notification@2.8.1` | Send desktop and mobile notifications on your Tauri application | Apache-2.0 OR MIT | Active | 2026-12-08 | 91,594 |
+| `tauri-plugin-updater@2.14.1` | In-app updates for Tauri applications | Apache-2.0 OR MIT | Active | 2026-12-08 | 85,603 |
+| `tauri-runtime@2.13.0` | Runtime for Tauri applications | Apache-2.0 OR MIT | Active | 2026-12-07 | 48,185 |
+| `tauri-runtime-wry@2.13.0` | Wry bindings to the Tauri runtime | Apache-2.0 OR MIT | Active | 2026-12-07 | 79,954 |
+| `tauri-utils@2.11.0` | Utilities for Tauri | Apache-2.0 OR MIT | Active | 2026-12-07 | 171,970 |
+| `tempfile@3.27.0` | A library for managing temporary files and directories | MIT OR Apache-2.0 | Active | 2026-12-04 | 44,780 |
+| `time@0.3.55` | Format the Google Cloud VM termination time as an RFC 3339 UTC timestamp | MIT OR Apache-2.0 | Active | 2026-10-16 | 279,955 |
+| `toml@1.1.8+spec-1.1.0` | A native Rust encoder and decoder of TOML-formatted files and streams. Provides implementations of the standard Serialize/Deserialize traits for TOML data to facilitate deserializing and serializing Rust structures | MIT OR Apache-2.0 | Active | 2026-12-01 | 56,518 |
+| `tray-icon@0.27.0` | Create tray icons for desktop applications | MIT OR Apache-2.0 | Active | 2026-12-03 | 68,911 |
+| `unicode-width@0.1.14` | Determine displayed width of `char` and `str` types according to Unicode Standard Annex #11 rules | MIT OR Apache-2.0 | Active | 2026-10-28 | 271,615 |
+| `unicode-width@0.2.3` | Agent screen cell widths, adjusted to match the desktop's xterm Unicode 11 provider | MIT OR Apache-2.0 | Active | 2026-10-28 | 209,503 |
+| `vte@0.15.0` | Parser for implementing terminal emulators | Apache-2.0 OR MIT | Active | 2026-12-02 | 57,487 |
+| `web_atoms@0.3.0` | Atoms for xml5ever and html5ever | MIT OR Apache-2.0 | Active | 2026-11-17 | 27,901 |
+| `webkit2gtk@3.0.0` | Rust bindings for webkit-gtk library | MIT | Active | 2026-12-02 | 79,584 |
+| `webkit2gtk-sys@3.0.0` | Rust binding for webkit-gtk library | MIT | Active | 2026-12-02 | 29,167 |
+| `windows@0.101.0` | Rust for Windows | MIT OR Apache-2.0 | Active | 2026-12-08 | 9,484,221 |
+| `windows-collections@0.101.0` | Windows collection types | MIT OR Apache-2.0 | Active | 2026-12-08 | 27,536 |
+| `windows-core@0.101.0` | Core type support for COM and Windows | MIT OR Apache-2.0 | Active | 2026-12-08 | 51,610 |
+| `windows-future@0.101.0` | Windows async types | MIT OR Apache-2.0 | Active | 2026-12-08 | 18,983 |
+| `windows-implement@0.101.0` | The implement macro for the Windows crates | MIT OR Apache-2.0 | Active | 2026-12-08 | 15,420 |
+| `windows-interface@0.101.0` | The interface macro for the Windows crates | MIT OR Apache-2.0 | Active | 2026-12-08 | 14,488 |
+| `windows-link@0.101.0` | Linking for Windows | MIT OR Apache-2.0 | Active | 2026-12-08 | 7,084 |
+| `windows-numerics@0.101.0` | Windows numeric types | MIT OR Apache-2.0 | Active | 2026-12-08 | 10,978 |
+| `windows-reference@0.101.0` | Windows reference type | MIT OR Apache-2.0 | Active | 2026-12-08 | 12,088 |
+| `windows-result@0.101.0` | Windows error handling | MIT OR Apache-2.0 | Active | 2026-12-08 | 14,276 |
+| `windows-strings@0.101.0` | Windows string types | MIT OR Apache-2.0 | Active | 2026-12-08 | 15,157 |
+| `windows-threading@0.101.0` | Windows threading | MIT OR Apache-2.0 | Active | 2026-12-08 | 11,284 |
+| `windows-time@0.101.0` | Windows time types | MIT OR Apache-2.0 | Active | 2026-12-08 | 12,681 |
+| `wry@0.58.2` | Cross-platform WebView rendering library | Apache-2.0 OR MIT | Active | 2026-12-06 | 235,667 |
+| `x11rb@0.13.2` | Rust bindings to X11 | MIT OR Apache-2.0 | Active | 2026-11-11 | 220,549 |
+| `xattr@1.6.1` | unix extended filesystem attributes | MIT OR Apache-2.0 | Active | 2026-12-01 | 15,952 |
+| `yaml_serde@0.10.7` | Decodes YAML errors from `gcloud` so the cloud adapter can recognize a refused VM launch | MIT OR Apache-2.0 | Active | 2026-08-18 | 72,752 |
+| `zeroize@1.9.2` | Securely clear secrets from memory with a simple trait built on stable Rust primitives which guarantee memory is zeroed using an operation will not be 'optimized away' by the compiler. Uses a portable pure Rust implementation that works everywhere, even WASM, with `asm!` optimizations on select platforms | Apache-2.0 OR MIT | Active | 2026-12-07 | 30,529 |
+| `zune-core@0.5.4` | Core utilities for image processing in the zune family of crates | MIT OR Apache-2.0 OR Zlib | Active | 2026-12-07 | 30,963 |
+| `zune-jpeg@0.5.15` | A fast, correct and safe jpeg decoder | MIT OR Apache-2.0 OR Zlib | Active | 2026-12-07 | 88,879 |
 
 </details>
 
 <details>
 <summary>JavaScript packages (173)</summary>
 
-| Package and resolved version | Purpose | Declared SPDX licence | Maintenance · date | Bytes |
-| --- | --- | --- | --- | ---: |
-| `@codemirror/autocomplete@6.20.4` | Autocompletion for the CodeMirror code editor | MIT | Listed · 2026-10-19 | 256,194 |
-| `@codemirror/commands@6.11.2` | Collection of editing commands for the CodeMirror code editor | MIT | Listed · 2026-11-25 | 246,833 |
-| `@codemirror/lang-css@6.3.1` | Editor language support for css | MIT | Archived · 2026-04-15 | 41,188 |
-| `@codemirror/lang-go@6.0.1` | Editor language support for go | MIT | Archived · 2026-04-15 | 22,934 |
-| `@codemirror/lang-html@6.4.12` | Editor language support for html | MIT | Listed · 2026-08-04 | 78,820 |
-| `@codemirror/lang-javascript@6.2.5` | Editor language support for javascript | MIT | Archived · 2026-04-15 | 64,094 |
-| `@codemirror/lang-json@6.0.2` | Editor language support for json | MIT | Archived · 2026-04-15 | 10,751 |
-| `@codemirror/lang-markdown@6.5.3` | Editor language support for markdown | MIT | Listed · 2026-11-28 | 74,006 |
-| `@codemirror/lang-python@6.2.1` | Editor language support for python | MIT | Archived · 2026-04-15 | 36,987 |
-| `@codemirror/lang-rust@6.0.2` | Editor language support for rust | MIT | Archived · 2026-04-15 | 8,860 |
-| `@codemirror/lang-sql@6.10.0` | Editor language support for sql | MIT | Archived · 2026-04-15 | 146,145 |
-| `@codemirror/lang-yaml@6.1.3` | Editor language support for yaml | MIT | Archived · 2026-04-15 | 15,718 |
-| `@codemirror/language@6.13.1` | Language support infrastructure for the CodeMirror code editor | MIT | Listed · 2026-10-07 | 291,304 |
-| `@codemirror/legacy-modes@6.5.5` | Collection of ported legacy language modes for the CodeMirror code editor | MIT | Listed · 2026-10-07 | 1,959,189 |
-| `@codemirror/lint@6.9.8` | Linting support for the CodeMirror code editor | MIT | Listed · 2026-11-13 | 97,579 |
-| `@codemirror/merge@6.13.0` | A diff/merge view for CodeMirror | MIT | Listed · 2026-11-25 | 188,234 |
-| `@codemirror/search@6.7.3` | Search functionality for the CodeMirror code editor | MIT | Listed · 2026-11-25 | 138,040 |
-| `@codemirror/state@6.7.6` | Editor state data structures for the CodeMirror code editor | MIT | Listed · 2026-09-22 | 440,367 |
-| `@codemirror/streamparser@6.0.0` | Types for CodeMirror-5-style stream parsers | MIT | Listed · 2026-10-07 | 23,256 |
-| `@codemirror/view@6.44.2` | DOM view component for the CodeMirror code editor | MIT | Listed · 2026-11-26 | 1,280,040 |
-| `@emnapi/core@2.0.0-beta.2` | emnapi core | MIT | Active · 2026-12-07 | 948,301 |
-| `@emnapi/runtime@2.0.0-beta.2` | emnapi runtime | MIT | Active · 2026-12-07 | 312,178 |
-| `@emnapi/wasi-threads@2.2.0` | WASI threads proposal implementation in JavaScript | MIT | Active · 2026-12-07 | 55,330 |
-| `@fontsource-variable/geist@5.3.0` | Self-host the Geist font in a neatly bundled NPM package | OFL-1.1 | Active · 2026-12-07 | 180,843 |
-| `@lezer/common@1.5.7` | Syntax tree data structure and parser interfaces for the lezer parser | MIT | Listed · 2026-11-25 | 251,974 |
-| `@lezer/css@1.3.9` | Syntax tree parser for css | MIT | Listed · 2026-10-07 | 96,316 |
-| `@lezer/go@1.0.1` | Syntax tree parser for go | MIT | Archived · 2026-04-15 | 100,572 |
-| `@lezer/highlight@1.2.5` | Highlighting system for Lezer parse trees | MIT | Listed · 2026-09-28 | 99,935 |
-| `@lezer/html@1.3.13` | Syntax tree parser for html | MIT | Archived · 2026-04-15 | 93,870 |
-| `@lezer/javascript@1.5.7` | Syntax tree parser for javascript | MIT | Listed · 2026-11-25 | 327,259 |
-| `@lezer/json@1.0.3` | Syntax tree parser for json | MIT | Archived · 2026-04-15 | 13,660 |
-| `@lezer/lr@1.4.13` | Incremental parser | MIT | Listed · 2026-11-25 | 170,304 |
-| `@lezer/markdown@1.8.3` | Syntax tree parser for markdown | MIT | Listed · 2026-11-30 | 467,685 |
-| `@lezer/python@1.1.20` | Syntax tree parser for python | MIT | Listed · 2026-11-25 | 134,570 |
-| `@lezer/rust@1.0.3` | Syntax tree parser for rust | MIT | Listed · 2026-09-20 | 381,319 |
-| `@lezer/yaml@1.0.4` | Syntax tree parser for yaml | MIT | Archived · 2026-04-15 | 97,975 |
-| `@marijn/find-cluster-break@1.0.4` | Find the position of grapheme cluster breaks in a string | MIT | Listed · 2026-08-21 | 15,261 |
-| `@napi-rs/wasm-runtime@1.2.6` | Runtime and polyfill for wasm targets | MIT | Active · 2026-12-07 | 763,319 |
-| `@oxc-project/types@0.156.0` | Types for Oxc AST nodes | MIT | Active · 2026-12-08 | 44,596 |
-| `@oxfmt/binding-android-arm-eabi@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 5,623,330 |
-| `@oxfmt/binding-android-arm64@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 8,600,170 |
-| `@oxfmt/binding-darwin-arm64@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 7,526,860 |
-| `@oxfmt/binding-darwin-x64@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 8,606,753 |
-| `@oxfmt/binding-freebsd-x64@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 9,354,761 |
-| `@oxfmt/binding-linux-arm-gnueabihf@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 7,973,342 |
-| `@oxfmt/binding-linux-arm-musleabihf@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 7,954,383 |
-| `@oxfmt/binding-linux-arm64-gnu@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 8,564,777 |
-| `@oxfmt/binding-linux-arm64-musl@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 8,548,693 |
-| `@oxfmt/binding-linux-ppc64-gnu@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 11,034,789 |
-| `@oxfmt/binding-linux-riscv64-gnu@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 7,842,661 |
-| `@oxfmt/binding-linux-riscv64-musl@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 7,855,161 |
-| `@oxfmt/binding-linux-s390x-gnu@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 10,600,575 |
-| `@oxfmt/binding-linux-x64-gnu@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 9,785,662 |
-| `@oxfmt/binding-linux-x64-musl@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 9,761,514 |
-| `@oxfmt/binding-openharmony-arm64@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 8,649,507 |
-| `@oxfmt/binding-win32-arm64-msvc@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 7,387,998 |
-| `@oxfmt/binding-win32-ia32-msvc@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 7,482,710 |
-| `@oxfmt/binding-win32-x64-msvc@0.80.0` | Formatter binary | MIT | Active · 2026-12-08 | 8,469,331 |
-| `@oxlint-tsgolint/darwin-arm64@7.0.2008` | Type-aware lint engine | MIT | Active · 2026-12-07 | 22,602,967 |
-| `@oxlint-tsgolint/darwin-x64@7.0.2008` | Type-aware lint engine | MIT | Active · 2026-12-07 | 23,439,889 |
-| `@oxlint-tsgolint/linux-arm64@7.0.2008` | Type-aware lint engine | MIT | Active · 2026-12-07 | 22,087,621 |
-| `@oxlint-tsgolint/linux-x64@7.0.2008` | Type-aware lint engine | MIT | Active · 2026-12-07 | 23,037,889 |
-| `@oxlint-tsgolint/win32-arm64@7.0.2008` | Type-aware lint engine | MIT | Active · 2026-12-07 | 22,367,019 |
-| `@oxlint-tsgolint/win32-x64@7.0.2008` | Type-aware lint engine | MIT | Active · 2026-12-07 | 23,538,471 |
-| `@oxlint/binding-android-arm-eabi@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 9,252,822 |
-| `@oxlint/binding-android-arm64@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 14,588,366 |
-| `@oxlint/binding-darwin-arm64@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 12,960,392 |
-| `@oxlint/binding-darwin-x64@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 14,397,453 |
-| `@oxlint/binding-freebsd-x64@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 15,726,829 |
-| `@oxlint/binding-linux-arm-gnueabihf@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 13,261,386 |
-| `@oxlint/binding-linux-arm-musleabihf@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 13,235,627 |
-| `@oxlint/binding-linux-arm64-gnu@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 14,541,101 |
-| `@oxlint/binding-linux-arm64-musl@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 14,523,865 |
-| `@oxlint/binding-linux-ppc64-gnu@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 19,424,249 |
-| `@oxlint/binding-linux-riscv64-gnu@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 13,933,633 |
-| `@oxlint/binding-linux-riscv64-musl@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 13,946,061 |
-| `@oxlint/binding-linux-s390x-gnu@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 17,854,859 |
-| `@oxlint/binding-linux-x64-gnu@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 16,400,906 |
-| `@oxlint/binding-linux-x64-musl@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 16,375,094 |
-| `@oxlint/binding-openharmony-arm64@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 14,654,239 |
-| `@oxlint/binding-win32-arm64-msvc@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 12,849,498 |
-| `@oxlint/binding-win32-ia32-msvc@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 12,625,234 |
-| `@oxlint/binding-win32-x64-msvc@1.95.0` | Linter binary | MIT | Active · 2026-12-08 | 14,372,175 |
-| `@phosphor-icons/react@2.1.10` | A clean and friendly icon family for React | MIT | Active · 2026-01-06 | 33,027,417 |
-| `@playwright/test@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active · 2026-12-08 | 28,542 |
-| `@rolldown/binding-android-arm-eabi@1.2.19` | Rolldown bundler binary for android-arm-eabi | MIT | Active · 2026-12-08 | 12,578,521 |
-| `@rolldown/binding-android-arm64@1.2.19` | Rolldown bundler binary for android-arm64 | MIT | Active · 2026-12-08 | 19,057,781 |
-| `@rolldown/binding-darwin-arm64@1.2.19` | Rolldown bundler binary for darwin-arm64 | MIT | Active · 2026-12-08 | 18,177,423 |
-| `@rolldown/binding-darwin-x64@1.2.19` | Rolldown bundler binary for darwin-x64 | MIT | Active · 2026-12-08 | 19,220,876 |
-| `@rolldown/binding-freebsd-x64@1.2.19` | Rolldown bundler binary for freebsd-x64 | MIT | Active · 2026-12-08 | 21,176,060 |
-| `@rolldown/binding-linux-arm-gnueabihf@1.2.19` | Rolldown bundler binary for linux-arm-gnueabihf | MIT | Active · 2026-12-08 | 17,515,245 |
-| `@rolldown/binding-linux-arm64-gnu@1.2.19` | Rolldown bundler binary for linux-arm64-gnu | MIT | Active · 2026-12-08 | 18,951,020 |
-| `@rolldown/binding-linux-arm64-musl@1.2.19` | Rolldown bundler binary for linux-arm64-musl | MIT | Active · 2026-12-08 | 18,960,336 |
-| `@rolldown/binding-linux-ppc64-gnu@1.2.19` | Rolldown bundler binary for linux-ppc64-gnu | MIT | Active · 2026-12-08 | 23,871,112 |
-| `@rolldown/binding-linux-s390x-gnu@1.2.19` | Rolldown bundler binary for linux-s390x-gnu | MIT | Active · 2026-12-08 | 22,580,106 |
-| `@rolldown/binding-linux-x64-gnu@1.2.19` | Rolldown bundler binary for linux-x64-gnu | MIT | Active · 2026-12-08 | 21,118,337 |
-| `@rolldown/binding-linux-x64-musl@1.2.19` | Rolldown bundler binary for linux-x64-musl | MIT | Active · 2026-12-08 | 21,198,261 |
-| `@rolldown/binding-openharmony-arm64@1.2.19` | Rolldown bundler binary for openharmony-arm64 | MIT | Active · 2026-12-08 | 18,996,118 |
-| `@rolldown/binding-wasm32-wasi@1.2.19` | Rolldown bundler binary for wasm32-wasi | MIT | Active · 2026-12-08 | 12,362,210 |
-| `@rolldown/binding-win32-arm64-msvc@1.2.19` | Rolldown bundler binary for win32-arm64-msvc | MIT | Active · 2026-12-08 | 19,853,777 |
-| `@rolldown/binding-win32-x64-msvc@1.2.19` | Rolldown bundler binary for win32-x64-msvc | MIT | Active · 2026-12-08 | 23,151,046 |
-| `@rolldown/plugin-babel@0.3.1` | Rolldown plugin for Babel | MIT | Active · 2026-12-07 | 37,590 |
-| `@tailwindcss/node@4.3.5` | Tailwind CSS Node integration | MIT | Active · 2026-12-07 | 130,749 |
-| `@tailwindcss/oxide-android-arm64@4.3.5` | Tailwind CSS scanner for android-arm64 | MIT | Active · 2026-12-07 | 2,705,547 |
-| `@tailwindcss/oxide-darwin-arm64@4.3.5` | Tailwind CSS scanner for darwin-arm64 | MIT | Active · 2026-12-07 | 2,972,308 |
-| `@tailwindcss/oxide-darwin-x64@4.3.5` | Tailwind CSS scanner for darwin-x64 | MIT | Active · 2026-12-07 | 2,709,631 |
-| `@tailwindcss/oxide-freebsd-x64@4.3.5` | Tailwind CSS scanner for freebsd-x64 | MIT | Active · 2026-12-07 | 3,018,616 |
-| `@tailwindcss/oxide-linux-arm-gnueabihf@4.3.5` | Tailwind CSS scanner for linux-arm-gnueabihf | MIT | Active · 2026-12-07 | 2,443,193 |
-| `@tailwindcss/oxide-linux-arm64-gnu@4.3.5` | Tailwind CSS scanner for linux-arm64-gnu | MIT | Active · 2026-12-07 | 2,691,732 |
-| `@tailwindcss/oxide-linux-arm64-musl@4.3.5` | Tailwind CSS scanner for linux-arm64-musl | MIT | Active · 2026-12-07 | 2,711,193 |
-| `@tailwindcss/oxide-linux-x64-gnu@4.3.5` | Tailwind CSS scanner for linux-x64-gnu | MIT | Active · 2026-12-07 | 3,044,223 |
-| `@tailwindcss/oxide-linux-x64-musl@4.3.5` | Tailwind CSS scanner for linux-x64-musl | MIT | Active · 2026-12-07 | 3,053,932 |
-| `@tailwindcss/oxide-wasm32-wasi@4.3.5` | Tailwind CSS scanner for wasm32-wasi | MIT | Active · 2026-12-07 | 6,561,250 |
-| `@tailwindcss/oxide-win32-arm64-msvc@4.3.5` | Tailwind CSS scanner for win32-arm64-msvc | MIT | Active · 2026-12-07 | 2,749,112 |
-| `@tailwindcss/oxide-win32-x64-msvc@4.3.5` | Tailwind CSS scanner for win32-x64-msvc | MIT | Active · 2026-12-07 | 3,246,765 |
-| `@tailwindcss/oxide@4.3.5` | Tailwind CSS scanner | MIT | Active · 2026-12-07 | 29,783 |
-| `@tailwindcss/vite@4.3.5` | A utility-first CSS framework for rapidly building custom user interfaces | MIT | Active · 2026-12-07 | 12,016 |
-| `@tauri-apps/api@2.12.5` | Tauri API definitions | Apache-2.0 OR MIT | Active · 2026-12-07 | 892,556 |
-| `@tauri-apps/cli-darwin-arm64@2.12.6` | Tauri CLI binary for darwin-arm64 | Apache-2.0 OR MIT | Active · 2026-12-07 | 15,352,133 |
-| `@tauri-apps/cli-darwin-x64@2.12.6` | Tauri CLI binary for darwin-x64 | Apache-2.0 OR MIT | Active · 2026-12-07 | 17,111,370 |
-| `@tauri-apps/cli-linux-arm-gnueabihf@2.12.6` | Tauri CLI binary for linux-arm-gnueabihf | Apache-2.0 OR MIT | Active · 2026-12-07 | 18,179,403 |
-| `@tauri-apps/cli-linux-arm64-gnu@2.12.6` | Tauri CLI binary for linux-arm64-gnu | Apache-2.0 OR MIT | Active · 2026-12-07 | 18,208,194 |
-| `@tauri-apps/cli-linux-arm64-musl@2.12.6` | Tauri CLI binary for linux-arm64-musl | Apache-2.0 OR MIT | Active · 2026-12-07 | 18,198,230 |
-| `@tauri-apps/cli-linux-riscv64-gnu@2.12.6` | Tauri CLI binary for linux-riscv64-gnu | Apache-2.0 OR MIT | Active · 2026-12-07 | 17,690,670 |
-| `@tauri-apps/cli-linux-x64-gnu@2.12.6` | Tauri CLI binary for linux-x64-gnu | Apache-2.0 OR MIT | Active · 2026-12-07 | 20,178,159 |
-| `@tauri-apps/cli-linux-x64-musl@2.12.6` | Tauri CLI binary for linux-x64-musl | Apache-2.0 OR MIT | Active · 2026-12-07 | 20,229,339 |
-| `@tauri-apps/cli-win32-arm64-msvc@2.12.6` | Tauri CLI binary for win32-arm64-msvc | Apache-2.0 OR MIT | Active · 2026-12-07 | 14,853,943 |
-| `@tauri-apps/cli-win32-ia32-msvc@2.12.6` | Tauri CLI binary for win32-ia32-msvc | Apache-2.0 OR MIT | Active · 2026-12-07 | 14,812,975 |
-| `@tauri-apps/cli-win32-x64-msvc@2.12.6` | Tauri CLI binary for win32-x64-msvc | Apache-2.0 OR MIT | Active · 2026-12-07 | 16,441,132 |
-| `@tauri-apps/cli@2.12.6` | Command line interface for building Tauri apps | Apache-2.0 OR MIT | Active · 2026-12-07 | 437,444 |
-| `@tybys/wasm-util@0.10.5` | WASI polyfill for browser and some wasm util | MIT | Active · 2026-11-16 | 830,847 |
-| `@types/node@24.19.3` | TypeScript definitions for node | MIT | Active · 2026-12-07 | 2,613,725 |
-| `@types/react@19.3.2` | TypeScript definitions for react | MIT | Active · 2026-12-07 | 408,058 |
-| `@vitejs/plugin-react@6.3.0` | The default Vite plugin for React projects | MIT | Active · 2026-12-07 | 47,551 |
-| `@vitest/browser-playwright@5.1.1` | Browser running for Vitest using playwright | MIT | Active · 2026-12-08 | 61,201 |
-| `@vitest/browser@5.1.1` | Browser running for Vitest | MIT | Active · 2026-12-08 | 717,063 |
-| `@vitest/mocker@5.1.1` | Vitest module mocker implementation | MIT | Active · 2026-12-08 | 205,001 |
-| `@vitest/pretty-format@5.1.1` | Fork of pretty-format with support for ESM | MIT | Active · 2026-12-08 | 53,064 |
-| `@vitest/spy@5.1.1` | Lightweight Jest compatible spy implementation | MIT | Active · 2026-12-08 | 43,862 |
-| `@vitest/ui@5.1.1` | UI for Vitest | MIT | Active · 2026-12-08 | 945,639 |
-| `@vitest/utils@5.1.1` | Shared Vitest utility functions | MIT | Active · 2026-12-08 | 155,253 |
-| `@xterm/headless@6.0.0` | A headless terminal component that runs in Node.js | MIT | Active · 2026-12-07 | 1,957,834 |
-| `artichokie@0.4.5` | Mutual callable worker thread pool with fallback | MIT | Active · 2026-12-04 | 16,757 |
-| `crelt@1.0.7` | Tiny DOM-element-creation utility | MIT | Listed · 2026-06-27 | 6,020 |
-| `lefthook-android-arm64@2.3.1` | The Android ARM64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 14,034,117 |
-| `lefthook-darwin-arm64@2.3.1` | The macOS ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 13,042,990 |
-| `lefthook-darwin-x64@2.3.1` | The macOS 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 14,027,732 |
-| `lefthook-freebsd-arm64@2.3.1` | The FreeBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 12,723,274 |
-| `lefthook-freebsd-x64@2.3.1` | The FreeBSD 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 13,702,210 |
-| `lefthook-linux-arm64@2.3.1` | The Linux ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 12,723,258 |
-| `lefthook-linux-x64@2.3.1` | The Linux 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 13,767,730 |
-| `lefthook-openbsd-arm64@2.3.1` | The OpenBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 12,723,387 |
-| `lefthook-openbsd-x64@2.3.1` | The OpenBSD 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 13,718,707 |
-| `lefthook-windows-arm64@2.3.1` | The Windows ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 12,965,790 |
-| `lefthook-windows-x64@2.3.1` | The Windows 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 14,221,718 |
-| `lefthook@2.3.1` | Simple git hooks manager | MIT | Active · 2026-12-11 | 28,637 |
-| `magic-string@1.4.5` | Modify strings, generate sourcemaps | MIT | Active · 2026-10-27 | 104,305 |
-| `marked@17.0.4` | A markdown parser built for speed | MIT | Active · 2026-12-07 | 444,469 |
-| `oxfmt@0.80.0` | Formatter for the JavaScript Oxidation Compiler | MIT | Active · 2026-12-08 | 9,721,355 |
-| `oxlint-tsgolint@7.0.2008` | High-performance type-aware TypeScript linter powered by typescript-go, for use with oxlint | MIT | Active · 2026-12-07 | 16,124 |
-| `oxlint@1.95.0` | Linter for the JavaScript Oxidation Compiler | MIT | Active · 2026-12-08 | 2,461,446 |
-| `playwright-core@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active · 2026-12-08 | 13,971,424 |
-| `playwright@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active · 2026-12-08 | 5,064,151 |
-| `postcss@8.5.33` | Tool for transforming styles with JS plugins | MIT | Active · 2026-12-06 | 221,284 |
-| `react-resizable-panels@4.27.1` | Resizable split panes in the desktop workspace | MIT | Active · 2026-12-12 | 2,946,881 |
-| `rolldown@1.2.19` | Fast JavaScript/TypeScript bundler in Rust with Rollup-compatible API | MIT | Active · 2026-12-08 | 884,684 |
-| `style-mod@4.1.5` | A minimal CSS module shim | MIT | Listed · 2026-11-17 | 23,260 |
-| `tailwindcss@4.3.5` | A utility-first CSS framework for rapidly building custom user interfaces | MIT | Active · 2026-12-07 | 787,200 |
-| `tinybench@6.2.5` | 🔎 A simple, tiny and lightweight benchmarking library! | MIT | Listed · 2026-11-23 | 94,597 |
-| `vite@8.3.8` | Native-ESM powered web dev build tool | MIT | Active · 2026-12-07 | 2,405,422 |
-| `vitest@5.1.1` | Next generation testing framework powered by Vite | MIT | Active · 2026-12-08 | 2,899,804 |
-| `w3c-keyname@2.2.8` | Get a KeyboardEvent.key-style string from an event | MIT | Archived · 2026-03-18 | 8,381 |
-| `ws@8.23.0` | Simple to use, blazing fast and thoroughly tested websocket client and server for Node.js | MIT | Active · 2026-12-03 | 153,954 |
+| Package and resolved version | Purpose | Declared SPDX licence | Maintenance | Last activity | Bytes |
+| --- | --- | --- | --- | --- | ---: |
+| `@codemirror/autocomplete@6.20.4` | Autocompletion for the CodeMirror code editor | MIT | Listed | 2026-10-19 | 256,194 |
+| `@codemirror/commands@6.11.2` | Collection of editing commands for the CodeMirror code editor | MIT | Listed | 2026-11-25 | 246,833 |
+| `@codemirror/lang-css@6.3.1` | Editor language support for css | MIT | Archived | 2026-04-15 | 41,188 |
+| `@codemirror/lang-go@6.0.1` | Editor language support for go | MIT | Archived | 2026-04-15 | 22,934 |
+| `@codemirror/lang-html@6.4.12` | Editor language support for html | MIT | Listed | 2026-08-04 | 78,820 |
+| `@codemirror/lang-javascript@6.2.5` | Editor language support for javascript | MIT | Archived | 2026-04-15 | 64,094 |
+| `@codemirror/lang-json@6.0.2` | Editor language support for json | MIT | Archived | 2026-04-15 | 10,751 |
+| `@codemirror/lang-markdown@6.5.3` | Editor language support for markdown | MIT | Listed | 2026-11-28 | 74,006 |
+| `@codemirror/lang-python@6.2.1` | Editor language support for python | MIT | Archived | 2026-04-15 | 36,987 |
+| `@codemirror/lang-rust@6.0.2` | Editor language support for rust | MIT | Archived | 2026-04-15 | 8,860 |
+| `@codemirror/lang-sql@6.10.0` | Editor language support for sql | MIT | Archived | 2026-04-15 | 146,145 |
+| `@codemirror/lang-yaml@6.1.3` | Editor language support for yaml | MIT | Archived | 2026-04-15 | 15,718 |
+| `@codemirror/language@6.13.1` | Language support infrastructure for the CodeMirror code editor | MIT | Listed | 2026-10-07 | 291,304 |
+| `@codemirror/legacy-modes@6.5.5` | Collection of ported legacy language modes for the CodeMirror code editor | MIT | Listed | 2026-10-07 | 1,959,189 |
+| `@codemirror/lint@6.9.8` | Linting support for the CodeMirror code editor | MIT | Listed | 2026-11-13 | 97,579 |
+| `@codemirror/merge@6.13.0` | A diff/merge view for CodeMirror | MIT | Listed | 2026-11-25 | 188,234 |
+| `@codemirror/search@6.7.3` | Search functionality for the CodeMirror code editor | MIT | Listed | 2026-11-25 | 138,040 |
+| `@codemirror/state@6.7.6` | Editor state data structures for the CodeMirror code editor | MIT | Listed | 2026-09-22 | 440,367 |
+| `@codemirror/streamparser@6.0.0` | Types for CodeMirror-5-style stream parsers | MIT | Listed | 2026-10-07 | 23,256 |
+| `@codemirror/view@6.44.2` | DOM view component for the CodeMirror code editor | MIT | Listed | 2026-11-26 | 1,280,040 |
+| `@emnapi/core@2.0.0-beta.2` | emnapi core | MIT | Active | 2026-12-07 | 948,301 |
+| `@emnapi/runtime@2.0.0-beta.2` | emnapi runtime | MIT | Active | 2026-12-07 | 312,178 |
+| `@emnapi/wasi-threads@2.2.0` | WASI threads proposal implementation in JavaScript | MIT | Active | 2026-12-07 | 55,330 |
+| `@fontsource-variable/geist@5.3.0` | Self-host the Geist font in a neatly bundled NPM package | OFL-1.1 | Active | 2026-12-07 | 180,843 |
+| `@lezer/common@1.5.7` | Syntax tree data structure and parser interfaces for the lezer parser | MIT | Listed | 2026-11-25 | 251,974 |
+| `@lezer/css@1.3.9` | Syntax tree parser for css | MIT | Listed | 2026-10-07 | 96,316 |
+| `@lezer/go@1.0.1` | Syntax tree parser for go | MIT | Archived | 2026-04-15 | 100,572 |
+| `@lezer/highlight@1.2.5` | Highlighting system for Lezer parse trees | MIT | Listed | 2026-09-28 | 99,935 |
+| `@lezer/html@1.3.13` | Syntax tree parser for html | MIT | Archived | 2026-04-15 | 93,870 |
+| `@lezer/javascript@1.5.7` | Syntax tree parser for javascript | MIT | Listed | 2026-11-25 | 327,259 |
+| `@lezer/json@1.0.3` | Syntax tree parser for json | MIT | Archived | 2026-04-15 | 13,660 |
+| `@lezer/lr@1.4.13` | Incremental parser | MIT | Listed | 2026-11-25 | 170,304 |
+| `@lezer/markdown@1.8.3` | Syntax tree parser for markdown | MIT | Listed | 2026-11-30 | 467,685 |
+| `@lezer/python@1.1.20` | Syntax tree parser for python | MIT | Listed | 2026-11-25 | 134,570 |
+| `@lezer/rust@1.0.3` | Syntax tree parser for rust | MIT | Listed | 2026-09-20 | 381,319 |
+| `@lezer/yaml@1.0.4` | Syntax tree parser for yaml | MIT | Archived | 2026-04-15 | 97,975 |
+| `@marijn/find-cluster-break@1.0.4` | Find the position of grapheme cluster breaks in a string | MIT | Listed | 2026-08-21 | 15,261 |
+| `@napi-rs/wasm-runtime@1.2.6` | Runtime and polyfill for wasm targets | MIT | Active | 2026-12-07 | 763,319 |
+| `@oxc-project/types@0.156.0` | Types for Oxc AST nodes | MIT | Active | 2026-12-08 | 44,596 |
+| `@oxfmt/binding-android-arm-eabi@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 5,623,330 |
+| `@oxfmt/binding-android-arm64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,600,170 |
+| `@oxfmt/binding-darwin-arm64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,526,860 |
+| `@oxfmt/binding-darwin-x64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,606,753 |
+| `@oxfmt/binding-freebsd-x64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 9,354,761 |
+| `@oxfmt/binding-linux-arm-gnueabihf@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,973,342 |
+| `@oxfmt/binding-linux-arm-musleabihf@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,954,383 |
+| `@oxfmt/binding-linux-arm64-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,564,777 |
+| `@oxfmt/binding-linux-arm64-musl@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,548,693 |
+| `@oxfmt/binding-linux-ppc64-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 11,034,789 |
+| `@oxfmt/binding-linux-riscv64-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,842,661 |
+| `@oxfmt/binding-linux-riscv64-musl@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,855,161 |
+| `@oxfmt/binding-linux-s390x-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 10,600,575 |
+| `@oxfmt/binding-linux-x64-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 9,785,662 |
+| `@oxfmt/binding-linux-x64-musl@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 9,761,514 |
+| `@oxfmt/binding-openharmony-arm64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,649,507 |
+| `@oxfmt/binding-win32-arm64-msvc@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,387,998 |
+| `@oxfmt/binding-win32-ia32-msvc@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,482,710 |
+| `@oxfmt/binding-win32-x64-msvc@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,469,331 |
+| `@oxlint-tsgolint/darwin-arm64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 22,602,967 |
+| `@oxlint-tsgolint/darwin-x64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 23,439,889 |
+| `@oxlint-tsgolint/linux-arm64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 22,087,621 |
+| `@oxlint-tsgolint/linux-x64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 23,037,889 |
+| `@oxlint-tsgolint/win32-arm64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 22,367,019 |
+| `@oxlint-tsgolint/win32-x64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 23,538,471 |
+| `@oxlint/binding-android-arm-eabi@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 9,252,822 |
+| `@oxlint/binding-android-arm64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,588,366 |
+| `@oxlint/binding-darwin-arm64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 12,960,392 |
+| `@oxlint/binding-darwin-x64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,397,453 |
+| `@oxlint/binding-freebsd-x64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 15,726,829 |
+| `@oxlint/binding-linux-arm-gnueabihf@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 13,261,386 |
+| `@oxlint/binding-linux-arm-musleabihf@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 13,235,627 |
+| `@oxlint/binding-linux-arm64-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,541,101 |
+| `@oxlint/binding-linux-arm64-musl@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,523,865 |
+| `@oxlint/binding-linux-ppc64-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 19,424,249 |
+| `@oxlint/binding-linux-riscv64-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 13,933,633 |
+| `@oxlint/binding-linux-riscv64-musl@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 13,946,061 |
+| `@oxlint/binding-linux-s390x-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 17,854,859 |
+| `@oxlint/binding-linux-x64-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 16,400,906 |
+| `@oxlint/binding-linux-x64-musl@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 16,375,094 |
+| `@oxlint/binding-openharmony-arm64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,654,239 |
+| `@oxlint/binding-win32-arm64-msvc@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 12,849,498 |
+| `@oxlint/binding-win32-ia32-msvc@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 12,625,234 |
+| `@oxlint/binding-win32-x64-msvc@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,372,175 |
+| `@phosphor-icons/react@2.1.10` | A clean and friendly icon family for React | MIT | Active | 2026-01-06 | 33,027,417 |
+| `@playwright/test@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active | 2026-12-08 | 28,542 |
+| `@rolldown/binding-android-arm-eabi@1.2.19` | Rolldown bundler binary for android-arm-eabi | MIT | Active | 2026-12-08 | 12,578,521 |
+| `@rolldown/binding-android-arm64@1.2.19` | Rolldown bundler binary for android-arm64 | MIT | Active | 2026-12-08 | 19,057,781 |
+| `@rolldown/binding-darwin-arm64@1.2.19` | Rolldown bundler binary for darwin-arm64 | MIT | Active | 2026-12-08 | 18,177,423 |
+| `@rolldown/binding-darwin-x64@1.2.19` | Rolldown bundler binary for darwin-x64 | MIT | Active | 2026-12-08 | 19,220,876 |
+| `@rolldown/binding-freebsd-x64@1.2.19` | Rolldown bundler binary for freebsd-x64 | MIT | Active | 2026-12-08 | 21,176,060 |
+| `@rolldown/binding-linux-arm-gnueabihf@1.2.19` | Rolldown bundler binary for linux-arm-gnueabihf | MIT | Active | 2026-12-08 | 17,515,245 |
+| `@rolldown/binding-linux-arm64-gnu@1.2.19` | Rolldown bundler binary for linux-arm64-gnu | MIT | Active | 2026-12-08 | 18,951,020 |
+| `@rolldown/binding-linux-arm64-musl@1.2.19` | Rolldown bundler binary for linux-arm64-musl | MIT | Active | 2026-12-08 | 18,960,336 |
+| `@rolldown/binding-linux-ppc64-gnu@1.2.19` | Rolldown bundler binary for linux-ppc64-gnu | MIT | Active | 2026-12-08 | 23,871,112 |
+| `@rolldown/binding-linux-s390x-gnu@1.2.19` | Rolldown bundler binary for linux-s390x-gnu | MIT | Active | 2026-12-08 | 22,580,106 |
+| `@rolldown/binding-linux-x64-gnu@1.2.19` | Rolldown bundler binary for linux-x64-gnu | MIT | Active | 2026-12-08 | 21,118,337 |
+| `@rolldown/binding-linux-x64-musl@1.2.19` | Rolldown bundler binary for linux-x64-musl | MIT | Active | 2026-12-08 | 21,198,261 |
+| `@rolldown/binding-openharmony-arm64@1.2.19` | Rolldown bundler binary for openharmony-arm64 | MIT | Active | 2026-12-08 | 18,996,118 |
+| `@rolldown/binding-wasm32-wasi@1.2.19` | Rolldown bundler binary for wasm32-wasi | MIT | Active | 2026-12-08 | 12,362,210 |
+| `@rolldown/binding-win32-arm64-msvc@1.2.19` | Rolldown bundler binary for win32-arm64-msvc | MIT | Active | 2026-12-08 | 19,853,777 |
+| `@rolldown/binding-win32-x64-msvc@1.2.19` | Rolldown bundler binary for win32-x64-msvc | MIT | Active | 2026-12-08 | 23,151,046 |
+| `@rolldown/plugin-babel@0.3.1` | Rolldown plugin for Babel | MIT | Active | 2026-12-07 | 37,590 |
+| `@tailwindcss/node@4.3.5` | Tailwind CSS Node integration | MIT | Active | 2026-12-07 | 130,749 |
+| `@tailwindcss/oxide-android-arm64@4.3.5` | Tailwind CSS scanner for android-arm64 | MIT | Active | 2026-12-07 | 2,705,547 |
+| `@tailwindcss/oxide-darwin-arm64@4.3.5` | Tailwind CSS scanner for darwin-arm64 | MIT | Active | 2026-12-07 | 2,972,308 |
+| `@tailwindcss/oxide-darwin-x64@4.3.5` | Tailwind CSS scanner for darwin-x64 | MIT | Active | 2026-12-07 | 2,709,631 |
+| `@tailwindcss/oxide-freebsd-x64@4.3.5` | Tailwind CSS scanner for freebsd-x64 | MIT | Active | 2026-12-07 | 3,018,616 |
+| `@tailwindcss/oxide-linux-arm-gnueabihf@4.3.5` | Tailwind CSS scanner for linux-arm-gnueabihf | MIT | Active | 2026-12-07 | 2,443,193 |
+| `@tailwindcss/oxide-linux-arm64-gnu@4.3.5` | Tailwind CSS scanner for linux-arm64-gnu | MIT | Active | 2026-12-07 | 2,691,732 |
+| `@tailwindcss/oxide-linux-arm64-musl@4.3.5` | Tailwind CSS scanner for linux-arm64-musl | MIT | Active | 2026-12-07 | 2,711,193 |
+| `@tailwindcss/oxide-linux-x64-gnu@4.3.5` | Tailwind CSS scanner for linux-x64-gnu | MIT | Active | 2026-12-07 | 3,044,223 |
+| `@tailwindcss/oxide-linux-x64-musl@4.3.5` | Tailwind CSS scanner for linux-x64-musl | MIT | Active | 2026-12-07 | 3,053,932 |
+| `@tailwindcss/oxide-wasm32-wasi@4.3.5` | Tailwind CSS scanner for wasm32-wasi | MIT | Active | 2026-12-07 | 6,561,250 |
+| `@tailwindcss/oxide-win32-arm64-msvc@4.3.5` | Tailwind CSS scanner for win32-arm64-msvc | MIT | Active | 2026-12-07 | 2,749,112 |
+| `@tailwindcss/oxide-win32-x64-msvc@4.3.5` | Tailwind CSS scanner for win32-x64-msvc | MIT | Active | 2026-12-07 | 3,246,765 |
+| `@tailwindcss/oxide@4.3.5` | Tailwind CSS scanner | MIT | Active | 2026-12-07 | 29,783 |
+| `@tailwindcss/vite@4.3.5` | A utility-first CSS framework for rapidly building custom user interfaces | MIT | Active | 2026-12-07 | 12,016 |
+| `@tauri-apps/api@2.12.5` | Tauri API definitions | Apache-2.0 OR MIT | Active | 2026-12-07 | 892,556 |
+| `@tauri-apps/cli-darwin-arm64@2.12.6` | Tauri CLI binary for darwin-arm64 | Apache-2.0 OR MIT | Active | 2026-12-07 | 15,352,133 |
+| `@tauri-apps/cli-darwin-x64@2.12.6` | Tauri CLI binary for darwin-x64 | Apache-2.0 OR MIT | Active | 2026-12-07 | 17,111,370 |
+| `@tauri-apps/cli-linux-arm-gnueabihf@2.12.6` | Tauri CLI binary for linux-arm-gnueabihf | Apache-2.0 OR MIT | Active | 2026-12-07 | 18,179,403 |
+| `@tauri-apps/cli-linux-arm64-gnu@2.12.6` | Tauri CLI binary for linux-arm64-gnu | Apache-2.0 OR MIT | Active | 2026-12-07 | 18,208,194 |
+| `@tauri-apps/cli-linux-arm64-musl@2.12.6` | Tauri CLI binary for linux-arm64-musl | Apache-2.0 OR MIT | Active | 2026-12-07 | 18,198,230 |
+| `@tauri-apps/cli-linux-riscv64-gnu@2.12.6` | Tauri CLI binary for linux-riscv64-gnu | Apache-2.0 OR MIT | Active | 2026-12-07 | 17,690,670 |
+| `@tauri-apps/cli-linux-x64-gnu@2.12.6` | Tauri CLI binary for linux-x64-gnu | Apache-2.0 OR MIT | Active | 2026-12-07 | 20,178,159 |
+| `@tauri-apps/cli-linux-x64-musl@2.12.6` | Tauri CLI binary for linux-x64-musl | Apache-2.0 OR MIT | Active | 2026-12-07 | 20,229,339 |
+| `@tauri-apps/cli-win32-arm64-msvc@2.12.6` | Tauri CLI binary for win32-arm64-msvc | Apache-2.0 OR MIT | Active | 2026-12-07 | 14,853,943 |
+| `@tauri-apps/cli-win32-ia32-msvc@2.12.6` | Tauri CLI binary for win32-ia32-msvc | Apache-2.0 OR MIT | Active | 2026-12-07 | 14,812,975 |
+| `@tauri-apps/cli-win32-x64-msvc@2.12.6` | Tauri CLI binary for win32-x64-msvc | Apache-2.0 OR MIT | Active | 2026-12-07 | 16,441,132 |
+| `@tauri-apps/cli@2.12.6` | Command line interface for building Tauri apps | Apache-2.0 OR MIT | Active | 2026-12-07 | 437,444 |
+| `@tybys/wasm-util@0.10.5` | WASI polyfill for browser and some wasm util | MIT | Active | 2026-11-16 | 830,847 |
+| `@types/node@24.19.3` | TypeScript definitions for node | MIT | Active | 2026-12-07 | 2,613,725 |
+| `@types/react@19.3.2` | TypeScript definitions for react | MIT | Active | 2026-12-07 | 408,058 |
+| `@vitejs/plugin-react@6.3.0` | The default Vite plugin for React projects | MIT | Active | 2026-12-07 | 47,551 |
+| `@vitest/browser-playwright@5.1.1` | Browser running for Vitest using playwright | MIT | Active | 2026-12-08 | 61,201 |
+| `@vitest/browser@5.1.1` | Browser running for Vitest | MIT | Active | 2026-12-08 | 717,063 |
+| `@vitest/mocker@5.1.1` | Vitest module mocker implementation | MIT | Active | 2026-12-08 | 205,001 |
+| `@vitest/pretty-format@5.1.1` | Fork of pretty-format with support for ESM | MIT | Active | 2026-12-08 | 53,064 |
+| `@vitest/spy@5.1.1` | Lightweight Jest compatible spy implementation | MIT | Active | 2026-12-08 | 43,862 |
+| `@vitest/ui@5.1.1` | UI for Vitest | MIT | Active | 2026-12-08 | 945,639 |
+| `@vitest/utils@5.1.1` | Shared Vitest utility functions | MIT | Active | 2026-12-08 | 155,253 |
+| `@xterm/headless@6.0.0` | A headless terminal component that runs in Node.js | MIT | Active | 2026-12-07 | 1,957,834 |
+| `artichokie@0.4.5` | Mutual callable worker thread pool with fallback | MIT | Active | 2026-12-04 | 16,757 |
+| `crelt@1.0.7` | Tiny DOM-element-creation utility | MIT | Listed | 2026-06-27 | 6,020 |
+| `lefthook-android-arm64@2.3.1` | The Android ARM64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,034,117 |
+| `lefthook-darwin-arm64@2.3.1` | The macOS ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,042,990 |
+| `lefthook-darwin-x64@2.3.1` | The macOS 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,027,732 |
+| `lefthook-freebsd-arm64@2.3.1` | The FreeBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,274 |
+| `lefthook-freebsd-x64@2.3.1` | The FreeBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,702,210 |
+| `lefthook-linux-arm64@2.3.1` | The Linux ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,258 |
+| `lefthook-linux-x64@2.3.1` | The Linux 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,767,730 |
+| `lefthook-openbsd-arm64@2.3.1` | The OpenBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,387 |
+| `lefthook-openbsd-x64@2.3.1` | The OpenBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,718,707 |
+| `lefthook-windows-arm64@2.3.1` | The Windows ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,965,790 |
+| `lefthook-windows-x64@2.3.1` | The Windows 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,221,718 |
+| `lefthook@2.3.1` | Simple git hooks manager | MIT | Active | 2026-12-11 | 28,637 |
+| `magic-string@1.4.5` | Modify strings, generate sourcemaps | MIT | Active | 2026-10-27 | 104,305 |
+| `marked@17.0.4` | A markdown parser built for speed | MIT | Active | 2026-12-07 | 444,469 |
+| `oxfmt@0.80.0` | Formatter for the JavaScript Oxidation Compiler | MIT | Active | 2026-12-08 | 9,721,355 |
+| `oxlint-tsgolint@7.0.2008` | High-performance type-aware TypeScript linter powered by typescript-go, for use with oxlint | MIT | Active | 2026-12-07 | 16,124 |
+| `oxlint@1.95.0` | Linter for the JavaScript Oxidation Compiler | MIT | Active | 2026-12-08 | 2,461,446 |
+| `playwright-core@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active | 2026-12-08 | 13,971,424 |
+| `playwright@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active | 2026-12-08 | 5,064,151 |
+| `postcss@8.5.33` | Tool for transforming styles with JS plugins | MIT | Active | 2026-12-06 | 221,284 |
+| `react-resizable-panels@4.27.1` | Resizable split panes in the desktop workspace | MIT | Active | 2026-12-12 | 2,946,881 |
+| `rolldown@1.2.19` | Fast JavaScript/TypeScript bundler in Rust with Rollup-compatible API | MIT | Active | 2026-12-08 | 884,684 |
+| `style-mod@4.1.5` | A minimal CSS module shim | MIT | Listed | 2026-11-17 | 23,260 |
+| `tailwindcss@4.3.5` | A utility-first CSS framework for rapidly building custom user interfaces | MIT | Active | 2026-12-07 | 787,200 |
+| `tinybench@6.2.5` | A simple, tiny and lightweight benchmarking library | MIT | Listed | 2026-11-23 | 94,597 |
+| `vite@8.3.8` | Native-ESM powered web dev build tool | MIT | Active | 2026-12-07 | 2,405,422 |
+| `vitest@5.1.1` | Next generation testing framework powered by Vite | MIT | Active | 2026-12-08 | 2,899,804 |
+| `w3c-keyname@2.2.8` | Get a KeyboardEvent.key-style string from an event | MIT | Archived | 2026-03-18 | 8,381 |
+| `ws@8.23.0` | Simple to use, blazing fast and thoroughly tested websocket client and server for Node.js | MIT | Active | 2026-12-03 | 153,954 |
 
 </details>
 
@@ -657,7 +661,7 @@ The one-tab and full-load samples came from the same process at
 | Backend idle CPU | 0.47% | 0.60% | |
 | WebKit idle CPU | 0.57% | 1.48% | |
 | Combined idle CPU, one core | 1.03% | 2.08% | <1%, missed |
-| Status event to Agents row, p95 | — | 19.86 ms | <100 ms, passed |
+| Status event to Agents row, p95 | n/a | 19.86 ms | <100 ms, passed |
 
 Backend RSS read 194.47 MiB after all 64 tabs opened and 198.55 MiB
 after the 20 links and journal channels connected. File-backed pages alone
@@ -807,7 +811,7 @@ leaving the measured baseline over budget. On all three runs the 65th
 agent attachment and PTY open returned their cap reasons, all original
 stream IDs survived, and all 500 detached records stayed in the list.
 Bench warns on these two known misses and records them under `expected_misses`
-in `session-load.json`. If either budget passes, Bench fails so its #223
+in `session-load.json`. If either budget passes, Bench fails so its #798
 exemption can be removed. Fixture, sampling and latency failures remain fatal.
 
 #### Results from the Linux PTY reader and screen changes

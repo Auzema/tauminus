@@ -91,7 +91,7 @@ Three rules sit behind the table:
   Plain `Ctrl+\` passes through to the terminal and can send SIGQUIT on Unix.
   Split right stays Ctrl+Shift+D and split down Ctrl+Shift+E.
 - **Moving between commands** takes Ctrl+Up and Ctrl+Down, which readline,
-  zle, fish and PSReadLine leave unbound by default, as VS Code's terminal does. Only
+  zle, fish and PSReadLine leave unbound by default. Only
   while the pane has finished commands on its normal screen: a full-screen
   program, or a shell that marks no commands, still gets the key.
 - **Settings is the one allowed exception to the Ctrl+Shift rule.** Ctrl+, has no

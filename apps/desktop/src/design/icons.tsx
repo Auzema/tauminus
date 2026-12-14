@@ -26,6 +26,7 @@ import {
   ArrowsClockwise as PhArrowsClockwise,
   ArrowDown as PhArrowDown,
   ArrowRight as PhArrowRight,
+  Broadcast as PhBroadcast,
   CaretDown as PhCaretDown,
   CaretRight as PhCaretRight,
   ChatCircleDots as PhChatCircleDots,
@@ -155,6 +156,7 @@ export const Trash = adapt(PhTrash);
 export const Warning = adapt(PhWarning);
 export const WarningCircle = adapt(PhWarningCircle);
 export const Close = adapt(PhX);
+export const BroadcastIcon = adapt(PhBroadcast);
 export const Maximize = adapt(PhArrowsOut);
 export const Restore = adapt(PhArrowsIn);
 export const Share = adapt(PhShareNetwork);

@@ -1365,6 +1365,9 @@ The desktop still opens the helper by its verified absolute path.
 
 ## Still open
 
+2026-12-14: the three items below belong to the guard and move to
+[#814](https://github.com/KKloudTarus/tauminus/issues/814) with it.
+
 - The three items of "What keeps Claude Code unavailable" (`M6-06`).
 - The route by which Codex reaches the check (`M6-07`).
 - Whether the guard rules also flag a command that writes to `/proc/*/fd/*`

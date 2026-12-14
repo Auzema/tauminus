@@ -559,7 +559,7 @@ preview and embedded JavaScript came closest to the language limit, with 686 B
 of headroom. Sign in to GitHub to download `editor-bundles-ubuntu-22.04`,
 `editor-bundles-windows-latest` or `editor-bundles-macos-26-intel` from the
 run pages. Each artifact includes the production import graph, per-file gzip
-sizes and bundle test output. [Ubuntu and Windows run](https://github.com/hofang42/tauminus/actions/runs/48154539528) · [macOS Intel run](https://github.com/hofang42/tauminus/actions/runs/48158031788)
+sizes and bundle test output. [Ubuntu and Windows run](https://github.com/hofang42/tauminus/actions/runs/48154539528), [macOS Intel run](https://github.com/hofang42/tauminus/actions/runs/48158031788)
 
 A separate Chromium run at
 `682e6234` fetched 74,350 uncached gzip bytes for a document containing
@@ -877,14 +877,14 @@ pane. Afterward, three panes ran the 60-second output workload concurrently for
 three rounds. Percentages below are rounded for display. Each limit uses the
 unrounded measurement. The fork ran the #418 head before #425 added spinner
 presentation to the report. That runner required the animated arc to be visible
-before starting the spinner flood. [Run 47900883046](https://github.com/hofang42/tauminus/actions/runs/47900883046) · [Commit e7e844b0](https://github.com/hofang42/tauminus/commit/e7e844b0a98ceb045baa5c4853ca32ffab7a622a)
+before starting the spinner flood. [Run 47900883046](https://github.com/hofang42/tauminus/actions/runs/47900883046), [Commit e7e844b0](https://github.com/hofang42/tauminus/commit/e7e844b0a98ceb045baa5c4853ca32ffab7a622a)
 
 | Platform and renderer | Idle dropped | Plain 500 MiB dropped / p99 | Spinner 500 MiB dropped / p99 | Three flood rounds, worst dropped / p99 | Post-round webview RSS (MiB) | Gate |
 |---|---:|---:|---:|---:|---:|---|
 | Linux, auto | 0% | 0.2% / 22 ms | Animated, 0.1% / 23 ms | 0.6% / 39 ms | 393, 391, 400 | Passed |
-| Windows, auto | — | 0% / 29 ms | — | — | — | Incomplete |
-| macOS, auto | — | 2.7% / 65 ms | — | — | — | Incomplete |
-| macOS, DOM | — | 2.3% / 42 ms | — | — | — | Incomplete |
+| Windows, auto | n/a | 0% / 29 ms | n/a | n/a | n/a | Incomplete |
+| macOS, auto | n/a | 2.7% / 65 ms | n/a | n/a | n/a | Incomplete |
+| macOS, DOM | n/a | 2.3% / 42 ms | n/a | n/a | n/a | Incomplete |
 
 Linux completed all seven scenarios. On Windows and both macOS renderers the
 last written measurement was the plain 500 MiB flood. Each runner then reached
@@ -896,7 +896,7 @@ The fork next ran the #425 head, which recorded the host's spinner presentation.
 Linux measured the animated arc. Windows requested reduced motion and measured
 the static mark. The animated-spinner criterion was still open on Windows.
 GitHub could not allocate either macOS runner on the first attempt.
-[Run 47918569846](https://github.com/hofang42/tauminus/actions/runs/47918569846/attempts/1) · [Commit 193bcce5](https://github.com/hofang42/tauminus/commit/193bcce5464e9c1f14da6c24d339d9cdb312b073)
+[Run 47918569846](https://github.com/hofang42/tauminus/actions/runs/47918569846/attempts/1), [Commit 193bcce5](https://github.com/hofang42/tauminus/commit/193bcce5464e9c1f14da6c24d339d9cdb312b073)
 
 | Platform and renderer | Idle dropped | Plain 500 MiB dropped / p99 | Spinner 500 MiB dropped / p99 | Three flood rounds, worst dropped / p99 | Post-round webview RSS (MiB) | Gate |
 |---|---:|---:|---:|---:|---:|---|
@@ -1024,14 +1024,14 @@ Both platforms passed all seven scenarios on release build `9d681984` with
 the `auto` renderer. Four panes shared the window with Hosts, Agents and the
 Project Inspector open. The second 500 MiB flood verified that the spinner
 turned on both platforms, including Windows with reduced motion requested.
-[Product commit](https://github.com/pho-veteran/tauminus/commit/9d681984ebe40c24cd13cafcff4c885ce8fa80a1) · [Run 48404104718](https://github.com/pho-veteran/tauminus/actions/runs/48404104718)
+[Product commit](https://github.com/pho-veteran/tauminus/commit/9d681984ebe40c24cd13cafcff4c885ce8fa80a1), [Run 48404104718](https://github.com/pho-veteran/tauminus/actions/runs/48404104718)
 
 | Scenario | Linux dropped / input p99 | Windows dropped / input p99 | Post-round webview RSS, Linux / Windows (MiB) |
 |---|---:|---:|---:|
-| Blank page, 10 s | 0% / — | 0% / — | — |
-| Full shell idle, 10 s | 0% / — | 0% / — | — |
-| Plain 500 MiB | 0.186% / 23 ms | 0% / 14.9 ms | — |
-| 500 MiB with animated spinner | 0.356% / 26 ms | 0% / 19.4 ms | — |
+| Blank page, 10 s | 0% / n/a | 0% / n/a | n/a |
+| Full shell idle, 10 s | 0% / n/a | 0% / n/a | n/a |
+| Plain 500 MiB | 0.186% / 23 ms | 0% / 14.9 ms | n/a |
+| 500 MiB with animated spinner | 0.356% / 26 ms | 0% / 19.4 ms | n/a |
 | Three panes, 60 s, round 1 | 1.193% / 25 ms | 0.052% / 18.3 ms | 318.46 / 321.79 |
 | Three panes, 60 s, round 2 | 1.350% / 27 ms | 0% / 27.6 ms | 317.66 / 310.88 |
 | Three panes, 60 s, round 3 | 1.090% / 27 ms | 0% / 47.6 ms | 317.59 / 307.05 |
@@ -1041,12 +1041,12 @@ measurements. Between successive rounds, settled webview RSS changed by at
 most 0.80 MiB on Linux and 10.91 MiB on Windows, within the 50 MiB limit.
 Ubuntu 22.04 completed on attempt 1. The first Windows job ended before it
 published an artifact, and attempt 2 supplied the Windows measurements.
-[Linux artifact](https://github.com/pho-veteran/tauminus/actions/runs/48404104718/attempts/1#artifact-16335823591-hash) · [Windows artifact](https://github.com/pho-veteran/tauminus/actions/runs/48404104718/attempts/2#artifact-16343171860-hash)
+[Linux artifact](https://github.com/pho-veteran/tauminus/actions/runs/48404104718/attempts/1#artifact-16335823591-hash), [Windows artifact](https://github.com/pho-veteran/tauminus/actions/runs/48404104718/attempts/2#artifact-16343171860-hash)
 
 The three-platform gate remains open. In the macOS WebGL comparison, the
 instrumented control based on `9d681984` reached 59 ms input p99 when it
 ran first and 81 ms when it ran second, both above the 50 ms limit.
-[macOS run 48389626204](https://github.com/pho-veteran/tauminus/actions/runs/48389626204) · [Issue #429](https://github.com/KKloudTarus/tauminus/issues/429)
+[macOS run 48389626204](https://github.com/pho-veteran/tauminus/actions/runs/48389626204), [Issue #429](https://github.com/KKloudTarus/tauminus/issues/429)
 
 ## 2026-12-09 macOS full-shell terminal budgets
 
@@ -1057,7 +1057,7 @@ build. The first two result columns show the control with timing and renderer
 probes at `dfecf609`. The last two columns show the earlier product revision
 `cf394a83` with probes at `e5ab241f`. All four runs kept four panes open
 and verified a turning spinner with reduced motion requested.
-[Current paired run 48419065780](https://github.com/pho-veteran/tauminus/actions/runs/48419065780) · [Earlier matrix 48226285693](https://github.com/pho-veteran/tauminus/actions/runs/48226285693) · [Product PR #687](https://github.com/KKloudTarus/tauminus/pull/687)
+[Current paired run 48419065780](https://github.com/pho-veteran/tauminus/actions/runs/48419065780), [Earlier matrix 48226285693](https://github.com/pho-veteran/tauminus/actions/runs/48226285693), [Product PR #687](https://github.com/KKloudTarus/tauminus/pull/687)
 
 Each scenario shows dropped frames and, when the quiet pane received keys,
 input p99. The final row gives settled WebKit RSS after each 60-second round.
@@ -1078,7 +1078,7 @@ Both earlier runs passed. The newer control missed the plain flood's
 three exceeded both the 5% frame limit and the 50 ms input limit. The
 terminal gate printed the scenario, measured value and limit, and the job
 exited with status 1.
-[Control first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16346141053-hash) · [Control second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16344979474-hash) · [Failing job log](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/job/148715046089) · [Earlier WebGL](https://github.com/pho-veteran/tauminus/actions/runs/48226285693/attempts/1#artifact-16248374581-hash) · [Earlier DOM](https://github.com/pho-veteran/tauminus/actions/runs/48226285693/attempts/1#artifact-16248378478-hash)
+[Control first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16346141053-hash), [Control second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16344979474-hash), [Failing job log](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/job/148715046089), [Earlier WebGL](https://github.com/pho-veteran/tauminus/actions/runs/48226285693/attempts/1#artifact-16248374581-hash), [Earlier DOM](https://github.com/pho-veteran/tauminus/actions/runs/48226285693/attempts/1#artifact-16248378478-hash)
 
 A separate repeat of the same `9d681984` control measured a **107.6875 MiB**
 increase in settled WebKit RSS in round three with the extra pane trace off.
@@ -1090,4 +1090,4 @@ rounds one and two when it ran second. When it ran first, frame loss and
 input p99 stayed within budget. Settled RSS increased by **57.1094 MiB** in
 round three. PR #687 records seven measured optimization variants and requests
 a post-merge follow-up using the merged revision and the original budgets.
-[Echo-paint second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16344612344-hash) · [Echo-paint first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16345706830-hash) · [PR #687](https://github.com/KKloudTarus/tauminus/pull/687)
+[Echo-paint second](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16344612344-hash), [Echo-paint first](https://github.com/pho-veteran/tauminus/actions/runs/48419065780/attempts/1#artifact-16345706830-hash), [PR #687](https://github.com/KKloudTarus/tauminus/pull/687)

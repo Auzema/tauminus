@@ -3296,10 +3296,14 @@ export class TerminalController {
 
   #view(block: CommandBlock): BlockView {
     const first = block.command.line;
+    const last = lastLine(block);
+    // Without a trailing newline the next command can own the final output
+    // row. Keep that row in the copied text, but out of the hover target.
+    const shared = block.endX > 0 && this.#blocks.at(last) !== block;
     return {
       id: block.id,
       firstRow: first - this.terminal.buffer.active.viewportY,
-      rows: lastLine(block) - first + 1,
+      rows: last - first + (shared ? 0 : 1),
       place: placeOf(block.folder),
       time: block.ms === undefined ? undefined : runTime(block.ms),
       exit: block.exit,

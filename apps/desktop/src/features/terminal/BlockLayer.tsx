@@ -10,7 +10,7 @@ import "./blocks.css";
 
 /**
  * Hovering a finished command shows it as one block: a quiet tint over its
- * rows and, at the right of its first row, its folder, run time and status
+ * rows and, in the space beside its text, its folder, run time and status
  * with Copy command and Copy output. A block chosen by a jump between
  * commands shows the same way until the pointer moves over another. When a
  * block's command line has scrolled above the view while its output still
@@ -34,19 +34,44 @@ export function BlockLayer({
   useEffect(() => {
     const root = area.current;
     if (!root) return undefined;
+    let obstacles: Element[] = [];
     const measure = () => {
       const at = pointer.current;
-      const block = (at && controller.blockAtPoint(at.x, at.y)) || controller.chosenBlock;
+      const selected = controller.chosenBlock;
       const sticky = controller.stickyBlock();
       const screen = controller.terminal.element?.querySelector(".xterm-screen");
+      const grid = at || selected || sticky ? screen?.getBoundingClientRect() : undefined;
+      // The controls can extend into the pane padding. Keep tracking their
+      // terminal row all the way across the gap and onto either button.
+      const block =
+        (at &&
+          grid &&
+          controller.blockAtPoint(Math.max(grid.left, Math.min(at.x, grid.right)), at.y)) ||
+        selected;
       let next: Shown = {};
-      // Layout is read only when there is something to place.
-      if (screen && (block || sticky)) {
+      if (grid && (block || sticky)) {
+        const pane = root.getBoundingClientRect();
+        const cell = controller.cellSize();
         next = {
           ...(block ? { block } : {}),
           ...(sticky ? { sticky } : {}),
-          top: screen.getBoundingClientRect().top - root.getBoundingClientRect().top,
-          cell: controller.cellSize().height,
+          top: grid.top - pane.top,
+          cell: cell.height,
+          ...(block &&
+          block.rows > 0 &&
+          block.firstRow >= 0 &&
+          block.firstRow < controller.terminal.rows
+            ? {
+                bar: placeActions(
+                  controller,
+                  block,
+                  grid,
+                  pane,
+                  cell,
+                  obstacles.map((element) => element.getBoundingClientRect()),
+                ),
+              }
+            : {}),
         };
       }
       // The same view keeps the same state: writes come often.
@@ -75,18 +100,44 @@ export function BlockLayer({
       if (controller.chosenBlock) pointer.current = undefined;
       update();
     };
-    update();
     root.addEventListener("pointermove", move);
     root.addEventListener("pointerleave", leave);
+    // A badge can appear, move or change its label under a resting pointer.
+    // Watch direct overlays only, never the renderer inside the xterm host.
+    const containers = [root, root.parentElement, root.closest("[data-split-root]")].filter(
+      (container): container is Element => container !== null,
+    );
+    const sizes = new ResizeObserver(update);
+    const refresh = () => {
+      sizes.disconnect();
+      obstacles = containers.flatMap((container) =>
+        Array.from(container.children).filter((child) => child.hasAttribute("data-block-obstacle")),
+      );
+      for (const obstacle of obstacles) sizes.observe(obstacle);
+      update();
+    };
+    const overlays = new MutationObserver(refresh);
+    for (const container of containers) {
+      overlays.observe(container, {
+        childList: true,
+        attributes: true,
+        attributeFilter: ["data-broadcast", "data-share-preview"],
+      });
+    }
+    refresh();
     const scrolled = controller.terminal.onScroll(update);
     const written = controller.terminal.onWriteParsed(update);
+    const resized = controller.terminal.onResize(update);
     const chosen = controller.onChosen(chosenNow);
     return () => {
       cancelAnimationFrame(frame);
       root.removeEventListener("pointermove", move);
       root.removeEventListener("pointerleave", leave);
+      overlays.disconnect();
+      sizes.disconnect();
       scrolled.dispose();
       written.dispose();
+      resized.dispose();
       chosen();
     };
   }, [area, controller]);
@@ -101,6 +152,7 @@ export function BlockLayer({
     return () => clearTimeout(timer);
   }, [controller, feedback]);
 
+  const gutter = shown.bar?.gutterRows;
   const { block, sticky, top = 0, cell = 0 } = shown;
   const text =
     feedback?.result === "copied"
@@ -130,18 +182,26 @@ export function BlockLayer({
           style={{ top: top + first * cell, height: (last - first + 1) * cell }}
         />
       )}
-      {block && block.firstRow >= 0 && block.firstRow < controller.terminal.rows && (
+      {block && shown.bar && (
         <div
           role="toolbar"
-          className="tm-block-bar"
-          aria-label={label(block)}
-          style={{ top: top + block.firstRow * cell }}
+          className={shown.bar.compact ? "tm-block-bar tm-block-compact" : "tm-block-bar"}
+          aria-label={label(block) + failed(block)}
+          aria-orientation={gutter ? "vertical" : undefined}
+          data-tip-bounds={gutter ? "" : undefined}
+          style={{
+            top: top + shown.bar.row * cell,
+            height: (gutter ?? 1) * cell,
+            right: shown.bar.right,
+            width: gutter ? shown.bar.width : undefined,
+            maxWidth: `min(18rem, ${shown.bar.width}px)`,
+          }}
         >
           <Head block={block} />
           <button
             type="button"
             aria-label="Copy command"
-            title="Copy command"
+            data-tip={gutter && block.exit ? "Copy command" + failed(block) : undefined}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void controller.copyBlock(block.id, "command")}
           >
@@ -151,7 +211,7 @@ export function BlockLayer({
             <button
               type="button"
               aria-label="Copy output"
-              title="Copy output"
+              data-tip={gutter && block.exit ? "Copy output" + failed(block) : undefined}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void controller.copyBlock(block.id, "output")}
             >
@@ -205,6 +265,13 @@ export function BlockLayer({
 }
 
 interface Shown {
+  readonly bar?: {
+    row: number;
+    right: number;
+    width: number;
+    compact?: boolean;
+    gutterRows?: number;
+  };
   readonly block?: BlockView;
   readonly sticky?: { block: BlockView; command: string };
   readonly top?: number;
@@ -216,10 +283,84 @@ function same(a: Shown, b: Shown): boolean {
     // A hidden pane measures NaN, which is never `===` itself.
     Object.is(a.top, b.top) &&
     Object.is(a.cell, b.cell) &&
+    a.bar?.row === b.bar?.row &&
+    a.bar?.right === b.bar?.right &&
+    a.bar?.width === b.bar?.width &&
+    a.bar?.compact === b.bar?.compact &&
+    a.bar?.gutterRows === b.bar?.gutterRows &&
     sameBlock(a.block, b.block) &&
     sameBlock(a.sticky?.block, b.sticky?.block) &&
     a.sticky?.command === b.sticky?.command
   );
+}
+
+/** Use blank cells on the command row first, then the rest of its visible block. */
+function placeActions(
+  controller: TerminalController,
+  block: BlockView,
+  grid: DOMRect,
+  pane: DOMRect,
+  size: { width: number; height: number },
+  obstacles: readonly DOMRect[],
+): NonNullable<Shown["bar"]> {
+  const { terminal } = controller;
+  const buffer = terminal.buffer.active;
+  const cell = buffer.getNullCell();
+  // 22 px per copy button, 2 px gaps, padding and room for a failed exit code.
+  const minimum = (block.hasOutput ? 62 : 38) + (block.exit ? 7 * `exit ${block.exit}`.length : 0);
+  const gutter = Math.max(0, pane.right - grid.right);
+  // A recording badge and the pane controls can sit on different rows.
+  const reserved = (row: number, rows = 1) => {
+    const top = grid.top + row * size.height;
+    let inset = 0;
+    for (const box of obstacles) {
+      if (top < box.bottom && top + rows * size.height > box.top) {
+        inset = Math.max(inset, pane.right - box.left);
+      }
+    }
+    // Centered badges can start between CSS pixels after translation.
+    return Math.ceil(inset);
+  };
+  const last = Math.min(terminal.rows - 1, block.firstRow + block.rows - 1);
+  const cursor = buffer.baseY + buffer.cursorY - buffer.viewportY;
+  let best = { row: block.firstRow, right: gutter, width: 0 };
+  for (let row = block.firstRow; row <= last; row++) {
+    const line = buffer.getLine(buffer.viewportY + row);
+    if (!line) continue;
+    // A wide glyph occupies its following cell, even though that cell has no text.
+    let column = Math.min(line.length, terminal.cols);
+    while (column > 0) {
+      const occupied = line.getCell(column - 1, cell);
+      if (occupied && occupied.getCode() !== 0) {
+        column += occupied.getWidth() - 1;
+        break;
+      }
+      column--;
+    }
+    if (row === cursor) {
+      column = Math.max(column, buffer.cursorX + 1);
+    }
+    const inset = reserved(row);
+    const right = Math.max(gutter, inset);
+    const available = pane.right - grid.left - column * size.width;
+    const width = available - right;
+    if (width >= minimum) return { row, right, width };
+    // A compact bar can use the pane padding as well as the last blank cells.
+    const gap = { row, right: inset, width: available - inset };
+    if (gap.width >= minimum) return gap;
+    if (gap.width >= best.width) best = gap;
+  }
+  // Keep the exit status beside both buttons when the full header won't fit.
+  const compact = (block.hasOutput ? 44 : 22) + (block.exit ? 7 * `exit ${block.exit}`.length : 0);
+  if (best.width >= compact) return { ...best, compact: true };
+  // A dense block leaves only the gutter beside its last visible rows.
+  const gutterRows = Math.min(block.hasOutput ? 2 : 1, last - block.firstRow + 1);
+  const row = last + 1 - gutterRows;
+  // When the pane controls cover the right gutter, use the left padding.
+  if (reserved(row, gutterRows) > 0) {
+    return { row, right: pane.right - grid.left, width: grid.left - pane.left, gutterRows };
+  }
+  return { row, right: 0, width: Math.min(22, gutter), gutterRows };
 }
 
 function sameBlock(a: BlockView | undefined, b: BlockView | undefined): boolean {
@@ -245,8 +386,8 @@ function label(block: BlockView): string {
 function Head({ block }: { block: BlockView }) {
   return (
     <span className="tm-block-head">
-      {block.place}
-      {block.time && <span> ({block.time})</span>}
+      {block.place && <span className="tm-block-place">{block.place}</span>}
+      {block.time && <span className="tm-block-time"> ({block.time})</span>}
       {block.exit !== undefined && block.exit !== 0 && (
         <span className="tm-block-failed"> exit {block.exit}</span>
       )}

@@ -6,7 +6,7 @@ of truth) and a PNG with a transparent background, cropped to the artwork:
 
 | Files | Use |
 | --- | --- |
-| `tauminus-icon-color.svg` / `.png` | App icon, light tile with the blue gradient mark. Default icon. |
+| `tauminus-icon-color.svg` / `.png` | Light tile with the blue gradient mark. The primary logo for docs and the web. |
 | `tauminus-icon-mono.svg` / `.png` | App icon, dark tile with a white mark. For dark or monochrome contexts. |
 | `tauminus-mark.svg` / `.png` | The "T" mark on its own, no tile. For headers, splash screens and docs. |
 
@@ -17,8 +17,9 @@ Brand gradient: `#61CAE2` → `#3A53A4` → `#51BBD6` on the bar, `#52C6DB` →
 
 `variants/` holds alternative app icons on the same tile and mark geometry.
 Each is an SVG plus a roughly 1600 × 1600 transparent PNG, named
-`tauminus-<mark>-<tile>`. The primary icons above stay the default; use a
-variant for themed builds, release channels or marketing art.
+`tauminus-<mark>-<tile>`. The desktop app uses one of them,
+`tauminus-black-grey`; the others are for themed builds, release channels or
+marketing art.
 
 | Variant | Mark | Tile |
 | --- | --- | --- |
