@@ -4,7 +4,7 @@
 import "@/app/styles.css";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Locator, page, userEvent } from "vitest/browser";
+import { cdp, type Locator, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
@@ -754,14 +754,40 @@ describe("maximise and restore", () => {
     expect(tiny.width).toBeLessThan(62);
     expect(tiny.height).toBeLessThan(28);
     const mark = status.getBoundingClientRect();
-    expect(mark.width).toBeGreaterThanOrEqual(3);
-    expect(mark.height).toBeGreaterThanOrEqual(12);
+    expect(mark.width).toBeGreaterThanOrEqual(12);
+    expect(mark.height).toBeGreaterThanOrEqual(3);
     expect(mark.left).toBeGreaterThanOrEqual(tiny.left);
-    expect(mark.right).toBeLessThanOrEqual(
-      pane.querySelector("[data-pane-controls]")!.getBoundingClientRect().left,
+    expect(mark.right).toBeLessThanOrEqual(tiny.right);
+    expect(mark.bottom).toBeLessThanOrEqual(
+      pane.querySelector("[data-pane-controls]")!.getBoundingClientRect().top,
     );
     expect(mark.top).toBeGreaterThanOrEqual(tiny.top);
     expect(mark.bottom).toBeLessThanOrEqual(tiny.bottom);
+
+    const chrome = cdp();
+    try {
+      await chrome.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+      await expect.poll(() => matchMedia("(pointer: coarse)").matches).toBe(true);
+      // Keep the 8% column and give the first row 18% of 284 px.
+      container().style.height = "292px";
+      await expect.poll(() => container().clientHeight).toBe(292);
+      await resize("column", "{Home}{ArrowDown}{ArrowDown}");
+      const touchPane = pane.getBoundingClientRect();
+      const bar = pane.querySelector("[data-pane-controls]")!.getBoundingClientRect();
+      expect(touchPane.width).toBeCloseTo(60, 0);
+      expect(touchPane.height).toBeCloseTo(51, 0);
+      expect(bar.height).toBeGreaterThanOrEqual(40);
+      expect(bar.left).toBeLessThan(touchPane.left);
+      const live = status.getBoundingClientRect();
+      expect(live.width).toBeGreaterThanOrEqual(12);
+      expect(live.height).toBeGreaterThanOrEqual(3);
+      expect(live.left).toBeGreaterThanOrEqual(touchPane.left);
+      expect(live.right).toBeLessThanOrEqual(touchPane.right);
+      expect(live.top).toBeGreaterThanOrEqual(touchPane.top);
+      expect(live.bottom).toBeLessThanOrEqual(bar.top);
+    } finally {
+      await chrome.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
   });
 
   it("keeps the active broadcast status on a pane resized to the fallback minimum (#921)", async () => {

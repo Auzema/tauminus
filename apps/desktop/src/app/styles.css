@@ -540,13 +540,14 @@
   }
 }
 
-/* When even the icon and the controls cannot share a row, keep a stripe
-   inside the left edge, clear of the buttons and the recording badge. */
-@container pane (height < 7rem) and (width < 7rem) {
+/* Even when the two touch targets fill the row, their top inset stays
+   clear. Center the live stripe there, away from the rounded corners. */
+@container pane ((height < 7rem) and (width < 9rem)) or (height < 1.75rem) {
   .broadcast-live {
-    inset: 12% auto 12% 0;
+    inset: 1px 20% auto;
+    margin: 0;
     padding: 0;
-    width: 0.25rem;
+    height: 3px;
     overflow: hidden;
   }
 
