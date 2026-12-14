@@ -169,7 +169,7 @@ The comparison starts at `0ac58f03`, the parent of the commit introducing the re
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. Lefthook, its 11 platform binaries and react-resizable-panels were checked on 2026-12-14. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. Dates are the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
@@ -467,18 +467,18 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `@xterm/headless@6.0.0` | A headless terminal component that runs in Node.js | MIT | Active · 2026-12-07 | 1,957,834 |
 | `artichokie@0.4.5` | Mutual callable worker thread pool with fallback | MIT | Active · 2026-12-04 | 16,757 |
 | `crelt@1.0.7` | Tiny DOM-element-creation utility | MIT | Listed · 2026-06-27 | 6,020 |
-| `lefthook-android-arm64@2.2.3` | The Android ARM64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 14,034,117 |
-| `lefthook-darwin-arm64@2.2.3` | The macOS ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 13,043,054 |
-| `lefthook-darwin-x64@2.2.3` | The macOS 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 14,023,700 |
-| `lefthook-freebsd-arm64@2.2.3` | The FreeBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 12,657,738 |
-| `lefthook-freebsd-x64@2.2.3` | The FreeBSD 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 13,702,210 |
-| `lefthook-linux-arm64@2.2.3` | The Linux ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 12,723,258 |
-| `lefthook-linux-x64@2.2.3` | The Linux 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 13,763,634 |
-| `lefthook-openbsd-arm64@2.2.3` | The OpenBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 12,723,387 |
-| `lefthook-openbsd-x64@2.2.3` | The OpenBSD 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 13,710,515 |
-| `lefthook-windows-arm64@2.2.3` | The Windows ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 12,961,182 |
-| `lefthook-windows-x64@2.2.3` | The Windows 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-07 | 14,217,110 |
-| `lefthook@2.2.3` | Simple git hooks manager | MIT | Active · 2026-12-07 | 28,637 |
+| `lefthook-android-arm64@2.3.1` | The Android ARM64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 14,034,117 |
+| `lefthook-darwin-arm64@2.3.1` | The macOS ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 13,042,990 |
+| `lefthook-darwin-x64@2.3.1` | The macOS 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 14,027,732 |
+| `lefthook-freebsd-arm64@2.3.1` | The FreeBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 12,723,274 |
+| `lefthook-freebsd-x64@2.3.1` | The FreeBSD 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 13,702,210 |
+| `lefthook-linux-arm64@2.3.1` | The Linux ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 12,723,258 |
+| `lefthook-linux-x64@2.3.1` | The Linux 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 13,767,730 |
+| `lefthook-openbsd-arm64@2.3.1` | The OpenBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 12,723,387 |
+| `lefthook-openbsd-x64@2.3.1` | The OpenBSD 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 13,718,707 |
+| `lefthook-windows-arm64@2.3.1` | The Windows ARM 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 12,965,790 |
+| `lefthook-windows-x64@2.3.1` | The Windows 64-bit binary for lefthook, git hooks manager | MIT | Active · 2026-12-11 | 14,221,718 |
+| `lefthook@2.3.1` | Simple git hooks manager | MIT | Active · 2026-12-11 | 28,637 |
 | `magic-string@1.4.5` | Modify strings, generate sourcemaps | MIT | Active · 2026-10-27 | 104,305 |
 | `marked@17.0.4` | A markdown parser built for speed | MIT | Active · 2026-12-07 | 444,469 |
 | `oxfmt@0.80.0` | Formatter for the JavaScript Oxidation Compiler | MIT | Active · 2026-12-08 | 9,721,355 |
@@ -487,7 +487,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `playwright-core@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active · 2026-12-08 | 13,971,424 |
 | `playwright@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active · 2026-12-08 | 5,064,151 |
 | `postcss@8.5.33` | Tool for transforming styles with JS plugins | MIT | Active · 2026-12-06 | 221,284 |
-| `react-resizable-panels@4.24.2` | <img src="https://react-resizable-panels.vercel.app/og.png" alt="react-resizable-panels logo" width="400" height="210" /> | MIT | Active · 2026-12-07 | 2,742,632 |
+| `react-resizable-panels@4.27.1` | Resizable split panes in the desktop workspace | MIT | Active · 2026-12-12 | 2,946,881 |
 | `rolldown@1.2.19` | Fast JavaScript/TypeScript bundler in Rust with Rollup-compatible API | MIT | Active · 2026-12-08 | 884,684 |
 | `style-mod@4.1.5` | A minimal CSS module shim | MIT | Listed · 2026-11-17 | 23,260 |
 | `tailwindcss@4.3.5` | A utility-first CSS framework for rapidly building custom user interfaces | MIT | Active · 2026-12-07 | 787,200 |
