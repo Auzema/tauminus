@@ -1384,37 +1384,34 @@ describe("TerminalController with TerminalView", () => {
     it.each([
       ["before", "B"],
       ["after", "AB"],
-    ])(
-      "isolates a partial batch parsed %s the Raw replacement starts",
-      async (when, lastLine) => {
-        const { sessions, controller, original, replacement, parse } = await openRaw();
-        await controller.setChatInputLocked(true);
-        const retired = sessions.events;
-        const output = bytes(ACK_THRESHOLD_BYTES - 1);
-        output.set(bytesOf("\r\nA"), output.length - 3);
-        retired.onOutput(output);
-        // In the second case the scheduler still owns the old chunks when Raw reopens.
-        if (when === "before") await vi.waitUntil(() => controller.outputSettled);
-        const opening = controller.resumeFromChat(receiver);
-        expect(controller.status.kind).toBe("starting");
-        sessions.events.onOutput(bytesOf("B"));
-        await vi.waitUntil(() => controller.outputSettled);
-        const buffer = controller.terminal.buffer.active;
-        const line = buffer.getLine(buffer.baseY + buffer.cursorY);
-        expect(line?.translateToString(true)).toBe(lastLine);
-        sessions.resolveOpen(replacement);
-        await opening;
-        await controller.setChatInputLocked(false);
-        retired.onExit(0, false);
-        expect(controller.status.kind).toBe("running");
-        expect(controller.sessionId).toBe(replacement.id);
-        expect(controller.outputSeen).toBe(1);
-        expect(replacement.acknowledge).not.toHaveBeenCalled();
-        await parse(ACK_THRESHOLD_BYTES - 1);
-        expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
-        expect(original.acknowledge).not.toHaveBeenCalled();
-      },
-    );
+    ])("isolates a partial batch parsed %s the Raw replacement starts", async (when, lastLine) => {
+      const { sessions, controller, original, replacement, parse } = await openRaw();
+      await controller.setChatInputLocked(true);
+      const retired = sessions.events;
+      const output = bytes(ACK_THRESHOLD_BYTES - 1);
+      output.set(bytesOf("\r\nA"), output.length - 3);
+      retired.onOutput(output);
+      // In the second case the scheduler still owns the old chunks when Raw reopens.
+      if (when === "before") await vi.waitUntil(() => controller.outputSettled);
+      const opening = controller.resumeFromChat(receiver);
+      expect(controller.status.kind).toBe("starting");
+      sessions.events.onOutput(bytesOf("B"));
+      await vi.waitUntil(() => controller.outputSettled);
+      const buffer = controller.terminal.buffer.active;
+      const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+      expect(line?.translateToString(true)).toBe(lastLine);
+      sessions.resolveOpen(replacement);
+      await opening;
+      await controller.setChatInputLocked(false);
+      retired.onExit(0, false);
+      expect(controller.status.kind).toBe("running");
+      expect(controller.sessionId).toBe(replacement.id);
+      expect(controller.outputSeen).toBe(1);
+      expect(replacement.acknowledge).not.toHaveBeenCalled();
+      await parse(ACK_THRESHOLD_BYTES - 1);
+      expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+      expect(original.acknowledge).not.toHaveBeenCalled();
+    });
 
     it("discards early credit from a failed Raw open before retry", async () => {
       const { sessions, controller, replacement, parse, resume } = await openRaw();
