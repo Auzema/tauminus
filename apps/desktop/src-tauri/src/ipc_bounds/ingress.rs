@@ -337,7 +337,9 @@ impl JsonScan {
                     // Bound object members and numeric/empty collection elements before serde
                     // allocates each Value. Commas in strings have already been handled above.
                     b',' | b':' => {
-                        if self.depth == 1 && let Some(note) = &mut self.raw_note {
+                        if self.depth == 1
+                            && let Some(note) = &mut self.raw_note
+                        {
                             note.data = byte == b':'
                                 && self.string_bytes == 4
                                 && note.prefix.starts_with(b"data");
