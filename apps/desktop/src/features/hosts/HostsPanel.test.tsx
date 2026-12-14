@@ -18,6 +18,7 @@ import type { CloudMachinesClient } from "@/ipc/cloud-machines.ts";
 import { Workbench } from "@/app/workbench.ts";
 import { Root } from "@/app/Root.tsx";
 import { FakeGitClient } from "@/ipc/fake-git.ts";
+import { FakeLifecycle } from "@/ipc/fake-lifecycle.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { PhoneTerminalHeader } from "@/features/mobile/PhoneTerminal.tsx";
 import { PhoneFrame } from "@/app/PhoneFrame.tsx";
@@ -65,6 +66,15 @@ afterEach(() => {
   localStorage.removeItem(KEPT);
 });
 
+function pendingWorktrees() {
+  type Entries = Awaited<ReturnType<ProjectsClient["taskWorktrees"]>>;
+  let resolve!: (entries: Entries) => void;
+  const promise = new Promise<Entries>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 async function openSetupReview() {
   const commands = [["/usr/bin/make", "prepare assets"]];
   const run = vi
@@ -100,6 +110,7 @@ interface Setup {
 }
 
 interface Options {
+  lifecycle?: FakeLifecycle;
   cloudMachines?: CloudMachinesClient;
   layout?: FakeLayout;
   tabs?: boolean;
@@ -167,6 +178,7 @@ async function setup(options: Options = {}): Promise<Setup> {
   const layout = options.layout ?? fakeLayout();
   const sessions = fakeSessionsOver(projects);
   const app = new Workbench({
+    ...(options.lifecycle && { lifecycle: options.lifecycle }),
     sessions: options.sessions ? options.sessions(sessions) : sessions,
     projects: {
       ...projects,
@@ -1307,6 +1319,78 @@ describe("HostsPanel", () => {
         "Setup stopped. Setup command 1 exited with status 2. The checkout and any changes remain.",
       );
     expect(run).toHaveBeenCalledWith(added.id, added.path, "docs", ["reviewed-project", commands]);
+  });
+
+  it("keeps a CLI-created checkout visible when an older project list arrives last (#851)", async () => {
+    const lifecycle = new FakeLifecycle();
+    const old = pendingWorktrees();
+    const list = vi
+      .fn<ProjectsClient["taskWorktrees"]>()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue([{ branch: "task/from-cli", path: "/home/me/notes-task-from-cli" }]);
+    const { app } = await setup({ lifecycle, taskWorktrees: list });
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await show(app);
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.poll(() => list.mock.calls).toEqual([[added.id]]);
+    lifecycle.worktreeCreated(added.id);
+    await expect.element(item("task/from-cli")).toBeVisible();
+    old.resolve([]);
+    await frames(2);
+    expect(list.mock.calls).toEqual([[added.id], [added.id]]);
+    await expect.element(item("task/from-cli")).toBeVisible();
+  });
+
+  it("ignores collapsed projects and keeps the newest CLI refresh after another registration (#851)", async () => {
+    const lifecycle = new FakeLifecycle();
+    const first = pendingWorktrees();
+    const list = vi
+      .fn<ProjectsClient["taskWorktrees"]>()
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue([{ branch: "task/latest", path: "/home/me/notes-task-latest" }]);
+    const { app } = await setup({ lifecycle, taskWorktrees: list });
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await show(app);
+    lifecycle.worktreeCreated(added.id);
+    lifecycle.worktreeCreated("removed");
+    expect(list).not.toHaveBeenCalled();
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.poll(() => list.mock.calls).toEqual([[added.id]]);
+    lifecycle.worktreeCreated(added.id);
+    lifecycle.worktreeCreated(added.id);
+    await expect.element(item("task/latest")).toBeVisible();
+    first.resolve([]);
+    await frames(2);
+    await expect.element(item("task/latest")).toBeVisible();
+    expect(list.mock.calls).toEqual([[added.id], [added.id], [added.id]]);
+  });
+
+  it("shares the CLI refresh with a pending dialog without restoring the old checkout list (#851)", async () => {
+    const lifecycle = new FakeLifecycle();
+    const old = pendingWorktrees();
+    const list = vi
+      .fn<ProjectsClient["taskWorktrees"]>()
+      .mockResolvedValueOnce([])
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue([{ branch: "task/latest", path: "/home/me/notes-task-latest" }]);
+    const { app } = await setup({ lifecycle, taskWorktrees: list });
+    const { added } = await app.projects.add({ path: "/home/me/notes", name: "Notes" });
+    await show(app);
+    await page.getByRole("button", { name: "Show tabs in Notes" }).click();
+    await expect.poll(() => list.mock.calls).toHaveLength(1);
+    await page.getByRole("button", { name: "More actions for Notes" }).click();
+    await page.getByRole("menuitem", { name: "Task worktrees..." }).click();
+    await expect.poll(() => list.mock.calls).toHaveLength(2);
+    lifecycle.worktreeCreated(added.id);
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
+    await expect.element(dialog.getByText("task/latest", { exact: true })).toBeVisible();
+    old.resolve([]);
+    await frames(2);
+    expect(list).toHaveBeenCalledTimes(3);
+    await expect.element(dialog.getByText("task/latest", { exact: true })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(item("task/latest")).toBeVisible();
   });
 
   it("creates a worktree from the command palette in the selected local project", async () => {

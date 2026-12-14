@@ -100,16 +100,23 @@ function TaskWorktreesForm({
       }
       return shell.projects.taskWorktrees(project.id);
     };
-    void load().then(
-      (trees) => {
-        if (active) received(trees);
-      },
-      (failure: unknown) => {
-        if (active) setError(messageOf(failure));
-      },
-    );
+    let latest = 0;
+    const refresh = async (read: () => Promise<TaskWorktreeView[]>) => {
+      const request = ++latest;
+      try {
+        const trees = await read();
+        if (active && request === latest) received(trees);
+      } catch (failure) {
+        if (active && request === latest) setError(messageOf(failure));
+      }
+    };
+    const unsubscribe = shell.projects.onTaskWorktreesChanged((id, read) => {
+      if (id === project.id) void refresh(read);
+    });
+    void refresh(load);
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [shell, project.id, project.path, project.host]);
   const name = /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(input) ? input : undefined;

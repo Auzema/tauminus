@@ -50,28 +50,36 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
     }
     const missing = visible.filter((project) => !observations.current.has(project.id));
     let cancelled = false;
+    const refresh = async (project: ProjectView, read: () => Promise<TaskWorktreeView[]>) => {
+      const observation = { path: project.path, host: project.host };
+      observations.current.set(project.id, observation);
+      try {
+        const entries = await read();
+        if (
+          observations.current.get(project.id) === observation &&
+          shell.tree.isOpen(projectKey(project.id))
+        )
+          shell.projects.publishTaskWorktrees(project, entries);
+      } catch {
+        // A non-Git project also expands normally. Its action reports Git errors.
+      }
+    };
+    const unsubscribe = shell.projects.onTaskWorktreesChanged((id, read) => {
+      const project = paths.get(id);
+      if (project && shell.tree.isOpen(projectKey(id))) void refresh(project, read);
+    });
     const load = async () => {
       for (const project of missing) {
         if (cancelled) break;
         if (observations.current.has(project.id)) continue;
-        const observation = { path: project.path, host: project.host };
-        observations.current.set(project.id, observation);
-        try {
-          // oxlint-disable-next-line no-await-in-loop -- Expand all must not start hundreds of Git processes together.
-          const entries = await shell.projects.taskWorktrees(project.id);
-          if (
-            observations.current.get(project.id) === observation &&
-            shell.tree.isOpen(projectKey(project.id))
-          )
-            shell.projects.publishTaskWorktrees(project, entries);
-        } catch {
-          // A non-Git project also expands normally. Its action reports Git errors.
-        }
+        // oxlint-disable-next-line no-await-in-loop -- Expand all must not start hundreds of Git processes together.
+        await refresh(project, () => shell.projects.taskWorktrees(project.id));
       }
     };
     void load();
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, [shell, projects, open]);
   const taskTrees = useMemo(() => {

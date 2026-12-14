@@ -2786,6 +2786,44 @@ fn revoking_a_parent_while_git_dispatch_is_paused_creates_no_checkout_or_branch(
     assert!(!root.with_file_name(sibling).exists());
 }
 
+fn start_worktree_parent(
+    app: &tauri::App<tauri::test::MockRuntime>,
+    project: &serde_json::Value,
+) -> serde_json::Value {
+    call(
+        app,
+        "agent_start",
+        json!({
+            "request": {
+                "hostId": null,
+                "cli": "claude-code",
+                "args": [],
+                "projectId": project["id"],
+                "folder": project["path"],
+                "executable": null,
+                "orchestration": {}
+            }
+        }),
+    )
+    .unwrap()
+}
+
+fn worktree_notifications(
+    app: &tauri::App<tauri::test::MockRuntime>,
+) -> std::sync::mpsc::Receiver<serde_json::Value> {
+    let (events, received) = std::sync::mpsc::channel();
+    app.state::<crate::lifecycle::LifecycleState>()
+        .set_channel(tauri::ipc::Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(body) = body {
+                events
+                    .send(serde_json::from_str::<serde_json::Value>(&body).unwrap())
+                    .unwrap();
+            }
+            Ok(())
+        }));
+    received
+}
+
 #[test]
 fn orchestrated_worktree_creation_verifies_grant_scope_and_revocation() {
     let (app, scratch) = crate::agents::app_with_test_agents("orchestrated-worktree");
@@ -2802,23 +2840,9 @@ fn orchestrated_worktree_creation_verifies_grant_scope_and_revocation() {
     let other_project =
         call(&app, "project_add", json!({"input":{"path":other_root}})).unwrap()["added"].clone();
 
-    let parent = call(
-        &app,
-        "agent_start",
-        json!({
-            "request": {
-                "hostId": null,
-                "cli": "claude-code",
-                "args": [],
-                "projectId": project["id"],
-                "folder": project["path"],
-                "executable": null,
-                "orchestration": {}
-            }
-        }),
-    )
-    .unwrap();
-
+    let parent = start_worktree_parent(&app, &project);
+    let received = worktree_notifications(&app);
+    let changed = json!({"kind": "taskWorktreesChanged", "projectId": project["id"]});
     // Authorized parent creates worktree and receives configured setup commands.
     let create = |name: &str| {
         crate::agents::test_run_operation(
@@ -2831,6 +2855,7 @@ fn orchestrated_worktree_creation_verifies_grant_scope_and_revocation() {
         )
     };
     let created = create("worker-1").unwrap();
+    assert_eq!(received.try_recv().unwrap(), changed);
     assert_eq!(created["worktree"]["branch"], "task/worker-1");
     assert_eq!(
         created["authorizedSetupCommands"],
@@ -2849,6 +2874,7 @@ fn orchestrated_worktree_creation_verifies_grant_scope_and_revocation() {
         ],
     );
     let after_edit = create("worker-after-edit").unwrap();
+    assert_eq!(received.try_recv().unwrap(), changed);
     assert_eq!(after_edit["authorizedSetupCommands"], json!([]));
 
     // Cross-project worktree request is denied before creating anything.
@@ -2893,4 +2919,6 @@ fn orchestrated_worktree_creation_verifies_grant_scope_and_revocation() {
     )
     .unwrap_err();
     assert_eq!(after_revoke["code"], "not_allowed");
+    assert!(create("worker-revoked").is_err());
+    assert!(received.try_recv().is_err());
 }
