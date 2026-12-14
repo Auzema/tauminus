@@ -347,6 +347,30 @@ describe("agent chat ownership", () => {
     expect(messages[3]).toHaveLength(64 * 1024);
   });
 
+  it("holds the controller across a folder move until a refused Raw return settles", async () => {
+    const { store, client, original, move } = fixture();
+    let locked = false;
+    original.setChatInputLocked.mockImplementation(async (value) => {
+      locked = value;
+    });
+    await store.open(pane);
+    const reply = deferred<void>();
+    original.resumeFromChat.mockReturnValueOnce(reply.promise);
+    const returning = store.raw(pane);
+    move();
+    // Without a recovered draft, the same controller can be offered Chat again.
+    await store.open(pane);
+    expect(store.snapshot(pane)).toBeUndefined();
+    expect(locked).toBe(true);
+    reply.reject(new Error("Raw resume refused"));
+    await returning;
+    expect(locked).toBe(false);
+    await store.open(pane);
+    expect(client.open).toHaveBeenCalledTimes(2);
+    expect(store.snapshot(pane)?.view).toBe("chat");
+    expect(locked).toBe(true);
+  });
+
   it("keeps a replacement pane untouched when the previous Raw handoff finishes", async () => {
     const { store, client, original, replace } = fixture();
     await store.open(pane);

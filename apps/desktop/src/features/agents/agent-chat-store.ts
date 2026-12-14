@@ -107,6 +107,7 @@ const historyTextLimit = 256 * 1024;
 export class AgentChatStore {
   readonly #panes = new Map<PaneId, Conversation>();
   readonly #recovered = new Map<PaneId, DraftOwner>();
+  readonly #retiringRaw = new WeakMap<ChatTerminal, RawHandoff>();
   readonly #listeners = new Set<() => void>();
   #sequence = 0;
 
@@ -232,7 +233,7 @@ export class AgentChatStore {
       this.#retire(pane, entry);
       entry = undefined;
     }
-    if (this.#recovered.has(pane)) return;
+    if (this.#recovered.has(pane) || this.#retiringRaw.has(controller)) return;
     if (entry?.state.pending || entry?.sending || entry?.state.view === "chat") return;
     if (!entry) {
       entry = {
@@ -388,6 +389,12 @@ export class AgentChatStore {
       const saved = this.#recovered.get(pane);
       if (saved?.resume === handoff)
         this.#reconcileDraft(pane, saved, resumed ? "resumed" : "refused");
+      if (this.#retiringRaw.get(entry.controller) === handoff) {
+        this.#retiringRaw.delete(entry.controller);
+        // Only the surviving PTY may receive its buffered terminal replies.
+        const current = resumed && this.#owner(pane)?.controller === entry.controller;
+        await entry.controller.setChatInputLocked(false, current ? "resume" : "retire");
+      }
     }
   }
 
@@ -619,9 +626,13 @@ export class AgentChatStore {
 
   #forget(pane: PaneId, entry: Conversation) {
     this.#panes.delete(pane);
+    // A folder move can expose the terminal before its replacement opens.
+    // Keep the lock with that return even when there is no draft to recover.
+    const handoff = entry.receiver && entry.rawHandoff;
+    if (handoff) this.#retiringRaw.set(entry.controller, handoff);
     if (entry.receiver)
       void this.#client?.close(entry.receiver).catch((error) => this.#report(detail(error)));
-    void entry.controller.setChatInputLocked(false, "retire");
+    if (!handoff) void entry.controller.setChatInputLocked(false, "retire");
     for (const listener of this.#listeners) listener();
   }
 

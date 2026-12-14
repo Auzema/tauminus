@@ -3,7 +3,7 @@
 
 import "@/app/styles.css";
 import { afterEach, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -708,6 +708,158 @@ it("keeps a copy-only draft after another window moves the project", async () =>
   expect(f.send).not.toHaveBeenCalled();
   expect(f.rawWrites).toEqual([]);
 });
+
+function watchSessionWrites(session: TerminalSession) {
+  const write = vi.spyOn(session, "write");
+  return () => write.mock.calls.map(([text]) => text);
+}
+
+function terminalHost(pane: string) {
+  return page
+    .elementLocator(document.querySelector(`[data-pane-id="${pane}"]`)!)
+    .getByTestId("terminal-host");
+}
+
+it.each(["same pane", "second click", "sibling", "moved folder"] as const)(
+  "Raw keyboard receiver follows the selected pane across a delayed Chat return (%s)",
+  async (scenario) => {
+    const f = await fixture();
+    f.finish();
+    const { workspace, chat } = f.app;
+    const raw = workspace.terminal(f.pane)!;
+    const originalWrites = watchSessionWrites(await f.open.mock.results[0]!.value);
+    workspace.split("row", { kind: "local", project: f.project.id });
+    const sibling = workspace.activeTab!.focused;
+    const other = workspace.terminal(sibling)!;
+    await vi.waitFor(() => expect(other.getStatus().kind).toBe("running"));
+    const siblingWrites = watchSessionWrites(await f.open.mock.results[1]!.value);
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
+    const draft = "  original folder\nunsent text  ";
+    await page.getByRole("textbox", { name: "Message" }).fill(draft);
+    expect(workspace.activeTab!.focused).toBe(f.pane);
+
+    // Hold the reply after B exists so even a write before the handoff is observable.
+    const open = f.open.getMockImplementation()!;
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let resumedWrites!: () => string[];
+    f.open.mockImplementationOnce(async (...args) => {
+      const session = await open(...args);
+      resumedWrites = watchSessionWrites(session);
+      await hold;
+      return session;
+    });
+    const handoff = vi.spyOn(chat, "raw");
+    const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+    const checkDraft = () => {
+      const field = copy.query();
+      expect.soft(field).toBeVisible();
+      expect.soft(field).toHaveAttribute("readonly");
+      expect.soft(field).toHaveValue(draft);
+    };
+
+    type Target = "raw" | "sibling";
+    const targetOf = (element: EventTarget | null) => {
+      if (element === raw.terminal.textarea) return "raw";
+      if (element === other.terminal.textarea) return "sibling";
+      return element instanceof Element ? element.tagName : "none";
+    };
+    let pending = true;
+    const expected = { raw: [] as string[], sibling: [] as string[] };
+    const outsideTerminals = expect.not.stringMatching(/^(raw|sibling)$/u);
+    const anyFocus = expect.any(String);
+    const check = (step: string, target?: Target) => {
+      const observed = {
+        focus: targetOf(document.activeElement),
+        selected: workspace.activeTab?.focused,
+        status: raw.getStatus().kind,
+        locked: raw.inputLocked,
+        A: originalWrites(),
+        B: resumedWrites(),
+        sibling: siblingWrites(),
+        chat: f.send.mock.calls.map(([, text]) => text),
+        draft: chat.snapshot(f.pane)?.draft,
+      };
+      expect.soft(observed, step).toEqual({
+        focus: target ?? (pending ? outsideTerminals : anyFocus),
+        selected: target === "sibling" ? sibling : f.pane,
+        status: pending ? "starting" : "running",
+        locked: pending,
+        A: [],
+        B: [...expected.raw],
+        sibling: [...expected.sibling],
+        chat: [],
+        draft,
+      });
+    };
+    const command = async (letter: string, target?: Target) => {
+      const key = async (value: string) => {
+        const active = targetOf(document.activeElement);
+        const events: [string, string, boolean][] = [];
+        const capture = (event: KeyboardEvent) => {
+          events.push([event.key, targetOf(event.target), event.isTrusted]);
+        };
+        document.addEventListener("keydown", capture, true);
+        try {
+          await userEvent.keyboard(value === "Enter" ? "{Enter}" : value);
+        } finally {
+          document.removeEventListener("keydown", capture, true);
+        }
+        const step = `${pending ? "pending" : "resumed"} ${letter} / ${value}`;
+        expect.soft(events, step).toEqual([[value, target ?? active, true]]);
+        if (target && (!pending || target === "sibling"))
+          expected[target].push(value === "Enter" ? "\r" : value);
+        check(step, target);
+      };
+      await key(letter);
+      await key("Enter");
+    };
+
+    try {
+      await page.getByRole("button", { name: "Raw CLI", exact: true }).click();
+      await vi.waitUntil(() => !!resumedWrites);
+      expect(f.open.mock.lastCall?.[0]).toMatchObject({
+        kind: "plain-agent",
+        fromChat: { key: f.key, generation: "receiver-a" },
+      });
+      check("waiting for B");
+      await command("q");
+      if (scenario === "sibling") {
+        await terminalHost(sibling).click();
+        await command("s", "sibling");
+      } else if (scenario === "moved folder") {
+        await f.projects.setPath(f.project.id, moved);
+        await f.app.projects.load();
+        await vi.waitUntil(() => raw.terminal.textarea?.isConnected);
+        checkDraft();
+        await terminalHost(f.pane).click();
+        check("retired while B is pending", "raw");
+        await command("w", "raw");
+      }
+    } finally {
+      release();
+      await handoff.mock.results[0]?.value;
+    }
+    pending = false;
+    await vi.waitUntil(() => raw.terminal.textarea?.isConnected);
+    expect.soft(raw.spec).toMatchObject({ key: { ...f.key, instance: "plain:resumed-1" } });
+    if (scenario === "sibling") {
+      check("B must leave the sibling focused", "sibling");
+      await command("t", "sibling");
+      await terminalHost(f.pane).click();
+    } else if (scenario === "second click" || scenario === "moved folder") {
+      check("B replied before the explicit click");
+      await terminalHost(f.pane).click();
+    }
+    check("before the first intended input to B", "raw");
+    await command("x", "raw");
+    await command("y", "raw");
+    if (scenario === "moved folder") checkDraft();
+  },
+);
 
 async function refreshDuringRawResume(
   outcome: "moved" | "moved with early reconcile" | "unchanged" | "refused",

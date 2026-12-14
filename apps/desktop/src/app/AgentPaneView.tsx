@@ -8,11 +8,13 @@ import {
   Suspense,
   useContext,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { Button } from "@/design/Button.tsx";
 import { Textarea } from "@/design/Field.tsx";
+import { focusFellBack, layerOpen } from "@/design/focus.ts";
 import { paneAgent } from "@/features/agents/pane-agent.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { visibleText } from "@/features/terminal/visible-text.ts";
@@ -71,6 +73,46 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
     reason: string | null;
   }>();
   const view = state?.view ?? "cli";
+  const focusRaw = useRef<TerminalController | null>(null);
+  const returnToRaw = () => {
+    focusRaw.current = shell.activeController() === controller ? controller : null;
+    void shell.chat.raw(paneId);
+    if (!shell.chat.snapshot(paneId)?.pending) focusRaw.current = null;
+  };
+  useEffect(() => {
+    if (focusRaw.current !== controller) return undefined;
+    const cancel = () => {
+      focusRaw.current = null;
+    };
+    if (state?.pending) {
+      // A later choice wins even if the chosen control disappears with Chat.
+      const stop = shell.workspace.subscribe(() => {
+        if (shell.activeController() !== controller) cancel();
+      });
+      document.addEventListener("focusin", cancel, true);
+      document.addEventListener("pointerdown", cancel, true);
+      return () => {
+        stop();
+        document.removeEventListener("focusin", cancel, true);
+        document.removeEventListener("pointerdown", cancel, true);
+      };
+    }
+    cancel();
+    // TerminalView attaches in its child effect. The pane selection itself
+    // need not change when the Raw button leaves the keyboard on the page.
+    if (
+      state?.view === "cli" &&
+      !state.recovery &&
+      shell.activeController() === controller &&
+      controller.getStatus().kind === "running" &&
+      controller.terminal.textarea?.isConnected &&
+      focusFellBack() &&
+      !layerOpen() &&
+      !document.querySelector("dialog[open]")
+    )
+      controller.focus();
+    return undefined;
+  }, [controller, shell, state?.pending, state?.recovery, state?.view]);
   useEffect(() => {
     if (view === "chat" || state?.recovery || unverified) return undefined;
     let active = true;
@@ -126,7 +168,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
             cliOnlyReason={view === "cli" ? (capability?.reason ?? undefined) : undefined}
             onChange={(next) => {
               if (next === "chat") void shell.chat.open(paneId);
-              else void shell.chat.raw(paneId);
+              else returnToRaw();
             }}
           />
         ) : (
@@ -155,7 +197,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
                   : undefined
               }
               onDraftChange={(value) => shell.chat.draft(paneId, value)}
-              onRecoverRaw={() => void shell.chat.raw(paneId)}
+              onRecoverRaw={returnToRaw}
               onSend={(text) => shell.chat.submit(paneId, text)}
               onOpenLink={(url) => {
                 if (!shell.preview.links) throw new Error("External links are unavailable.");
