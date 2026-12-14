@@ -3175,6 +3175,8 @@ export type LifecycleEvent =
 { kind: "quitRequested" } | 
 /**  The user clicked the native notification for this agent session. */
 { kind: "agentNoticeOpened"; key: AgentKeyView } | 
+/**  An agent registered a worktree. Read the project's current list from Git. */
+{ kind: "taskWorktreesChanged"; projectId: string } | 
 /**  The main window was hidden into the tray. */
 { kind: "hiddenToTray" } | 
 /**  The main window was restored from the tray. */
