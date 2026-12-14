@@ -720,9 +720,20 @@ function terminalHost(pane: string) {
     .getByTestId("terminal-host");
 }
 
-it.each(["same pane", "second click", "sibling", "moved folder"] as const)(
+const rawKeyboardScenarios = [
+  "same pane",
+  "second click",
+  "sibling",
+  "moved folder",
+  "repeat Raw",
+  "repeat Raw then sibling",
+] as const;
+
+it.each(rawKeyboardScenarios)(
   "Raw keyboard receiver follows the selected pane across a delayed Chat return (%s)",
   async (scenario) => {
+    const repeat = scenario === "repeat Raw" || scenario === "repeat Raw then sibling";
+    const chooseSibling = scenario === "sibling" || scenario === "repeat Raw then sibling";
     const f = await fixture();
     f.finish();
     const { workspace, chat } = f.app;
@@ -818,8 +829,11 @@ it.each(["same pane", "second click", "sibling", "moved folder"] as const)(
       await key("Enter");
     };
 
+    const rawButton = page.getByRole("button", { name: "Raw CLI", exact: true });
+    const trigger = rawButton.element();
+    const previousOpens = f.open.mock.calls.length;
     try {
-      await page.getByRole("button", { name: "Raw CLI", exact: true }).click();
+      await rawButton.click();
       await vi.waitUntil(() => !!resumedWrites);
       expect(f.open.mock.lastCall?.[0]).toMatchObject({
         kind: "plain-agent",
@@ -827,7 +841,17 @@ it.each(["same pane", "second click", "sibling", "moved folder"] as const)(
       });
       check("waiting for B");
       await command("q");
-      if (scenario === "sibling") {
+      if (repeat) {
+        // A real pointer can still press the aria-disabled button during the handoff.
+        expect(rawButton.element()).toBe(trigger);
+        expect(trigger).toHaveAttribute("aria-disabled", "true");
+        const press = vi.fn((event: Event) => event.isTrusted);
+        trigger.addEventListener("pointerdown", press, { once: true });
+        await rawButton.click({ force: true });
+        expect(press).toHaveReturnedWith(true);
+        check("same Raw button pressed again while B is pending");
+      }
+      if (chooseSibling) {
         await terminalHost(sibling).click();
         await command("s", "sibling");
       } else if (scenario === "moved folder") {
@@ -846,7 +870,7 @@ it.each(["same pane", "second click", "sibling", "moved folder"] as const)(
     pending = false;
     await vi.waitUntil(() => raw.terminal.textarea?.isConnected);
     expect.soft(raw.spec).toMatchObject({ key: { ...f.key, instance: "plain:resumed-1" } });
-    if (scenario === "sibling") {
+    if (chooseSibling) {
       check("B must leave the sibling focused", "sibling");
       await command("t", "sibling");
       await terminalHost(f.pane).click();
@@ -857,6 +881,10 @@ it.each(["same pane", "second click", "sibling", "moved folder"] as const)(
     check("before the first intended input to B", "raw");
     await command("x", "raw");
     await command("y", "raw");
+    if (repeat) {
+      expect(handoff).toHaveBeenCalledOnce();
+      expect(f.open).toHaveBeenCalledTimes(previousOpens + 1);
+    }
     if (scenario === "moved folder") checkDraft();
   },
 );

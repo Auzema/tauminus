@@ -73,15 +73,21 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
     reason: string | null;
   }>();
   const view = state?.view ?? "cli";
-  const focusRaw = useRef<TerminalController | null>(null);
-  const returnToRaw = () => {
-    focusRaw.current = shell.activeController() === controller ? controller : null;
+  const focusRaw = useRef<{
+    controller: TerminalController;
+    trigger: HTMLButtonElement | undefined;
+  } | null>(null);
+  const returnToRaw = (trigger?: HTMLButtonElement) => {
+    focusRaw.current = shell.activeController() === controller ? { controller, trigger } : null;
     void shell.chat.raw(paneId);
     if (!shell.chat.snapshot(paneId)?.pending) focusRaw.current = null;
   };
   useEffect(() => {
-    if (focusRaw.current !== controller) return undefined;
-    const cancel = () => {
+    const intent = focusRaw.current;
+    if (intent?.controller !== controller) return undefined;
+    const cancel = (event?: Event) => {
+      // Repeating the pending Raw choice, including its text, is not a new selection.
+      if (event?.target instanceof Node && intent.trigger?.contains(event.target)) return;
       focusRaw.current = null;
     };
     if (state?.pending) {
@@ -166,9 +172,9 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
             view={view}
             pending={pending}
             cliOnlyReason={view === "cli" ? (capability?.reason ?? undefined) : undefined}
-            onChange={(next) => {
+            onChange={(next, rawTrigger) => {
               if (next === "chat") void shell.chat.open(paneId);
-              else returnToRaw();
+              else returnToRaw(rawTrigger);
             }}
           />
         ) : (
@@ -197,7 +203,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
                   : undefined
               }
               onDraftChange={(value) => shell.chat.draft(paneId, value)}
-              onRecoverRaw={returnToRaw}
+              onRecoverRaw={() => returnToRaw()}
               onSend={(text) => shell.chat.submit(paneId, text)}
               onOpenLink={(url) => {
                 if (!shell.preview.links) throw new Error("External links are unavailable.");

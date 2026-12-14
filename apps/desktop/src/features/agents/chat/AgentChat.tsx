@@ -33,7 +33,7 @@ interface AgentViewChoiceProps {
   view: AgentView;
   cliOnlyReason?: string | undefined;
   pending?: boolean;
-  onChange: (view: AgentView) => void;
+  onChange: (view: AgentView, rawTrigger?: HTMLButtonElement) => void;
 }
 
 export function AgentViewChoice({ view, cliOnlyReason, pending, onChange }: AgentViewChoiceProps) {
@@ -44,8 +44,8 @@ export function AgentViewChoice({ view, cliOnlyReason, pending, onChange }: Agen
         size="sm"
         aria-pressed={view === "cli"}
         disabled={!!pending}
-        onClick={() => {
-          if (view !== "cli") onChange("cli");
+        onClick={(event) => {
+          if (view !== "cli") onChange("cli", event.currentTarget);
         }}
       >
         Raw CLI
