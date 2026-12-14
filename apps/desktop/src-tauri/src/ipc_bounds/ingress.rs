@@ -373,8 +373,14 @@ impl Body {
             ""
         };
         let json = content_type == "application/json";
-        let (string_limit, total_limit) =
-            (max_string_bytes(command), max_total_string_bytes(command));
+        // Guards may follow data on the wire. Bound this command provisionally,
+        // then apply the ordinary limits to every non-note body before dispatch.
+        let (string_limit, total_limit) = if command == "agent_write_user_send" {
+            let frame = super::RAW_NOTE_FRAME_BYTES;
+            (frame, frame + super::RAW_NOTE_METADATA_BYTES)
+        } else {
+            (max_string_bytes(command), max_total_string_bytes(command))
+        };
         // JSON.stringify can expand a decoded control byte to six wire bytes.
         // Leave separate room for bounded numeric arrays, delimiters and metadata.
         let limit = if uri.scheme_str() != Some("ipc") {

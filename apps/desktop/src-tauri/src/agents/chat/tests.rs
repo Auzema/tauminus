@@ -583,6 +583,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-ctrl-u-second-line-home",
         "idle-ctrl-a",
         "idle-ctrl-a-refused",
+        "raw-note-size",
         "notes-pending-stop",
         "notes-split-paste",
         "escaped-enter-cap-below",

@@ -34,6 +34,80 @@ impl Handoff<'_> {
         )
     }
 
+    pub(super) fn check_raw_note_size(&self, key: &Value, generation: &Value) {
+        let raw = self.resume_raw(key, generation).unwrap();
+        let session = &raw["session"];
+        fs::write(self.folder.join("capture-pastes"), []).unwrap();
+        self.acknowledge(session, "ready for notes");
+        self.report_prompt(&raw, 1, HookReport::Idle);
+        let send = |data: &str| {
+            call(
+                &self.app,
+                "agent_write_user_send",
+                json!({
+                    "session":session,"data":data,"confirmed":null,"offerConfirmation":null,
+                    "guards":[{"session":session,"epoch":0,"seen":null,
+                        "rawNoteConversation":raw["conversation"]}]
+                }),
+            )
+        };
+
+        let quoted = format!("{}x", "x\n".repeat(1999));
+        let mut wire = String::new();
+        for (count, bytes) in [(130, 1_041_830), (131, 1_049_844)] {
+            for _ in 0..count {
+                call(
+                    &self.app,
+                    "git_diff_notes_save",
+                    json!({"note":{
+                        "id":null,"projectId":self.project,"path":"a","side":"new",
+                        "startLine":1,"endLine":2000,"quoted":quoted,"body":"b"
+                    }}),
+                )
+                .unwrap();
+            }
+            let batch = self.prepare_notes();
+            let versions = &batch["notes"];
+            assert_eq!(versions.as_array().unwrap().len(), count);
+            let text = batch["payload"].as_str().unwrap();
+            let frame = format!("\x1b[200~{text}\x1b[201~");
+            assert_eq!(frame.len(), bytes);
+            assert!(self.raw_receipt(&raw, &batch).unwrap().is_null());
+            if count == 131 {
+                // Framing and a live conversation alone cannot enlarge an ordinary send.
+                let wrong = frame.replacen("a:L1", "z:L1", 1);
+                assert_eq!(send(&wrong).unwrap_err()["code"], "not_allowed");
+                let over = format!("\x1b[200~{}\x1b[201~", "x".repeat(MAX_INPUT_BYTES + 1));
+                assert_eq!(send(&over).unwrap_err()["code"], "invalid_argument");
+                assert_eq!(&self.prepare_notes()["notes"], versions);
+            }
+            let gate = call(
+                &self.app,
+                "agent_gate_user_send",
+                json!({"session":session,"offerConfirmation":null}),
+            )
+            .unwrap();
+            assert_eq!(gate["kind"], "allowed");
+            assert!(self.raw_receipt(&raw, &batch).unwrap().is_null());
+            assert_eq!(send(&frame).unwrap()["kind"], "allowed");
+            wire.push_str(&frame);
+            self.assert_no_note_bytes(&raw, &mut wire);
+            assert_eq!(self.consume_notes(versions), json!(count));
+            assert_eq!(self.consume_notes(versions), 0);
+            assert!(self.prepare_notes().is_null());
+        }
+
+        let saved = self.save_note(None, 1, "following note");
+        let next = self.prepare_notes();
+        assert!(self.raw_receipt(&raw, &next).unwrap().is_null());
+        self.verify_guarded_paste(&raw, &next, &mut wire, &Value::Null);
+        self.save_note(Some(&saved["id"]), 1, "newer revision");
+        assert_eq!(self.consume_notes(&next["notes"]), 0);
+        assert_eq!(self.prepare_notes()["notes"][0]["revision"], 2);
+        self.assert_no_note_bytes(&raw, &mut wire);
+        call(&self.app, "session_close", json!({"id":session})).unwrap();
+    }
+
     fn recorded_note(&self, key: &Value, generation: &Value) -> Value {
         self.save_note(None, 1, "review-note-marker-recorded");
         let note = self.prepare_notes();
@@ -61,7 +135,8 @@ impl Handoff<'_> {
             let bytes = fs::read(self.folder.join("raw-pastes")).unwrap_or_default();
             assert!(
                 expected.as_bytes().starts_with(&bytes),
-                "unexpected PTY bytes: {bytes:?}"
+                "unexpected PTY bytes at length {}",
+                bytes.len()
             );
             if bytes == expected.as_bytes() {
                 return;

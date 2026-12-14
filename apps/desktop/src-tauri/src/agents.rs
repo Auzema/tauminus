@@ -2403,6 +2403,30 @@ pub(crate) async fn agent_write_user_send<R: tauri::Runtime>(
             Ok(guard)
         })
         .collect::<Result<Vec<_>, CommandError>>()?;
+    if data.len() > crate::ipc_bounds::MAX_STRING_BYTES {
+        let changed = || {
+            CommandError::new(
+                ErrorCode::NotAllowed,
+                "The selected Raw notes changed. Reopen Send notes.",
+            )
+        };
+        let [guard] = guards.as_slice() else {
+            return Err(changed());
+        };
+        let turn = guard.raw_turn.as_ref().ok_or_else(changed)?;
+        let body = data
+            .strip_prefix("\x1b[200~")
+            .and_then(|text| text.strip_suffix("\x1b[201~"))
+            .ok_or_else(changed)?;
+        let notes = crate::diff_notes::service(&app.state::<crate::settings::StateDb>())?;
+        let prepared = notes
+            .prepare_send(turn.project.as_str())
+            .await
+            .map_err(|error| crate::diff_notes::state_error_ref(&error))?;
+        if prepared.is_none_or(|batch| batch.payload != body) {
+            return Err(changed());
+        }
+    }
     Ok(input_verdict(match confirmed.as_ref() {
         Some(ticket) => {
             agents

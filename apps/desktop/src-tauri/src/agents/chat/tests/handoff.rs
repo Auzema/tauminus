@@ -92,6 +92,10 @@ pub(super) fn run(scenario: &str) {
         std::mem::forget(fixture.scratch);
         return;
     }
+    if scenario == "raw-note-size" {
+        fixture.check_raw_note_size(old, first);
+        return;
+    }
     if scenario.starts_with("overlap-") {
         fixture.check_overlapping_turns(old, first);
         return;
