@@ -47,6 +47,30 @@ static size_t previous_cursor(const char *input, size_t cursor) {
     do { index--; } while(index>0 && !attrs[index].is_cursor_position);
     return g_utf8_offset_to_pointer(input,index)-input;
 }
+// Measure the actual PTY text with Pango cursor stops and GLib cell widths.
+// Include the glyph under the cursor: it can start a row with one cell unused.
+static size_t row_start(const char *input, size_t n, size_t cursor, size_t width) {
+    size_t row=cursor, end=cursor, columns=0;
+    while(row && input[row-1]!='\n')row--;
+    while(end<n && input[end]!='\n')end++;
+    if(row==end)return row;
+    PangoLogAttr attrs[INPUT_CAPACITY+1];
+    int count=g_utf8_strlen(input+row,end-row);
+    pango_get_log_attrs(input+row,end-row,-1,NULL,attrs,count+1);
+    const char *p=input+row;
+    for(int i=0;i<count && p<=input+cursor;){
+        size_t at=p-input, cells=0;
+        do {
+            gunichar ch=g_utf8_get_char(p);
+            if(!g_unichar_iszerowidth(ch))cells=MAX(cells,g_unichar_iswide(ch)?2u:1u);
+            p=g_utf8_next_char(p);
+            i++;
+        } while(i<count && !attrs[i].is_cursor_position);
+        if(columns+cells>width){row=at;columns=0;}
+        columns+=cells;
+    }
+    return row;
+}
 static int raw_input(void) {
     struct termios term;
     if(tcgetattr(STDIN_FILENO,&term))return -1;
@@ -116,10 +140,7 @@ int main(int argc, char **argv) {
                     }
                     struct winsize size;
                     if(ioctl(STDIN_FILENO,TIOCGWINSZ,&size) || size.ws_col<=4)return 98;
-                    size_t width=size.ws_col-4;
-                    size_t start=cursor;
-                    while(start && input[start-1]!='\n')start--;
-                    while(start+width<cursor || (start+width==cursor && cursor<n && input[cursor]!='\n'))start+=width;
+                    size_t start=row_start(input,n,cursor,size.ws_col-4);
                     if(byte==21){
                         memmove(input+start,input+cursor,n-cursor);
                         n-=cursor-start;
@@ -423,7 +444,10 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
         notify(event)
         if case!="overlap-missing": notify(held)
     else:
-        if (case,body) in (("notes-pending-stop","wait for note check"),("notes-split-paste","scratch\rx")):
+        if case=="wrapped-ctrl-u-utf8" and body.startswith("界"):
+            assert sys.argv[4]=="界"*58
+            hold_stop()
+        elif (case,body) in (("notes-pending-stop","wait for note check"),("notes-split-paste","scratch\rx")):
             hold_stop()
         notify(event)
         # Switch the same receiver after A's Stop, before the PTY acknowledges it.
@@ -436,7 +460,8 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
             (path/(selected+".jsonl")).touch()
             current["sessionId"]=selected
             registration.write_text(json.dumps(current))
-        if case and (case.startswith(("escaped-enter","idle-ctrl-")) or case in ("idle-empty-enter","idle-feff-enter","notes-split-paste")):
+        if case and (case.startswith(("escaped-enter","idle-ctrl-")) or
+                     case in ("idle-empty-enter","idle-feff-enter","notes-split-paste","wrapped-ctrl-u-utf8")):
             with open("stopped-prompts","a") as f: print(json.dumps(body),file=f)
         if body=="ready" and case in ("replay-stop","conflicting-replay"):
             if case=="conflicting-replay": event["last_assistant_message"]="different reply"
@@ -564,6 +589,8 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-ctrl-u-paste",
         "idle-ctrl-u-exact",
         "idle-ctrl-u-wide",
+        "idle-ctrl-u-utf8",
+        "wrapped-ctrl-u-utf8",
         "wrapped-ctrl-u-overlap",
         "wrapped-ctrl-e-overlap",
         "wrapped-ctrl-e-utf8-overlap",

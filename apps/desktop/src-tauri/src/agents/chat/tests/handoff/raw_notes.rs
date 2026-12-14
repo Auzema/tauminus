@@ -581,6 +581,10 @@ impl Handoff<'_> {
             "idle-empty-enter" => ("", ""),
             "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
             "idle-ctrl-u" => ("scratch\x15", ""),
+            "idle-ctrl-u-utf8" => {
+                long_line = format!("{}\x15\x15", "界".repeat(59));
+                (long_line.as_str(), "")
+            }
             "idle-ctrl-u-paste" => {
                 // Replay the writes expected by the controller backpressure test.
                 let manual = "\x1b[200~ratch\x1b[201~";
@@ -687,7 +691,7 @@ impl Handoff<'_> {
             ));
             if matches!(
                 self.scenario,
-                "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped"
+                "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped" | "idle-ctrl-u-utf8"
             ) {
                 self.acknowledge(session, "ordinary after line deletion");
                 let after_control = fs::read_to_string(&stops).unwrap();
@@ -732,13 +736,20 @@ impl Handoff<'_> {
         ));
         if matches!(
             self.scenario,
-            "idle-ctrl-u-paste" | "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped"
+            "idle-ctrl-u-paste"
+                | "idle-ctrl-u-at-limit"
+                | "idle-ctrl-u-clipped"
+                | "idle-ctrl-u-utf8"
         ) {
             self.acknowledge(session, "ordinary after line deletion");
             let after_control = fs::read_to_string(&stops).unwrap();
             let control: String =
                 serde_json::from_str(after_control.strip_prefix(&after).unwrap()).unwrap();
             assert_eq!(control, "ordinary after line deletion");
+            assert_eq!(
+                fs::read(self.folder.join("raw-pastes")).unwrap(),
+                wire.as_bytes()
+            );
             witness(format_args!("Ordinary prompt Stop: {control}"));
         }
     }
@@ -758,7 +769,7 @@ impl Handoff<'_> {
         Some((format!("{prompt}{}\r", self.wrapped_edit_keys()), prompt))
     }
 
-    fn submit_pending_turn(&self, session: &Value) -> (&'static str, &'static str) {
+    fn submit_pending_turn(&self, session: &Value) -> (String, &'static str) {
         let write = |data: &str| {
             let args = json!({"id":session,"data":data});
             call(&self.app, "session_write", args).unwrap();
@@ -770,18 +781,21 @@ impl Handoff<'_> {
             for part in ["s", "c", head, tail, "\r"] {
                 write(part);
             }
-            ("scratch\rx", manual)
+            ("scratch\rx".into(), manual)
+        } else if self.scenario == "wrapped-ctrl-u-utf8" {
+            write(&format!("{}\x15\r", "界".repeat(59)));
+            ("界".repeat(58), "")
         } else {
             write("wait for note check\r");
-            ("wait for note check", "")
+            ("wait for note check".into(), "")
         }
     }
 
     fn check_held_turn(&self, raw: &Value, note: &Value, frame: &str) -> &'static str {
         const MARKER: &str = "NOTE-READ-BARRIER";
         let stops = self.folder.join("stopped-prompts");
-        let split = self.scenario == "notes-split-paste";
-        let before = split.then(|| fs::read_to_string(&stops).unwrap());
+        let observe_stop = matches!(self.scenario, "notes-split-paste" | "wrapped-ctrl-u-utf8");
+        let before = observe_stop.then(|| fs::read_to_string(&stops).unwrap());
         let (prompt, manual) = self.submit_pending_turn(&raw["session"]);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !self.folder.join("note-turn-pending").exists() {
@@ -816,8 +830,11 @@ impl Handoff<'_> {
         }
         assert_eq!(fs::read(observed).unwrap(), MARKER.as_bytes());
         assert_eq!(&self.prepare_notes(), note);
+        if let Some(before) = &before {
+            assert_eq!(&fs::read_to_string(&stops).unwrap(), before);
+        }
         fs::write(self.folder.join("release-note-stop"), []).unwrap();
-        self.wait_for_ack(prompt);
+        self.wait_for_ack(&prompt);
         if let Some(before) = before {
             let after = fs::read_to_string(stops).unwrap();
             let stopped = after.strip_prefix(&before).unwrap();
@@ -855,6 +872,9 @@ impl Handoff<'_> {
             assert_eq!(self.prepare_notes(), note);
         }
         let manual = self.check_held_turn(&raw, &note, &frame);
+        let stopped = self.folder.join("stopped-prompts");
+        let wide_row = self.scenario == "wrapped-ctrl-u-utf8";
+        let before = wide_row.then(|| fs::read_to_string(&stopped).unwrap());
         self.report_prompt(&raw, 2, HookReport::Idle);
         assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
         let mut wire = manual.to_owned();
@@ -873,10 +893,21 @@ impl Handoff<'_> {
             json!({"id":raw["session"],"data":"post-delivery marker\r"}),
         )
         .unwrap();
-        self.wait_for_ack(&format!("{body}post-delivery marker"));
-        let wrapped_utf8 = self.scenario.ends_with("-utf8-overlap");
+        let submitted = format!("{body}post-delivery marker");
+        self.wait_for_ack(&submitted);
+        let wrapped_utf8 = self.scenario.ends_with("-utf8-overlap") || wide_row;
         if wrapped_utf8 {
-            self.acknowledge(&raw["session"], "ordinary after wrapped edit");
+            let ordinary = "ordinary after wrapped edit";
+            self.acknowledge(&raw["session"], ordinary);
+            if let Some(before) = before {
+                let after = fs::read_to_string(stopped).unwrap();
+                let prompts: Vec<String> =
+                    serde_json::Deserializer::from_str(after.strip_prefix(&before).unwrap())
+                        .into_iter()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                assert_eq!(prompts, [submitted, ordinary.to_owned()]);
+            }
         } else if !manual.is_empty() {
             self.acknowledge(&raw["session"], "ordinary after split paste");
         }

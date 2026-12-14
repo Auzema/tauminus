@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use icu_properties::props::{ExtendedPictographic, GraphemeClusterBreak, IndicConjunctBreak};
+use icu_properties::props::{
+    EastAsianWidth, ExtendedPictographic, GraphemeClusterBreak, IndicConjunctBreak,
+};
 use icu_properties::{CodePointMapData, CodePointSetData};
 use tauminus_domain::TerminalSize;
 use unicode_segmentation::UnicodeSegmentation;
@@ -48,6 +50,7 @@ impl ClippedPrefix {
 // Keep editing boundaries and literal backslashes without storing the user's text.
 // Representatives have the same Unicode grapheme-break properties as the input.
 fn edit_symbol(ch: char) -> char {
+    use EastAsianWidth as W;
     use GraphemeClusterBreak as G;
     use IndicConjunctBreak as I;
     match ch {
@@ -59,8 +62,17 @@ fn edit_symbol(ch: char) -> char {
     let indic = CodePointMapData::<I>::new().get(ch);
     match CodePointMapData::<G>::new().get(ch) {
         G::Other if indic == I::Consonant => 'क',
-        G::Other if CodePointSetData::new::<ExtendedPictographic>().contains(ch) => '😀',
-        G::Other => 'é',
+        G::Other => {
+            let width = CodePointMapData::<W>::new().get(ch);
+            let pictograph = CodePointSetData::new::<ExtendedPictographic>().contains(ch);
+            match (width, pictograph) {
+                (W::Wide | W::Fullwidth, true) => '😀',
+                (W::Wide | W::Fullwidth, false) => '中',
+                (_, true) => '©',
+                (W::Narrow | W::Halfwidth, false) => 'x',
+                _ => 'é',
+            }
+        }
         G::Extend if indic == I::Linker => '\u{94d}',
         G::Extend if indic == I::Extend => '\u{301}',
         G::Extend => '\u{200c}',
@@ -75,6 +87,34 @@ fn edit_symbol(ch: char) -> char {
         G::LVT => '각',
         _ => '\u{80}',
     }
+}
+
+// Scan at most DRAFT_WINDOW bytes, keeping just the current row start and
+// column. Include the glyph under the cursor: a wide glyph can wrap with
+// one free cell. At line end there is no next glyph to start a new row.
+fn wrapped_row_start(line: &str, cursor: usize, width: usize) -> Option<usize> {
+    let mut row = 0;
+    let mut columns = 0;
+    for (at, glyph) in line.grapheme_indices(true) {
+        if at > cursor {
+            break;
+        }
+        let cells = match glyph {
+            "中" | "😀" | "가" | "각" => 2,
+            _ if glyph.is_ascii() => 1,
+            // Ambiguous widths and compound clusters have no exact measure.
+            _ => return None,
+        };
+        if cells > width {
+            return None;
+        }
+        if columns + cells > width {
+            row = at;
+            columns = 0;
+        }
+        columns += cells;
+    }
+    Some(row)
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -240,8 +280,14 @@ impl RawDraft {
         };
         let line = &self.symbols[start..limit];
         if !line.is_ascii() {
+            if clipped != 0 {
+                return None;
+            }
             let upper: usize = line.chars().map(|ch| 1 + usize::from(!ch.is_ascii())).sum();
-            return (clipped == 0 && upper <= width).then_some(start);
+            if upper <= width {
+                return Some(start);
+            }
+            return wrapped_row_start(line, self.cursor - start, width).map(|at| start + at);
         }
         let offset = clipped.checked_add(self.cursor - start)?;
         let column = if self.cursor == limit && offset != 0 {
@@ -536,6 +582,21 @@ mod tests {
             (format!("x{}", " ".repeat(DRAFT_WINDOW)), "\x15\r", 1),
             ("界".repeat(59), "\x15\r", 1),
             ("界".repeat(58), "\x15\r", 0),
+            ("界".repeat(59), "\x15\x15\r", 0),
+            (format!("prior\n{}", "界".repeat(59)), "\x15\x15\r", 1),
+            (format!(" \n{}", "界".repeat(59)), "\x15\x15\r", 0),
+            ("界".repeat(117), "\x15\x15\r", 1),
+            ("界".repeat(117), "\x15\x15\x15\r", 0),
+            ("界".repeat(59), "\x1b[D\x15\x15\r", 1),
+            ("界".repeat(59), "\x01\x05\x15\x15\r", 0),
+            ("界".repeat(58), "\\\x01\r", 1),
+            ("界".repeat(58), "\\\x01\x05\r", 0),
+            ("x".repeat(114), "\\界\x15\r", 0),
+            ("界".repeat(58), "e\u{301}\x7f\x15\r", 0),
+            ("界".repeat(58), "👩‍💻\x7f\x15\r", 0),
+            ("界".repeat(116), "👩‍💻\x15\x15\r", 1),
+            ("界".repeat(59), "\x1b[A\x15\x15\r", 1),
+            ("界".repeat(DRAFT_WINDOW), "\x15\x15\r", 1),
             ("界".repeat(59), "\x7f\x15\r", 0),
             ("😀".repeat(60), "\x15\r", 1),
             ("\u{3000}".repeat(90), "\x15\x01\r", 0),
@@ -550,6 +611,35 @@ mod tests {
                 prefix.len()
             );
             assert_eq!(draft.keys(&mut parser, b"next\r"), 1);
+        }
+    }
+
+    #[test]
+    fn ctrl_u_keeps_whole_glyphs_when_a_wide_cell_would_straddle_the_edge() {
+        for (cols, line, retained) in [
+            (120, "界".repeat(57), 0),
+            (120, "界".repeat(58), 0),
+            (120, "界".repeat(59), 58),
+            (120, "界".repeat(60), 58),
+            (120, "Ａ".repeat(59), 58),
+            (120, "😀".repeat(59), 58),
+            (120, "각".repeat(59), 58),
+            (120, "ｱ".repeat(117), 116),
+            (119, "界".repeat(58), 57),
+            (120, format!("{}界", "x".repeat(115)), 115),
+            (120, format!("a{}b界", "界".repeat(57)), 59),
+            (120, format!("a{}界", "界".repeat(57)), 58),
+        ] {
+            let mut draft = RawDraft::new(TerminalSize::new(cols, 38).unwrap());
+            let mut parser = vte::Parser::default();
+            for byte in line.as_bytes().chunks(1) {
+                assert_eq!(draft.keys(&mut parser, byte), 0);
+            }
+            assert_eq!(draft.keys(&mut parser, b"\x15"), 0);
+            assert_eq!(draft.symbols.graphemes(true).count(), retained, "{line}");
+            assert_eq!(draft.cursor, draft.symbols.len());
+            assert_eq!(draft.keys(&mut parser, b"\x15\r"), 0);
+            assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
         }
     }
 

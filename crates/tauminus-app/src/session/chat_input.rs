@@ -619,6 +619,42 @@ mod tests {
     }
 
     #[test]
+    fn clearing_both_wide_rows_keeps_the_idle_lease_and_any_real_pending_stop() {
+        for (edits, submits) in [("\x15\r", true), ("\x15\x15\r", false)] {
+            let input = ChatInput::new(TerminalSize::new(120, 38).unwrap());
+            let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
+            record("verified\r");
+            input.acknowledge();
+            let prior = input.raw_turn().unwrap();
+            record(&"界".repeat(59));
+            record(edits);
+            assert_eq!(input.state().pending_stops, u64::from(submits));
+            assert_eq!(input.with_raw_turn(prior, || ()), (!submits).then_some(()));
+            if submits {
+                input.acknowledge();
+                assert!(input.with_raw_turn(prior, || ()).is_none());
+            }
+            let lease = input.raw_turn().unwrap();
+            let (_, complete) = queue_paste(&input);
+            complete(true);
+            assert_eq!(input.with_raw_turn(lease, || ()), Some(()));
+            record("\r");
+            record(&"界".repeat(59));
+            record("\x15");
+            record("\x15\r");
+            assert_eq!(input.state().pending_stops, 1);
+            assert!(input.with_raw_turn(lease, || ()).is_none());
+            input.acknowledge();
+            let next = input.raw_turn().unwrap();
+            assert_ne!(next, lease);
+            record("ordinary\r");
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some_and(|turn| turn != next));
+        }
+    }
+
+    #[test]
     fn wrapped_ctrl_e_only_continues_after_a_backslash_at_the_line_end() {
         for (tail, finish, continues) in [
             ("\\q", "\x05\r", false),
