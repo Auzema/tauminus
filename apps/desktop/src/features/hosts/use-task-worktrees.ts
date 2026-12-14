@@ -66,7 +66,18 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
     };
     const unsubscribe = shell.projects.onTaskWorktreesChanged((id, read) => {
       const project = paths.get(id);
-      if (project && shell.tree.isOpen(projectKey(id))) void refresh(project, read);
+      if (project && shell.tree.isOpen(projectKey(id))) {
+        void refresh(project, read);
+      } else {
+        // A rail dialog can publish rows without expanding the project.
+        observations.current.delete(id);
+        setLoaded((prior) => {
+          if (!prior.has(id)) return prior;
+          const next = new Map(prior);
+          next.delete(id);
+          return next;
+        });
+      }
     });
     const load = async () => {
       for (const project of missing) {

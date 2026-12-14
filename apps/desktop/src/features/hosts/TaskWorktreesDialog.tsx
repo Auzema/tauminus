@@ -54,7 +54,12 @@ function TaskWorktreesForm({
       : (shell.hosts.getSnapshot().view.hosts.find((host) => host.id === project.host)?.label ??
         project.host);
   const [remoteSetup, setRemoteSetup] = useState<[string, string[][] | null]>();
+  const [setupError, setSetupError] = useState<string>();
   const [entries, setEntries] = useState<TaskWorktreeView[]>();
+  // The keyed form owns one list. A mutation can settle between a CLI read
+  // and React rendering its result, so keep the accepted rows synchronously.
+  const latestEntries = useRef<TaskWorktreeView[]>([]);
+  const pendingRead = useRef<Promise<TaskWorktreeView[]> | undefined>(undefined);
   const [comparing, setComparing] = useState(false);
   const [input, setInput] = useState("");
   const [setupPlan, setSetupPlan] = useState<{
@@ -79,41 +84,51 @@ function TaskWorktreesForm({
   const [inspectPath, setInspectPath] = useState<string>();
   const [recoveryPath, setRecoveryPath] = useState<string>();
   const publish = (trees: TaskWorktreeView[]) => {
-    const current = shell.projects.publishTaskWorktrees(project, trees);
-    if (current && revealInTree) {
-      shell.tree.setOpen(projectKey(project.id), true);
-    }
-    return current;
-  };
-  const received = useEffectEvent((trees: TaskWorktreeView[]) => {
+    if (!shell.projects.publishTaskWorktrees(project, trees)) return;
+    latestEntries.current = trees;
     setEntries(trees);
-    publish(trees);
-  });
+    if (revealInTree) shell.tree.setOpen(projectKey(project.id), true);
+  };
+  const received = useEffectEvent(publish);
   useEffect(() => {
     let active = true;
-    // Capture the connection and repository with the displayed target before accepting a name.
-    const load = async () => {
-      if (project.host !== null) {
-        const reviewed = await shell.projects.worktreeSetup(project.id, project.path, project.host);
-        if (!active) return [];
-        setRemoteSetup(reviewed);
-      }
-      return shell.projects.taskWorktrees(project.id);
-    };
-    let latest = 0;
+    let changed = false;
     const refresh = async (read: () => Promise<TaskWorktreeView[]>) => {
-      const request = ++latest;
+      const request = read();
+      pendingRead.current = request;
       try {
-        const trees = await read();
-        if (active && request === latest) received(trees);
+        const trees = await request;
+        if (active && request === pendingRead.current) received(trees);
       } catch (failure) {
-        if (active && request === latest) setError(messageOf(failure));
+        if (active && request === pendingRead.current) setError(messageOf(failure));
+      } finally {
+        if (request === pendingRead.current) pendingRead.current = undefined;
       }
     };
     const unsubscribe = shell.projects.onTaskWorktreesChanged((id, read) => {
-      if (id === project.id) void refresh(read);
+      if (id !== project.id) return;
+      changed = true;
+      void refresh(read);
     });
-    void refresh(load);
+    const load = async () => {
+      // A newer Git list can replace the initial read, never the SSH review.
+      if (project.host !== null) {
+        try {
+          const reviewed = await shell.projects.worktreeSetup(
+            project.id,
+            project.path,
+            project.host,
+          );
+          if (!active) return;
+          setRemoteSetup(reviewed);
+        } catch (failure) {
+          if (active) setSetupError(messageOf(failure));
+          return;
+        }
+      }
+      if (!changed) await refresh(() => shell.projects.taskWorktrees(project.id));
+    };
+    void load();
     return () => {
       active = false;
       unsubscribe();
@@ -146,8 +161,11 @@ function TaskWorktreesForm({
             null,
           ] as const);
       if (!stillSelected(plan.id, plan.path)) return;
-      publish([...entries, added]);
-      setEntries([...entries, added]);
+      const current = latestEntries.current;
+      if (!current.some((entry) => entry.path === added.path)) publish([...current, added]);
+      // A list started before creation may omit this checkout. Replace it for
+      // both consumers, even if the dialog is about to close.
+      if (pendingRead.current) shell.projects.taskWorktreesChanged(project.id);
       setSetupPlan(undefined);
       if (runSetup) setSetupOutcome({ path: added.path, error: failure });
       else onClose();
@@ -160,8 +178,9 @@ function TaskWorktreesForm({
       if (stillSelected(plan.id, plan.path)) setPending(false);
     }
   };
+  const readyToCreate = !!entries && !pending && (project.host === null || !!remoteSetup);
   const reviewCreate = async () => {
-    if (!entries || !name || pending) return;
+    if (!readyToCreate || !name) return;
     setPending(true);
     setError(undefined);
     setInspectPath(undefined);
@@ -173,11 +192,8 @@ function TaskWorktreesForm({
       origin: "",
     };
     try {
-      if (project.host !== null && !remoteSetup) return;
       const [origin, commands] =
-        project.host !== null && remoteSetup
-          ? remoteSetup
-          : await shell.projects.worktreeSetup(plan.id, plan.path);
+        remoteSetup ?? (await shell.projects.worktreeSetup(plan.id, plan.path));
       plan.origin = origin;
       if (commands === null) {
         if (stillSelected(plan.id, plan.path))
@@ -220,30 +236,34 @@ function TaskWorktreesForm({
       setInspectPath(removing.path);
     }
 
-    const remaining = kept === undefined ? entries : entries.filter((entry) => entry !== removing);
+    if (!stillSelected(project.id, project.path)) return;
+    const previous = pendingRead.current;
+    const request = shell.projects.taskWorktrees(project.id);
+    pendingRead.current = request;
+    const current = () =>
+      request === pendingRead.current && stillSelected(project.id, project.path);
+    const selected = (entry: TaskWorktreeView) =>
+      entry.path === removing.path && entry.branch === removing.branch;
     try {
-      const registered = await shell.projects.taskWorktrees(project.id);
-      if (publish(registered)) {
-        setEntries(registered);
-        if (
-          !registered.some(
-            (entry) => entry.path === removing.path && entry.branch === removing.branch,
-          )
-        ) {
-          setRemoving(undefined);
-        }
-      } else {
-        setEntries(remaining);
-      }
+      const registered = await request;
+      if (!current()) return;
+      publish(registered);
+      if (!registered.some(selected)) setRemoving(undefined);
     } catch (failure) {
-      if (kept !== undefined) {
-        setEntries(remaining);
-        publish(remaining);
+      if (kept !== undefined && current()) {
+        // A pending CLI list can contain registrations newer than the rows
+        // on screen. It predates this removal, so exclude only that checkout.
+        const rows = previous
+          ? await previous.catch(() => latestEntries.current)
+          : latestEntries.current;
+        if (!current()) return;
+        publish(rows.filter((entry) => !selected(entry) || entry.identity !== removing.identity));
         setError(
           `Worktree removed. Reopen Task worktrees to refresh the list. ${messageOf(failure)}`,
         );
       }
     } finally {
+      if (request === pendingRead.current) pendingRead.current = undefined;
       if (kept !== undefined) setRemoving(undefined);
       setPending(false);
     }
@@ -404,7 +424,7 @@ function TaskWorktreesForm({
             variant="primary"
             type="submit"
             form="create-task-worktree"
-            disabled={!entries || !name || pending}
+            disabled={!readyToCreate || !name}
             busy={pending}
           >
             Create worktree
@@ -442,7 +462,8 @@ function TaskWorktreesForm({
           </p>
         )
       )}
-      {!entries && !error && <output>Reading worktrees...</output>}
+      {setupError && <p role="alert">{setupError}</p>}
+      {!entries && !error && !setupError && <output>Reading worktrees...</output>}
       {entries && entries.filter((entry) => entry.identity).length >= 2 && (
         <Button disabled={pending} onClick={() => setComparing(true)}>
           Compare worktrees
