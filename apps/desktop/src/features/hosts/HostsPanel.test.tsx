@@ -131,7 +131,7 @@ async function startWorktreeRemoval() {
     await gate.promise;
     return projects.removeWorktree(...args);
   });
-  await show(app);
+  const panel = await show(app);
   await page.getByRole("button", { name: "More actions for Notes" }).click();
   await page.getByRole("menuitem", { name: "Task worktrees..." }).click();
   const dialog = page.getByRole("dialog", { name: "Task worktrees for Notes" });
@@ -140,7 +140,27 @@ async function startWorktreeRemoval() {
   await confirmation.getByRole("button", { name: "Remove worktree", exact: true }).click();
   await expect.poll(() => remove.mock.calls.length).toBe(1);
   list.mockClear();
-  return { app, lifecycle, gate, list, projects, added, dialog, confirmation };
+  return { app, panel, lifecycle, gate, list, projects, added, dialog, confirmation };
+}
+
+async function closeDuringRemovalFallback() {
+  const pending = await startWorktreeRemoval();
+  const { lifecycle, gate, list, projects, added, dialog } = pending;
+  const cli = deferred();
+  const task = await projects.createWorktree(added.id, added.path, "cli");
+  const snapshot = structuredClone(await projects.taskWorktrees(added.id));
+  list.mockReturnValueOnce(cli.promise).mockRejectedValueOnce(new Error("Refresh failed"));
+  lifecycle.worktreeCreated(added.id);
+  gate.resolve();
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent(
+      "Worktree removed. Reopen Task worktrees to refresh the list. Refresh failed",
+    );
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(list.mock.calls).toEqual([[added.id], [added.id]]);
+  return { ...pending, task, finish: () => cli.resolve(snapshot) };
 }
 
 async function openPendingSshReview() {
@@ -1636,6 +1656,51 @@ describe("HostsPanel", () => {
       expect(item("task/old").elements()).toHaveLength(retained ? 1 : 0);
     },
   );
+
+  it("keeps CLI rows when the dialog closes before the removal fallback finishes (#851)", async () => {
+    const { task, finish, list } = await closeDuringRemovalFallback();
+    finish();
+    await expect.element(item(task.branch)).toBeVisible();
+    await expect.element(item("task/old")).not.toBeInTheDocument();
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a closed dialog's removal fallback after a newer registration (#851)", async () => {
+    const { lifecycle, projects, added, task, finish } = await closeDuringRemovalFallback();
+    await projects.removeWorktree(added.id, added.path, task.branch, task.path);
+    const latest = await projects.createWorktree(added.id, added.path, "latest");
+    lifecycle.worktreeCreated(added.id);
+    await expect.element(item(latest.branch)).toBeVisible();
+    finish();
+    await frames(2);
+    await expect.element(item(latest.branch)).toBeVisible();
+    await expect.element(item(task.branch)).not.toBeInTheDocument();
+    await expect.element(item("task/old")).not.toBeInTheDocument();
+  });
+
+  it("discards the closed dialog's removal fallback while the host is collapsed (#851)", async () => {
+    const { app, added, list, task, finish } = await closeDuringRemovalFallback();
+    app.tree.setOpen(hostKey(added.host), false);
+    await frames(2);
+    const publish = vi.spyOn(app.projects, "publishTaskWorktrees");
+    finish();
+    await frames(2);
+    expect(publish).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(2);
+    app.tree.setOpen(hostKey(added.host), true);
+    await expect.element(item(task.branch)).toBeVisible();
+    await expect.element(item("task/old")).not.toBeInTheDocument();
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not publish the closed dialog's removal fallback from an unmounted tree (#851)", async () => {
+    const { app, panel, finish } = await closeDuringRemovalFallback();
+    await panel.unmount();
+    const publish = vi.spyOn(app.projects, "publishTaskWorktrees");
+    finish();
+    await frames(2);
+    expect(publish).not.toHaveBeenCalled();
+  });
 
   it.each(["before", "after"])(
     "recovers a CLI list arriving %s the replacement fails after dialog close (#851)",

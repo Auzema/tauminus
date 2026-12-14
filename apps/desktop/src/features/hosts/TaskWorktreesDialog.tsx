@@ -174,7 +174,9 @@ function TaskWorktreesForm({
       // Keep recovery on the shared read so the tree can finish it after
       // close. A newer observation supersedes both the read and its fallback.
       if (previous) {
-        shell.projects.taskWorktreesChanged(project.id, () => previous.then(includeCreated));
+        shell.projects.taskWorktreesChanged(project.id, () =>
+          shell.projects.taskWorktrees(project.id).catch(() => previous.then(includeCreated)),
+        );
       }
       setSetupPlan(undefined);
       if (runSetup) setSetupOutcome({ path: added.path, error: failure });
@@ -283,6 +285,9 @@ function TaskWorktreesForm({
         setError(
           `Worktree removed. Reopen Task worktrees to refresh the list. ${messageOf(failure)}`,
         );
+        // The tree must be able to finish the filtered read after Close.
+        // Share the pending result without issuing another Git request.
+        if (previous) shell.projects.taskWorktreesChanged(project.id, () => request);
       }
     } finally {
       if (kept !== undefined) setRemoving(undefined);
