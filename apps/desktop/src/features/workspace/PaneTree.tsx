@@ -537,7 +537,16 @@ function TerminalPane({
         <span
           data-testid="broadcast-badge"
           data-block-obstacle
-          className="pointer-events-none absolute top-2 right-3 z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold text-black"
+          className={cx(
+            "pointer-events-none absolute z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-black",
+            // Reserve the controls' row even when they fade out. Keep the
+            // right edge free for the recording indicator on the next row.
+            split && (onMaximize || onClosePane)
+              ? sharePreview
+                ? "top-16 right-16 pointer-coarse:top-20"
+                : "top-9 right-16 pointer-coarse:top-13"
+              : "top-2 right-3",
+          )}
         >
           {/* The panes it types to are hidden, so it types to none. */}
           {fills ? "Broadcast paused" : "Broadcast"}

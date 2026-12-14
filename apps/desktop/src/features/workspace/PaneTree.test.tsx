@@ -703,6 +703,56 @@ describe("maximise and restore", () => {
     expect(app.getState().maximized).toBeUndefined();
   });
 
+  it.each([404, 760])(
+    "keeps broadcast status clear of pane controls at %ipx (#921)",
+    async (width) => {
+      const { app } = await opened();
+      await split(app, "column");
+      const [left, right] = paneIds(tab(app).root);
+      const pane = section(right!);
+      container().style.width = width + "px";
+      app.terminalInput.broadcast.set([left!, right!]);
+      await document.fonts.ready;
+      await expect.poll(() => pane.getBoundingClientRect().width).toBe(width);
+
+      async function checkStatus(caption: string, action: string, extra: Element[] = []) {
+        const status = pane.querySelector<HTMLElement>('[data-testid="broadcast-badge"]')!;
+        const controls = pane.querySelector<HTMLElement>("[data-pane-controls]")!;
+        await expect.element(status).toBeVisible();
+        expect(status.textContent).toBe(caption);
+        await userEvent.hover(pane);
+        await vi.waitFor(() => expect(getComputedStyle(controls).pointerEvents).toBe("auto"));
+        const buttons = Array.from(controls.querySelectorAll("button"));
+        expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([action, "Close pane"]);
+        const box = pane.getBoundingClientRect();
+        const label = status.getBoundingClientRect();
+        expect(label.left).toBeGreaterThanOrEqual(box.left);
+        expect(label.right).toBeLessThanOrEqual(box.right);
+        expect(label.top).toBeGreaterThanOrEqual(box.top);
+        expect(label.bottom).toBeLessThanOrEqual(box.bottom);
+        expect(status.scrollWidth).toBeLessThanOrEqual(status.clientWidth);
+        for (const button of [...buttons, ...extra]) {
+          const other = button.getBoundingClientRect();
+          expect(buttonAtCenter(button)).toBe(button);
+          expect(
+            label.right <= other.left ||
+              label.left >= other.right ||
+              label.top >= other.bottom ||
+              label.bottom <= other.top,
+          ).toBe(true);
+        }
+      }
+
+      await checkStatus("Broadcast", "Maximize pane");
+      app.tabs.toggleMaximize();
+      await expect.poll(() => pane.dataset["maximized"]).toBe("true");
+      app.workspace.terminal(left!)!.terminal.write("\u0007");
+      const alert = page.getByRole("button", { name: hiddenLabel("waiting", 1) });
+      await expect.element(alert).toBeVisible();
+      await checkStatus("Broadcast paused", "Restore panes", [alert.element()]);
+    },
+  );
+
   it("types into the shown pane only while broadcasting", async () => {
     const { app, sessions, left, right } = await maximisedSplit();
     app.windowLayout.setSidebarForm("rail");
