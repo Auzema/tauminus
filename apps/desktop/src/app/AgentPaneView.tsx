@@ -60,6 +60,11 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
   const state = useSyncExternalStore(shell.chat.subscribe, () => shell.chat.snapshot(paneId));
   const spec = useSyncExternalStore(controller.subscribe, () => controller.spec);
   const status = useSyncExternalStore(controller.subscribe, () => controller.getStatus().kind);
+  const projectsReady = useSyncExternalStore(
+    shell.projects.subscribe,
+    () => shell.projects.getSnapshot().status === "ready",
+  );
+  const unverified = spec.kind === "plain-agent" && !projectsReady;
   const [checked, setChecked] = useState<{
     spec: typeof spec;
     status: typeof status;
@@ -67,7 +72,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
   }>();
   const view = state?.view ?? "cli";
   useEffect(() => {
-    if (view === "chat" || state?.recovery) return undefined;
+    if (view === "chat" || state?.recovery || unverified) return undefined;
     let active = true;
     void shell.chat.availability(controller).then(
       (result) => {
@@ -90,7 +95,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
     return () => {
       active = false;
     };
-  }, [controller, shell, spec, state?.recovery, status, view]);
+  }, [controller, shell, spec, state?.recovery, status, unverified, view]);
   if (state?.recovery) {
     const { folder, conversation } = state.recovery;
     return (
@@ -112,7 +117,9 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
   return (
     <>
       <Suspense fallback={null}>
-        {capability || view === "chat" ? (
+        {unverified ? (
+          <output>Reload projects to switch views or send messages.</output>
+        ) : capability || view === "chat" ? (
           <Choice
             view={view}
             pending={pending}
@@ -134,7 +141,7 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
           <Suspense fallback={<output>Loading chat…</output>}>
             <Chat
               conversationKey={state.identity}
-              status={pending ? "pending" : state.status}
+              status={pending || unverified ? "pending" : state.status}
               error={state.error}
               events={state.events}
               draft={state.draft}
@@ -159,10 +166,20 @@ function AgentPane({ shell, paneId, controller, children }: Props & { shell: Wor
         </div>
       ) : (
         <>
+          {status === "exited" && state?.draft && (
+            <div className="min-w-0 px-3 py-2 text-sm">
+              <p>Copy your unsent chat draft before resuming this conversation.</p>
+              <Textarea aria-label="Unsent chat draft" rows={3} value={state.draft} readOnly />
+            </div>
+          )}
           {state?.status === "failed" && (
             <div>
               <p role="alert">{state.error || "Could not switch agent views."}</p>
-              <Button size="sm" disabled={pending} onClick={() => void shell.chat.open(paneId)}>
+              <Button
+                size="sm"
+                disabled={pending || unverified}
+                onClick={() => void shell.chat.open(paneId)}
+              >
                 Retry chat
               </Button>
             </div>

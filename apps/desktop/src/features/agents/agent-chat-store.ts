@@ -29,11 +29,11 @@ type ChatTerminal = Pick<
   "spec" | "setChatInputLocked" | "resumeFromChat" | "rememberConversation"
 >;
 
-// An unavailable target can still own a draft. Only a verified folder permits delivery.
+// A failed list cannot retire an existing receiver. Only a verified folder permits delivery.
 type PaneContext = {
   controller: ChatTerminal;
   project: string;
-} & ({ folder: string | undefined } | { unavailable: true });
+} & ({ folder: string | undefined } | { unavailable: "unknown" | "changed" });
 
 export function chatPaneContext(shell: Workbench, pane: PaneId): PaneContext | undefined {
   const retained = shell.workspace.getRetainedTerminals().find((entry) => entry.paneId === pane);
@@ -47,13 +47,15 @@ export function chatPaneContext(shell: Workbench, pane: PaneId): PaneContext | u
       .tabs.find((candidate) => paneIds(candidate.root).includes(pane));
   if (!tab) return undefined;
   const project = spec.project ?? tab.project;
+  if (shell.projects.getSnapshot().status !== "ready")
+    return { controller, project, unavailable: "unknown" };
   const target = shell.diffNotes.resolveTargetProject(project);
   if (
     !target ||
     target.host !== spec.hostId ||
     (spec.folder && target.path && spec.folder !== target.path)
   )
-    return { controller, project, unavailable: true };
+    return { controller, project, unavailable: "changed" };
   return { controller, project, folder: target.path };
 }
 
@@ -73,6 +75,8 @@ interface Conversation {
   lastRawReceiver?: ChatReceiver;
 }
 
+type DraftOwner = Pick<Conversation, "controller" | "project" | "key" | "state">;
+
 const unavailable = (reason: string) => ({ available: false, reason });
 const changed = "The selected agent session changed.";
 const detail = (err: unknown) =>
@@ -91,7 +95,7 @@ const historyTextLimit = 256 * 1024;
 /** One conversation per pane, including while its tab is unmounted. */
 export class AgentChatStore {
   readonly #panes = new Map<PaneId, Conversation>();
-  readonly #recovered = new Map<PaneId, Pick<Conversation, "controller" | "project" | "state">>();
+  readonly #recovered = new Map<PaneId, DraftOwner>();
   readonly #listeners = new Set<() => void>();
   #sequence = 0;
 
@@ -145,22 +149,28 @@ export class AgentChatStore {
     }
   }
 
-  #matches(pane: PaneId, entry: Conversation) {
-    const context = this.#lookup(pane);
-    const spec = context?.controller.spec;
+  #sameOwner(context: PaneContext, entry: DraftOwner | Conversation) {
+    const spec = context.controller.spec;
+    if (spec.kind !== "plain-agent" || !spec.key) return false;
+    if ("receiver" in entry && spec.conversation?.id !== entry.conversation) return false;
+    const resuming = "rawHandoff" in entry && !!entry.rawHandoff;
     return (
-      context?.controller === entry.controller &&
+      context.controller === entry.controller &&
       context.project === entry.project &&
-      context.folder === entry.folder &&
-      spec?.kind === "plain-agent" &&
-      !!spec.key &&
-      (entry.rawHandoff || agentKeyId(spec.key) === agentKeyId(entry.key)) &&
-      (!entry.receiver || spec.conversation?.id === entry.conversation)
+      (resuming || agentKeyId(spec.key) === agentKeyId(entry.key))
     );
   }
 
+  #matches(context: PaneContext | undefined, entry: Conversation) {
+    if (!context || !this.#sameOwner(context, entry)) return false;
+    return "unavailable" in context
+      ? context.unavailable === "unknown"
+      : context.folder === entry.folder;
+  }
+
+  // Replies and acknowledgements belong to the existing owner, even during a list failure.
   #live(pane: PaneId, entry: Conversation) {
-    return this.#panes.get(pane) === entry && this.#matches(pane, entry);
+    return this.#panes.get(pane) === entry && this.#matches(this.#owner(pane), entry);
   }
 
   #update(entry: Conversation, change: Partial<PaneChatState>) {
@@ -203,7 +213,7 @@ export class AgentChatStore {
       return;
     const { controller, project, folder } = context;
     let entry = this.#panes.get(pane);
-    if (entry && !this.#matches(pane, entry)) {
+    if (entry && !this.#matches(context, entry)) {
       this.#retire(pane, entry);
       entry = undefined;
     }
@@ -285,6 +295,7 @@ export class AgentChatStore {
     try {
       await controller.setChatInputLocked(true);
       if (!this.#live(pane, current)) return;
+      if (!this.#lookup(pane)) throw new Error("Reload the project list before opening Chat.");
       const reply = await this.#client.open(key, receive);
       accepted = { key, generation: reply.generation };
       if (!this.#live(pane, current)) {
@@ -322,7 +333,8 @@ export class AgentChatStore {
 
   async raw(pane: PaneId) {
     const entry = this.#panes.get(pane);
-    if (!entry?.receiver || entry.state.pending || !this.#live(pane, entry)) return;
+    if (!entry?.receiver || entry.state.pending || !this.#matches(this.#lookup(pane), entry))
+      return;
     entry.token = String(++this.#sequence);
     this.#update(entry, { pending: true, error: undefined });
     try {
@@ -371,13 +383,14 @@ export class AgentChatStore {
   }
 
   current(project: string, pane: PaneId) {
+    const context = this.#lookup(pane);
+    if (!context) return undefined;
     const entry = this.#panes.get(pane);
-    if (!entry || !this.#live(pane, entry)) {
-      const context = this.#lookup(pane);
-      const spec = context?.controller.spec;
+    if (!entry || !this.#matches(context, entry)) {
+      const spec = context.controller.spec;
       if (
-        context?.project === project &&
-        spec?.kind === "plain-agent" &&
+        context.project === project &&
+        spec.kind === "plain-agent" &&
         spec.key &&
         spec.conversation
       )
@@ -472,7 +485,7 @@ export class AgentChatStore {
     noteVersions: readonly DiffNoteVersionSpec[] | null = null,
   ) {
     if (
-      !this.#live(pane, entry) ||
+      !this.#matches(this.#lookup(pane), entry) ||
       !this.#client ||
       !entry.receiver ||
       entry.state.view !== "chat" ||
@@ -506,12 +519,12 @@ export class AgentChatStore {
   reconcile() {
     for (const [pane, saved] of this.#recovered) {
       const owner = this.#owner(pane);
-      if (owner?.controller === saved.controller && owner.project === saved.project) continue;
+      if (owner && this.#sameOwner(owner, saved)) continue;
       this.#recovered.delete(pane);
       for (const listener of this.#listeners) listener();
     }
     for (const [pane, entry] of this.#panes) {
-      if (!this.#matches(pane, entry)) this.#retire(pane, entry);
+      if (!this.#matches(this.#owner(pane), entry)) this.#retire(pane, entry);
     }
   }
 
@@ -520,9 +533,9 @@ export class AgentChatStore {
     const { controller, project, folder, state } = entry;
     if (
       state.draft &&
-      owner?.controller === controller &&
-      owner.project === project &&
-      ("unavailable" in owner || owner.folder !== folder)
+      owner &&
+      this.#sameOwner(owner, entry) &&
+      ("unavailable" in owner ? owner.unavailable === "changed" : owner.folder !== folder)
     ) {
       // A refresh from another window can bypass Change path. Publish the draft
       // before unlocking, since an exited background pane can be released on unlock.
@@ -530,6 +543,7 @@ export class AgentChatStore {
       this.#recovered.set(pane, {
         controller,
         project,
+        key: entry.key,
         state: {
           identity: JSON.stringify([project, conversation]),
           recovery: { folder, conversation },

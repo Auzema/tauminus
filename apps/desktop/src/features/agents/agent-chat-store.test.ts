@@ -50,12 +50,22 @@ function fixture() {
     send: vi.fn<AgentChatClient["send"]>().mockResolvedValue(undefined),
     close: vi.fn<AgentChatClient["close"]>().mockResolvedValue(undefined),
   };
-  const store = new AgentChatStore(() => context, vi.fn<(message: string) => void>(), client);
+  let listUnavailable = false;
+  const lookup = () => {
+    if (!listUnavailable || !context) return context;
+    const { controller, project } = context;
+    return { controller, project, unavailable: "unknown" as const };
+  };
+  const store = new AgentChatStore(lookup, vi.fn<(message: string) => void>(), client);
   return {
     store,
     client,
     original,
     key,
+    setUnknown: (value: boolean) => {
+      listUnavailable = value;
+      store.reconcile();
+    },
     retire: () => {
       context = undefined;
       store.reconcile();
@@ -187,6 +197,54 @@ describe("agent chat ownership", () => {
     ).rejects.toThrow("changed");
     expect(rawNoteReceipt).toHaveBeenCalledOnce();
   });
+
+  it("rechecks the project list after locking Raw and before opening Chat", async () => {
+    const { store, client, original, setUnknown } = fixture();
+    const locked = deferred<void>();
+    original.setChatInputLocked.mockReturnValueOnce(locked.promise);
+    const opening = store.open(pane);
+    store.draft(pane, "still here");
+    setUnknown(true);
+    locked.resolve();
+    await opening;
+    await store.open(pane);
+    expect(client.open).not.toHaveBeenCalled();
+    expect(original.setChatInputLocked.mock.calls.map(([value]) => value)).toEqual([true, false]);
+    expect(store.snapshot(pane)).toMatchObject({
+      view: "cli",
+      pending: false,
+      draft: "still here",
+    });
+    setUnknown(false);
+    await store.open(pane);
+    expect(client.open).toHaveBeenCalledOnce();
+    expect(store.snapshot(pane)).toMatchObject({ view: "chat", draft: "still here" });
+  });
+
+  it.each(["key", "controller", "conversation"] as const)(
+    "drops the old draft when the %s changes during a failed project list",
+    async (change) => {
+      const { store, client, original, key, setUnknown, replace } = fixture();
+      await store.open(pane);
+      store.draft(pane, "private draft");
+      const token = store.current("project", pane)!.token;
+      setUnknown(true);
+      expect((await store.send("project", pane, token, "old", versions)).ok).toBe(false);
+      if (change === "controller") replace();
+      else if (change === "key") original.spec.key = { ...key, runtimeId: "replacement" };
+      else original.rememberConversation({ ...original.spec.conversation!, id: "other" });
+      store.reconcile();
+      expect(client.close).toHaveBeenCalledExactlyOnceWith({ key, generation: "gen" });
+      expect(store.snapshot(pane)).toBeUndefined();
+      await store.open(pane);
+      expect(client.open).toHaveBeenCalledOnce();
+      setUnknown(false);
+      await store.open(pane);
+      client.open.mock.calls[0]![1]({ generation: "gen", kind: "assistant", text: "late" });
+      expect(store.snapshot(pane)).toMatchObject({ view: "chat", draft: "", events: [] });
+      expect(client.send).not.toHaveBeenCalled();
+    },
+  );
 
   it("retires the receiver when the saved project folder changes", async () => {
     const { store, client, move, replace } = fixture();

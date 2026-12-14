@@ -532,7 +532,11 @@ async function changePath(f: Awaited<ReturnType<typeof fixture>>) {
 async function refusePathChange(f: Awaited<ReturnType<typeof fixture>>) {
   const savePath = vi.spyOn(f.projects, "setPath");
   const { view, dialog, close } = await changePath(f);
-  await expect.element(dialog.getByRole("alert")).toHaveTextContent("unsent drafts");
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent(
+      "Clear unsent drafts and switch to Raw CLI, or close this project's agent panes.",
+    );
   expect(close).not.toHaveBeenCalled();
   expect(savePath).not.toHaveBeenCalled();
   expect(f.app.diffNotes.resolveTargetProject(f.project.id)?.path).toBe(path);
@@ -567,6 +571,113 @@ it("keeps a live Raw draft on refused Change path and allows a change once clear
   expect(f.send).not.toHaveBeenCalled();
   expect(f.rawWrites).toEqual([]);
 });
+
+async function failProjectList(f: Awaited<ReturnType<typeof fixture>>) {
+  const list = vi.spyOn(f.projects, "list").mockRejectedValueOnce(new Error("List unavailable"));
+  expect(await f.app.projects.load()).toBe(false);
+  list.mockRestore();
+  expect(f.app.projects.getSnapshot().status).toBe("failed");
+}
+
+it("keeps a live reply across a failed project list, tab switch and retry", async () => {
+  const f = await fixture();
+  const { workspace, chat, diffNotes, projects } = f.app;
+  const original = workspace.activeTab!.id;
+  workspace.newTab(
+    { host: null, project: f.project.id, kind: "terminal" },
+    { kind: "local", project: f.project.id },
+  );
+  const other = workspace.activeTab!.id;
+  workspace.activateTab(original);
+  f.finish();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
+  const target = diffNotes.noteTargets(f.project.id)[0]!;
+  expect(target.receiver?.kind).toBe("chat");
+  const receiver = { key: f.key, generation: "receiver-a" };
+  let acknowledge!: () => void;
+  f.send.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      acknowledge = resolve;
+    }),
+  );
+  chat.draft(f.pane, "first turn");
+  const accepted = chat.submit(f.pane, "first turn");
+  const draft = "next draft";
+  chat.draft(f.pane, draft);
+  await failProjectList(f);
+  workspace.activateTab(other);
+  f.chatOpen.mock.calls[0]![1]({
+    generation: receiver.generation,
+    kind: "assistant",
+    text: "Reply while the list is unavailable.",
+  });
+  acknowledge();
+  await accepted;
+  workspace.activateTab(original);
+  const message = page.getByRole("textbox", { name: "Message" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await expect.element(message).toHaveValue(draft);
+  await expect.element(send).toHaveAttribute("aria-disabled", "true");
+  await expect.element(page.getByText("Reply while the list is unavailable.")).toBeVisible();
+  expect(chat.current(f.project.id, f.pane)).toBeUndefined();
+  expect(diffNotes.noteTargets(f.project.id)).toEqual([]);
+  const versions = [{ id: "old", revision: 1 }];
+  expect((await diffNotes.sendNotes(f.project.id, target, "notes", versions)).ok).toBe(false);
+  await expect(chat.submit(f.pane, draft)).rejects.toThrow("unavailable");
+  await chat.raw(f.pane);
+  expect(f.send).toHaveBeenCalledExactlyOnceWith(receiver, "first turn", null);
+  expect(f.close).not.toHaveBeenCalled();
+  const retry = projects.load();
+  expect(projects.getSnapshot().status).toBe("loading");
+  expect(chat.current(f.project.id, f.pane)).toBeUndefined();
+  expect(await retry).toBe(true);
+  expect(chat.current(f.project.id, f.pane)).toEqual(target.receiver);
+  await expect.element(message).toHaveValue(draft);
+  await expect.element(page.getByText("first turn", { exact: true })).toBeVisible();
+  await expect.element(send).not.toHaveAttribute("aria-disabled");
+  await send.click();
+  await expect.element(message).toHaveValue("");
+  expect(f.send.mock.calls).toEqual([
+    [receiver, "first turn", null],
+    [receiver, draft, null],
+  ]);
+  expect(f.chatOpen).toHaveBeenCalledOnce();
+  expect(f.close).not.toHaveBeenCalled();
+  expect(f.rawWrites).toEqual([]);
+});
+
+it.each(["move", "removal"] as const)(
+  "retires a retained receiver only when a retry confirms project %s",
+  async (change) => {
+    const f = await fixture();
+    const { workspace, chat, projects } = f.app;
+    f.finish();
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
+    const draft = "  text for the original folder\nsecond line  ";
+    chat.draft(f.pane, draft);
+    await failProjectList(f);
+    workspace.leaveLayout((controller) => controller.keepsProcessOnSwitch);
+    expect(chat.snapshot(f.pane)).toMatchObject({ view: "chat", draft });
+    expect(f.close).not.toHaveBeenCalled();
+    if (change === "move") await f.projects.setPath(f.project.id, moved);
+    else await f.projects.remove(f.project.id);
+    expect(await projects.load()).toBe(true);
+    expect(f.close).toHaveBeenCalledExactlyOnceWith({ key: f.key, generation: "receiver-a" });
+    workspace.returnRetained(f.pane);
+    const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+    await expect.element(copy).toHaveValue(draft);
+    await expect.element(copy).toHaveAttribute("readonly");
+    expect(chat.current(f.project.id, f.pane)).toBeUndefined();
+    expect(f.app.diffNotes.noteTargets(f.project.id)).toEqual([]);
+    await chat.open(f.pane);
+    await expect(chat.submit(f.pane, draft)).rejects.toThrow("changed");
+    expect(f.chatOpen).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.rawWrites).toEqual([]);
+  },
+);
 
 it("keeps a copy-only draft after another window moves the project", async () => {
   const f = await fixture();
@@ -667,11 +778,15 @@ it.each(["same", "different"])(
     f.exitRaw();
     const resume = page.getByRole("button", { name: "Resume conversation", exact: true });
     const dialog = page.getByRole("dialog", { name: "Discard unsent chat draft?" });
+    const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+    await expect.element(copy).toHaveValue("unfinished after resume");
+    await expect.element(copy).toHaveAttribute("readonly");
     const opens = f.open.mock.calls.length;
     await resume.click();
     const cancel = dialog.getByRole("button", { name: "Cancel" });
     await expect.element(cancel).toHaveFocus();
     await cancel.click();
+    await expect.element(copy).toHaveValue("unfinished after resume");
     expect(workspace.terminal(f.pane)).toBe(f.controller);
     expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
     expect(f.open).toHaveBeenCalledTimes(opens);
@@ -684,6 +799,7 @@ it.each(["same", "different"])(
     expect(workspace.terminal(f.pane)).toBeUndefined();
     expect(f.app.chat.snapshot(f.pane)).toBeUndefined();
     expect(f.app.chat.snapshot(workspace.activeTab!.focused)).toBeUndefined();
+    await expect.element(copy).not.toBeInTheDocument();
     expect(replacement.spec).toMatchObject({ kind: "plain-agent", conversation: { id } });
     expect(fakeAgents.starts.at(-1)?.args).toEqual(["--resume", id]);
     f.chatOpen.mockImplementationOnce(async () => {
@@ -741,6 +857,9 @@ it("does not apply a stale discard decision to a changed conversation or draft",
   await confirm.click();
   expect(f.app.workspace.terminal(f.pane)).toBe(f.controller);
   expect(f.app.chat.snapshot(f.pane)?.draft).toBe("newer draft");
+  const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+  await expect.element(copy).toHaveValue("newer draft");
+  await expect.element(copy).toHaveAttribute("readonly");
   expect(f.open).toHaveBeenCalledTimes(opens);
   expect(f.send).not.toHaveBeenCalled();
   expect(f.rawWrites).toEqual([]);
@@ -775,21 +894,44 @@ async function switchWithSplitDraft(when: "before" | "after") {
     await page.getByRole("button", { name: "Resume conversation" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
     expect(f.app.chat.snapshot(f.pane)?.draft).toBe("unfinished after resume");
+    const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+    await expect.element(copy).toHaveValue("unfinished after resume");
+    await expect.element(copy).toHaveAttribute("readonly");
     expect(retained(sibling)).toBe(other);
     expect(f.send).not.toHaveBeenCalled();
     expect(f.rawWrites).toEqual([]);
   };
-  return { f, returnToDraft, cancelResume };
+  const discardAndResume = async () => {
+    await page.getByRole("button", { name: "Resume conversation" }).click();
+    await page.getByRole("button", { name: "Discard and resume" }).click();
+    await vi.waitFor(() => expect(f.app.activeController()?.getStatus().kind).toBe("running"));
+    expect(f.app.activeController()).not.toBe(f.controller);
+    expect(f.app.activeController()?.spec).toMatchObject({
+      kind: "plain-agent",
+      conversation: thread,
+    });
+    expect(workspace.terminal(f.pane)).toBeUndefined();
+    expect(f.app.chat.snapshot(f.pane)).toBeUndefined();
+    expect(f.app.chat.snapshot(workspace.activeTab!.focused)).toBeUndefined();
+    expect(retained(sibling)).toBe(other);
+    expect(other.getStatus().kind).toBe("running");
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.rawWrites).toEqual([]);
+  };
+  return { f, returnToDraft, cancelResume, discardAndResume };
 }
 
 it.each(["before", "after"] as const)(
   "retains a split draft when Raw exits %s a named switch (folder change false)",
   async (when) => {
-    const { returnToDraft, cancelResume } = await switchWithSplitDraft(when);
+    const { returnToDraft, cancelResume, discardAndResume } = await switchWithSplitDraft(when);
     returnToDraft();
     const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
-    await expect.element(copy).not.toBeInTheDocument();
+    await expect.element(copy).toHaveValue("unfinished after resume");
+    await expect.element(copy).toHaveAttribute("readonly");
     await cancelResume();
+    await discardAndResume();
+    await expect.element(copy).not.toBeInTheDocument();
   },
 );
 
