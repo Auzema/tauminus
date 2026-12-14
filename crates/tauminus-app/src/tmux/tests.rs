@@ -1567,7 +1567,7 @@ fn run_ops(ops: &[Op], eager: bool) {
                 if let Some(pin) = held.take() {
                     // A pane replaced since the claim cannot begin: the attach
                     // fails and releases its pin, queuing nothing.
-                    if let Ok((_, generation)) = TmuxSessions::begin(&pin.0) {
+                    if let Ok((_, generation)) = TmuxSessions::begin(&pin.0, Weak::new()) {
                         transition(&mut lock(&pin.0.state), Event::Installed);
                         control.queue(PaneId(current), generation, PaneCommand::Continue);
                         control.queue(
@@ -1775,7 +1775,7 @@ async fn an_attach_that_queued_continue_before_the_reader_added_the_pane_is_neve
                     name: "w10".into(),
                 };
                 let pin = control.track(&window, true).ok().flatten().unwrap();
-                let (_, generation) = TmuxSessions::begin(&pin.0).unwrap();
+                let (_, generation) = TmuxSessions::begin(&pin.0, Weak::new()).unwrap();
                 transition(&mut lock(&pin.0.state), Event::Installed);
                 control.queue(PaneId(910), generation, PaneCommand::Continue);
                 control.queue(
@@ -2214,7 +2214,7 @@ fn run_replies(ops: &[Move]) {
             .ok()
             .flatten()
             .unwrap();
-        let (_, generation) = TmuxSessions::begin(&pin.0).unwrap();
+        let (_, generation) = TmuxSessions::begin(&pin.0, Weak::new()).unwrap();
         transition(&mut lock(&pin.0.state), Event::Installed);
         // tmux executes the capture as it receives it.
         attaches.set(attaches.get() + 1);
@@ -3197,6 +3197,104 @@ async fn closing_the_shown_pane_session_keeps_the_client_for_the_next_one() {
         .unwrap();
     tokio::time::sleep(UNSEEN_GRACE + Duration::from_millis(250)).await;
     assert_eq!(detaches(&world), 0);
+}
+
+// The first deadline falls between publishing Hidden and arming the
+// second grace. Read the command queue directly, without a session pump
+// or a reader that could finish the close on our behalf.
+#[tokio::test(start_paused = true)]
+async fn the_first_grace_cannot_expire_in_the_middle_of_the_second_close() {
+    let (client, mut commands) = Control::for_test();
+    let window = TabWindow {
+        window: WindowId(1),
+        pane: PaneId(1),
+        name: "shell".into(),
+    };
+    let show = || {
+        let pin = client.add(&window, true).0.unwrap();
+        client.begin_showing(&pin.0).unwrap();
+        transition(&mut lock(&pin.0.state), Event::Installed);
+        PaneTerminator {
+            id: window.pane,
+            pane: Arc::clone(&pin.0),
+            control: Arc::downgrade(&client),
+        }
+    };
+    let mut detaches = || {
+        let mut count = 0;
+        while let Ok(request) = commands.try_recv() {
+            if matches!(request, Outgoing::Command(TmuxCommand::Detach, _)) {
+                count += 1;
+            }
+        }
+        count
+    };
+    show().terminate();
+    tokio::time::sleep(UNSEEN_GRACE / 2).await;
+    let second = show();
+    second.hide();
+    tokio::time::sleep(UNSEEN_GRACE * 3 / 4).await;
+    assert_eq!(detaches(), 0, "the old timer saw the second hide");
+    client.nothing_shown();
+    tokio::time::sleep(UNSEEN_GRACE / 2).await;
+    assert_eq!(detaches(), 0);
+    tokio::time::sleep(UNSEEN_GRACE).await;
+    assert_eq!(detaches(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_the_replacement_before_installing_its_sink_rearms_the_grace() {
+    let (client, mut commands) = Control::for_test();
+    let window = TabWindow {
+        window: WindowId(1),
+        pane: PaneId(1),
+        name: "shell".into(),
+    };
+    let pin = client.add(&window, true).0.unwrap();
+    client.begin_showing(&pin.0).unwrap();
+    // A second lookup is still waiting when the first attach is cancelled.
+    let waiting = client.pin(window.pane).unwrap();
+    drop(pin);
+    drop(waiting);
+    tokio::time::sleep(UNSEEN_GRACE * 2).await;
+    assert!(
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .any(|cmd| matches!(cmd, Outgoing::Command(TmuxCommand::Detach, _)))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_window_detaches_once_even_with_an_old_grace_pending() {
+    let (client, mut commands) = Control::for_test();
+    lock(&client.windows).insert(WindowId(1), PaneId(1));
+    client.nothing_shown();
+    lock(&client.windows).clear();
+    client.nothing_shown();
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Outgoing::Command(TmuxCommand::Detach, _))
+    ));
+    tokio::time::sleep(UNSEEN_GRACE * 2).await;
+    assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_an_already_hidden_window_does_not_extend_the_grace() {
+    let world = world("3.4", &["@1 %1 1 shell", "@2 %2 1 hidden"]);
+    let control = world.open().await.unwrap().control;
+    let first = world
+        .tmuxes
+        .attach_pane(control, PaneId(1), TerminalSize::default(), Sink::default())
+        .await
+        .unwrap();
+    let client = world.tmuxes.control(control).unwrap();
+    world.sessions.close(first).unwrap();
+    until("first close", || !client.shows_any()).await;
+    tokio::time::sleep(UNSEEN_GRACE * 3 / 4).await;
+    world.tmux.emit(b"%window-close @2\n").await;
+    tokio::time::sleep(UNSEEN_GRACE / 2).await;
+    assert!(!lock(&client.windows).contains_key(&WindowId(2)));
+    assert_eq!(detaches(&world), 1, "the original grace was already over");
 }
 
 #[tokio::test(start_paused = true)]
