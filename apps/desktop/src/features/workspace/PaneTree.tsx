@@ -518,11 +518,12 @@ function TerminalPane({
       inert={hidden}
       className={cx(
         // A card: rounded, no border; the space around it sets it apart.
-        "@container/pane group/pane flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px] bg-terminal",
+        "group/pane flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[10px] bg-terminal",
         // The containing block is the tab's container: the groups between are static.
         fills ? "absolute inset-0 z-10" : "relative h-full",
         hidden && "invisible",
         split && !focused && !fills && "pane-dim",
+        broadcasting && "[container:pane_/size]",
         // Outline the pane whose sharing options are being previewed.
         sharePreview &&
           "after:pointer-events-none after:absolute after:inset-0 after:z-[3] after:rounded-[inherit] after:border after:border-[var(--tm-share)]",
@@ -539,6 +540,7 @@ function TerminalPane({
           data-block-obstacle
           className={cx(
             "pointer-events-none absolute z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-black",
+            !fills && "broadcast-live",
             // Leave the controls' row clear. In a narrow split the badge
             // fits below REC instead of beside it.
             split && (onMaximize || onClosePane)
@@ -554,8 +556,8 @@ function TerminalPane({
             "Broadcast paused"
           ) : (
             <>
-              <span className="@max-[6rem]/pane:sr-only">Broadcast</span>
-              <BroadcastIcon className="hidden @max-[6rem]/pane:block" />
+              <span className="@max-[11.5rem]/pane:sr-only">Broadcast</span>
+              <BroadcastIcon className="hidden @max-[11.5rem]/pane:block" />
             </>
           )}
         </span>

@@ -703,6 +703,67 @@ describe("maximise and restore", () => {
     expect(app.getState().maximized).toBeUndefined();
   });
 
+  it("keeps a short receiving pane's broadcast indicator clear of its controls (#921)", async () => {
+    const { app } = await opened();
+    app.windowLayout.setSidebarForm("rail");
+    await split(app, "row");
+    await split(app, "row");
+    app.workspace.focusPane(paneIds(tab(app).root)[0]!);
+    await split(app, "column");
+    await split(app, "column");
+    const ids = paneIds(tab(app).root);
+    expect(ids).toHaveLength(5);
+    app.terminalInput.broadcast.set(ids);
+    const pane = section(ids[0]!);
+    await document.fonts.ready;
+    container().style.width = "760px";
+    container().style.height = "332px";
+    const resize = async (direction: "row" | "column", keys: string) => {
+      const separator = container().querySelector<HTMLElement>(
+        `[role="separator"][aria-label="${SEPARATOR_LABEL[direction]}"]`,
+      )!;
+      await expect
+        .poll(() => separator.getAttribute("aria-valuemin"))
+        .toBe(fallbackMinimum(3).slice(0, -1));
+      separator.focus();
+      await userEvent.keyboard(keys);
+    };
+    await resize("row", "{Home}{ArrowRight}{ArrowRight}{ArrowRight}");
+    await resize("column", "{Home}{ArrowDown}{ArrowDown}");
+    const box = pane.getBoundingClientRect();
+    expect(box.width).toBeGreaterThan(160);
+    expect(box.width).toBeLessThan(192);
+    expect(box.height).toBeGreaterThan(54);
+    expect(box.height).toBeLessThan(60);
+    const status = pane.querySelector<HTMLElement>('[data-testid="broadcast-badge"]')!;
+    await expect.element(status).toBeVisible();
+    const badge = status.getBoundingClientRect();
+    const controls = pane.querySelector("[data-pane-controls]")!.getBoundingClientRect();
+    expect(badge.left).toBeGreaterThanOrEqual(box.left);
+    expect(badge.right).toBeLessThanOrEqual(box.right);
+    expect(badge.top).toBeGreaterThanOrEqual(box.top);
+    expect(badge.bottom).toBeLessThanOrEqual(box.bottom);
+    expect(badge.right <= controls.left || badge.top >= controls.bottom).toBe(true);
+    expect(status.textContent).toBe("Broadcast");
+    await expect.element(status.querySelector("svg")!).toBeVisible();
+
+    // At both 8% minimums the controls can fill the entire row.
+    await resize("row", "{Home}");
+    await resize("column", "{Home}");
+    const tiny = pane.getBoundingClientRect();
+    expect(tiny.width).toBeLessThan(62);
+    expect(tiny.height).toBeLessThan(28);
+    const mark = status.getBoundingClientRect();
+    expect(mark.width).toBeGreaterThanOrEqual(3);
+    expect(mark.height).toBeGreaterThanOrEqual(12);
+    expect(mark.left).toBeGreaterThanOrEqual(tiny.left);
+    expect(mark.right).toBeLessThanOrEqual(
+      pane.querySelector("[data-pane-controls]")!.getBoundingClientRect().left,
+    );
+    expect(mark.top).toBeGreaterThanOrEqual(tiny.top);
+    expect(mark.bottom).toBeLessThanOrEqual(tiny.bottom);
+  });
+
   it("keeps the active broadcast status on a pane resized to the fallback minimum (#921)", async () => {
     const { app } = await opened();
     app.windowLayout.setSidebarForm("rail");

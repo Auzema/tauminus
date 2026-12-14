@@ -530,6 +530,31 @@
 .pane-dim .terminal-host {
   opacity: 0.62;
 }
+
+/* The percentage minimum of a nested split can leave less than one
+   terminal row below the controls. Keep the live marker on their left. */
+@container pane (height < 7rem) {
+  .broadcast-live {
+    inset: 0.25rem auto auto 0.25rem;
+    margin: 0;
+  }
+}
+
+/* When even the icon and the controls cannot share a row, keep a stripe
+   inside the left edge, clear of the buttons and the recording badge. */
+@container pane (height < 7rem) and (width < 7rem) {
+  .broadcast-live {
+    inset: 12% auto 12% 0;
+    padding: 0;
+    width: 0.25rem;
+    overflow: hidden;
+  }
+
+  .broadcast-live svg {
+    display: none;
+  }
+}
+
 .pane-size {
   opacity: 0;
   transition: opacity var(--tm-dur) var(--tm-ease);
