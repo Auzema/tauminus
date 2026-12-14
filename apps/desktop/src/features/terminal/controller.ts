@@ -576,7 +576,7 @@ export class TerminalController {
 
   readonly #fit = new FitAddon();
   readonly #search = new SearchAddon();
-  readonly #acks = new AckBatcher(ACK_THRESHOLD_BYTES);
+  #acks = new AckBatcher(ACK_THRESHOLD_BYTES);
   /** Output on its way to xterm.js, parsed in turns shared with other panes. */
   readonly #output: Lane;
   readonly #input: InputQueue;
@@ -799,8 +799,8 @@ export class TerminalController {
   /**
    * Parsed bytes not yet acknowledged to the backend: waiting for `open` to
    * resolve, for the ack in flight to finish, or for a retry after a failure.
-   * Never dropped, because a lost acknowledgement can leave the session
-   * paused for good.
+   * Keep credit until acknowledged or this open is retired. Losing credit
+   * can leave a live session paused for good.
    */
   #unacknowledged = 0;
   #ackInFlight = false;
@@ -1018,6 +1018,8 @@ export class TerminalController {
           if (!first.bytes) this.#outputEpochs.shift();
         }
         if (this.#asidePending && this.#onlyCurrentOutput()) this.#asidePending();
+        // Drain old output in order, but only credit the PTY that supplied it.
+        if (first?.epoch !== this.#openEpoch) return;
         this.#parsedBytes += bytes;
         const ready = this.#acks.add(bytes);
         if (ready > 0) {
@@ -4055,6 +4057,14 @@ export class TerminalController {
     // The backend counts output per session, from its first byte, which
     // may be parsed before `open` returns.
     this.#parsedBytes = 0;
+    // A cancelled Chat trust prompt keeps the original PTY and never opens a new one.
+    if (epoch > 1) {
+      clearTimeout(this.#ackRetry);
+      this.#ackRetry = undefined;
+      this.#acks = new AckBatcher(ACK_THRESHOLD_BYTES);
+      this.#unacknowledged = 0;
+      this.#ackInFlight = false;
+    }
     this.agentReady = false;
     this.agentResponded = false;
     this.#awaitingAgentResponse = false;
@@ -4465,15 +4475,18 @@ export class TerminalController {
     if (!session || this.#ackInFlight || this.#unacknowledged === 0 || this.#disposed) {
       return;
     }
+    const epoch = this.#openEpoch;
     const bytes = this.#unacknowledged;
     this.#unacknowledged = 0;
     this.#ackInFlight = true;
     session.acknowledge(bytes).then(
       () => {
+        if (epoch !== this.#openEpoch) return;
         this.#ackInFlight = false;
         this.#flushAcknowledgements();
       },
       (error: unknown) => {
+        if (epoch !== this.#openEpoch) return;
         this.#ackInFlight = false;
         if (isEndedSession(error)) {
           return;

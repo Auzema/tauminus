@@ -1333,6 +1333,170 @@ describe("TerminalController with TerminalView", () => {
       .toEqual([[ACK_THRESHOLD_BYTES]]);
   });
 
+  describe("Raw output credit across Chat handoff", () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "original" };
+    const receiver = { key, generation: "handoff" };
+
+    async function openRaw() {
+      const { sessions, controller } = setup({
+        spec: {
+          kind: "plain-agent",
+          hostId: null,
+          hostLabel: "This computer",
+          label: "Claude",
+          key,
+          conversation: { id: "conversation", cli: "claude-code", hostId: null },
+        },
+      });
+      await mount(controller);
+      sessions.resolveOpen();
+      await vi.waitUntil(() => controller.status.kind === "running");
+      const original = sessions.session;
+      const replacement = {
+        ...new FakeSessions().session,
+        id: 2,
+        agentKey: { ...key, runtimeId: "replacement" },
+      } satisfies TerminalSession;
+      const parse = async (length: number) => {
+        sessions.events.onOutput(bytes(length));
+        await vi.waitUntil(() => controller.outputSettled);
+      };
+      const resume = async () => {
+        const opening = controller.resumeFromChat(receiver);
+        sessions.resolveOpen(replacement);
+        await opening;
+        await controller.setChatInputLocked(false);
+      };
+      return { sessions, controller, original, replacement, parse, resume };
+    }
+
+    it("keeps the original PTY's partial batch when Chat trust is cancelled", async () => {
+      const { controller, original, parse } = await openRaw();
+      await parse(ACK_THRESHOLD_BYTES - 1);
+      await controller.setChatInputLocked(true);
+      await controller.setChatInputLocked(false);
+      expect(original.acknowledge).not.toHaveBeenCalled();
+      await parse(1);
+      expect(original.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+      expect(controller.sessionId).toBe(original.id);
+    });
+
+    it.each([
+      ["before", "B"],
+      ["after", "AB"],
+    ])(
+      "isolates a partial batch parsed %s the Raw replacement starts",
+      async (when, lastLine) => {
+        const { sessions, controller, original, replacement, parse } = await openRaw();
+        await controller.setChatInputLocked(true);
+        const retired = sessions.events;
+        const output = bytes(ACK_THRESHOLD_BYTES - 1);
+        output.set(bytesOf("\r\nA"), output.length - 3);
+        retired.onOutput(output);
+        // In the second case the scheduler still owns the old chunks when Raw reopens.
+        if (when === "before") await vi.waitUntil(() => controller.outputSettled);
+        const opening = controller.resumeFromChat(receiver);
+        expect(controller.status.kind).toBe("starting");
+        sessions.events.onOutput(bytesOf("B"));
+        await vi.waitUntil(() => controller.outputSettled);
+        const buffer = controller.terminal.buffer.active;
+        const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+        expect(line?.translateToString(true)).toBe(lastLine);
+        sessions.resolveOpen(replacement);
+        await opening;
+        await controller.setChatInputLocked(false);
+        retired.onExit(0, false);
+        expect(controller.status.kind).toBe("running");
+        expect(controller.sessionId).toBe(replacement.id);
+        expect(controller.outputSeen).toBe(1);
+        expect(replacement.acknowledge).not.toHaveBeenCalled();
+        await parse(ACK_THRESHOLD_BYTES - 1);
+        expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+        expect(original.acknowledge).not.toHaveBeenCalled();
+      },
+    );
+
+    it("discards early credit from a failed Raw open before retry", async () => {
+      const { sessions, controller, replacement, parse, resume } = await openRaw();
+      await controller.setChatInputLocked(true);
+      const failed = controller.resumeFromChat(receiver);
+      await parse(ACK_THRESHOLD_BYTES);
+      sessions.rejectOpen(new SessionCommandError({ code: "limit_reached", message: "No slot" }));
+      await expect(failed).rejects.toThrow("No slot");
+      expect(controller.status.kind).toBe("failed");
+      expect(controller.inputLocked).toBe(true);
+      await resume();
+      expect(controller.status.kind).toBe("running");
+      expect(replacement.acknowledge).not.toHaveBeenCalled();
+      await parse(ACK_THRESHOLD_BYTES);
+      expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+    });
+
+    it.each(["resolves", "rejects"])(
+      "keeps one replacement ACK in flight when the old one %s late",
+      async (outcome) => {
+        const { controller, original, replacement, parse, resume } = await openRaw();
+        const old = deferred();
+        const current = deferred();
+        original.acknowledge.mockImplementationOnce(async () => {
+          await old.promise;
+          if (outcome === "rejects") throw new Error("old IPC failed");
+        });
+        replacement.acknowledge.mockReturnValueOnce(current.promise);
+        await parse(ACK_THRESHOLD_BYTES);
+        await parse(ACK_THRESHOLD_BYTES);
+        expect(original.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+        await controller.setChatInputLocked(true);
+        await resume();
+        expect(replacement.acknowledge).not.toHaveBeenCalled();
+        await parse(ACK_THRESHOLD_BYTES);
+        expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+        await parse(ACK_THRESHOLD_BYTES);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          old.resolve();
+          await vi.advanceTimersByTimeAsync(101);
+          expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+          current.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(replacement.acknowledge.mock.calls).toEqual([
+            [ACK_THRESHOLD_BYTES],
+            [ACK_THRESHOLD_BYTES],
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("retires an already queued ACK retry when a new Raw PTY opens", async () => {
+      const { controller, original, replacement, parse, resume } = await openRaw();
+      const failedAck = deferred();
+      original.acknowledge.mockImplementationOnce(async () => {
+        await failedAck.promise;
+        throw new Error("IPC failed");
+      });
+      await parse(ACK_THRESHOLD_BYTES);
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        failedAck.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(logged).toHaveBeenCalledOnce();
+        await controller.setChatInputLocked(true);
+        await resume();
+        await vi.advanceTimersByTimeAsync(101);
+        expect(replacement.acknowledge).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        logged.mockRestore();
+      }
+      await parse(ACK_THRESHOLD_BYTES);
+      expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+      expect(original.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+    });
+  });
+
   it("never lets the terminal's own width size its pane", async () => {
     // A pane beside another in a row, as a split lays them out. If wide
     // content could push the pane wider, fit would add columns, the content
