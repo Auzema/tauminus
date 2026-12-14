@@ -100,15 +100,9 @@ pub(super) fn run(scenario: &str) {
         fixture.check_overlapping_turns(old, first);
         return;
     }
-    if matches!(
-        scenario,
-        "notes-pending-stop"
-            | "notes-split-paste"
-            | "wrapped-ctrl-u-overlap"
-            | "wrapped-ctrl-e-overlap"
-            | "wrapped-ctrl-e-utf8-overlap"
-            | "wrapped-ctrl-a-e-utf8-overlap"
-    ) {
+    if matches!(scenario, "notes-pending-stop" | "notes-split-paste")
+        || scenario.starts_with("wrapped-")
+    {
         fixture.check_pending_note(old, first);
         return;
     }
@@ -314,16 +308,8 @@ impl<'a> Handoff<'a> {
     fn resume_raw(&self, key: &Value, generation: &Value) -> Result<Value, Value> {
         let mut back = Self::channels();
         if self.scenario.starts_with("idle-ctrl-u")
-            || matches!(
-                self.scenario,
-                "wrapped-ctrl-u-overlap"
-                    | "wrapped-ctrl-e-overlap"
-                    | "wrapped-ctrl-e-utf8-overlap"
-                    | "wrapped-ctrl-a-e-utf8-overlap"
-                    | "escaped-enter-wrapped-ctrl-e"
-                    | "escaped-enter-wrapped-ctrl-e-utf8"
-                    | "escaped-enter-wrapped-ctrl-a-e-utf8"
-            )
+            || self.scenario.starts_with("wrapped-")
+            || self.scenario.starts_with("escaped-enter-wrapped-")
         {
             let cols = if self.scenario == "idle-ctrl-u-wide" {
                 160

@@ -421,9 +421,9 @@ impl Handoff<'_> {
         };
         let mut first_line = match self.scenario {
             "escaped-enter-wrapped-ctrl-e" => format!("{}q", "x".repeat(115)),
-            "escaped-enter-wrapped-ctrl-e-utf8" | "escaped-enter-wrapped-ctrl-a-e-utf8" => {
-                format!("{}é", "x".repeat(115))
-            }
+            "escaped-enter-wrapped-ctrl-e-utf8"
+            | "escaped-enter-wrapped-ctrl-a-e-utf8"
+            | "escaped-enter-wrapped-ctrl-a-left-e-utf8" => format!("{}é", "x".repeat(115)),
             "escaped-enter-cap-below" => "x".repeat(8190),
             "escaped-enter-cap-above" => "x".repeat(8191),
             _ => String::from("first line"),
@@ -492,7 +492,9 @@ impl Handoff<'_> {
     }
 
     fn wrapped_edit_keys(&self) -> &'static str {
-        if self.scenario.contains("-ctrl-a-e-") {
+        if self.scenario.contains("-ctrl-a-left-e-") {
+            "\x1b[D\x1b[D\x01\x1b[D\x05"
+        } else if self.scenario.contains("-ctrl-a-e-") {
             "\x1b[D\x1b[D\x01\x05"
         } else {
             "\x1b[D\x1b[D\x05"
@@ -747,7 +749,9 @@ impl Handoff<'_> {
                 return Some((format!("{}\x15\r", "x".repeat(117)), "x".repeat(116)));
             }
             "wrapped-ctrl-e-overlap" => 'q',
-            "wrapped-ctrl-e-utf8-overlap" | "wrapped-ctrl-a-e-utf8-overlap" => 'é',
+            "wrapped-ctrl-e-utf8-overlap"
+            | "wrapped-ctrl-a-e-utf8-overlap"
+            | "wrapped-ctrl-a-left-e-utf8-overlap" => 'é',
             _ => return None,
         };
         let prompt = format!("{}\\{last}", "x".repeat(115));

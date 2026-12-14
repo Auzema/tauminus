@@ -77,11 +77,21 @@ fn edit_symbol(ch: char) -> char {
     }
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum CursorState {
+    #[default]
+    Exact,
+    // After an unresolved Ctrl+A, cursor identifies only the logical line.
+    LineAnchor,
+    // With no hard breaks or clipped edges, arrows cannot leave that line.
+    SingleLineAnchor,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct RawDraft {
     symbols: String,
     cursor: usize,
-    unknown_home: bool,
+    cursor_state: CursorState,
     left_edge: Option<ClippedPrefix>,
     right_nonblank: Option<bool>,
     size: TerminalSize,
@@ -116,7 +126,7 @@ impl RawDraft {
     fn lose_position(&mut self, nonblank: bool) {
         self.symbols.clear();
         self.cursor = 0;
-        self.unknown_home = false;
+        self.cursor_state = CursorState::Exact;
         self.left_edge = Some(ClippedPrefix {
             nonblank,
             line_columns: None,
@@ -126,7 +136,7 @@ impl RawDraft {
     }
 
     fn discard_unresolved_home(&mut self) {
-        if self.unknown_home {
+        if self.cursor_state != CursorState::Exact {
             self.lose_position(self.nonblank());
         }
     }
@@ -168,6 +178,15 @@ impl RawDraft {
         }
         self.symbols.insert(self.cursor, symbol);
         self.cursor += symbol.len_utf8();
+    }
+
+    fn arrow(&mut self, action: char) {
+        match action {
+            'C' | 'D' if self.cursor_state == CursorState::SingleLineAnchor => {}
+            'D' => self.left(false),
+            'C' => self.right(),
+            _ => self.forget_prefix(),
+        }
     }
 
     fn left(&mut self, erase: bool) {
@@ -236,9 +255,15 @@ impl RawDraft {
     fn edit_row(&mut self, byte: u8) {
         let Some(target) = self.edit_target(byte == 0x05) else {
             if byte == 0x01 && self.edit_target(true).is_some() {
-                // Ctrl+A stays on the same logical line. Keep the cursor as a
-                // line anchor only until Ctrl+E resolves the exact position.
-                self.unknown_home = true;
+                // Classify once. Only Ctrl+E restores an exact cursor position.
+                self.cursor_state = if self.left_edge.is_none()
+                    && self.right_nonblank.is_none()
+                    && !self.symbols.contains('\n')
+                {
+                    CursorState::SingleLineAnchor
+                } else {
+                    CursorState::LineAnchor
+                };
             } else {
                 self.lose_position(self.nonblank());
             }
@@ -356,11 +381,7 @@ impl vte::Perform for RawDraft {
             return;
         }
         if std::mem::take(&mut self.application_cursor) {
-            match ch {
-                'D' => self.left(false),
-                'C' => self.right(),
-                _ => self.forget_prefix(),
-            }
+            self.arrow(ch);
         } else if ch == '\x7f' {
             self.left(true);
         } else {
@@ -374,8 +395,8 @@ impl vte::Perform for RawDraft {
         }
         self.application_cursor = false;
         match byte {
-            0x01 if self.unknown_home => return,
-            0x05 => self.unknown_home = false,
+            0x01 if self.cursor_state != CursorState::Exact => return,
+            0x05 => self.cursor_state = CursorState::Exact,
             _ => self.discard_unresolved_home(),
         }
         match byte {
@@ -419,11 +440,7 @@ impl vte::Perform for RawDraft {
             self.forget_prefix();
             return;
         }
-        match action {
-            'D' => self.left(false),
-            'C' => self.right(),
-            _ => self.forget_prefix(),
-        }
+        self.arrow(action);
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
@@ -538,7 +555,11 @@ mod tests {
 
     #[test]
     fn unresolved_home_only_preserves_the_unedited_logical_end() {
-        for prefix in [115, DRAFT_WINDOW + 1] {
+        for (prefix, after_arrow) in [
+            ("x".repeat(115), 0),
+            (format!("first\n{}", "x".repeat(115)), 1),
+            ("x".repeat(DRAFT_WINDOW + 1), 1),
+        ] {
             for (keys, expected) in [
                 ("\x05\r", 0),
                 ("\x01\x05\r", 0),
@@ -546,15 +567,39 @@ mod tests {
                 ("\x15\x05\r", 1),
                 ("\x7f\x05\r", 1),
                 ("q\x05\r", 1),
-                ("\x1b[C\x05\r", 1),
-                ("\x1b[D\x05\r", 1),
+                ("\x1b[C\x05\r", after_arrow),
+                ("\x1b[D\x05\r", after_arrow),
+                ("\x1bOD\x1bOC\x01\x05\x05\r", after_arrow),
+                ("\x1b[D\r", 1),
+                ("\x1b[Cq\x05\r", 1),
+                ("\x1b[D\x7f\x05\r", 1),
+                ("\x1b[D\x15\x05\r", 1),
+                ("\x1b[2D\x05\r", 1),
             ] {
                 let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
                 let mut parser = vte::Parser::default();
-                let line = format!("{}é\\\x01", "x".repeat(prefix));
+                let line = format!("{prefix}é\\\x01");
                 assert_eq!(draft.keys(&mut parser, line.as_bytes()), 0);
                 let submissions = draft.keys(&mut parser, keys.as_bytes());
-                assert_eq!(submissions, expected, "{prefix} {keys:?}");
+                assert_eq!(submissions, expected, "{} {keys:?}", prefix.len());
+                assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_arrows_keep_the_only_line_until_end_restores_the_cursor() {
+        let left = "\x1b[D".repeat(120);
+        let right = "\x1b[C".repeat(120);
+        for (tail, at_end, before_end) in [("é\\", 0, 1), ("\\é", 1, 0)] {
+            let keys = format!("{}{tail}\x01{left}\x01{right}\x1bOD\x05", "x".repeat(115));
+            for (finish, expected) in [("\r", at_end), ("\x1b[D\r", before_end)] {
+                let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
+                let mut parser = vte::Parser::default();
+                for byte in keys.as_bytes().chunks(1) {
+                    assert_eq!(draft.keys(&mut parser, byte), 0);
+                }
+                assert_eq!(draft.keys(&mut parser, finish.as_bytes()), expected);
                 assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
             }
         }

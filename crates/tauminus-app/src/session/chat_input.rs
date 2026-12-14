@@ -627,6 +627,10 @@ mod tests {
             ("é\\", "\x05\r", true),
             ("\\é", "\x01\x05\r", false),
             ("é\\", "\x01\x05\r", true),
+            ("\\é", "\x01\x1b[D\x05\r", false),
+            ("é\\", "\x01\x1b[D\x05\r", true),
+            ("\\é", "\x01\x1b[C\x05\r", false),
+            ("é\\", "\x01\x1b[C\x05\r", true),
             ("\\e\u{301}", "\x05\r", false),
             ("e\u{301}\\", "\x05\r", true),
         ] {
@@ -654,6 +658,33 @@ mod tests {
             assert!(input.raw_turn().is_none());
             input.acknowledge();
             assert!(input.raw_turn().is_some());
+        }
+    }
+
+    #[test]
+    fn wrapped_navigation_preserves_each_real_pending_stop() {
+        for (tail, submits) in [("é\\", false), ("\\é", true)] {
+            let input = ChatInput::new(TerminalSize::new(120, 38).unwrap());
+            let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
+            record("pending\r");
+            record(&"x".repeat(115));
+            record(tail);
+            record("\x1b[D\x1b[D\x01");
+            record("\x1b[D\x05\r");
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            input.replay_stop();
+            assert_eq!(input.raw_turn().is_none(), submits);
+            if submits {
+                input.acknowledge();
+            }
+            let idle = input.raw_turn().unwrap();
+            record("\x1b[200~row-end note\x1b[201~");
+            assert_eq!(input.raw_turn(), Some(idle));
+            record("\r");
+            assert!(input.raw_turn().is_none());
+            input.acknowledge();
+            assert!(input.raw_turn().is_some_and(|turn| turn != idle));
         }
     }
 

@@ -400,6 +400,7 @@ wrapped_prompt={
     "wrapped-ctrl-e-overlap":"x"*115+"\\q",
     "wrapped-ctrl-e-utf8-overlap":"x"*115+"\\é",
     "wrapped-ctrl-a-e-utf8-overlap":"x"*115+"\\é",
+    "wrapped-ctrl-a-left-e-utf8-overlap":"x"*115+"\\é",
 }.get(case)
 if wrapped_prompt is not None and body=="wait for note check":
     held=json.loads(pathlib.Path("held-stop.json").read_text())
@@ -556,6 +557,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "escaped-enter-wrapped-ctrl-e",
         "escaped-enter-wrapped-ctrl-e-utf8",
         "escaped-enter-wrapped-ctrl-a-e-utf8",
+        "escaped-enter-wrapped-ctrl-a-left-e-utf8",
         "idle-empty-enter",
         "idle-feff-enter",
         "idle-ctrl-u",
@@ -566,6 +568,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "wrapped-ctrl-e-overlap",
         "wrapped-ctrl-e-utf8-overlap",
         "wrapped-ctrl-a-e-utf8-overlap",
+        "wrapped-ctrl-a-left-e-utf8-overlap",
         "idle-ctrl-u-at-limit",
         "idle-ctrl-u-clipped",
         "idle-ctrl-u-second-line",
