@@ -86,14 +86,26 @@ for (const side of ["left", "right"] as const) {
   test(`opening a named workspace sends the next command to its saved ${side} pane`, async ({
     page,
   }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.keyboard.press("Control+Shift+D");
     const selected = side === "left" ? 0 : 1;
+    const separator = page.getByRole("separator", { name: "Resize panes side by side" });
+    await expect(separator).toHaveAttribute("aria-valuenow", "50");
+    await separator.press(side === "left" ? "ArrowLeft" : "ArrowRight");
+    const width = side === "left" ? "45" : "55";
+    await expect(separator).toHaveAttribute("aria-valuenow", width);
     await panes(page).nth(selected).locator(".xterm-screen").click();
     await commandPalette(page).run("Save workspace as");
     const save = page.getByRole("dialog", { name: "Save workspace as" });
     await save.getByRole("textbox", { name: "Workspace name" }).fill("split workspace");
     await save.getByRole("button", { name: "Save", exact: true }).click();
     await expect(save).toHaveCount(0);
+    await separator.press(side === "left" ? "ArrowRight" : "ArrowLeft");
+    await expect(separator).toHaveAttribute("aria-valuenow", "50");
+    await panes(page)
+      .nth(1 - selected)
+      .locator(".xterm-screen")
+      .click();
     await page.keyboard.press("Control+Shift+T");
     await expect(tabs(page)).toHaveCount(2);
     await commandPalette(page).run("Open workspace");
@@ -102,6 +114,7 @@ for (const side of ["left", "right"] as const) {
     await expect(open).toHaveCount(0);
     await expect(tabs(page)).toHaveCount(1);
     await expect(panes(page)).toHaveCount(2);
+    await expect(separator).toHaveAttribute("aria-valuenow", width);
     await expect(screenOf(panes(page).nth(selected))).toContainText("$");
     await typeIn(page, "restored-input");
     await expect(screenOf(panes(page).nth(selected))).toContainText(

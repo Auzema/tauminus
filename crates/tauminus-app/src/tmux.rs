@@ -424,6 +424,14 @@ enum PaneCommand {
     },
 }
 
+/// Only one task sleeps per client. Showing a pane cancels the pending
+/// deadline without spawning a second sleeper on the next close.
+#[derive(Default)]
+struct DetachGrace {
+    deadline: Option<tokio::time::Instant>,
+    sleeping: bool,
+}
+
 /// Every access to the tracking maps (`windows`, `panes`, `extras`) and what it
 /// holds while it acts. A map is read to find something and then acted on in
 /// the same step, or the thing acted on is held (an `Arc`, a pin) so that its
@@ -472,8 +480,8 @@ struct Control {
     shown: AtomicBool,
     /// The windows were listed at start: listings before that are its own.
     started: AtomicBool,
-    /// A detach is waiting out its grace.
-    grace: AtomicBool,
+    /// Serializes showing a pane with arming and expiring the detach timer.
+    grace: StdMutex<DetachGrace>,
     /// The person detached it. The client ends when tmux says so, a round
     /// trip later, and until then its key is free for the next attach.
     closing: AtomicBool,
@@ -525,7 +533,7 @@ impl Control {
             terminator: Box::new(Nothing),
             shown: AtomicBool::new(false),
             started: AtomicBool::new(true),
-            grace: AtomicBool::new(false),
+            grace: StdMutex::default(),
             closing: AtomicBool::new(false),
             attach_seq: Arc::default(),
             total: AtomicUsize::new(0),
@@ -593,6 +601,7 @@ impl Drop for PanePin {
         // sink is undone first.
         if state.pins == 0 && matches!(state.life.life, Life::Pinned | Life::Attaching) {
             let began = state.life.life == Life::Attaching;
+            let client = std::mem::take(&mut state.attaching_client);
             let effects = transition(&mut state, Event::AttachFailed);
             if began {
                 state.phase = Phase::Hidden;
@@ -606,6 +615,10 @@ impl Drop for PanePin {
             if began {
                 self.0.ready.notify_one();
                 self.0.released.notify_waiters();
+                // A cancelled showing has no session terminator to start its grace.
+                if let Some(control) = client.upgrade() {
+                    control.nothing_shown();
+                }
             }
             if effects.contains(&Effect::Pause) {
                 let _ = self.2.try_send(Outgoing::Pane {
@@ -651,6 +664,9 @@ struct PaneState {
     /// Attaches that hold this pane: eviction never drops a pane with any, so
     /// the pane an attach looked up is the one its reader finds.
     pins: usize,
+    /// A waiting attach can be the last pin dropped after cancellation.
+    /// Keep the client on the shared pane so that pin can restart the grace.
+    attaching_client: Weak<Control>,
     /// Where the pane is in being shown, and the generation the commands that
     /// act on it carry: see `pane_life`.
     life: LifeState,
@@ -743,7 +759,7 @@ impl TmuxSessions {
             terminator: stream.terminator,
             shown: AtomicBool::new(false),
             started: AtomicBool::new(false),
-            grace: AtomicBool::new(false),
+            grace: StdMutex::default(),
             closing: AtomicBool::new(false),
             attach_seq: Arc::default(),
             total: AtomicUsize::new(0),
@@ -975,8 +991,7 @@ impl TmuxSessions {
         let tagged = control.pane_is_tagged(pane).await;
         // A slot first: a full table leaves the pane as it was.
         let slot = self.sessions.reserve()?;
-        let (epoch, generation) = Self::begin(&shared)?;
-        control.shown.store(true, Ordering::Relaxed);
+        let (epoch, generation) = control.begin_showing(&shared)?;
         self.handoff(HandoffStep::Capturing).await;
         let (events_tx, events) = mpsc::channel(64);
         let (input, inputs) = mpsc::channel(64);
@@ -1055,7 +1070,7 @@ impl TmuxSessions {
     /// The attach takes the pane: it must be hidden, held by this attach and
     /// not ended. Returns the showing's epoch and the generation its commands
     /// carry.
-    fn begin(shared: &Pane) -> Result<(u64, u64), TmuxError> {
+    fn begin(shared: &Pane, client: Weak<Control>) -> Result<(u64, u64), TmuxError> {
         let mut state = lock(&shared.state);
         if state.phase != Phase::Hidden || state.ended.is_some() {
             return Err(TmuxError::NoSuchPane);
@@ -1066,6 +1081,7 @@ impl TmuxSessions {
             return Err(TmuxError::NoSuchPane);
         }
         transition(&mut state, Event::Begin);
+        state.attaching_client = client;
         state.phase = Phase::Capturing;
         state.cursor = None;
         state.capture_paste = None;
@@ -1834,34 +1850,83 @@ impl Control {
             .pop()
     }
 
-    /// What to do once no pane is shown. With no window left in tmux there
-    /// is nothing to show: the client detaches now. With windows left, a
-    /// tab may be about to show another one (a window closed on the host, or
-    /// a switch in progress), so the client stays for [`UNSEEN_GRACE`] and
-    /// detaches then only if still nothing is shown. O(1).
+    /// Invalidate the previous close before publishing the new showing to
+    /// expiry. A failed claim leaves the existing deadline intact.
+    fn begin_showing(self: &Arc<Self>, pane: &Pane) -> Result<(u64, u64), TmuxError> {
+        let mut grace = lock(&self.grace);
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(TmuxError::Ended);
+        }
+        let showing = TmuxSessions::begin(pane, Arc::downgrade(self))?;
+        grace.deadline = None;
+        self.shown.store(true, Ordering::Relaxed);
+        Ok(showing)
+    }
+
+    /// Called after a pane or window has gone away. Only a successful
+    /// showing between closes starts a new period. Lock order is grace,
+    /// windows or panes, then pane state. No lock survives an await.
     fn nothing_shown(self: &Arc<Self>) {
+        let mut grace = lock(&self.grace);
+        if self.closing.load(Ordering::SeqCst) || self.shows_any() {
+            return;
+        }
         if lock(&self.windows).is_empty() {
-            self.send(TmuxCommand::Detach);
+            self.detach_unseen(&mut grace);
             return;
         }
-        if self.grace.swap(true, Ordering::AcqRel) {
+        if grace.deadline.is_some() {
             return;
         }
-        let control = Arc::downgrade(self);
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            self.grace.store(false, Ordering::Release);
-            self.send(TmuxCommand::Detach);
+            self.detach_unseen(&mut grace);
             return;
         };
+        let mut deadline = tokio::time::Instant::now() + UNSEEN_GRACE;
+        grace.deadline = Some(deadline);
+        if grace.sleeping {
+            return;
+        }
+        grace.sleeping = true;
+        let control = Arc::downgrade(self);
         runtime.spawn(async move {
-            tokio::time::sleep(UNSEEN_GRACE).await;
-            if let Some(control) = control.upgrade() {
-                control.grace.store(false, Ordering::Release);
-                if !control.shows_any() {
-                    control.send(TmuxCommand::Detach);
+            loop {
+                tokio::time::sleep_until(deadline).await;
+                let Some(client) = control.upgrade() else {
+                    return;
+                };
+                let mut grace = lock(&client.grace);
+                if let Some(later) = grace.deadline
+                    && later > deadline
+                {
+                    deadline = later;
+                    continue;
                 }
+                grace.sleeping = false;
+                // A new showing cancels the old deadline before it can be
+                // hidden again. An expiry in that gap must do nothing.
+                if grace.deadline.is_some() && !client.shows_any() {
+                    client.detach_unseen(&mut grace);
+                }
+                return;
             }
         });
+    }
+
+    /// Called with the same lock that admits the next showing. After a
+    /// detach has been queued, the next tab must use a fresh client.
+    fn detach_unseen(&self, grace: &mut DetachGrace) {
+        grace.deadline = None;
+        if !self.closing.swap(true, Ordering::SeqCst)
+            && self
+                .outgoing
+                .try_send(Outgoing::Command(TmuxCommand::Detach, None))
+                .is_err()
+        {
+            // A full queue cannot accept a detach. End the stalled client
+            // just as an explicit detach does.
+            self.terminator.terminate();
+        }
     }
 
     /// Whether any pane is shown; the client detaches when the last is
@@ -2260,7 +2325,6 @@ impl Reader {
     /// hold window sizes, and no tab is left to detach it from.
     fn detach_if_unseen(&mut self, control: &Control) {
         if control.shown.load(Ordering::Relaxed)
-            && !control.shows_any()
             && let Some(arc) = self.control.upgrade()
         {
             arc.nothing_shown();
@@ -2783,8 +2847,9 @@ struct PaneTerminator {
     control: Weak<Control>,
 }
 
-impl Terminator for PaneTerminator {
-    fn terminate(&self) {
+impl PaneTerminator {
+    /// Hide the pane and queue its pause before checking for other panes.
+    fn hide(&self) {
         let (effects, generation) = {
             let mut state = lock(&self.pane.state);
             state.phase = Phase::Hidden;
@@ -2798,15 +2863,20 @@ impl Terminator for PaneTerminator {
         self.pane.ready.notify_one();
         self.pane.released.notify_waiters();
         self.pane.confirmed.notify_waiters();
+        if effects.contains(&Effect::Pause)
+            && let Some(control) = self.control.upgrade()
+        {
+            // A later claim invalidates the old generation's pause.
+            control.queue(self.id, generation, PaneCommand::Pause);
+        }
+    }
+}
+
+impl Terminator for PaneTerminator {
+    fn terminate(&self) {
+        self.hide();
         if let Some(control) = self.control.upgrade() {
-            // Paused for the generation the detach made: a claim since makes
-            // it stale, and it is dropped.
-            if effects.contains(&Effect::Pause) {
-                control.queue(self.id, generation, PaneCommand::Pause);
-            }
-            if !control.shows_any() {
-                control.nothing_shown();
-            }
+            control.nothing_shown();
         }
     }
 }

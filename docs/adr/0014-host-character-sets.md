@@ -1,6 +1,6 @@
 # ADR 0014: Character sets per host
 
-- Status: accepted
+- Status: accepted, amended 2026-12-14 (the prod guard is deferred to #814)
 - Date: 2026-10-23
 
 ## Context
@@ -46,3 +46,10 @@ output shows them as U+FFFD, and typed ones are sent as `_`.
 - The prod guard and the history see what was typed; a host whose set
   cannot hold a character receives `_` in its place.
 - A UTF-8 host costs nothing: bytes pass through as they are.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-14. Issue #815 (PR #818) took the prod guard out of the
+first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back. Until then
+no guard reads the decoded text; the history still does, and the rest of
+this ADR stands.

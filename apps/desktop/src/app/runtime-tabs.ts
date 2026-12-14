@@ -19,7 +19,7 @@
 //      it showed before (the backend reads it back from tmux).
 
 import { SessionCommandError } from "@/ipc/index.ts";
-import type { TerminalController } from "@/features/terminal/controller.ts";
+import type { TerminalController, TerminalRuntimeEvents } from "@/features/terminal/controller.ts";
 import type { TaskCheckoutSelection } from "@/ipc/projects.ts";
 import type { AgentKeyView } from "@/ipc/agents.ts";
 import type { ConversationSpec } from "@/ipc/workspaces.ts";
@@ -32,7 +32,6 @@ import type {
   PromptHandler,
   RuntimeAttached,
   RuntimeClient,
-  RuntimeEvents,
   SessionKeyView,
   SessionSpec,
   TabWindowView,
@@ -539,7 +538,7 @@ export class RuntimeTabs {
   }
 
   /** What a pane that opens a session hears. */
-  events(paneId: PaneId, spec: RuntimeSpec | RuntimeNewSpec): RuntimeEvents {
+  events(paneId: PaneId, spec: RuntimeSpec | RuntimeNewSpec): TerminalRuntimeEvents {
     // The control client belongs to the session's record from the moment it
     // attached. Switching the window bar replaces the pane that opened it, so
     // later changes are found through the record and never through the pane.
@@ -549,10 +548,19 @@ export class RuntimeTabs {
     // replacement may attach in between: what an old client says is applied
     // only while it is still the record's own, never to the replacement.
     let control: number | undefined;
+    let restoringFocus: Promise<void> | undefined;
     return {
+      get restoringFocus() {
+        return restoringFocus;
+      },
       attached: (info) => {
         control = info.path === "control" ? info.control : undefined;
         owned = this.#attached(paneId, spec, info);
+        // A PTY contributes no window key, but can be the last session to
+        // confirm the set of windows in a mixed named tab.
+        restoringFocus = this.#host.workspace
+          .restoreWindowRatios(paneId, (pane) => this.windowKey(pane))
+          .catch((error: unknown) => this.#host.notify(String(error)));
       },
       // The opening pane keeps the identity itself, for its retry.
       created: () => undefined,
@@ -580,6 +588,23 @@ export class RuntimeTabs {
   #owns(record: Record): boolean {
     for (const known of this.#byKey.values()) if (known === record) return true;
     return false;
+  }
+
+  /** Use the verified window, including the primary pane whose spec only holds the session. */
+  windowKey(paneId: PaneId): string | undefined {
+    const record = this.#recordOf(paneId);
+    if (record?.control === undefined) return undefined;
+    for (const [window, pane] of record.shown) {
+      if (pane === paneId)
+        return JSON.stringify([
+          record.hostId,
+          record.key.instance,
+          record.key.runtimeId,
+          record.witness,
+          window,
+        ]);
+    }
+    return undefined;
   }
 
   /** Whether `paneId` is an extra control-mode window split beside the session's primary pane. */

@@ -126,6 +126,7 @@ async fn save(path: &Path, host: &HostId) {
             tab: tab_id.clone(),
         });
         doc.tabs.push(SavedTab {
+            window_ratios: BTreeMap::new(),
             id: tab_id,
             title: record.session.name,
             host: key.host,

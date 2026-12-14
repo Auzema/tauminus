@@ -14,7 +14,7 @@ it install a build owns every server it reaches. Releases are built by
 
 ## Decision
 
-`tauri-plugin-updater` 2.14.0 reads `latest.json` from the latest
+`tauri-plugin-updater` 2.14 (2.14.1 in `Cargo.lock`) reads `latest.json` from the latest
 GitHub release, over HTTPS only. A bundle installs only when its
 minisign signature checks against the public key in `tauri.conf.json`
 and names the version `latest.json` announces (`requireSignedVersion`),

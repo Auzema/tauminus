@@ -1,6 +1,6 @@
 # ADR 0003: Workspace layout and project tooling
 
-- Status: accepted
+- Status: accepted, amended 2026-11-30, 2026-12-03, 2026-12-04, 2026-12-11 (the guard rules and the helper's broker and check modes are deferred to #814), 2026-12-12 and 2026-12-13
 - Date: 2026-10-21
 
 ## Context
@@ -9,8 +9,8 @@ The skeleton fixes choices that are expensive to change later: crate
 boundaries, how ports are expressed in Rust, how IPC types reach TypeScript,
 and which tools gate a pull request. Generic clean-architecture advice and
 current Rust and TypeScript practice disagree in a few places. Each choice
-below was checked against official docs and against Tauri, Zed, GitButler,
-Yaak, Cap, ruff, and uv as they stood on 2026-10-21.
+below was checked against the official docs of its tools as they stood on
+2026-10-21, and states its reason.
 
 ## Decisions
 
@@ -18,8 +18,9 @@ Yaak, Cap, ruff, and uv as they stood on 2026-10-21.
 
 `tauminus-domain` and `tauminus-app` are separate crates. Adapters split by
 subsystem (`tauminus-pty`, later `tauminus-ssh` and `tauminus-store`), not
-into a single `adapters` crate. GitButler, Yaak, and Zed split by subsystem;
-none of them uses one crate per layer. Each extra crate costs link time and
+into a single `adapters` crate. A crate per subsystem keeps each driver in
+the one crate that uses it, so `deny.toml` can ban it everywhere else; one
+`adapters` crate would let every adapter reach every driver. Each extra crate costs link time and
 manifest upkeep, so a crate exists only where a boundary needs enforcing.
 
 ### Ports as bounded channels
@@ -33,9 +34,9 @@ plain synchronous trait.
 ### Wire types live in the desktop shell
 
 Domain types carry no serde or specta derives. `apps/desktop/src-tauri/src/ipc.rs`
-defines DTOs and converts at the boundary. Yaak and Cap put derives on model
-types instead; we accept a little duplication to keep the domain free of
-framework types.
+defines DTOs and converts at the boundary. Derives on the domain types would
+save that copy, but would make the domain depend on serde and specta; we
+accept a little duplication to keep the domain free of framework types.
 
 ### Typed IPC with tauri-specta
 
@@ -142,8 +143,7 @@ only on the serialization contract at this boundary.
 - pnpm 12 workspace, versions pinned exactly.
 - TypeScript 7.0 for type checking. TS 7 ships no compiler API, so
   `typescript-eslint` cannot run; oxlint with type-aware rules (via
-  `oxlint-tsgolint`) and oxfmt replace ESLint and Prettier, as in
-  `create-vite` and GitButler.
+  `oxlint-tsgolint`) and oxfmt replace ESLint and Prettier.
 - The React Compiler rules load from `eslint-plugin-react-hooks` as an oxlint
   JS plugin.
 - Vitest 5 with two projects: Node for pure logic, Chromium through Playwright

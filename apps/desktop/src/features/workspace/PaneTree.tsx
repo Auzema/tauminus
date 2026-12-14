@@ -22,7 +22,7 @@ import type { SessionSpec } from "@/ipc/index.ts";
 import { AgentPaneView } from "@/app/AgentPaneView.tsx";
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
-import { Close, Maximize, Restore } from "@/design/icons.tsx";
+import { BroadcastIcon, Close, Maximize, Restore } from "@/design/icons.tsx";
 import { type PaneAttention, mostUrgent } from "@/features/terminal/activity.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { TerminalView } from "@/features/terminal/TerminalView.tsx";
@@ -524,6 +524,7 @@ function TerminalPane({
         fills ? "absolute inset-0 z-10" : "relative h-full",
         hidden && "invisible",
         split && !focused && !fills && "pane-dim",
+        broadcasting && "[container:pane_/size]",
         // Outline the pane whose sharing options are being previewed.
         sharePreview &&
           "after:pointer-events-none after:absolute after:inset-0 after:z-[3] after:rounded-[inherit] after:border after:border-[var(--tm-share)]",
@@ -538,10 +539,28 @@ function TerminalPane({
         <span
           data-testid="broadcast-badge"
           data-block-obstacle
-          className="pointer-events-none absolute top-2 right-3 z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold text-black"
+          className={cx(
+            "pointer-events-none absolute z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-black",
+            !fills && "broadcast-live",
+            // Leave the controls' row clear. In a narrow split the badge
+            // fits below REC instead of beside it.
+            split && (onMaximize || onClosePane)
+              ? cx(
+                  sharePreview ? "top-16 pointer-coarse:top-20" : "top-9 pointer-coarse:top-13",
+                  "right-16 @max-[12rem]/pane:right-1 @max-[12rem]/pane:mt-6",
+                )
+              : "top-2 right-3",
+          )}
         >
           {/* The panes it types to are hidden, so it types to none. */}
-          {fills ? "Broadcast paused" : "Broadcast"}
+          {fills ? (
+            "Broadcast paused"
+          ) : (
+            <>
+              <span className="@max-[11.5rem]/pane:sr-only">Broadcast</span>
+              <BroadcastIcon className="hidden @max-[11.5rem]/pane:block" />
+            </>
+          )}
         </span>
       )}
       <AgentPaneView paneId={paneId} controller={controller}>

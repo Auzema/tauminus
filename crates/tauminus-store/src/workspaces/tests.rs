@@ -10,6 +10,8 @@ fn every_kind() -> PaneTree {
     port.flow = SerialFlow::Hardware;
     port.encoding = Encoding::Koi8R;
     PaneTree::Split {
+        desktop_sizes: vec![37.0, 63.0],
+        phone_sizes: vec![72.0, 28.0],
         focused_child: 1,
         direction: Direction::Row,
         sizes: vec![30.0, 70.0],
@@ -18,6 +20,8 @@ fn every_kind() -> PaneTree {
                 folder: Some("/srv/api".into()),
             }),
             PaneTree::Split {
+                desktop_sizes: vec![10.0, 20.0, 30.0, 40.0],
+                phone_sizes: Vec::new(),
                 focused_child: 2,
                 direction: Direction::Column,
                 sizes: vec![1.0, 1.0, 1.0, 1.0],
@@ -45,6 +49,53 @@ fn every_kind_of_pane_round_trips() {
     let tree = every_kind();
     let text = JsonPaneTrees.encode(&tree);
     assert_eq!(JsonPaneTrees.decode(&text).unwrap(), tree);
+}
+
+#[test]
+fn projected_shares_round_trip_without_serializing_a_window_list() {
+    let tree = PaneTree::pane(PaneLaunch::Local { folder: None });
+    let key = format!(r#"{}:[0,["row",0,1]]:desktop:0"#, "b".repeat(64));
+    let ratios = WindowRatios::from([(key, vec![37.0, 63.0])]);
+    let text = JsonPaneTrees.encode_with_ratios(&tree, &ratios);
+    assert_eq!(
+        JsonPaneTrees.decode_with_ratios(&text).unwrap(),
+        (tree.clone(), ratios)
+    );
+    let bad = text.replace("[37.0,63.0]", "[null,63.0]");
+    assert_eq!(
+        JsonPaneTrees.decode_with_ratios(&bad).unwrap(),
+        (tree, WindowRatios::new())
+    );
+}
+
+#[test]
+fn missing_or_malformed_split_sizes_still_open_the_same_panes() {
+    for field in ["", r#""sizes": [null, 50],"#, r#""sizes": "wide","#] {
+        let text = format!(
+            r#"{{"version":1,"tree":{{"split":{{
+            "direction":"row","focusedChild":1,{field}
+            "desktopSizes":[40,"bad"],"phoneSizes":[70,30],
+            "children":[{{"pane":{{"kind":"local"}}}},{{"pane":{{"kind":"local"}}}}]
+        }}}}}}"#
+        );
+        let tree = JsonPaneTrees.decode(&text).unwrap().check().unwrap();
+        let PaneTree::Split {
+            sizes,
+            desktop_sizes,
+            phone_sizes,
+            children,
+            focused_child,
+            ..
+        } = tree
+        else {
+            panic!("lost the split");
+        };
+        assert_eq!(sizes, [1.0, 1.0]);
+        assert_eq!(desktop_sizes, [] as [f64; 0]);
+        assert_eq!(phone_sizes, [70.0, 30.0]);
+        assert_eq!(children.len(), 2);
+        assert_eq!(focused_child, 1);
+    }
 }
 
 #[test]
@@ -315,6 +366,8 @@ fn a_split_saved_with_the_removed_tmux_transport_keeps_its_siblings_and_ratios()
     assert_eq!(
         tree,
         PaneTree::Split {
+            desktop_sizes: Vec::new(),
+            phone_sizes: Vec::new(),
             focused_child: 0,
             direction: Direction::Row,
             sizes: vec![25.0, 50.0, 25.0],
@@ -324,6 +377,8 @@ fn a_split_saved_with_the_removed_tmux_transport_keeps_its_siblings_and_ratios()
                 }),
                 unavailable.clone(),
                 PaneTree::Split {
+                    desktop_sizes: Vec::new(),
+                    phone_sizes: Vec::new(),
                     focused_child: 0,
                     direction: Direction::Column,
                     sizes: vec![1.0, 3.0],

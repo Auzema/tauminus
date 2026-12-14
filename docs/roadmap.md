@@ -3,7 +3,10 @@
 Two parts. The first is the plan for the rebuild, eleven milestones in
 [EPIC #91](https://github.com/KKloudTarus/tauminus/issues/91). The second is
 the record of v0.1 to v0.5, which shipped the terminal and SSH client the
-rebuild starts from. What each feature does is in [spec.md](spec.md), and
+rebuild starts from. Those v0.1 to v0.5 were internal milestones on `main`,
+never tagged or published. The first published release is
+[v0.1.0](https://github.com/KKloudTarus/tauminus/releases/tag/v0.1.0), the
+rebuild, on 2026-12-13. What each feature does is in [spec.md](spec.md), and
 [plan/requirements.md](plan/requirements.md) lists its requirement ids. Open
 technical risks are in [feature-parity.md](feature-parity.md).
 
@@ -17,7 +20,8 @@ a user can use. Code the new design does not need is deleted along the way
 
 [Tauminus v0.1.0](https://github.com/KKloudTarus/tauminus/releases/tag/v0.1.0)
 shipped on 2026-12-13. Two M11 issues stayed open for final cleanup and
-verification across platforms.
+verification across platforms. The post-release issues are listed in
+[plan/issues.md](plan/issues.md#release-and-follow-ups).
 
 - Plan, decisions log D1 to D61, target architecture and coverage: [plan/epic.md](plan/epic.md).
 - Plan ids (`M3-06`) mapped to issue numbers: [plan/issues.md](plan/issues.md).
@@ -47,8 +51,9 @@ passed on the release commit. [Final cleanup](https://github.com/KKloudTarus/tau
 still needs the comparison audit. The [three-platform demo and mixed-load
 report](https://github.com/KKloudTarus/tauminus/issues/231) remain open.
 
-Requirements deferred on purpose are tracked in
-[#233](https://github.com/KKloudTarus/tauminus/issues/233) and listed in
+Requirements deferred on purpose were tracked in
+[#233](https://github.com/KKloudTarus/tauminus/issues/233), closed on
+2026-12-09, and are listed with their current owner issues in
 [plan/epic.md](plan/epic.md#requirements-deferred-on-purpose). Issue
 [#815](https://github.com/KKloudTarus/tauminus/issues/815) takes the prod guard
 out of the first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back.
@@ -62,11 +67,11 @@ comes last. [EPIC plan, section 5](plan/epic.md#5-roadmap-after-the-epic)
 
 | Epic | What it adds | Release status |
 |---|---|---|
-| Always-on daemon, relay and native phone apps | A daemon on the host that keeps work going with no client attached, an end-to-end encrypted relay with pairing by QR code, iOS and Android apps, several devices in one session, agent sleep, phone approvals | The daemon, relay, native phone apps and live terminal sharing are scheduled after the first release. [Device workflows](https://github.com/KKloudTarus/tauminus/issues/810) · [Hosting decision](adr/0039-hosted-services.md) |
-| Worktrees and the task loop | A Git worktree per task on any host, fan-out of one prompt to several agents, the `tauminus` command for agents, drafted commits and pull requests, GitHub and Linear issues | You can create task worktrees and review fast-forward merges, pushes and conflict resolutions on this computer or a saved SSH host. [Worker prompt delivery](https://github.com/KKloudTarus/tauminus/issues/851) and comparison remain open. Manual GitHub and Linear integration follows the release. [Task loop](https://github.com/KKloudTarus/tauminus/issues/689) · [Forge follow-up](https://github.com/KKloudTarus/tauminus/issues/809) |
-| Chat view and the in-app browser | A chat view per agent session as a second process, a browser with Design Mode, an emulator view, PDF preview | PDF preview is on `main`. The remaining CLI/Chat, Design Mode and emulator work follows the release. [Workbench follow-up](https://github.com/KKloudTarus/tauminus/issues/811) |
-| Hub, teams and automations | Team vaults served by the Hub, roles, SSO, provisioning, team session logs, live sharing, supervised automations, export and backup | The team protocol is on `main`. The team Hub and its independent deployment check remain open. External events and scheduled agent runs follow the release. [Team protocol](adr/0034-team-vaults.md) · [Hub checklist](https://github.com/KKloudTarus/tauminus/issues/692) · [Automations](https://github.com/KKloudTarus/tauminus/issues/808) |
-| Cloud machines and the hosted offering | A cloud VM per worktree through the user's own cloud tools, the hosted relay, Hub and managed VMs | Worktree VM provisioning and managed VM support have merged. The Hub and relay track their own encryption checks. [Cloud implementation](https://github.com/KKloudTarus/tauminus/pull/766) · [Scope decision](https://github.com/KKloudTarus/tauminus/issues/694#issuecomment-7596623983) |
+| Always-on daemon, relay and native phone apps | A daemon on the host that keeps work going with no client attached, an end-to-end encrypted relay with pairing by QR code, iOS and Android apps, several devices in one session, agent sleep, phone approvals | The daemon, relay, native phone apps and live terminal sharing are scheduled after the first release. See [device workflows](https://github.com/KKloudTarus/tauminus/issues/810) and the [hosting decision](adr/0039-hosted-services.md). |
+| Worktrees and the task loop | A Git worktree per task on any host, fan-out of one prompt to several agents, the `tauminus` command for agents, drafted commits and pull requests, GitHub and Linear issues | You can create task worktrees and review fast-forward merges, pushes and conflict resolutions on this computer or a saved SSH host. [Worker prompt delivery](https://github.com/KKloudTarus/tauminus/issues/851) and comparison remain open. Manual GitHub and Linear integration follows the release. See the [task loop](https://github.com/KKloudTarus/tauminus/issues/689) and the [forge follow-up](https://github.com/KKloudTarus/tauminus/issues/809). |
+| Chat view and the in-app browser | A chat view per agent session as a second process, a browser with Design Mode, an emulator view, PDF preview | PDF preview shipped in v0.1.0. The remaining CLI/Chat, Design Mode and emulator work follows the release in the [workbench follow-up](https://github.com/KKloudTarus/tauminus/issues/811). |
+| Hub, teams and automations | Team vaults served by the Hub, roles, SSO, provisioning, team session logs, live sharing, supervised automations, export and backup | The team protocol is on `main`. The team Hub and its independent deployment check remain open. External events and scheduled agent runs follow the release. See the [team protocol](adr/0034-team-vaults.md), the [Hub checklist](https://github.com/KKloudTarus/tauminus/issues/692) and [automations](https://github.com/KKloudTarus/tauminus/issues/808). |
+| Cloud machines and the hosted offering | A cloud VM per worktree through the user's own cloud tools, the hosted relay, Hub and managed VMs | Worktree VM provisioning and managed VM support have merged. The Hub and relay track their own encryption checks. See the [cloud implementation](https://github.com/KKloudTarus/tauminus/pull/766) and the [scope decision](https://github.com/KKloudTarus/tauminus/issues/694#issuecomment-7596623983). |
 
 Rules that apply to every epic and version:
 
@@ -90,6 +95,9 @@ Two v0.5 items stay open. The rebuild does not touch them
 - [ ] Native keys bound to the Secure Enclave (signed builds, data protection keychain) and to Windows Hello (NCrypt, Passport provider), each after a spike on real hardware (moved from v0.4: ADR 0028)
 
 ## Shipped: v0.1 to v0.5
+
+These versions were internal milestones of the client before the rebuild.
+None was tagged or published, and none is the v0.1.0 release of 2026-12-13.
 
 Each version below shipped with its exit criteria met on Linux, macOS and
 Windows in CI, unless an item names a platform. Notes in parentheses say what
@@ -241,7 +249,7 @@ Goal: recording, automation and hardware keys. Shipped.
 - [x] Autocomplete from forked Fig specs for bash and zsh hosts whose shell marks its prompt (OSC 133)
 - [x] Password suggestion at detected prompts from identities
 - [x] ~~AI assistant, off by default: text to command, explain error; user key or local model; every command passes the prod guard~~ Removed in the rebuild (EPIC #91, issue #95); see [ADR 0022](adr/0022-ai-assistant.md).
-- [x] `tmux` control mode: `tmux` windows as native tabs (tmux 3.2+, one pane per window; M4 reshapes the attach paths, ADR 0044 once written, plan decision D36)
+- [x] `tmux` control mode: `tmux` windows as native tabs (tmux 3.2+, one pane per window; M4 reshapes the attach paths, [ADR 0044](adr/0044-runtimes-and-herdr.md), plan decision D36)
 - [x] FIDO2 `sk-` keys through the agent: `ed25519-sk` and `ecdsa-sk` log in, tested in CI with OpenSSH's test provider (`ci/sk-agent.sh`)
 - [x] Direct FIDO2 signing with `ctap-hid-fido2`, with no agent, on Linux and macOS; Windows signs through the agent (ADR 0027)
 - [x] Keys bound to hardware through agents: Secure Enclave keys from Secretive, FIDO2 keys through the OpenSSH agent on Windows; a public key as `IdentityFile` picks the agent key (ADR 0028)
@@ -289,7 +297,10 @@ Goal: sync across devices through storage the user picks, with no Tauminus accou
   - [x] Setting references from the identity editor, per slot, with the same system dialog (checked live: a key and its passphrase from a dev Vault signed in to a scratch sshd)
 - [ ] X11 forwarding
 - [ ] RDP and VNC
-- [ ] Windows code signing; Homebrew, winget, Flathub, AUR
+- [ ] Windows code signing
+  - [x] The release signs the Windows helper, app and installers through SignPath Foundation when the `SIGNPATH_ORGANIZATION_ID` variable is set, and builds unsigned otherwise ([#915](https://github.com/KKloudTarus/tauminus/pull/915), after v0.1.0)
+  - [ ] The first release with signed Windows installers
+- [ ] Homebrew, winget, Flathub, AUR
 - [ ] FIPS crypto mode
 - [ ] Autocomplete for fish, PowerShell and shells without OSC 133 (spec 15; v0.4 covers bash and zsh that mark their prompt)
 - [ ] tmux windows with several panes kept as panes in one tab (spec 6.4; ADR 0024 opens one pane per window)

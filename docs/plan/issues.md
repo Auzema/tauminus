@@ -113,6 +113,8 @@ Plan ids and their GitHub issues for the EPIC [#91](https://github.com/KKloudTar
 | `M6-10` | [#171](https://github.com/KKloudTarus/tauminus/issues/171) | feat(guard): show held agent tool calls for approval |
 | `M6-11` | [#172](https://github.com/KKloudTarus/tauminus/issues/172) | test(e2e): run the M6 demo as an automated test |
 
+Note (2026-12-14): PR #818 ([#815](https://github.com/KKloudTarus/tauminus/issues/815)) took the prod guard out of the first release and removed what `M6-02`, `M6-03`, `M6-06`, `M6-07`, `M6-09` and `M6-10` added (#163, #164, #167, #168, #170, #171), and the check and broker modes of `M6-04` and `M6-05` (#165, #166). The helper binary and its install stay for the status hook, the journal and supervised Codex. The modes of `M6-08` (#169) ship. The `M6-11` demo (#172) needs the guard. [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings the removed parts back.
+
 ## M7 Files, editor and Git
 
 | Plan id | Issue | Title |
@@ -196,4 +198,23 @@ Plan ids and their GitHub issues for the EPIC [#91](https://github.com/KKloudTar
 | `M11-09` | [#229](https://github.com/KKloudTarus/tauminus/issues/229) | build(deps): audit dependencies and licences added in the EPIC |
 | `M11-10` | [#230](https://github.com/KKloudTarus/tauminus/issues/230) | chore: remove dead code and finish the docs |
 | `M11-11` | [#231](https://github.com/KKloudTarus/tauminus/issues/231) | test(e2e): run the EPIC demo and budget report on three platforms |
+
+## Release and follow-ups
+
+Issues outside the plan ids that track release 0.1.0 (2026-12-13) and the work after it. States as of 2026-12-14. [epic.md](epic.md#release-v010-scope) says how they relate to the plan.
+
+| Issue | State | Scope |
+|---|---|---|
+| [#689](https://github.com/KKloudTarus/tauminus/issues/689) | Open | Release-scope tracker for worktrees and the task loop. 1-R8, 12-R7, 26-R4 to 26-R9 and 27-R9 shipped. 16-R5 shipped with tool calls on the timeline; its approval and denial markers moved to [#814](https://github.com/KKloudTarus/tauminus/issues/814) when PR #818 removed them. 26-R1 to 26-R3 stay open, with fan-out and the compare view in [#851](https://github.com/KKloudTarus/tauminus/issues/851). |
+| [#692](https://github.com/KKloudTarus/tauminus/issues/692) | Open | Release-scope tracker for the Hub, team vaults, team logs, the admin log, import mapping, export and backup. 16-R4 shipped. |
+| [#693](https://github.com/KKloudTarus/tauminus/issues/693) | Closed | Project file and directory suggestions, the paths part of 15-R4. Shipped in 0.1.0 under the [ADR 0023 amendment](../adr/0023-command-completion.md#project-file-and-directory-suggestions). |
+| [#694](https://github.com/KKloudTarus/tauminus/issues/694) | Closed | Cloud VMs through the user's own cloud CLI and managed VMs (30-R1 to 30-R4, 31-R5), merged in PR #766. |
+| [#807](https://github.com/KKloudTarus/tauminus/issues/807) | Open | Post-release: decide whether workers need a concurrency limit (26-R4). |
+| [#808](https://github.com/KKloudTarus/tauminus/issues/808) | Open | Post-release: agent runs started by external events and schedules (29-R2 to 29-R7, 31-R4, 31-R7 webhook part). |
+| [#809](https://github.com/KKloudTarus/tauminus/issues/809) | Open | Post-release: GitHub and Linear workflows (29-R1, issue-started worktrees of 26-R2, checks and review comments of 26-R6). |
+| [#810](https://github.com/KKloudTarus/tauminus/issues/810) | Open | Post-release: daemon, relay, phone apps, several devices in one session, agent sleep, the language setting, settings stored on the host and live terminal sharing (10-R3 to 10-R6, 10-R10, 19-R4 to 19-R9, 22.1-R3, 22.2-R2, 23-R7 to 23-R10, 31-R2, 31-R6 relay part, 31-R8 to 31-R10). |
+| [#811](https://github.com/KKloudTarus/tauminus/issues/811) | Open | Post-release: chat view, Design Mode and the emulator view (14.3-R3, 14.3-R4, 28-R1 to 28-R5). PDF preview (14.3-R5) shipped. |
+| [#814](https://github.com/KKloudTarus/tauminus/issues/814) | Open | Post-release: bring the prod guard back (G1, G2, G4, G5, G7, G8, 8-R9, 11-R13, 19-R12, 27-R3 to 27-R6, 27-R10). |
+| [#815](https://github.com/KKloudTarus/tauminus/issues/815) | Closed | Took the prod guard out of the first release (PR #818). |
+| [#939](https://github.com/KKloudTarus/tauminus/issues/939) | Open | Describe the v0.1.0 release across the docs. |
 

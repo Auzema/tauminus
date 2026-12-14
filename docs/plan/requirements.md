@@ -9,6 +9,7 @@ commit `0ac58f0`.
 - "about" in a timing is the spec's own word; the number is quoted as written.
 - Where the spec and an ADR disagree, the ADR records the decision and the spec is corrected.
 - Part 2 lists the rules every change must respect, with ids such as `H3` and `S1`.
+- "Deferred to #N" marks a requirement, or the named part of one, that is out of release 0.1.0 and tracked by that issue: #807 worker limits, #808 automations, #809 GitHub and Linear workflows, #810 relay, phone and several devices, #811 chat view, Design Mode and the emulator view, #814 the prod guard.
 
 # Part 1. Spec requirements by section
 
@@ -317,10 +318,10 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 - 10-R1 tmux and Herdr sessions keep running on the host when the client detaches or loses its connection. A local shell and a plain SSH session live as long as their process or connection.
 - 10-R2 After reconnecting, verify the stored runtime instance and session ID before attaching. If either differs or the session is gone, keep the old tab and offer an explicit action to open a new session. If verification fails, keep the cached tab and show the error so the user can retry.
-- 10-R3 A session can continue from another device, as rights and the runtime's multi-client support allow. Restoring a layout is separate from checking, attaching or starting processes.
-- 10-R4 One user, several devices, one session: one device **controls** (sends input, sets size); the others **watch** until control moves.
-- 10-R5 A watching device takes control with **Take control**. Once control transfers, the runtime accepts input and resize only from the new holder.
-- 10-R6 Moving focus on one device never changes another device's view.
+- 10-R3 A session can continue from another device, as rights and the runtime's multi-client support allow. Restoring a layout is separate from checking, attaching or starting processes. Deferred to #810.
+- 10-R4 One user, several devices, one session: one device **controls** (sends input, sets size); the others **watch** until control moves. Deferred to #810.
+- 10-R5 A watching device takes control with **Take control**. Once control transfers, the runtime accepts input and resize only from the new holder. Deferred to #810.
+- 10-R6 Moving focus on one device never changes another device's view. Deferred to #810.
 - 10-R7 Survival table (expected defaults; Session info shows what the runtime reports):
 
 | Event | Plain local terminal | Plain SSH | tmux | Herdr |
@@ -334,7 +335,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 - 10-R8 Every "lost" case keeps layout, tabs and metadata. The tab shows that the connection or session was lost and why, and offers a new session or Resume conversation when a reference exists. The process is Unverifiable until its host confirms what happened.
 - 10-R9 A tab whose folder no longer exists when restored stays in place with an error; it never moves to the home folder by itself.
-- 10-R10 **Agent sleep** (optional, off by default): stops an agent session that finished and saw no interaction for a user-set time, when the agent can be resumed. Opening the tab again resumes the conversation. Never applied to a session on screen, in Needs input, or controlled from another device.
+- 10-R10 **Agent sleep** (optional, off by default): stops an agent session that finished and saw no interaction for a user-set time, when the agent can be resumed. Opening the tab again resumes the conversation. Never applied to a session on screen, in Needs input, or controlled from another device. Deferred to #810.
 - 10-R11 Window buttons: **Minimize** goes to the taskbar (or the tray, by setting). **Close** goes to the tray by default; it can be set to quit with a confirmation. **Quit** exits for good, as its own action.
 - 10-R12 In the tray, connections, agents, transfers and forwarding keep running. Restoring the window keeps tabs and panes.
 - 10-R13 **Quit** lists what it affects: local terminals and agents, forwarding, transfers, plain SSH sessions. Hosts with tmux or Herdr are listed as keeping their sessions only when connected and confirmed; an offline host is shown as last seen, state unknown.
@@ -354,7 +355,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 11-R10 Previews for text, code and images; metadata for formats that cannot be shown. A file too large or binary shows its information or can be downloaded.
 - 11-R11 Editor: syntax highlighting per language, line numbers, find and replace, undo and redo, save, save as; knows encoding, line endings, read-only files, unsaved changes (ADR 0041). Enter keeps the indent and adds a level after an opener. Status bar shows language, line and column, indent, encoding, line endings.
 - 11-R12 Auto save writes shortly after typing stops and can be turned off. The backend checks eligibility before starting the save and again before replacing the destination.
-- 11-R13 Failed saves require manual save; manual save on guarded and production hosts is deferred to #814. A read-only file can only be saved to a new writable path. If eligibility cannot be verified, the edits stay unsaved.
+- 11-R13 Failed saves require manual save. A host tagged `prod` saves as any other host; the save rules for guarded and production hosts are deferred to #814 (ADR 0041 amendment). A read-only file can only be saved to a new writable path. If eligibility cannot be verified, the edits stay unsaved.
 - 11-R14 Save state reads Saved with the time, Saving, Unsaved, or Not saved.
 - 11-R15 Files up to 10 MB open for editing, up to 100 MB read-only; larger or binary files show their information, **Download** and **Open in terminal**.
 - 11-R16 Before replacing a file, check for external changes against its last confirmed saved version or, if not saved yet, the opened version. On a conflict, keep the edits and offer Reload, Compare or Overwrite.
@@ -422,8 +423,8 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 - 14.3-R1 The preview runs in an isolated view with no access to the app: no app commands, its own cookie store, nothing it can call in the desktop.
 - 14.3-R2 Remote dev servers load through Tauminus forwards. The forward checks that each request's Host header names the preview's address, so a page cannot rebind a name to reach other services.
-- 14.3-R3 **Design Mode**: pick an element and send its selector, HTML and computed styles to an agent in the same project. The payload is shown before sending, with scripts, comments and hidden nodes removed and a size cap, and labelled to the agent as untrusted page content.
-- 14.3-R4 A mobile emulator view shows an Android emulator, or iOS Simulator on macOS, running on the user's machine.
+- 14.3-R3 **Design Mode**: pick an element and send its selector, HTML and computed styles to an agent in the same project. The payload is shown before sending, with scripts, comments and hidden nodes removed and a size cap, and labelled to the agent as untrusted page content. Deferred to #811.
+- 14.3-R4 A mobile emulator view shows an Android emulator, or iOS Simulator on macOS, running on the user's machine. Deferred to #811.
 - 14.3-R5 Rich previews of images, PDF and Markdown open in the work area.
 
 ## 15 Snippets, autocomplete, broadcast (spec:877-901)
@@ -445,7 +446,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 16-R2 Turn recording off, delete part or all of the history, set retention.
 - 16-R3 Recording: start and stop, a mark while recording; replay, pause, seek, change speed, keeping the order of output and resizes.
 - 16-R4 Search in logs and recordings; bookmarks and notes; import and export.
-- 16-R5 An agent run's recording shows its tool calls, approvals and denials on the timeline (section 27).
+- 16-R5 An agent run's recording shows its tool calls, approvals and denials on the timeline (section 27). The approvals and denials are deferred to #814.
 - 16-R6 Personal data is kept apart from team logs; viewing, notes, export and deletion follow the policy.
 - 16-R7 Secret sign-in input is never recorded.
 
@@ -491,12 +492,12 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 19-R1 Several team vaults; invite, grant, change and revoke rights. Roles per vault: admin, edit, use or view.
 - 19-R2 Share hosts, settings and snippets with or without credentials, as the policy allows.
 - 19-R3 Revoking blocks new use and handles live shares; it never promises to take back data already copied out.
-- 19-R4 Live terminal sharing: invite a person, or share a link with an expiry; a link is view-only by default.
-- 19-R5 One controller at a time: request, grant, hand over and revoke input. A participant with the control role sends input only after the owner grants it.
-- 19-R6 Participants, their connection, and who holds input are shown.
-- 19-R7 The owner takes control back, removes a participant, ends the share.
-- 19-R8 A viewer sends no input and runs no snippet or broadcast.
-- 19-R9 A lost connection or reconnect updates control and participant state.
+- 19-R4 Live terminal sharing: invite a person, or share a link with an expiry; a link is view-only by default. Deferred to #810.
+- 19-R5 One controller at a time: request, grant, hand over and revoke input. A participant with the control role sends input only after the owner grants it. Deferred to #810.
+- 19-R6 Participants, their connection, and who holds input are shown. Deferred to #810.
+- 19-R7 The owner takes control back, removes a participant, ends the share. Deferred to #810.
+- 19-R8 A viewer sends no input and runs no snippet or broadcast. Deferred to #810.
+- 19-R9 A lost connection or reconnect updates control and participant state. Deferred to #810.
 - 19-R10 Team logs: viewing and export rights, retention. Team sign-in policy, 2FA, SSO, member lifecycle.
 - 19-R11 An admin log (rights changes, shares) is searchable by those allowed and holds no secret.
 - 19-R12 Admins can enforce prod guard rules for the team, and they apply to agents too. Moved to #814.
@@ -524,7 +525,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 22.1-R1 Opens from the app menu, the command palette, a shortcut, the end of the sidebar or rail, or **Host settings** in the launcher (the Terminal group, scoped to the current host). One Settings dialog.
 - 22.1-R2 Search by name, keyword or group.
 - 22.1-R3 Groups and contents:
-  - Appearance: theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language. Interface font is separate from the terminal font.
+  - Appearance: theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language (deferred to #810). Interface font is separate from the terminal font.
   - Workspace & navigation: restore last workspace or new local terminal at launch, layout and reset, tree state, rail, Agents, Close and Minimize behaviour.
   - Terminal: monospace font, size, line height, ligatures, colour scheme, cursor, scrollback, copy and paste, bell, shell integration, default shell per host, clipboard access.
   - Connections & hosts: defaults for reconnect, timeout, keepalive, jump host or proxy, inherited identity; links to a host's settings and to running preflight again.
@@ -540,7 +541,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 ### 22.2 Scope and when a change applies
 
 - 22.2-R1 **App** holds shared values. **Host** inherits App or **Overrides** it; removing the override brings back the App value. A change in Host scope never changes the App value.
-- 22.2-R2 **Stored on the host**: some settings belong to the host itself (default runtime, overridden agent screen rules) and are shared by every device that connects. Settings says which ones are stored on the host; they can be changed only while the host is connected.
+- 22.2-R2 **Stored on the host**: some settings belong to the host itself (default runtime, overridden agent screen rules) and are shared by every device that connects. Settings says which ones are stored on the host; they can be changed only while the host is connected. Deferred to #810.
 - 22.2-R3 Settings shows where each value comes from and which settings apply to the whole app or to one device. A font missing on a device uses its fallback and says so.
 - 22.2-R4 Reset per group within the selected scope, keeping settings outside it.
 - 22.2-R5 Each setting says when it takes effect: now, after **Apply**, in new sessions, after a reconnect, after a restart. Instant settings preview; settings that need Apply show an unsaved state; cancelling with pending changes asks whether to keep or drop them.
@@ -568,11 +569,11 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 23-R3 Terminal tab: the open session; its header names the tab, opens a sheet of the project's tabs and panes, swipes to the previous or next tab, and has a New tab button that opens the launcher (7.2).
 - 23-R4 Agents tab: the same groups as on desktop, with a badge counting agents in Needs input.
 - 23-R5 Hosts tab: hosts with their connection state, projects as cards with their markers and tabs; a project's menu opens its Files and Changes; Add host at the end.
-- 23-R6 More tab: Files, Changes, Ports and forwarding, transfers, preview, Host tools, Settings, session sharing, Start.
-- 23-R7 Extra terminal keys and an area for writing long prompts; that area shows the target host and project before sending to the selected pane. Copy and paste, picking files and images, voice input where the device supports them.
-- 23-R8 When the OS suspends the app: state is kept, and the app reconnects and reattaches on return. Processes on a host are told apart from tasks that need the client running (a transfer from the device, a local forward).
-- 23-R9 A push message carries only a wake-up (31). By setting, the notification shown can hold no details, only "a session needs you", so project names and agent output never show on the lock screen.
-- 23-R10 Opening a session also open on the desktop follows the control and watch rules of section 10.
+- 23-R6 More tab: Files, Changes, Ports and forwarding, transfers, preview, Host tools, Settings, session sharing (deferred to #810), Start.
+- 23-R7 Extra terminal keys and an area for writing long prompts; that area shows the target host and project before sending to the selected pane. Copy and paste, picking files and images, voice input where the device supports them. Picking files from the device and voice input are deferred to #810.
+- 23-R8 When the OS suspends the app: state is kept, and the app reconnects and reattaches on return. Processes on a host are told apart from tasks that need the client running (a transfer from the device, a local forward). Deferred to #810.
+- 23-R9 A push message carries only a wake-up (31). By setting, the notification shown can hold no details, only "a session needs you", so project names and agent output never show on the lock screen. Deferred to #810.
+- 23-R10 Opening a session also open on the desktop follows the control and watch rules of section 10. Deferred to #810.
 - 23-R11 Nothing works only on hover. Landscape works; the on-screen keyboard never covers an input or the continue button.
 
 ## 24 Interaction and accessibility (spec:1136-1151)
@@ -594,18 +595,18 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 25.5 Losing the network or a permission keeps unsaved data and reports the cause; a failed action is never reported as done.
 - 25.6 Viewing a file or a diff, changing project, closing a preview or a dialog, or collapsing the queue runs no command, changes no data on the host and changes no task's lifecycle.
 - 25.7 Nothing is installed, upgraded or reconfigured on a host, and no session is ended, by itself.
-- 25.8 No agent gains rights by itself. Orchestration (worktrees, fan-out, workers an agent starts, automations) runs only on the user's action or an automation the user set up. A worker never gets more rights than the agent that started it. An automation always runs supervised and never targets a host the prod guard protects (sections 26, 27, 29). The prod guard clause is deferred to #814.
+- 25.8 No agent gains rights by itself. Orchestration (worktrees, fan-out, workers an agent starts, automations) runs only on the user's action or an automation the user set up. A worker never gets more rights than the agent that started it. Automations are deferred to #808. An automation always runs supervised and never targets a host the prod guard protects (sections 26, 27, 29). The prod guard clause is deferred to #814.
 - 25.9 Every action targets the right host and scope.
 - 25.10 "Not known" is never shown as "stopped", "done" or "succeeded".
 
 ## 26 Worktrees and the task loop (spec:1180-1207)
 
 - 26-R1 A worktree per task, on this computer or on a remote host, with its own branch and folder. The user chooses the agent and the host for each worktree. A project can declare setup commands that run in a new worktree.
-- 26-R2 A worktree is created on the user's action, from New tab, from the palette, from an issue (section 29), or by an agent through the `tauminus` command. It shows in the tree under its project.
+- 26-R2 A worktree is created on the user's action, from New tab, from the palette, from an issue (section 29, deferred to #809), or by an agent through the `tauminus` command. It shows in the tree under its project.
 - 26-R3 Fan-out: one prompt sent to several agents, each in its own worktree, with a view that compares their results and diffs.
-- 26-R4 The `tauminus` command: an agent can create worktrees and start workers through it. A worker stays on its parent's host and project, never gets more rights than its parent (never full access unless the parent has it).
+- 26-R4 The `tauminus` command: an agent can create worktrees and start workers through it. A worker stays on its parent's host and project, never gets more rights than its parent (never full access unless the parent has it). No limit caps how many workers run at once; #807 revisits that.
 - 26-R5 Starting a run with orchestration enabled authorizes it for that run and project, including the project's configured setup commands. The backend verifies each request against the authorized parent session. The grant ends when the run ends or the user revokes it.
-- 26-R6 Review loop: the diff of a worktree (section 12), line notes sent back to the agent, a drafted commit message and pull request from the diff, failing checks and review comments sent back to the agent (section 29).
+- 26-R6 Review loop: the diff of a worktree (section 12), line notes sent back to the agent, a drafted commit message and pull request from the diff, failing checks and review comments sent back to the agent (section 29). Sending failing checks and review comments is deferred to #809.
 - 26-R7 An agent run can be replayed from its recording, with its tool calls on the timeline (section 16).
 - 26-R8 Removing a worktree asks first and states whether its branch and changes are kept.
 - 26-R9 Worktrees isolate files, not shared resources: two worktrees can still compete for a port, a database or a service, and the app says so when it sees a conflict.
@@ -613,7 +614,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 ## 27 Agent modes and safety (spec:1209-1242, ADR 0038)
 
 - 27-R1 Modes: supervised (every action the agent's CLI holds for approval in its supervised mode waits for the user) or full access. The mode is stored per device and never synced.
-- 27-R2 Full access needs the user's yes in a system dialog that names the host; the web view cannot grant it.
+- 27-R2 Full access applies to This computer only; an agent on a saved host runs supervised (ADR 0038 amendment). On This computer, full access needs the user's yes in a system dialog that names the host; the web view cannot grant it.
 - 27-R3 The prod guard covers agents. On a guarded host the agent runs only in supervised mode, and full access is refused. Deferred to #814.
 - 27-R4 On a guarded host every shell command an agent's tool call would run is checked by the same rules as a typed command, through the agent's approval step. A flagged command waits for confirmation on the desktop or the phone. Other tools (file edits, MCP calls) go through the CLI's supervised approval. Deferred to #814.
 - 27-R5 If the check is missing, fails, times out or cannot verify the current policy revision, the call is denied. Approval from an older revision requires another check. If the policy owner is offline, the agent gets the reason and the refused call is not replayed on reconnect. Deferred to #814.
@@ -626,6 +627,8 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 ## 28 Chat view (spec:1244-1255)
 
+Deferred to #811.
+
 - 28-R1 Each agent session can show the **raw CLI** (default) or a **chat view**.
 - 28-R2 The chat view is a second process that resumes the same conversation from the agent's structured output; switching view stops one and resumes the other. An agent without a structured mode and resume is CLI only, and the view says so.
 - 28-R3 The chat view is never built by reading the CLI's screen.
@@ -634,13 +637,13 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 ## 29 Forges and automations (spec:1257-1273)
 
-- 29-R1 GitHub and Linear: issues listed per project, a worktree started from an issue, commit messages and pull requests drafted from the diff, failing checks and review comments sent to the agent. Tokens are vault records the web view never reads back.
-- 29-R2 Automations: GitHub, Linear and Slack events, schedules and webhooks can start an agent run.
-- 29-R3 Without a hosted service, the app polls through the user's own `gh` and `linear` CLIs. Webhooks need the Hub, self-hosted or hosted (section 31).
-- 29-R4 Webhooks are checked by HMAC in constant time, with a replay window and an idempotency key per delivery.
-- 29-R5 Only listed actors can trigger a run (for example repository members).
-- 29-R6 A triggered run is always supervised, never targets a guarded host, and never runs in full access.
-- 29-R7 Automations are separate from triggers (17): a trigger acts on terminal output, an automation on outside events.
+- 29-R1 GitHub and Linear: issues listed per project, a worktree started from an issue, commit messages and pull requests drafted from the diff, failing checks and review comments sent to the agent. Tokens are vault records the web view never reads back. Deferred to #809.
+- 29-R2 Automations: GitHub, Linear and Slack events, schedules and webhooks can start an agent run. Deferred to #808.
+- 29-R3 Without a hosted service, the app polls through the user's own `gh` and `linear` CLIs. Webhooks need the Hub, self-hosted or hosted (section 31). Deferred to #808.
+- 29-R4 Webhooks are checked by HMAC in constant time, with a replay window and an idempotency key per delivery. Deferred to #808.
+- 29-R5 Only listed actors can trigger a run (for example repository members). Deferred to #808.
+- 29-R6 A triggered run is always supervised, never targets a guarded host, and never runs in full access. Deferred to #808.
+- 29-R7 Automations are separate from triggers (17): a trigger acts on terminal output, an automation on outside events. Deferred to #808.
 
 ## 30 Cloud machines (spec:1275-1284)
 
@@ -652,15 +655,15 @@ The sets are independent; one never stands in for another. An agent session alwa
 ## 31 Hosted and self-hosted services (spec:1286-1316, ADR 0039)
 
 - 31-R1 The desktop app works fully with no service.
-- 31-R2 The relay lets phones and devices reach hosts behind NAT: self-hosted or hosted. Push notifications for the official phone apps go through keys the publisher holds, so they come from the hosted relay only. With a self-hosted relay the official apps fetch updates when opened; a self-built app can use its own push keys.
+- 31-R2 The relay lets phones and devices reach hosts behind NAT: self-hosted or hosted. Push notifications for the official phone apps go through keys the publisher holds, so they come from the hosted relay only. With a self-hosted relay the official apps fetch updates when opened; a self-built app can use its own push keys. Deferred to #810.
 - 31-R3 The Hub for teams (section 19): self-hosted or hosted.
-- 31-R4 Webhook intake and automations that run while the laptop is closed: on a self-hosted Hub or hosted; without either, the app polls through the user's own CLIs.
+- 31-R4 Webhook intake and automations that run while the laptop is closed: on a self-hosted Hub or hosted; without either, the app polls through the user's own CLIs. Deferred to #808.
 - 31-R5 Cloud VMs: through the user's own cloud CLI for free, or managed VMs in the hosted offering.
-- 31-R6 The relay and the Hub keep end-to-end encryption: they store and log only ciphertext and wrapped keys; their operator cannot read vault contents, terminal output or agent transcripts.
-- 31-R7 Webhook intake and automations necessarily read event payloads and hold the tokens the user grants; a managed VM runs the user's code on the operator's machines. Each says so where the user turns it on, and keeps only what it needs.
-- 31-R8 Push payloads carry only a wake-up; content is fetched over the encrypted channel.
-- 31-R9 Pairing a device uses a QR code with a short code to compare; each device can be revoked.
-- 31-R10 A phone's approval is signed by its device key and bound to the exact action, with a nonce and a short expiry; approving on a guarded host needs biometrics on the phone.
+- 31-R6 The relay and the Hub keep end-to-end encryption: they store and log only ciphertext and wrapped keys; their operator cannot read vault contents, terminal output or agent transcripts. The relay part is deferred to #810.
+- 31-R7 Webhook intake and automations necessarily read event payloads and hold the tokens the user grants; a managed VM runs the user's code on the operator's machines. Each says so where the user turns it on, and keeps only what it needs. The webhook intake and automation part is deferred to #808.
+- 31-R8 Push payloads carry only a wake-up; content is fetched over the encrypted channel. Deferred to #810.
+- 31-R9 Pairing a device uses a QR code with a short code to compare; each device can be revoked. Deferred to #810.
+- 31-R10 A phone's approval is signed by its device key and bound to the exact action, with a nonce and a short expiry; approving on a guarded host needs biometrics on the phone. Deferred to #810.
 - 31-R11 A self-hosted deployment and the hosted one speak the same protocol; moving between them is a setting.
 
 # Part 2. Cross-cutting rules every feature must respect
@@ -712,10 +715,10 @@ Issue #815 takes the prod guard out of the first release, and #814 brings it bac
 
 - G1 A guarded host (`prod` tag or guard set On) checks every Enter; a multi-line paste always asks; the dialog shows the exact command and host; Cancel has focus (ADR 0006). Deferred to #814.
 - G2 A command with a large impact on a production host shows the command and its project and asks the user to type the host name, for typed and agent-run commands alike (25.4). Deferred to #814.
-- G3 Every path that types into a pane goes through `TerminalController.type` so the history sees it: snippets, startup snippets, broadcast, trigger send, AI command, completion and suggestion accept (ADR 0011, 0012, 0020, 0022, 0023).
+- G3 Every path that types into a pane goes through `TerminalController.type` so the history sees it: snippets, startup snippets, broadcast, trigger send, completion and suggestion accept (ADR 0011, 0012, 0020, 0023). The AI command path left with the AI assistant (ADR 0022).
 - G4 The guard never logs a line it checks (ADR 0006). A refused command is never recorded in history (ADR 0008). Deferred to #814.
 - G5 On a guarded host agents run supervised only; every shell command of a tool call is checked by the same rules; the helper fails closed; a policy change invalidates a held approval (27, ADR 0038). Deferred to #814.
-- G6 Automations and triggered runs are always supervised, never target a guarded host, never run in full access (25.8, 29, ADR 0039).
+- G6 Automations and triggered runs are always supervised, never target a guarded host, never run in full access (25.8, 29, ADR 0039). Deferred to #808 with automations.
 - G7 Auto save is off on guarded and production hosts (11, ADR 0041). Deferred to #814.
 - G8 A cloud tag never sets `prod`; only the user does (ADR 0032). A host waiting for sync review keeps the guard on without allow patterns (ADR 0030); this part is deferred to #814.
 - G9 Admin-enforced guard rules apply to agents too (19). Moved to #814 with 19-R12.
@@ -724,22 +727,22 @@ Issue #815 takes the prod guard out of the first release, and #814 brings it bac
 
 - A1 No agent gains rights by itself. Orchestration runs only on the user's action or an automation the user set up. A worker never gets more rights than its parent (25.8, 26).
 - A2 No automatic input goes into a session in Needs input without a confirmation for that session. Re-check status at the point of sending; skip Unknown or cached and report why (9.1, 15, ADR 0038). Idle does not authorise sending (2.1).
-- A3 Full access is granted only in a native dialog naming the host; the webview cannot grant it; mode is per device and never synced (27).
+- A3 Full access applies to This computer only; saved hosts run agents supervised (ADR 0038 amendment). It is granted only in a native dialog naming the host; the webview cannot grant it; mode is per device and never synced (27).
 - A4 Agent sessions get no agent forwarding, no password fill, no vault secret in the environment (27).
 - A5 Every tool call, approval and denial is a sealed event, written even while the vault is locked (27). Deferred to #814 with 27-R10.
-- A6 Chat view is never built from the CLI's screen; content is sanitised, links ask, remote images do not load (28). Design Mode payloads are labelled untrusted (14.3).
+- A6 Chat view is never built from the CLI's screen; content is sanitised, links ask, remote images do not load (28). Design Mode payloads are labelled untrusted (14.3). Deferred to #811.
 - A7 Broadcast input at an authentication prompt stays local; destinations at such a prompt are skipped and reported (15, ADR 0012).
 
 ## 2.7 Secrets and trust boundaries
 
 - X1 Secrets never reach the webview, logs, crash reports, output or history (ADR 0007, 0008, spec 15, 16). Secret sign-in input is never recorded.
-- X2 Tokens (forge, AI key, agent CLI, sync, S3) are vault records the webview never reads back (29, ADR 0022, 0030). Agent tokens never sync; copying one to a host needs a per-host confirmation (27).
+- X2 Tokens (forge, agent CLI, sync, S3) are vault records the webview never reads back (29, ADR 0030). The AI key left with the AI assistant (ADR 0022). Agent tokens never sync; copying one to a host needs a per-host confirmation (27).
 - X3 Never synced: agent modes, automation settings, agent tokens, cloud settings, the identity share flag (18.2, ADR 0030, 0038). Credentials are not exported in clear by default (20).
 - X4 A changed or revoked host key blocks; a trusted key is never replaced automatically (4.2, ADR 0004). A VM's host key is pinned from console output (30). Identity is never switched by itself (18.1).
 - X5 Clipboard: no session may read or write the system clipboard by default (8).
-- X6 Hosted relay and Hub store and log only ciphertext and wrapped keys; push carries only a wake-up; each hosted part has a canary test (31, ADR 0039). The app works fully with no service (31, ADR 0002).
+- X6 Hosted relay and Hub store and log only ciphertext and wrapped keys; push carries only a wake-up; each hosted part has a canary test (31, ADR 0039). The relay and push parts are deferred to #810. The app works fully with no service (31, ADR 0002).
 - X7 Host-written content is hostile input: names from servers are sanitised before becoming local paths; no transfer starts before the user agrees; nothing sent to a host can run as a shell line (ADR 0010, 0025, 0026, 0031). Marks and prompts a host prints gate convenience, never a secret (ADR 0023).
-- X8 The backend, not the view, makes security decisions: presence check, AI leave, password fill, file dialogs, updater, full access (ADR 0009, 0021, 0022, 0026, 0033, 0038). The guard policy decision returns with #814.
+- X8 The backend, not the view, makes security decisions: presence check, password fill, file dialogs, updater, full access (ADR 0009, 0021, 0026, 0033, 0038). The AI leave decision left with the AI assistant (ADR 0022). The guard policy decision returns with #814.
 - X9 A tunnel never binds every interface when only this device needs access; non-loopback binds are marked (14.1, ADR 0010).
 - X10 Diagnostics are copied with addresses, user names and secrets removed; logs are never sent by themselves (22.1).
 
