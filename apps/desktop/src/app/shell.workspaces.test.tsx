@@ -1371,6 +1371,7 @@ describe("named workspaces", () => {
         expect(document.activeElement).toBe(ws.terminal(primary!)!.terminal.textarea);
         // The opening lock drops early keys. Never replay one on either window.
         await userEvent.keyboard("q");
+        await userEvent.keyboard("{Enter}w{Enter}");
         expect(received).toEqual([]);
         expect(ws.terminal(primary!)!.inputLocked).toBe(true);
         const panes = view.getByTestId("terminal-host");
@@ -1400,6 +1401,14 @@ describe("named workspaces", () => {
         ]),
       );
       await vi.waitFor(() => expect(chosen.screenSnapshot()).toContain("x: command not found"));
+      await userEvent.keyboard("y{Enter}");
+      await vi.waitFor(() => expect(chosen.screenSnapshot()).toContain("y: command not found"));
+      expect(received).toEqual([
+        [expected, "x"],
+        [expected, "\r"],
+        [expected, "y"],
+        [expected, "\r"],
+      ]);
       await ws.drainPaneRatios();
     },
   );
