@@ -18,7 +18,7 @@
 //! again is the view's repair when it builds a layout (ADR 0003); here a size
 //! that cannot be used is replaced by an equal share.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -178,6 +178,10 @@ pub enum PaneTree {
         focused_child: u8,
         /// One share per child. Only their ratio counts.
         sizes: Vec<f64>,
+        /// Named snapshots carry each device class's overrides with the
+        /// split. An empty override uses the shared shares above.
+        desktop_sizes: Vec<f64>,
+        phone_sizes: Vec<f64>,
         children: Vec<PaneTree>,
     },
 }
@@ -212,6 +216,17 @@ impl TabKind {
     }
 }
 
+/// Named layout shares for a matching control-mode projection. Keys contain
+/// the window set digest, indexed arrangement, device class and split index.
+/// The arrangement contains only directions and pane ranks, never window IDs.
+pub type WindowRatios = BTreeMap<String, Vec<f64>>;
+
+fn valid_ratios(sizes: &[f64]) -> bool {
+    (2..=MAX_PANES_PER_TAB).contains(&sizes.len())
+        && sizes.iter().all(|s| *s > 0.0 && *s <= 100.0)
+        && (sizes.iter().sum::<f64>() - 100.0).abs() < 0.001
+}
+
 /// A tab as saved. It belongs to one host and one project, and has a kind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedTab {
@@ -224,6 +239,7 @@ pub struct SavedTab {
     pub kind: TabKind,
     pub folder: Option<String>,
     pub tree: PaneTree,
+    pub window_ratios: WindowRatios,
 }
 
 impl SavedTab {
@@ -452,6 +468,8 @@ impl PaneTree {
                 direction,
                 focused_child,
                 sizes,
+                mut desktop_sizes,
+                mut phone_sizes,
                 children,
             } => {
                 if children.is_empty() {
@@ -467,6 +485,11 @@ impl PaneTree {
                 } else {
                     vec![1.0; children.len()]
                 };
+                for ratios in [&mut desktop_sizes, &mut phone_sizes] {
+                    if ratios.len() != children.len() || !valid_ratios(ratios) {
+                        ratios.clear();
+                    }
+                }
                 let focused_child = if usize::from(focused_child) < children.len() {
                     focused_child
                 } else {
@@ -480,6 +503,8 @@ impl PaneTree {
                     direction,
                     focused_child,
                     sizes,
+                    desktop_sizes,
+                    phone_sizes,
                     children,
                 })
             }
@@ -561,7 +586,32 @@ impl WorkspaceDoc {
                     max: max_panes,
                 });
             }
-            tabs.push(SavedTab { tree, ..tab });
+            let mut window_ratios = tab.window_ratios;
+            if window_ratios.len() > 2 * (MAX_PANES_PER_TAB - 1) {
+                window_ratios.clear();
+            }
+            window_ratios.retain(|key, sizes| {
+                let mut fields = key.split(':');
+                fields.next().is_some_and(|digest| {
+                    digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+                }) && fields.next().is_some_and(|shape| {
+                    (2..=256).contains(&shape.len())
+                        && shape
+                            .bytes()
+                            .all(|c| b"0123456789[],\"rowclumn".contains(&c))
+                }) && matches!(fields.next(), Some("desktop" | "phone"))
+                    && fields
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .is_some_and(|i| i < MAX_PANES_PER_TAB - 1)
+                    && fields.next().is_none()
+                    && valid_ratios(sizes)
+            });
+            tabs.push(SavedTab {
+                tree,
+                window_ratios,
+                ..tab
+            });
         }
         if let Some(active) = &self.active_tab {
             id("active tab id", active)?;

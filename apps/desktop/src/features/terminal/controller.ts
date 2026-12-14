@@ -401,6 +401,11 @@ function creationToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Attachment is synchronous, but choosing the saved window may require a layout check. */
+export interface TerminalRuntimeEvents extends RuntimeEvents {
+  readonly restoringFocus?: Promise<void> | undefined;
+}
+
 /** A session of a Herdr core, which attaches only after the person's Rescan. */
 function isHerdr(spec: SessionSpec): boolean {
   return spec.kind === "runtime" && spec.key.instance.startsWith("herdr:");
@@ -570,7 +575,7 @@ export class TerminalController {
   readonly #input: InputQueue;
   readonly #listeners = new Set<Listener>();
   readonly #openLink: ((url: string) => void) | undefined;
-  readonly #runtime: RuntimeEvents | undefined;
+  readonly #runtime: TerminalRuntimeEvents | undefined;
   /** Whether this pane is a pane of a control-mode client, whose queries tmux answers itself. */
   #controlPane = false;
   #verifiedNotePasteEpoch: number | undefined;
@@ -855,7 +860,7 @@ export class TerminalController {
       /** The trigger rules for this pane's host, and what to do when one fires. */
       triggers?: { source: TriggerSource; fired: (batch: FiredBatch) => void };
       /** For a pane that attaches a persistent session. */
-      runtime?: RuntimeEvents;
+      runtime?: TerminalRuntimeEvents;
       /** Starts a new session in this pane's place, offered once its session is gone. */
       newSession?: () => void;
       resumeConversation?: () => void;
@@ -3956,10 +3961,17 @@ export class TerminalController {
             },
           }
         : this.#sessions;
+    // The first window can be a placeholder for a different saved window.
+    // Keep the opening input lock until this attach has resolved its focus.
+    let restoring: Promise<void> | undefined;
     this.#inflight = sessions
       .open(this.#withAgentRequest(trial?.spec ?? this.spec), this.#sentSize, {
         runtime: {
-          attached: (info) => this.#attached(info),
+          attached: (info) => {
+            if (!current()) return;
+            this.#attached(info);
+            restoring = this.#runtime?.restoringFocus;
+          },
           created: (info) => this.#created(info),
           topology: (event) => this.#runtime?.topology(event),
         },
@@ -4002,7 +4014,8 @@ export class TerminalController {
           }
         },
       })
-      .then((opened) => {
+      .then(async (opened) => {
+        if (restoring) await restoring;
         release();
         if (!current()) {
           // Stopped or gone while connecting.
