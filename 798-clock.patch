@@ -1,0 +1,46 @@
+diff --git a/apps/desktop/src/features/agents/AgentsRegion.tsx b/apps/desktop/src/features/agents/AgentsRegion.tsx
+index cf02f589f32de2dfe5c29128deab8182848f7a46..40e6d224621293d74b9d4543fe137dd6402d9c1e 100644
+--- a/apps/desktop/src/features/agents/AgentsRegion.tsx
++++ b/apps/desktop/src/features/agents/AgentsRegion.tsx
+@@ -9,7 +9,14 @@
+ // list comes from the store; the names around a row come from the hosts, the
+ // projects and the inventory.
+ 
+-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
++import {
++  useCallback,
++  useEffect,
++  useEffectEvent,
++  useRef,
++  useState,
++  useSyncExternalStore,
++} from "react";
+ 
+ import {
+   AgentMark,
+@@ -671,11 +678,23 @@ export function AgentsList({
+   const labels = labelsOf(hosts, projects, inventory);
+   // A live clock: the relative times advance once a minute, and never lag the last event.
+   const [now, setNow] = useState(() => Date.now());
++  const at = Math.max(now, snapshot.at);
++  // A report can arrive between ticks. Check the latest rows without restarting
++  // the interval or rendering the whole list for unchanged hour and day labels.
++  const tick = useEffectEvent(() => {
++    const time = Date.now();
++    const next = Math.max(time, snapshot.at);
++    if (
++      snapshot.rows.some(
++        ({ confirmedMs }) => relativeTime(confirmedMs, at) !== relativeTime(confirmedMs, next),
++      )
++    )
++      setNow(time);
++  });
+   useEffect(() => {
+-    const timer = setInterval(() => setNow(Date.now()), 60_000);
++    const timer = setInterval(tick, 60_000);
+     return () => clearInterval(timer);
+   }, []);
+-  const at = Math.max(now, snapshot.at);
+ 
+   if (snapshot.error !== undefined)
+     // One line, as the reference: a small icon, the dim cause, a text Retry;

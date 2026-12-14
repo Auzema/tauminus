@@ -1,0 +1,144 @@
+diff --git a/crates/tauminus-app/src/tmux/tests.rs b/crates/tauminus-app/src/tmux/tests.rs
+index c94ab8e65d62f1b002184b71021398fbed947289..201b3bad2c1a88c6291df95f1942c3b907691b86 100644
+--- a/crates/tauminus-app/src/tmux/tests.rs
++++ b/crates/tauminus-app/src/tmux/tests.rs
+@@ -134,6 +134,8 @@ pub(super) struct State {
+     /// The next capture reply, including a refusal, and every subsequent
+     /// reply wait for `release`. tmux answers in order.
+     pub(super) hold_capture: bool,
++    /// Hold the next full listing after it has read the host's windows.
++    hold_list_windows: bool,
+     /// The reply to the next `list-panes` waits for `release` too.
+     pub(super) hold_list_panes: bool,
+     pub(super) release: Arc<Notify>,
+@@ -235,6 +237,8 @@ impl FakeTmux {
+                 let (lines, ok, after) = self.answer(line);
+                 let held = ((line.starts_with("capture-pane") || line.starts_with(REFUSAL))
+                     && std::mem::take(&mut self.state().hold_capture))
++                    || (line.starts_with("list-windows -F ")
++                        && std::mem::take(&mut self.state().hold_list_windows))
+                     || (line.starts_with("list-panes")
+                         && std::mem::take(&mut self.state().hold_list_panes));
+                 if held {
+@@ -5222,17 +5226,29 @@ fn shows(world: &World, control: ControlId, pane: PaneId) -> bool {
+ /// The end of [`run_visible`]: the listings settle, windows whose session
+ /// ended are attached again, and each window is checked on its own pane.
+ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessions: &mut Shown) {
+-    // The truth reaches the app, and the listings settle.
++    // A listing sampled between swaps can still be in the fake's writer.
++    // Read it before injecting the final layouts on the other sender. A
++    // round trip that does not list windows leaves recovery to the reader.
++    let client = world.tmuxes.control(control).unwrap();
++    assert_eq!(client.ask(TmuxCommand::Version).await.unwrap(), ["3.4"]);
+     announce_layout(world, &[1, 2, 3]).await;
+-    until("the map follows the host", || {
+-        let client = Arc::clone(&lock(&world.tmuxes.controls)[&control]);
++    // A refused capture ends the entry and asks for another listing. Its
++    // reply can follow the version reply, even with the same pane id.
++    let condition = format!("{moves:?}: the map follows the host");
++    until(&condition, || {
+         let windows = lock(&client.windows);
+-        (1..=3).all(|w| windows.get(&WindowId(w)) == Some(&host_pane_of(world, w)))
++        let panes = lock(&client.panes);
++        (1..=3).all(|w| {
++            let host = host_pane_of(world, w);
++            let entry = panes.get(&host);
++            windows.get(&WindowId(w)) == Some(&host)
++                && entry.is_some_and(|p| lock(&p.state).ended.is_none())
++        })
+     })
+     .await;
+-    // A round trip: every reply to what was sent before it is read, so each
+-    // session the steps end is ended in the app by now.
+-    let _ = world.tmuxes.resolve_window(control, WindowId(3)).await;
++    // Keep the view's lookup and check its reply before reattaching.
++    let resolved = world.tmuxes.resolve_window(control, WindowId(3)).await;
++    assert_eq!(resolved.unwrap().pane, host_pane_of(world, 3), "{moves:?}");
+     // Windows whose session is ended or gone are attached again, as the view
+     // does on the event; the others still show their own pane.
+     for window in 1..=3u32 {
+@@ -5313,6 +5329,84 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
+     }
+ }
+ 
++// On this runtime the fake cannot run between queuing a move and the
++// next yield. Hold the reply after the fake has sampled the swapped host.
++#[tokio::test(start_paused = true)]
++async fn a_listing_between_swaps_precedes_the_final_layout() {
++    let world = windows_world(3);
++    let control = world.open().await.unwrap().control;
++    world.tmux.state().hold_list_windows = true;
++    world.tmux.emit(b"%window-add @1\n").await;
++    swap_host_panes(&world, 1, 2);
++    until("the swapped listing is held", || {
++        !world.tmux.state().hold_list_windows
++    })
++    .await;
++    let (id, sink) = attach_told(&world, control, 3, PaneId(3)).await.unwrap();
++    swap_host_panes(&world, 1, 2);
++
++    let mut sessions = vec![None, None, Some((id, sink, PaneId(3)))];
++    let moves = [Vis::Relist, Vis::Swap, Vis::Attach(3), Vis::Swap];
++    // The fake resumes when settlement first yields. A layout sent before
++    // that point would overtake the listing and match the starting map.
++    world.tmux.state().release.notify_one();
++    settle_visible(&world, control, &moves, &mut sessions).await;
++    assert_eq!(told_times(&world, 1, 2), 1);
++    assert_eq!(told_times(&world, 1, 1), 1);
++    assert_eq!(sessions[2].as_ref().unwrap().0, id);
++}
++
++#[tokio::test(start_paused = true)]
++async fn a_refusal_between_swaps_is_relisted_before_reattaching_the_same_pane() {
++    let world = windows_world(3);
++    let control = world.open().await.unwrap().control;
++    let client = world.tmuxes.control(control).unwrap();
++    world.tmux.state().hold_capture = true;
++    let (first, sink) = attach_told(&world, control, 1, PaneId(1)).await.unwrap();
++    swap_host_panes(&world, 1, 2);
++    until("the first capture is held", || {
++        !world.tmux.state().hold_capture
++    })
++    .await;
++    assert!(world.tmux.commands().last().unwrap().starts_with(REFUSAL));
++    let (second, other) = attach_told(&world, control, 2, PaneId(2)).await.unwrap();
++    swap_host_panes(&world, 1, 2);
++
++    let mut sessions = vec![
++        Some((first, sink, PaneId(1))),
++        Some((second, other, PaneId(2))),
++        None,
++    ];
++    let moves = [Vis::Attach(1), Vis::Swap, Vis::Attach(2), Vis::Swap];
++    world.tmux.state().hold_list_windows = true;
++    let release = Arc::clone(&world.tmux.state().release);
++    let replies = async {
++        // Poll settlement first. Once the reader has taken its query, the
++        // listing triggered by this refusal must be behind that query.
++        until("the reader took the query", || {
++            client.outgoing.capacity() == client.outgoing.max_capacity()
++        })
++        .await;
++        release.notify_one();
++        until("the final layouts arrived with the relist held", || {
++            !world.tmux.state().hold_list_windows && lock(&client.layouts).len() == 3
++        })
++        .await;
++        assert!(client.is_ended(PaneId(1)));
++        assert_eq!(told_pane(&world, 1), PaneId(1));
++        assert_eq!(told_times(&world, 1, 1), 0);
++        release.notify_one();
++    };
++    tokio::join!(
++        biased;
++        settle_visible(&world, control, &moves, &mut sessions),
++        replies
++    );
++    assert_eq!(told_times(&world, 1, 1), 1);
++    assert_ne!(sessions[0].as_ref().unwrap().0, first);
++    assert_eq!(sessions[1].as_ref().unwrap().0, second);
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+ async fn every_ordering_of_swaps_and_rotations_of_visible_windows_ends_with_each_on_its_own_pane() {
+     let mut frontier: Vec<Vec<Vis>> = vec![vec![]];

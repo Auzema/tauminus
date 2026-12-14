@@ -1,0 +1,458 @@
+diff --git a/crates/tauminus-app/src/agents/tests.rs b/crates/tauminus-app/src/agents/tests.rs
+index d07396f8..0f027f3a 100644
+--- a/crates/tauminus-app/src/agents/tests.rs
++++ b/crates/tauminus-app/src/agents/tests.rs
+@@ -247,6 +247,14 @@ pub(crate) fn test_sessions() -> Arc<AgentSessions> {
+ }
+ 
+ impl AgentSessions {
++    #[cfg(unix)]
++    pub(crate) fn test_with_starts() -> (Arc<Self>, impl Fn() -> Vec<AgentStart>) {
++        let World {
++            agents, runtime, ..
++        } = world();
++        (agents, move || runtime.starts.lock().unwrap().clone())
++    }
++
+     pub(crate) fn test_worker_permit(&self, parent: &SessionKey) -> OrchestrationPermit {
+         self.orchestration_permit(&self.book(), parent, Some(AgentMode::Supervised))
+             .unwrap()
+diff --git a/crates/tauminus-app/src/host_access/tests.rs b/crates/tauminus-app/src/host_access/tests.rs
+index 40581b09..f5988f3c 100644
+--- a/crates/tauminus-app/src/host_access/tests.rs
++++ b/crates/tauminus-app/src/host_access/tests.rs
+@@ -3514,6 +3514,8 @@ async fn every_probe_group_of_both_families_passes_every_layer_to_the_wire() {
+ 
+ mod install;
+ #[cfg(unix)]
++mod reviewed_workers;
++#[cfg(unix)]
+ mod task_actions;
+ 
+ /// The tmux scan script of `tauminus-runtime`, the file the adapter compiles in.
+diff --git a/crates/tauminus-app/src/host_access/tests/reviewed_workers.rs b/crates/tauminus-app/src/host_access/tests/reviewed_workers.rs
+new file mode 100644
+index 00000000..6264278a
+--- /dev/null
++++ b/crates/tauminus-app/src/host_access/tests/reviewed_workers.rs
+@@ -0,0 +1,327 @@
++// SPDX-FileCopyrightText: 2026 Tauminus contributors
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++//! Local #851 experiment. Real Git behind the SSH fixture, recorded runtime
++//! launches only. The receiver never gets a prompt, an executable or flags.
++
++use super::*;
++use crate::agents::{
++    AgentError, AgentSessions,
++    run_requests::{RunOperation, RunRequest, VerifiedRunCaller},
++};
++use crate::{TaskWorktree, TaskWorktreeError};
++use tauminus_domain::agent_launch::{AgentCli, AgentMode};
++use tauminus_domain::{OrchestrationError, SessionKey};
++
++struct Review {
++    projects: Projects,
++    parent: SessionKey,
++    registration: watch::Sender<()>,
++    caller: VerifiedRunCaller,
++    connection: Arc<FakeConn>,
++    targets: Vec<TaskWorktree>,
++}
++
++impl Review {
++    async fn new(repo: &SavedGitFixture, sessions: &AgentSessions) -> Self {
++        repo.git(&["commit", "--allow-empty", "-qm", "initial"])
++            .await;
++        for name in ["left", "middle", "right"] {
++            repo.git(&[
++                "worktree",
++                "add",
++                "-qb",
++                &format!("task/{name}"),
++                &format!("../checkout-task-{name}"),
++            ])
++            .await;
++        }
++        let rig = connected().await;
++        *rig.conn.shell_home.lock().unwrap() = Some(repo.home.clone());
++        let host = rig.web.clone();
++        let connection = rig.dyn_conn();
++        let ssh = Arc::new(rig.hosts);
++        let (projects, project) = saved_orchestration_project(&ssh, &host, &repo.scope.root).await;
++        let (parent, registration, caller) =
++            register_worktree_test_parent(&projects, sessions, &project, &host, connection).await;
++        let mut targets = projects.task_worktrees(&project).await.unwrap();
++        targets.sort_by(|a, b| a.branch.cmp(&b.branch));
++        assert_eq!(targets.len(), 3);
++        Self {
++            projects,
++            parent,
++            registration,
++            caller,
++            connection: rig.conn,
++            targets,
++        }
++    }
++
++    fn request(&self, sessions: &AgentSessions, cli: AgentCli, mode: AgentMode) -> RunRequest {
++        sessions
++            .test_receive_run_operation(
++                self.caller.clone(),
++                RunOperation::StartWorker {
++                    cli,
++                    requested_mode: Some(mode),
++                },
++            )
++            .unwrap()
++    }
++}
++
++#[tokio::test]
++async fn reviewed_workers_start_in_distinct_registered_checkouts_on_the_parent_host() {
++    assert_reviewed_starts("reviewed-workers", 2).await;
++}
++
++#[tokio::test]
++async fn reviewed_workers_start_all_three_in_review_order() {
++    assert_reviewed_starts("reviewed-three-workers", 3).await;
++}
++
++async fn assert_reviewed_starts(tag: &str, count: usize) {
++    let repo = SavedGitFixture::new(tag).await;
++    let (sessions, starts) = AgentSessions::test_with_starts();
++    let mut review = Review::new(&repo, &sessions).await;
++    // The review order can differ from Git's list order.
++    review.targets.rotate_right(1);
++    let selected = &review.targets[..count];
++    let request = review.request(&sessions, AgentCli::Codex, AgentMode::Supervised);
++    let projects = &review.projects;
++    let ordinary = projects
++        .received_worker_checkout(&sessions, &request)
++        .await
++        .unwrap();
++    assert_eq!(ordinary.path, repo.scope.root);
++    let checked = projects
++        .reviewed_worker_checkouts(&sessions, &request, Some(selected))
++        .await
++        .unwrap();
++    assert_eq!(checked.len(), count);
++    assert_eq!(starts().len(), 1, "only the parent has started");
++    let mut workers = std::collections::HashSet::new();
++    for checkout in checked {
++        let worker = request
++            .start_worker(&sessions, None, checkout)
++            .await
++            .unwrap();
++        assert_eq!(worker.host, review.parent.host);
++        assert!(sessions.orchestration_grant(&worker).is_none());
++        assert!(workers.insert(worker));
++    }
++    let launches = starts();
++    assert_eq!(launches.len(), 1 + count);
++    for (launch, target) in launches[1..].iter().zip(selected) {
++        assert_eq!(launch.folder.as_deref(), Some(target.path.as_str()));
++        assert_eq!(launch.project, launches[0].project);
++        assert_eq!(launch.mode, AgentMode::Supervised);
++        assert_eq!(launch.cli, AgentCli::Codex);
++        assert!(launch.args.is_empty() && launch.executable.is_none());
++        let checked = launch.checked_checkout.as_ref().unwrap();
++        assert!(checked.uses_connection(review.caller.ssh_connection().unwrap()));
++        assert!(checked.pins.iter().any(|pin| {
++            matches!(pin, PathPin::Dir { path, .. } if path == target.path.as_str())
++        }));
++        let permit = &launch.worker_dispatch.as_ref().unwrap().permit;
++        assert_eq!(permit.dispatch(|| ()), Ok(()));
++    }
++}
++
++#[tokio::test]
++async fn cancelled_duplicate_and_stale_reviews_never_start_the_first_worker() {
++    let repo = SavedGitFixture::new("worker-selection").await;
++    let (sessions, starts) = AgentSessions::test_with_starts();
++    let review = Review::new(&repo, &sessions).await;
++    let request = review.request(&sessions, AgentCli::Codex, AgentMode::Supervised);
++    let check = async |selection: Option<&[TaskWorktree]>| {
++        review
++            .projects
++            .reviewed_worker_checkouts(&sessions, &request, selection)
++            .await
++    };
++    assert!(matches!(
++        check(None).await,
++        Err(TaskWorktreeError::Orchestration(
++            OrchestrationError::NotAuthorized
++        ))
++    ));
++    for count in 0..2 {
++        assert!(matches!(
++            check(Some(&review.targets[..count])).await,
++            Err(TaskWorktreeError::Selection)
++        ));
++    }
++    // Reject each repeated field before a host read can mask the duplicate
++    // with a branch, folder or identity mismatch.
++    let commands = review.connection.commands.lock().unwrap().len();
++    let left = &review.targets[0];
++    let right = &review.targets[2];
++    let mut duplicate_branch = right.clone();
++    duplicate_branch.branch.clone_from(&left.branch);
++    let mut duplicate_folder = right.clone();
++    duplicate_folder.path.clone_from(&left.path);
++    let mut duplicate_id = right.clone();
++    duplicate_id.identity.clone_from(&left.identity);
++    let mut missing = right.clone();
++    missing.identity = None;
++    let mut selection = review.targets.clone();
++    for last in [
++        left.clone(),
++        duplicate_branch,
++        duplicate_folder,
++        duplicate_id,
++        missing,
++    ] {
++        selection[2] = last;
++        assert!(matches!(
++            check(Some(&selection)).await,
++            Err(TaskWorktreeError::Selection)
++        ));
++    }
++    assert_eq!(review.connection.commands.lock().unwrap().len(), commands);
++
++    selection[2].clone_from(right);
++    selection[2].branch = "task/other".into();
++    assert!(matches!(
++        check(Some(&selection)).await,
++        Err(TaskWorktreeError::Selection)
++    ));
++
++    // The first two are valid, but the final linked checkout changed branches.
++    let folder = repo.root.with_file_name("checkout-task-right");
++    test_git(&folder, &["checkout", "-qb", "task/moved"]).await;
++    assert!(matches!(
++        check(Some(&review.targets)).await,
++        Err(TaskWorktreeError::Selection)
++    ));
++    test_git(&folder, &["checkout", "-q", "task/right"]).await;
++
++    // Keep the branch and folder names unchanged but replace the checkout link.
++    let link = folder.join(".git");
++    let old = link.with_file_name("previous-link");
++    std::fs::rename(&link, &old).unwrap();
++    std::fs::copy(&old, &link).unwrap();
++    assert!(matches!(
++        check(Some(&review.targets)).await,
++        Err(TaskWorktreeError::Selection)
++    ));
++    assert_eq!(starts().len(), 1);
++}
++
++#[tokio::test]
++async fn reviewed_workers_require_a_worker_request_on_the_live_parent_connection() {
++    let repo = SavedGitFixture::new("worker-connection").await;
++    let (sessions, starts) = AgentSessions::test_with_starts();
++    let review = Review::new(&repo, &sessions).await;
++    let request = review.request(&sessions, AgentCli::Codex, AgentMode::Supervised);
++    let projects = &review.projects;
++    let create = sessions
++        .test_receive_run_operation(
++            review.caller.clone(),
++            RunOperation::CreateWorktree {
++                name: "other".into(),
++                run_setup: false,
++            },
++        )
++        .unwrap();
++    assert!(matches!(
++        projects
++            .reviewed_worker_checkouts(&sessions, &create, Some(&review.targets))
++            .await,
++        Err(TaskWorktreeError::Orchestration(
++            OrchestrationError::NotAuthorized
++        ))
++    ));
++    let other = review
++        .caller
++        .clone()
++        .with_test_connection(Arc::new(FakeConn::default()));
++    let wrong = sessions
++        .test_receive_run_operation(other, request.operation().clone())
++        .unwrap();
++    assert!(matches!(
++        projects
++            .reviewed_worker_checkouts(&sessions, &wrong, Some(&review.targets))
++            .await,
++        Err(TaskWorktreeError::Orchestration(
++            OrchestrationError::CrossHostDenied
++        ))
++    ));
++    review.connection.ended.store(true, Ordering::SeqCst);
++    assert!(matches!(
++        projects
++            .reviewed_worker_checkouts(&sessions, &request, Some(&review.targets))
++            .await,
++        Err(TaskWorktreeError::Orchestration(
++            OrchestrationError::NotAuthorized
++        ))
++    ));
++    assert_eq!(starts().len(), 1);
++}
++
++#[tokio::test]
++async fn reviewed_workers_still_require_the_original_grant_connection_and_mode() {
++    let repo = SavedGitFixture::new("worker-permissions").await;
++    let (sessions, starts) = AgentSessions::test_with_starts();
++    let review = Review::new(&repo, &sessions).await;
++    let request = review.request(&sessions, AgentCli::Codex, AgentMode::Supervised);
++    let projects = &review.projects;
++    for (cli, mode, expected) in [
++        (
++            AgentCli::Custom,
++            AgentMode::Supervised,
++            OrchestrationError::NotAuthorized,
++        ),
++        (
++            AgentCli::Codex,
++            AgentMode::FullAccess,
++            OrchestrationError::ModeExceedsParent,
++        ),
++    ] {
++        let denied = review.request(&sessions, cli, mode);
++        let mut checked = projects
++            .reviewed_worker_checkouts(&sessions, &denied, Some(&review.targets[..2]))
++            .await
++            .unwrap();
++        let checkout = checked.pop().unwrap();
++        assert!(matches!(
++            denied.start_worker(&sessions, None, checkout).await,
++            Err(AgentError::Orchestration(error)) if error == expected
++        ));
++    }
++    let mut checked = projects
++        .reviewed_worker_checkouts(&sessions, &request, Some(&review.targets[1..]))
++        .await
++        .unwrap();
++    assert_eq!(checked.len(), 2);
++    assert!(sessions.revoke_orchestration(&review.parent));
++    assert!(matches!(
++        projects
++            .reviewed_worker_checkouts(&sessions, &request, Some(&review.targets))
++            .await,
++        Err(TaskWorktreeError::Orchestration(
++            OrchestrationError::Revoked
++        ))
++    ));
++    let first = checked.pop().unwrap();
++    assert!(matches!(
++        request.start_worker(&sessions, None, first).await,
++        Err(AgentError::Orchestration(OrchestrationError::Revoked))
++    ));
++    drop(review.registration);
++    assert!(matches!(
++        projects
++            .reviewed_worker_checkouts(&sessions, &request, Some(&review.targets))
++            .await,
++        Err(TaskWorktreeError::Orchestration(
++            OrchestrationError::NotAuthorized
++        ))
++    ));
++    let second = checked.pop().unwrap();
++    assert!(matches!(
++        request.start_worker(&sessions, None, second).await,
++        Err(AgentError::Orchestration(OrchestrationError::NotAuthorized))
++    ));
++    assert_eq!(starts().len(), 1);
++}
+diff --git a/crates/tauminus-app/src/projects/worktrees.rs b/crates/tauminus-app/src/projects/worktrees.rs
+index 915b81d8..1470f75e 100644
+--- a/crates/tauminus-app/src/projects/worktrees.rs
++++ b/crates/tauminus-app/src/projects/worktrees.rs
+@@ -325,6 +325,36 @@ impl<'a> OriginalCheckout<'a> {
+ }
+ 
+ impl OrchestrationCheckout {
++    #[cfg(all(test, unix))]
++    async fn reviewed_worker_target(&self, row: &TaskWorktree) -> Result<Self, TaskWorktreeError> {
++        let root = &self.project.scope.root;
++        let path = selected_path(root, &row.branch, row.path.as_str())?;
++        let identity = row
++            .identity
++            .as_deref()
++            .ok_or(TaskWorktreeError::Selection)?;
++        let target = Projects::inspect_orchestration_checkout(
++            Arc::clone(&self.host),
++            Arc::clone(&self.project),
++            path,
++            true,
++        )
++        .await?;
++        let actual = task_agent_identity(self.host.as_ref(), &target.path).await;
++        if target.root_directories != self.root_directories || actual.as_deref() != Some(identity) {
++            return Err(TaskWorktreeError::Selection);
++        }
++        Projects::verify_registered_checkout(
++            self.host.as_ref(),
++            root,
++            &target.path,
++            &row.branch,
++            &target.pins,
++        )
++        .await?;
++        Ok(target)
++    }
++
+     /// Label from the committed project that supplied this checkout.
+     #[must_use]
+     pub fn project_name(&self) -> &str {
+@@ -659,6 +689,51 @@ impl Projects {
+         .await
+     }
+ 
++    // Local 26-R3 experiment. The wire request carries no review decision. Keep
++    // this entry point out of normal builds until native review can supply one.
++    #[cfg(all(test, unix))]
++    pub(crate) async fn reviewed_worker_checkouts(
++        &self,
++        agents: &crate::agents::AgentSessions,
++        request: &crate::agents::run_requests::RunRequest,
++        approved: Option<&[TaskWorktree]>,
++    ) -> Result<Vec<OrchestrationCheckout>, TaskWorktreeError> {
++        use std::collections::HashSet;
++
++        let targets = approved.ok_or(OrchestrationError::NotAuthorized)?;
++        if targets.len() < 2 {
++            return Err(TaskWorktreeError::Selection);
++        }
++        let mut branches = HashSet::new();
++        let mut folders = HashSet::new();
++        let mut identities = HashSet::new();
++        for row in targets {
++            let identity = row
++                .identity
++                .as_deref()
++                .ok_or(TaskWorktreeError::Selection)?;
++            if !branches.insert(&row.branch)
++                || !folders.insert(&row.path)
++                || !identities.insert(identity)
++            {
++                return Err(TaskWorktreeError::Selection);
++            }
++        }
++
++        // Resolve the entire selection on the parent's connection before releasing
++        // any checkout. Each start_worker rechecks the grant and passes on its pins.
++        let parent = self.received_worker_checkout(agents, request).await?;
++        let mut checkouts = Vec::with_capacity(targets.len());
++        for row in targets {
++            checkouts.push(parent.reviewed_worker_target(row).await?);
++        }
++        let (grant, _) = request.caller().checkout_scope(agents)?;
++        if parent.root_directories != grant.root_directories {
++            return Err(OrchestrationError::CrossProjectDenied.into());
++        }
++        Ok(checkouts)
++    }
++
+     async fn orchestration_checkout_on(
+         &self,
+         id: &ProjectId,

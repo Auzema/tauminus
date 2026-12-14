@@ -1,0 +1,69 @@
+diff --git a/crates/tauminus-app/src/ports.rs b/crates/tauminus-app/src/ports.rs
+index 6262d7d852f47c05405deffa78bf39cdbab370d1..040e71831a402839079f93ec81f0a212551debb8 100644
+--- a/crates/tauminus-app/src/ports.rs
++++ b/crates/tauminus-app/src/ports.rs
+@@ -5049,3 +5049,64 @@ mod exec_request_tests {
+         assert_eq!(request.argv, ["gh"], "only the secrets are wiped");
+     }
+ }
++
++#[cfg(test)]
++mod delivery_tests {
++    use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::sync::{Arc, Mutex};
++    use std::task::Poll;
++
++    use super::{BeginWrite, InputDelivery, ReportWrite};
++
++    fn check() -> (BeginWrite, ReportWrite) {
++        (
++            Box::new(|start| matches!(start(), Poll::Ready(true))),
++            Box::new(|_| {}),
++        )
++    }
++
++    /// The writer and the reader of tmux's replies still hold the delivery
++    /// for a moment after its last reply: the caller told of the complete send
++    /// can write again at once, and the count is given back only once.
++    #[test]
++    fn a_complete_send_frees_its_session_before_the_caller_hears() {
++        let pending = Arc::new(AtomicUsize::new(0));
++        let heard = Arc::new(Mutex::new(None));
++        let next = Arc::new(Mutex::new(None));
++        let delivery = InputDelivery::reserve_with_completion(
++            &pending,
++            false,
++            Some(check()),
++            Some(Box::new({
++                let pending = Arc::clone(&pending);
++                let heard = Arc::clone(&heard);
++                let next = Arc::clone(&next);
++                move |ok| {
++                    let again = InputDelivery::reserve(&pending, false, Some(check()));
++                    *heard.lock().unwrap() = Some((ok, again.is_some()));
++                    *next.lock().unwrap() = again;
++                }
++            })),
++        )
++        .unwrap();
++        let held = delivery.clone();
++        assert!(delivery.expect_writes(2));
++        assert_eq!(
++            delivery.poll_start(|| Poll::Ready(()), |()| true),
++            Poll::Ready(Some(()))
++        );
++        assert!(InputDelivery::reserve(&pending, false, Some(check())).is_none());
++        delivery.finished();
++        assert_eq!(*heard.lock().unwrap(), None);
++        delivery.finished();
++        assert_eq!(*heard.lock().unwrap(), Some((true, true)));
++        // The write the caller made on the report has its count; the complete
++        // one gave its own back, and its clones dropping change nothing.
++        assert_eq!(pending.load(Ordering::Acquire), 1);
++        drop(delivery);
++        drop(held);
++        assert_eq!(pending.load(Ordering::Acquire), 1);
++        drop(next.lock().unwrap().take());
++        assert_eq!(pending.load(Ordering::Acquire), 0);
++    }
++}

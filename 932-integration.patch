@@ -1,0 +1,600 @@
+diff --git a/crates/tauminus-app/src/host_access/tmux_scan.rs b/crates/tauminus-app/src/host_access/tmux_scan.rs
+index 62e811647bc967c5871b0429fcdbc75f890c92e7..1f52f2c5b1cc030e7544dfbdb6b89e996bd46b0f 100644
+--- a/crates/tauminus-app/src/host_access/tmux_scan.rs
++++ b/crates/tauminus-app/src/host_access/tmux_scan.rs
+@@ -3749,6 +3749,19 @@ mod tests {
+                 String::from_utf8_lossy(&out.stdout).into_owned(),
+             )
+         }
++
++        /// Makes the server reap its children. tmux marks a pane dead when its
++        /// terminal closes, which a process does before it exits, and keeps the
++        /// status only once it reaps the child on `SIGCHLD`. A tmux built with
++        /// libutempter removes the pane's login record right then, through a
++        /// helper it runs with `SIGCHLD` at its default, so the signal of the
++        /// pane's process can be lost: the pane stays dead with no status
++        /// until another child of the server ends and the server reaps them
++        /// all. A job's end is one; on a loaded machine the pane's process
++        /// often exits in that window.
++        fn reap(&self) {
++            self.tmux(&["run-shell", "true"]);
++        }
+     }
+ 
+     #[cfg(unix)]
+@@ -4615,10 +4628,14 @@ mod tests {
+                     "#{pane_dead} #{pane_dead_status} #{@tauminus_launch}",
+                 ]);
+                 assert_eq!(code, Some(0));
+-                if pane.starts_with("1 ") {
++                // Dead with its status: tmux reaped the wrapper.
++                if pane.starts_with("1 ") && !pane.starts_with("1  ") {
+                     assert_eq!(pane, "1 97 \n");
+                     break;
+                 }
++                if pane.starts_with("1 ") {
++                    real.reap();
++                }
+                 tokio::time::sleep(Duration::from_millis(25)).await;
+             }
+         })
+@@ -5458,12 +5475,7 @@ mod tests {
+             tokio::time::sleep(Duration::from_millis(25)).await;
+         }
+         assert_eq!(dead, "1\n", "the pane ended and was kept");
+-        // A tmux built with libutempter removes the pane's login record through
+-        // a helper it runs with SIGCHLD at its default, so the signal of a pane
+-        // that ends meanwhile is lost: the pane stays dead with no status until
+-        // another child of the server ends and the server reaps them all. A
+-        // job's end is one.
+-        real.tmux(&["run-shell", "true"]);
++        real.reap();
+         let targets = [ProcessTarget {
+             key: identity.key,
+             pane: named,
+@@ -5722,7 +5734,10 @@ mod tests {
+                 }) = lines.first().copied()
+             {
+                 dead = Some(status);
+-                break;
++                if status.is_some() {
++                    break;
++                }
++                real.reap();
+             }
+             tokio::time::sleep(Duration::from_millis(50)).await;
+         }
+@@ -6570,6 +6585,11 @@ mod tests {
+         let identity = real.identity(&name, real.sh(&command, &[]).await);
+         // A split window, as the review's case: two panes and a border.
+         real.tmux(&["split-window", "-h", "-t", "check:"]);
++        // Both shells are up and idle before any client looks: a shell that
++        // starts late draws its prompt into a screen the check compares.
++        for pane in ["check:.0", "check:.1"] {
++            plain_prompt(&real, pane).await;
++        }
+         // Each width with one way the session may hold the title options.
+         let id = identity.key.runtime_id.as_str().to_owned();
+         for (width, local) in [
+@@ -6674,8 +6694,6 @@ mod tests {
+         assert!(client_tty_ok(&tty), "{tty:?}");
+         let listed = real.tmux(&["list-clients", "-F", "#{client_tty}"]).1;
+         assert!(listed.lines().any(|line| line == tty), "{listed:?} {tty}");
+-        // Quiet first: the attach's own redraw is over.
+-        tokio::time::sleep(Duration::from_millis(500)).await;
+         let id = identity.key.runtime_id.as_str();
+         let options = || real.tmux(&["show-options", "-t", id]).1;
+         let n1 = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+@@ -6692,44 +6710,55 @@ mod tests {
+                 .min()
+         };
+         let pane = format!("{id}:.0");
+-        // What a pane prints: the alphabet over and over, both nonces as
+-        // text, and its own titles that are the nonces.
+-        let print = |nonce: &str| {
+-            real.tmux(&[
+-                "send-keys",
+-                "-t",
+-                &pane,
+-                &format!(
+-                    "for i in 1 2 3 4 5 6 7 8; do printf 0123456789abcdef; done; printf '\\033]0;{nonce}\\007\\033]2;{nonce}\\033\\\\{n1}{n2}'"
+-                ),
+-                "Enter",
+-            ]);
+-        };
+-        print(n1);
+-        print(n2);
+-        tokio::time::sleep(Duration::from_millis(500)).await;
++        let print = |nonce: &'static str| print_nonces(real, &pane, nonce, n1, n2);
++        print(n1).await;
++        print(n2).await;
+ 
+         // What a plain redraw of this client sends, to compare with the
+         // check's: the screen is idle, so both draw the same panes.
+-        let before = bytes().len();
+-        real.tmux(&["refresh-client", "-t", &tty]);
+-        tokio::time::sleep(Duration::from_millis(500)).await;
+-        // One redraw: tmux hides the cursor while it draws. Its panes are
+-        // what comes before its last move to the status row, row 24: a line
+-        // feed, or a cursor move.
+-        let sent = bytes()[before..].to_vec();
+-        let hidden = find(&sent, b"\x1b[?25l")
+-            .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&sent)));
+-        let shown_again = hidden
+-            + find(&sent[hidden..], b"\x1b[?25h")
+-                .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&sent)));
+-        let reference = sent[hidden..shown_again].to_vec();
+-        let status_row = [&b"\r\n"[..], b"\x1b[24;1H"]
+-            .iter()
+-            .filter_map(|mark| reference.windows(mark.len()).rposition(|w| w == *mark))
+-            .max()
+-            .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&reference)));
+-        let panes = printed_text(&reference[..status_row]);
++        let redraw_panes = async || {
++            let before = bytes().len();
++            real.tmux(&["refresh-client", "-t", &tty]);
++            // A whole redraw: tmux hides the cursor while it draws, and a
++            // pane's output never does. A part of the screen drawn alone (the
++            // borders, as an attach does too) has no status row. The panes are
++            // what comes before the last move to the status row, row 24: a
++            // line feed, or a cursor move.
++            let whole = |sent: &[u8]| {
++                let mut at = 0;
++                while let Some(hidden) = find(&sent[at..], b"\x1b[?25l").map(|h| at + h) {
++                    let shown = hidden + find(&sent[hidden..], b"\x1b[?25h")?;
++                    let drawn = &sent[hidden..shown];
++                    let status_row = [&b"\r\n"[..], b"\x1b[24;1H"]
++                        .iter()
++                        .filter_map(|mark| drawn.windows(mark.len()).rposition(|w| w == *mark))
++                        .max();
++                    if let Some(row) = status_row {
++                        return Some(printed_text(&drawn[..row]));
++                    }
++                    at = shown;
++                }
++                None
++            };
++            for _ in 0..100 {
++                if let Some(panes) = whole(&bytes()[before..]) {
++                    return panes;
++                }
++                tokio::time::sleep(Duration::from_millis(50)).await;
++            }
++            panic!("{width}: {:?}", String::from_utf8_lossy(&bytes()[before..]))
++        };
++        // A redraw of the attach may still be on its way, of the screen as it
++        // was before the prints: two redraws alike are the screen as it is.
++        let mut panes = redraw_panes().await;
++        for _ in 0..10 {
++            let again = redraw_panes().await;
++            if again == panes {
++                break;
++            }
++            panes = again;
++        }
++        assert_eq!(panes, redraw_panes().await, "{width}: the redraws settle");
+         assert!(!panes.is_empty(), "{width}");
+         assert_eq!(
+             title_at(&bytes(), 0, n1).or(title_at(&bytes(), 0, n2)),
+@@ -6785,7 +6814,7 @@ mod tests {
+         });
+         // The pane prints both nonces and sets its title to the second:
+         // still no title of tmux's.
+-        print(n2);
++        print(n2).await;
+         tokio::time::sleep(Duration::from_millis(500)).await;
+         assert_eq!(
+             title_at(&bytes(), first_end, n2),
+@@ -6844,6 +6873,60 @@ mod tests {
+         reader.abort();
+     }
+ 
++    /// What `pane` shows, its history too, with wrapped lines joined.
++    #[cfg(unix)]
++    fn pane_text(real: &RealTmux, pane: &str) -> String {
++        real.tmux(&["capture-pane", "-p", "-J", "-S", "-", "-t", pane])
++            .1
++    }
++
++    /// Sets the prompt of the shell in `pane` to `> ` and waits until the
++    /// shell shows it on a line of its own: the shell is up, ran the line,
++    /// and is idle at its prompt. Whatever it printed while starting is on
++    /// the screen by then.
++    #[cfg(unix)]
++    async fn plain_prompt(real: &RealTmux, pane: &str) {
++        real.tmux(&["send-keys", "-t", pane, "PS1='> '", "Enter"]);
++        for _ in 0..200 {
++            if pane_text(real, pane).trim_end().lines().last() == Some(">") {
++                return;
++            }
++            tokio::time::sleep(Duration::from_millis(50)).await;
++        }
++        panic!("{pane}: no prompt: {:?}", pane_text(real, pane));
++    }
++
++    /// Has the shell in `pane`, at the prompt [`plain_prompt`] set, print the
++    /// alphabet over and over, both nonces as text, and its own titles that
++    /// are `nonce`. Waits until the shell ran it and is back at its prompt:
++    /// the pane shows one more end of that output, with the prompt right
++    /// after it, and nothing it prints is still to come.
++    #[cfg(unix)]
++    async fn print_nonces(real: &RealTmux, pane: &str, nonce: &str, n1: &str, n2: &str) {
++        // The typed line has the nonces after a backslash, never after the
++        // alphabet: only the output ends so.
++        let end = format!("89abcdef{n1}{n2}");
++        let before = pane_text(real, pane).matches(&end).count();
++        real.tmux(&[
++            "send-keys",
++            "-t",
++            pane,
++            &format!(
++                "for i in 1 2 3 4 5 6 7 8; do printf 0123456789abcdef; done; printf '\\033]0;{nonce}\\007\\033]2;{nonce}\\033\\\\{n1}{n2}'"
++            ),
++            "Enter",
++        ]);
++        let idle = format!("{end}>");
++        for _ in 0..200 {
++            let text = pane_text(real, pane);
++            if text.matches(&end).count() > before && text.trim_end().ends_with(&idle) {
++                return;
++            }
++            tokio::time::sleep(Duration::from_millis(50)).await;
++        }
++        panic!("{pane}: {nonce} not printed: {:?}", pane_text(real, pane));
++    }
++
+     /// The bytes a stream prints, escape sequences left out: CSI, `ESC`
+     /// with intermediates, and the strings (OSC, DCS, APC, PM, SOS) up to
+     /// BEL or ST. For tests that read a real client.
+diff --git a/crates/tauminus-app/src/ports.rs b/crates/tauminus-app/src/ports.rs
+index 6262d7d852f47c05405deffa78bf39cdbab370d1..c15aebe007ce0a99ef9e157cd7630104e5c902c9 100644
+--- a/crates/tauminus-app/src/ports.rs
++++ b/crates/tauminus-app/src/ports.rs
+@@ -120,6 +120,9 @@ impl Drop for WriteDecision {
+ 
+ struct DeliveryState {
+     pending: Arc<std::sync::atomic::AtomicUsize>,
++    /// The count in `pending` was given back: when an explicit send is
++    /// complete, else when the last clone of the delivery drops.
++    released: std::sync::atomic::AtomicBool,
+     /// An interrupt: also skipped behind a reply a shared writer awaits.
+     nonblocking: bool,
+     decision: Option<Arc<WriteDecision>>,
+@@ -127,10 +130,19 @@ struct DeliveryState {
+     completion: std::sync::Mutex<Option<(usize, ReportComplete)>>,
+ }
+ 
++impl DeliveryState {
++    /// Gives the write's count in `pending` back, once.
++    fn release(&self) {
++        use std::sync::atomic::Ordering;
++        if !self.released.swap(true, Ordering::AcqRel) {
++            self.pending.fetch_sub(1, Ordering::AcqRel);
++        }
++    }
++}
++
+ impl Drop for DeliveryState {
+     fn drop(&mut self) {
+-        self.pending
+-            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
++        self.release();
+         // A writer that started the write and saw no failure.
+         if let Some(decision) = &self.decision
+             && decision.allowed.get() == Some(&true)
+@@ -192,6 +204,7 @@ impl InputDelivery {
+         Some(Self(
+             Arc::new(DeliveryState {
+                 pending: Arc::clone(pending),
++                released: std::sync::atomic::AtomicBool::new(false),
+                 nonblocking,
+                 completion: std::sync::Mutex::new(complete.map(|report| (1, report))),
+                 decision: check.map(|(check, report)| {
+@@ -351,7 +364,11 @@ impl InputDelivery {
+         }
+     }
+ 
+-    /// Report one complete native write. Tmux may require several.
++    /// Report one complete native write. Tmux may require several. After the
++    /// last one the write no longer counts as pending, before the caller is
++    /// told: the writer and the reader of the replies may still hold clones
++    /// for a moment, and a caller that writes again on the report must not
++    /// find its session busy with the send it was told is complete.
+     pub fn finished(&self) {
+         if self
+             .0
+@@ -378,6 +395,7 @@ impl InputDelivery {
+             }
+         };
+         if let Some(report) = report {
++            self.0.release();
+             report(true);
+         }
+     }
+@@ -5049,3 +5067,64 @@ mod exec_request_tests {
+         assert_eq!(request.argv, ["gh"], "only the secrets are wiped");
+     }
+ }
++
++#[cfg(test)]
++mod delivery_tests {
++    use std::sync::atomic::{AtomicUsize, Ordering};
++    use std::sync::{Arc, Mutex};
++    use std::task::Poll;
++
++    use super::{BeginWrite, InputDelivery, ReportWrite};
++
++    fn check() -> (BeginWrite, ReportWrite) {
++        (
++            Box::new(|start| matches!(start(), Poll::Ready(true))),
++            Box::new(|_| {}),
++        )
++    }
++
++    /// The writer and the reader of tmux's replies still hold the delivery
++    /// for a moment after its last reply: the caller told of the complete send
++    /// can write again at once, and the count is given back only once.
++    #[test]
++    fn a_complete_send_frees_its_session_before_the_caller_hears() {
++        let pending = Arc::new(AtomicUsize::new(0));
++        let heard = Arc::new(Mutex::new(None));
++        let next = Arc::new(Mutex::new(None));
++        let delivery = InputDelivery::reserve_with_completion(
++            &pending,
++            false,
++            Some(check()),
++            Some(Box::new({
++                let pending = Arc::clone(&pending);
++                let heard = Arc::clone(&heard);
++                let next = Arc::clone(&next);
++                move |ok| {
++                    let again = InputDelivery::reserve(&pending, false, Some(check()));
++                    *heard.lock().unwrap() = Some((ok, again.is_some()));
++                    *next.lock().unwrap() = again;
++                }
++            })),
++        )
++        .unwrap();
++        let held = delivery.clone();
++        assert!(delivery.expect_writes(2));
++        assert_eq!(
++            delivery.poll_start(|| Poll::Ready(()), |()| true),
++            Poll::Ready(Some(()))
++        );
++        assert!(InputDelivery::reserve(&pending, false, Some(check())).is_none());
++        delivery.finished();
++        assert_eq!(*heard.lock().unwrap(), None);
++        delivery.finished();
++        assert_eq!(*heard.lock().unwrap(), Some((true, true)));
++        // The write the caller made on the report has its count; the complete
++        // one gave its own back, and its clones dropping change nothing.
++        assert_eq!(pending.load(Ordering::Acquire), 1);
++        drop(delivery);
++        drop(held);
++        assert_eq!(pending.load(Ordering::Acquire), 1);
++        drop(next.lock().unwrap().take());
++        assert_eq!(pending.load(Ordering::Acquire), 0);
++    }
++}
+diff --git a/crates/tauminus-app/src/tmux/tests.rs b/crates/tauminus-app/src/tmux/tests.rs
+index 2b4d5f979f15ffb06f3197f91c451eaad4c4cd17..c94ab8e65d62f1b002184b71021398fbed947289 100644
+--- a/crates/tauminus-app/src/tmux/tests.rs
++++ b/crates/tauminus-app/src/tmux/tests.rs
+@@ -99,6 +99,9 @@ fn list_windows(state: &mut State, line: &str) -> Vec<String> {
+ /// The reply of a guarded line's check, which has none of its own to log.
+ const GUARD_HEAD: &str = "\u{0}guard";
+ 
++/// The branch a guard takes when the pane is not in the window it names.
++const REFUSAL: &str = "display-message -p 'tauminus-guard-refused ";
++
+ /// What the fake tmux holds, and what it was sent.
+ #[derive(Default)]
+ #[allow(
+@@ -230,8 +233,7 @@ impl FakeTmux {
+                 let line = line.as_str();
+                 number += 1;
+                 let (lines, ok, after) = self.answer(line);
+-                let held = ((line.starts_with("capture-pane")
+-                    || line.starts_with("display-message -p 'tauminus-guard-refused "))
++                let held = ((line.starts_with("capture-pane") || line.starts_with(REFUSAL))
+                     && std::mem::take(&mut self.state().hold_capture))
+                     || (line.starts_with("list-panes")
+                         && std::mem::take(&mut self.state().hold_list_panes));
+@@ -306,7 +308,7 @@ impl FakeTmux {
+         let mut state = self.state();
+         state.commands.push(line.to_owned());
+         if let Some(text) = line
+-            .strip_prefix("display-message -p 'tauminus-guard-refused ")
++            .strip_prefix(REFUSAL)
+             .and_then(|r| r.strip_suffix('\''))
+         {
+             return (
+@@ -3091,7 +3093,8 @@ fn detaches(world: &World) -> usize {
+         .count()
+ }
+ 
+-#[tokio::test]
++// The clock is paused: each wait is exactly as long as it says.
++#[tokio::test(start_paused = true)]
+ async fn closing_the_shown_window_keeps_the_client_for_a_replacement() {
+     let world = world("3.4", &["@1 %1 1 shown", "@2 %2 1 hidden"]);
+     let opened = world.open().await.unwrap();
+@@ -3129,7 +3132,8 @@ async fn closing_the_shown_window_keeps_the_client_for_a_replacement() {
+     assert_eq!(detaches(&world), 0, "a shown pane keeps the client");
+ }
+ 
+-#[tokio::test]
++// The clock is paused: each wait is exactly as long as it says.
++#[tokio::test(start_paused = true)]
+ async fn a_client_nobody_replaces_detaches_after_the_grace_and_not_before() {
+     let world = world("3.4", &["@1 %1 1 shown", "@2 %2 1 hidden"]);
+     let opened = world.open().await.unwrap();
+@@ -3167,7 +3171,8 @@ async fn the_client_detaches_at_once_when_no_window_is_left() {
+     until("the detach", || detaches(&world) == 1).await;
+ }
+ 
+-#[tokio::test]
++// The clock is paused: each wait is exactly as long as it says.
++#[tokio::test(start_paused = true)]
+ async fn closing_the_shown_pane_session_keeps_the_client_for_the_next_one() {
+     // A switch that closes the old pane before the new one is attached.
+     let world = world("3.4", &["@1 %1 1 one", "@2 %2 1 two"]);
+@@ -3323,6 +3328,82 @@ async fn a_second_close_gets_its_own_grace_before_detaching() {
+     .await;
+ }
+ 
++/// A tab closed and showed its pane again while the grace of an earlier close
++/// ran: that grace ends during the attach, and the client stays, for the
++/// latest close has a grace of its own. The clock is paused, so each wait is
++/// exactly as long as it says.
++#[tokio::test(start_paused = true)]
++async fn the_grace_of_an_earlier_close_never_detaches_a_pane_being_shown_again() {
++    let world = world("3.4", &["@1 %1 1 a", "@2 %2 1 b"]);
++    world
++        .tmux
++        .state()
++        .screens
++        .insert(1, vec!["the screen".to_owned()]);
++    let opened = world.open().await.unwrap();
++    let show = || {
++        world.tmuxes.attach_pane(
++            opened.control,
++            PaneId(1),
++            TerminalSize::default(),
++            Sink::default(),
++        )
++    };
++    let first = show().await.unwrap();
++    world.sessions.close(first).unwrap();
++    tokio::time::sleep(UNSEEN_GRACE * 3 / 4).await;
++    let second = show().await.unwrap();
++    world.sessions.close(second).unwrap();
++    // The next attach is slow to look its pane up: the first close's grace
++    // ends meanwhile, with nothing shown.
++    install_hook(&world, |step| {
++        Box::pin(async move {
++            if matches!(step, HandoffStep::BeforeLookup) {
++                tokio::time::sleep(UNSEEN_GRACE / 2).await;
++            }
++        })
++    });
++    let sink = Sink::default();
++    world
++        .tmuxes
++        .attach_pane(
++            opened.control,
++            PaneId(1),
++            TerminalSize::default(),
++            sink.clone(),
++        )
++        .await
++        .unwrap();
++    until("the redraw", || sink.text().contains("the screen")).await;
++    tokio::time::sleep(UNSEEN_GRACE * 2).await;
++    assert_eq!(detaches(&world), 0, "a shown pane keeps the client");
++    assert!(lock(&sink.exits).is_empty());
++}
++
++/// Each close waits out a whole grace of its own, counted from that close.
++#[tokio::test(start_paused = true)]
++async fn the_grace_counts_from_the_last_close() {
++    let world = world("3.4", &["@1 %1 1 a", "@2 %2 1 b"]);
++    let opened = world.open().await.unwrap();
++    for (pane, wait) in [(1, UNSEEN_GRACE * 3 / 4), (2, UNSEEN_GRACE / 2)] {
++        let shown = world
++            .tmuxes
++            .attach_pane(
++                opened.control,
++                PaneId(pane),
++                TerminalSize::default(),
++                Sink::default(),
++            )
++            .await
++            .unwrap();
++        world.sessions.close(shown).unwrap();
++        tokio::time::sleep(wait).await;
++    }
++    // The first close was more than a grace ago; the last one is not.
++    assert_eq!(detaches(&world), 0);
++    until("the detach after the last grace", || detaches(&world) == 1).await;
++}
++
+ #[tokio::test]
+ async fn closing_the_last_shown_tab_detaches_and_the_end_reaches_all() {
+     let world = world("3.4", &["@1 %1 1 shell"]);
+@@ -4980,6 +5061,9 @@ async fn a_swap_with_the_layout_held_refuses_the_keys_then_both_windows_recover(
+     let before = visible(&world, control, 2).await;
+     assign_host_panes(&world, &[(1, 2), (2, 1)]);
+     // Typed in both windows before any layout notification: tmux refuses both.
++    // The first refusal lists the windows again, which ends the second
++    // session: it is heard only once both are typed.
++    world.tmux.state().hold_capture = true;
+     world
+         .sessions
+         .write(before[0].0, "lost1".into())
+@@ -4990,6 +5074,7 @@ async fn a_swap_with_the_layout_held_refuses_the_keys_then_both_windows_recover(
+         .write(before[1].0, "lost2".into())
+         .await
+         .unwrap();
++    world.tmux.state().release.notify_one();
+     until("both end by refusal", || {
+         before.iter().all(|(_, sink)| !lock(&sink.exits).is_empty())
+     })
+@@ -5011,8 +5096,12 @@ async fn a_first_capture_refused_in_both_windows_still_ends_with_both_attached_r
+     // The swap came before either attach, and no layout notification yet: the
+     // app attaches by the panes it tracks, and both first captures are refused.
+     assign_host_panes(&world, &[(1, 2), (2, 1)]);
++    // The first refusal lists the windows again, and the second attach would
++    // see the swap: it is heard only once both attached.
++    world.tmux.state().hold_capture = true;
+     let first = attach_told(&world, control, 1, PaneId(1)).await.unwrap();
+     let second = attach_told(&world, control, 2, PaneId(2)).await.unwrap();
++    world.tmux.state().release.notify_one();
+     until("both end by refusal", || {
+         [&first, &second]
+             .iter()
+@@ -5118,6 +5207,18 @@ async fn run_visible(moves: &[Vis]) {
+ 
+ type Shown = Vec<Option<(SessionId, Sink, PaneId)>>;
+ 
++/// Whether the app shows `pane` now: a session holds the pane's current entry,
++/// and it has not ended. An entry the map replaced is not the current one, and
++/// one made since is shown by no session yet.
++fn shows(world: &World, control: ControlId, pane: PaneId) -> bool {
++    let client = Arc::clone(&lock(&world.tmuxes.controls)[&control]);
++    let shared = lock(&client.panes).get(&pane).cloned();
++    shared.is_some_and(|shared| {
++        let state = lock(&shared.state);
++        state.phase != Phase::Hidden && state.ended.is_none()
++    })
++}
++
+ /// The end of [`run_visible`]: the listings settle, windows whose session
+ /// ended are attached again, and each window is checked on its own pane.
+ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessions: &mut Shown) {
+@@ -5129,6 +5230,8 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
+         (1..=3).all(|w| windows.get(&WindowId(w)) == Some(&host_pane_of(world, w)))
+     })
+     .await;
++    // A round trip: every reply to what was sent before it is read, so each
++    // session the steps end is ended in the app by now.
+     let _ = world.tmuxes.resolve_window(control, WindowId(3)).await;
+     // Windows whose session is ended or gone are attached again, as the view
+     // does on the event; the others still show their own pane.
+@@ -5148,9 +5251,13 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
+             )
+             .await;
+         }
+-        let live = sessions[at]
+-            .as_ref()
+-            .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane == host);
++        // A session on the pane the host has may have ended too, when the map
++        // moved away from it and back, or tmux refused one of its commands:
++        // the app knows at once, and the end reaches the view a moment later,
++        // so the app's own state decides.
++        let live = sessions[at].as_ref().is_some_and(|(_, sink, pane)| {
++            *pane == host && lock(&sink.exits).is_empty() && shows(world, control, host)
++        });
+         if !live {
+             if let Some((old, _, _)) = sessions[at].take() {
+                 let _ = world.sessions.close(old);

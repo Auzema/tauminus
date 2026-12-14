@@ -1,0 +1,244 @@
+diff --git a/crates/tauminus-app/src/host_access/tmux_scan.rs b/crates/tauminus-app/src/host_access/tmux_scan.rs
+index 1f52f2c5b1cc030e7544dfbdb6b89e996bd46b0f..bebd03776c86db2258d3338d26ae09e174cdabb3 100644
+--- a/crates/tauminus-app/src/host_access/tmux_scan.rs
++++ b/crates/tauminus-app/src/host_access/tmux_scan.rs
+@@ -6568,6 +6568,17 @@ mod tests {
+     #[tokio::test]
+     #[cfg(unix)]
+     async fn a_real_tmux_shows_a_screen_check_s_token_after_the_redraw_it_asked_for() {
++        // A real shell in each pane. Neither a line editor nor the tty
++        // echoes the input on resize. End every line at column zero so
++        // even a one-column client has a visible cursor to hide and show.
++        const PANE: &str = concat!(
++            r#"stty -echo || exit 1; printf 'ready%s\n\r' "$0"; "#,
++            "while read -r nonce one two mark; do ",
++            "for i in 1 2 3 4 5 6 7 8; do printf 0123456789abcdef; done; ",
++            r"printf '\033]0;%s\007\033]2;%s\033\\%s%s:%s\n\r' ",
++            r#""$nonce" "$nonce" "$one" "$two" "$mark"; done"#,
++        );
++
+         if tokio::process::Command::new("script")
+             .arg("--version")
+             .output()
+@@ -6580,24 +6591,35 @@ mod tests {
+             return;
+         };
+         let name = SessionName::parse("check").unwrap();
+-        let args = new_session_args(&name, "0123456789abcdef0123456789abcdef", None, None);
++        let mut args = new_session_args(&name, "0123456789abcdef0123456789abcdef", None, None);
++        args.extend(["--", "/bin/sh", "-c", PANE, "<"].map(str::to_owned));
+         let command = created_tmux_command(args.iter().map(String::as_str)).unwrap();
+         let identity = real.identity(&name, real.sh(&command, &[]).await);
+         // A split window, as the review's case: two panes and a border.
+-        real.tmux(&["split-window", "-h", "-t", "check:"]);
+-        // Both shells are up and idle before any client looks: a shell that
+-        // starts late draws its prompt into a screen the check compares.
+-        for pane in ["check:.0", "check:.1"] {
+-            plain_prompt(&real, pane).await;
++        real.tmux(&[
++            "split-window",
++            "-h",
++            "-t",
++            "check:",
++            "--",
++            "/bin/sh",
++            "-c",
++            PANE,
++            ">",
++        ]);
++        for (pane, ready) in [("check:.0", "ready<"), ("check:.1", "ready>")] {
++            wait_for_pane(&real, pane, ready).await;
+         }
+-        // Each width with one way the session may hold the title options.
++        // The status line starts with a byte neither pane prints. Each
++        // print also has its own byte, even across reflows between widths.
+         let id = identity.key.runtime_id.as_str().to_owned();
+-        for (width, local) in [
+-            (80, None),
+-            (23, Some(("off", "#S %Y a,b} \"q\" 'x' ##"))),
+-            (10, Some(("on", "#T"))),
+-            (2, None),
+-            (1, Some(("off", "x"))),
++        real.tmux(&["set", "-t", &id, "status-format[0]", "~"]);
++        for (width, local, tags) in [
++            (80, None, *b"GHI"),
++            (23, Some(("off", "#S %Y a,b} \"q\" 'x' ##")), *b"JKL"),
++            (10, Some(("on", "#T")), *b"MNO"),
++            (2, None, *b"PQR"),
++            (1, Some(("off", "x")), *b"STU"),
+         ] {
+             real.tmux(&["set", "-u", "-t", &id, "set-titles"]);
+             real.tmux(&["set", "-u", "-t", &id, "set-titles-string"]);
+@@ -6605,7 +6627,12 @@ mod tests {
+                 real.tmux(&["set", "-t", &id, "set-titles", on]);
+                 real.tmux(&["set", "-t", &id, "set-titles-string", string]);
+             }
+-            screen_check_at(&real, &identity, width, local.is_some()).await;
++            // The split needs at least three columns. Keep the left
++            // pane and its cursor in view when tmux pans the window.
++            if width <= 2 {
++                real.tmux(&["select-pane", "-t", "check:.0"]);
++            }
++            screen_check_at(&real, &identity, width, local.is_some(), tags).await;
+         }
+     }
+ 
+@@ -6622,6 +6649,7 @@ mod tests {
+         identity: &TmuxSessionIdentity,
+         width: u16,
+         local: bool,
++        tags: [u8; 3],
+     ) {
+         use std::sync::{Arc, Mutex};
+         use tokio::io::AsyncReadExt as _;
+@@ -6710,31 +6738,50 @@ mod tests {
+                 .min()
+         };
+         let pane = format!("{id}:.0");
+-        let print = |nonce: &'static str| print_nonces(real, &pane, nonce, n1, n2);
+-        print(n1).await;
+-        print(n2).await;
++        // The shell emits the mark after both OSC titles and both text
++        // nonces. Wait for the actual client to see it, even on the last
++        // print where the absence of a second title is under test.
++        let print = async |nonce: &str, mark: u8| {
++            let before = printed_text(&bytes()).len();
++            let input = format!("{nonce} {n1} {n2} {}", char::from(mark));
++            real.tmux(&["send-keys", "-t", &pane, &input, "Enter"]);
++            let end = format!("89abcdef{n1}{n2}:{}", char::from(mark));
++            for _ in 0..200 {
++                if printed_text(&bytes())[before..].contains(&mark)
++                    && pane_text(real, &pane).trim_end().ends_with(&end)
++                {
++                    return;
++                }
++                tokio::time::sleep(Duration::from_millis(50)).await;
++            }
++            panic!(
++                "{width}: missing {end} in pane or client: {:?}, {:?}",
++                pane_text(real, &pane),
++                String::from_utf8_lossy(&printed_text(&bytes())[before..])
++            );
++        };
++        print(n1, tags[0]).await;
++        print(n2, tags[1]).await;
+ 
+         // What a plain redraw of this client sends, to compare with the
+         // check's: the screen is idle, so both draw the same panes.
+         let redraw_panes = async || {
+             let before = bytes().len();
+             real.tmux(&["refresh-client", "-t", &tty]);
+-            // A whole redraw: tmux hides the cursor while it draws, and a
+-            // pane's output never does. A part of the screen drawn alone (the
+-            // borders, as an attach does too) has no status row. The panes are
+-            // what comes before the last move to the status row, row 24: a
+-            // line feed, or a cursor move.
++            // An attach can also repaint just the borders or status.
++            // Require both visible panes (only the left at widths 1 and
++            // 2) and the start of the status line in one cursor pair.
++            // Keep the entire prefix, however tmux moved to row 24.
+             let whole = |sent: &[u8]| {
+                 let mut at = 0;
+                 while let Some(hidden) = find(&sent[at..], b"\x1b[?25l").map(|h| at + h) {
+                     let shown = hidden + find(&sent[hidden..], b"\x1b[?25h")?;
+-                    let drawn = &sent[hidden..shown];
+-                    let status_row = [&b"\r\n"[..], b"\x1b[24;1H"]
+-                        .iter()
+-                        .filter_map(|mark| drawn.windows(mark.len()).rposition(|w| w == *mark))
+-                        .max();
+-                    if let Some(row) = status_row {
+-                        return Some(printed_text(&drawn[..row]));
++                    let drawn = printed_text(&sent[hidden..shown]);
++                    if let Some(row) = drawn.iter().position(|&b| b == b'~')
++                        && drawn[..row].contains(&tags[1])
++                        && (width <= 2 || drawn[..row].contains(&b'>'))
++                    {
++                        return Some(drawn[..row].to_vec());
+                     }
+                     at = shown;
+                 }
+@@ -6800,7 +6847,10 @@ mod tests {
+         assert_eq!(read_action(reply.0, &reply.1), Acted::Done, "{reply:?}");
+         let mut first = None;
+         for _ in 0..100 {
+-            first = title_at(&bytes(), asked, n1);
++            // No later pane output may supply this redraw's cursor show.
++            let snapshot = bytes();
++            first = title_at(&snapshot, asked, n1)
++                .filter(|&(_, end)| find(&snapshot[end..], b"\x1b[?25h").is_some());
+             if first.is_some() {
+                 break;
+             }
+@@ -6808,14 +6858,13 @@ mod tests {
+         }
+         let (_, first_end) = first.unwrap_or_else(|| {
+             panic!(
+-                "{width}: no first title: {:?}",
++                "{width}: no first title followed by a redraw end: {:?}",
+                 String::from_utf8_lossy(&bytes()[asked..])
+             )
+         });
+         // The pane prints both nonces and sets its title to the second:
+         // still no title of tmux's.
+-        print(n2).await;
+-        tokio::time::sleep(Duration::from_millis(500)).await;
++        print(n2, tags[2]).await;
+         assert_eq!(
+             title_at(&bytes(), first_end, n2),
+             None,
+@@ -6880,51 +6929,16 @@ mod tests {
+             .1
+     }
+ 
+-    /// Sets the prompt of the shell in `pane` to `> ` and waits until the
+-    /// shell shows it on a line of its own: the shell is up, ran the line,
+-    /// and is idle at its prompt. Whatever it printed while starting is on
+-    /// the screen by then.
++    /// The shell has turned off echo and reached its input loop.
+     #[cfg(unix)]
+-    async fn plain_prompt(real: &RealTmux, pane: &str) {
+-        real.tmux(&["send-keys", "-t", pane, "PS1='> '", "Enter"]);
+-        for _ in 0..200 {
+-            if pane_text(real, pane).trim_end().lines().last() == Some(">") {
+-                return;
+-            }
+-            tokio::time::sleep(Duration::from_millis(50)).await;
+-        }
+-        panic!("{pane}: no prompt: {:?}", pane_text(real, pane));
+-    }
+-
+-    /// Has the shell in `pane`, at the prompt [`plain_prompt`] set, print the
+-    /// alphabet over and over, both nonces as text, and its own titles that
+-    /// are `nonce`. Waits until the shell ran it and is back at its prompt:
+-    /// the pane shows one more end of that output, with the prompt right
+-    /// after it, and nothing it prints is still to come.
+-    #[cfg(unix)]
+-    async fn print_nonces(real: &RealTmux, pane: &str, nonce: &str, n1: &str, n2: &str) {
+-        // The typed line has the nonces after a backslash, never after the
+-        // alphabet: only the output ends so.
+-        let end = format!("89abcdef{n1}{n2}");
+-        let before = pane_text(real, pane).matches(&end).count();
+-        real.tmux(&[
+-            "send-keys",
+-            "-t",
+-            pane,
+-            &format!(
+-                "for i in 1 2 3 4 5 6 7 8; do printf 0123456789abcdef; done; printf '\\033]0;{nonce}\\007\\033]2;{nonce}\\033\\\\{n1}{n2}'"
+-            ),
+-            "Enter",
+-        ]);
+-        let idle = format!("{end}>");
++    async fn wait_for_pane(real: &RealTmux, pane: &str, ready: &str) {
+         for _ in 0..200 {
+-            let text = pane_text(real, pane);
+-            if text.matches(&end).count() > before && text.trim_end().ends_with(&idle) {
++            if pane_text(real, pane).trim_end().ends_with(ready) {
+                 return;
+             }
+             tokio::time::sleep(Duration::from_millis(50)).await;
+         }
+-        panic!("{pane}: {nonce} not printed: {:?}", pane_text(real, pane));
++        panic!("{pane}: not ready: {:?}", pane_text(real, pane));
+     }
+ 
+     /// The bytes a stream prints, escape sequences left out: CSI, `ESC`

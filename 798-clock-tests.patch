@@ -1,0 +1,128 @@
+diff --git a/apps/desktop/src/features/agents/AgentsRegion.test.tsx b/apps/desktop/src/features/agents/AgentsRegion.test.tsx
+index 1650d3b0bae7f53528e73eaab51ef529c1b29ddd..edf506c4e9171c4c638a0913b11851257ce64e7f 100644
+--- a/apps/desktop/src/features/agents/AgentsRegion.test.tsx
++++ b/apps/desktop/src/features/agents/AgentsRegion.test.tsx
+@@ -3,6 +3,7 @@
+ 
+ import "@/app/styles.css";
+ 
++import { flushSync } from "react-dom";
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import { cdp, page, userEvent } from "vitest/browser";
+ import { render } from "vitest-browser-react";
+@@ -25,11 +26,10 @@ afterEach(() => {
+   for (const made of shells.splice(0)) made.dispose();
+ });
+ 
+-async function setup(): Promise<{ app: Workbench; agents: FakeAgents }> {
++async function setup(agents = new FakeAgents()): Promise<{ app: Workbench; agents: FakeAgents }> {
+   const hosts = fakeHosts();
+   await hosts.saveHost({ label: "web", address: "web.test", tags: [] });
+   const projects = fakeProjects({ home: "/home/me", folders: [{ host: null, path: "/home/me" }] });
+-  const agents = new FakeAgents();
+   const app = new Workbench({
+     sessions: fakeSessionsOver(projects),
+     projects,
+@@ -57,6 +57,11 @@ async function show(app: Workbench) {
+   );
+ }
+ 
++const restoredKey = (n: number) => ({
++  hostId: `host-${n % 20}`,
++  instance: "tmux",
++  runtimeId: `$${n}`,
++});
+ const region = () => page.getByRole("region", { name: "Agents" });
+ const svgOf = (name: string) => region().getByRole("img", { name }).element().querySelector("svg");
+ /** The sidebar's bottom bar: the Add host button's bordered bar. */
+@@ -345,6 +350,90 @@ describe("AgentsRegion", () => {
+       .toContain("renamed");
+   });
+ 
++  it("skips tab and pane lookups for 564 unchanged relative times", async () => {
++    // Restore the rows before subscribing so the list arrives as one snapshot.
++    const agents = new FakeAgents();
++    agents.now = 0;
++    for (let n = 0; n < 564; n++) agents.restore(restoredKey(n), "claude-code");
++    const { app } = await setup(agents);
++    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
++    try {
++      // Start at a whole number of days, far from the next rounding boundary.
++      const day = 86_400_000;
++      vi.setSystemTime(Math.ceil(Date.now() / day) * day);
++      const view = await show(app);
++      const list = region().element();
++      const rows = () => list.querySelectorAll("button[data-flyout-row]");
++      expect(rows()).toHaveLength(564);
++      const before = list.textContent;
++      const tabs = vi.spyOn(app.runtimeTabs, "openTab");
++      const panes = vi.spyOn(app.agentActivity, "plainAgentPane");
++      // Flush all the work caused by the minute tick even if the text is identical.
++      flushSync(() => vi.advanceTimersByTime(60_000));
++      expect({
++        openTab: tabs.mock.calls.length,
++        plainAgentPane: panes.mock.calls.length,
++      }).toEqual({ openTab: 0, plainAgentPane: 0 });
++      expect(rows()).toHaveLength(564);
++      expect(list.textContent).toBe(before);
++
++      agents.report(restoredKey(0), { activity: "working", confirmedMs: Date.now() });
++      await expect.element(region().getByText("now", { exact: true })).toBeVisible();
++      expect(tabs).toHaveBeenCalled();
++      expect(panes).toHaveBeenCalled();
++      await view.unmount();
++      expect(vi.getTimerCount()).toBe(0);
++    } finally {
++      vi.useRealTimers();
++    }
++  });
++
++  it("uses a fresh confirmation after a skipped minute without shifting the next tick", async () => {
++    const { app, agents } = await setup();
++    const key = restoredKey(1);
++    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
++    try {
++      agents.restore(key, "codex");
++      agents.report(key, { stale: true, confirmedMs: null });
++      const view = await show(app);
++      const text = () => region().getByRole("listitem").element().textContent;
++      await expect.poll(text).toContain("last known");
++      await vi.advanceTimersByTimeAsync(90_000);
++      // The confirmation is older than the skipped tick. Use the event time immediately.
++      agents.report(key, { stale: false, confirmedMs: Date.now() - 80_000 });
++      await expect.poll(text).toContain("1m");
++      await vi.advanceTimersByTimeAsync(30_000);
++      await expect.poll(text).toContain("2m");
++      agents.report(key, { confirmedMs: Date.now() });
++      await expect.poll(text).toContain("now");
++      await vi.advanceTimersByTimeAsync(60_000);
++      await expect.poll(text).toContain("1m");
++      await view.unmount();
++    } finally {
++      vi.useRealTimers();
++    }
++  });
++
++  it("advances a rounded hour to a day after an unchanged tick", async () => {
++    const { app, agents } = await setup();
++    const key = restoredKey(1);
++    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
++    try {
++      agents.restore(key, "codex");
++      agents.report(key, { confirmedMs: Date.now() - (23 * 60 + 28) * 60_000 });
++      const view = await show(app);
++      const text = () => region().getByRole("listitem").element().textContent;
++      await expect.poll(text).toContain("23h");
++      await vi.advanceTimersByTimeAsync(60_000);
++      expect(text()).toContain("23h");
++      await vi.advanceTimersByTimeAsync(60_000);
++      await expect.poll(text).toContain("1d");
++      await view.unmount();
++    } finally {
++      vi.useRealTimers();
++    }
++  });
++
+   it("advances the relative time on a live clock", async () => {
+     const { app, agents } = await setup();
+     agents.trackHooks(null);
