@@ -831,6 +831,16 @@ it.each(rawKeyboardScenarios)(
 
     const rawButton = page.getByRole("button", { name: "Raw CLI", exact: true });
     const trigger = rawButton.element();
+    const pressRawAgain = async () => {
+      // A real pointer can still press the aria-disabled button during the handoff.
+      expect(rawButton.element()).toBe(trigger);
+      expect(trigger).toHaveAttribute("aria-disabled", "true");
+      const press = vi.fn<(event: Event) => boolean>((event) => event.isTrusted);
+      trigger.addEventListener("pointerdown", press, { once: true });
+      await rawButton.click({ force: true });
+      expect(press).toHaveReturnedWith(true);
+      check("same Raw button pressed again while B is pending");
+    };
     const previousOpens = f.open.mock.calls.length;
     try {
       await rawButton.click();
@@ -841,16 +851,7 @@ it.each(rawKeyboardScenarios)(
       });
       check("waiting for B");
       await command("q");
-      if (repeat) {
-        // A real pointer can still press the aria-disabled button during the handoff.
-        expect(rawButton.element()).toBe(trigger);
-        expect(trigger).toHaveAttribute("aria-disabled", "true");
-        const press = vi.fn((event: Event) => event.isTrusted);
-        trigger.addEventListener("pointerdown", press, { once: true });
-        await rawButton.click({ force: true });
-        expect(press).toHaveReturnedWith(true);
-        check("same Raw button pressed again while B is pending");
-      }
+      if (repeat) await pressRawAgain();
       if (chooseSibling) {
         await terminalHost(sibling).click();
         await command("s", "sibling");
@@ -881,10 +882,8 @@ it.each(rawKeyboardScenarios)(
     check("before the first intended input to B", "raw");
     await command("x", "raw");
     await command("y", "raw");
-    if (repeat) {
-      expect(handoff).toHaveBeenCalledOnce();
-      expect(f.open).toHaveBeenCalledTimes(previousOpens + 1);
-    }
+    expect(handoff).toHaveBeenCalledOnce();
+    expect(f.open).toHaveBeenCalledTimes(previousOpens + 1);
     if (scenario === "moved folder") checkDraft();
   },
 );
