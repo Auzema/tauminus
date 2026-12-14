@@ -1,6 +1,6 @@
 # ADR 0021: Typing a saved host's password at its prompt
 
-- Status: accepted
+- Status: accepted, amended 2026-12-14 (the prod guard is deferred to #814)
 - Date: 2026-10-23
 
 ## Context
@@ -101,3 +101,9 @@ host's shell history: the pane says so, and Ctrl+U takes it back.
 - Echoed bytes stay in what the pane recorded (session recording, trigger
   captures) like any other output; the warning tells the user to change
   the password.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-14. Issue #815 (PR #818) took the prod guard out of the
+first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back. A filled
+password still never reaches the history; the rest of this ADR stands.

@@ -23,14 +23,16 @@ Use `--workers=3`; the default of one worker per core overloads the dev server.
 `e2e/pages` holds every selector for the window, so a change to the frame
 edits one file.
 
-| Function         | Class          | Covers                                                                                                                    |
-| ---------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `frame(page)`    | `FramePage`    | header buttons, sidebar dock and sheet, Inspector toggle and sheet, status bar, tabs, panes, terminal screens, frame mode |
-| `palette(page)`  | `PalettePage`  | open, run a command by title, run from the header button                                                                  |
-| `dialogs(page)`  | `DialogsPage`  | dialogs by name, the host key prompt, the host editor                                                                     |
-| `settings(page)` | `SettingsPage` | the Settings dialog, its four ways to open, picking an option in a select                                                 |
+| Function              | Class               | Covers                                                                                                                    |
+| --------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `frame(page)`         | `FramePage`         | header buttons, sidebar dock and sheet, Inspector toggle and sheet, status bar, tabs, panes, terminal screens, frame mode |
+| `palette(page)`       | `PalettePage`       | open, run a command by title, run from the header button                                                                  |
+| `dialogs(page)`       | `DialogsPage`       | dialogs by name, the host key prompt, the host editor                                                                     |
+| `settings(page)`      | `SettingsPage`      | the Settings dialog, its four ways to open, picking an option in a select                                                 |
+| `commandBlocks(page)` | `CommandBlocksPage` | the command blocks of the focused shell pane, their toolbar, and moving the pointer over a row or text                    |
 
-A spec imports them and keeps its own helpers thin:
+`commandBlocks` is imported from `pages/command-blocks.ts`; the others come from
+`pages/index.ts`. A spec imports them and keeps its own helpers thin:
 
 ```ts
 import { dialogs, frame, palette } from "./pages/index.ts";
@@ -122,6 +124,5 @@ same real `state.db` and `projects.json`. Projects/order/IDs, tab selection,
 splits and tree/sidebar layout must match, with zero folder/process port calls
 during restore. No SSH connector or terminal launcher is constructed.
 
-The sidebar/tree/split persistence used here is already on main. The broader
-#118 dependency (Inspector width and Reset layout, PR #315) remains separate;
-this test does not import or duplicate that pending implementation.
+The Inspector width and Reset layout of #118 came with PR #315, merged as
+`dabcec799`. This test does not cover them.

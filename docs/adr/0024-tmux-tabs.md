@@ -1,6 +1,6 @@
 # ADR 0024: tmux windows as tabs
 
-- Status: accepted, partly superseded by [ADR 0044](0044-runtimes-and-herdr.md) on 2026-12-01. Superseded: joining the session on every connect (the `tmux_tabs` setting and `new-session -A`), what closing a tab does, and the refusal of a session with a split window. The control-mode parser, flow control and pane-as-session decisions stand.
+- Status: accepted, partly superseded by [ADR 0044](0044-runtimes-and-herdr.md) on 2026-12-01. Superseded: joining the session on every connect (the `tmux_tabs` setting and `new-session -A`), what closing a tab does, and the refusal of a session with a split window. The control-mode parser, flow control and pane-as-session decisions stand. Amended 2026-12-14: the prod guard is deferred to #814 and the AI assistant was removed (ADR 0022).
 - Date: 2026-10-24
 
 ## Context
@@ -105,3 +105,11 @@ prints before tmux starts is skipped.
   server's memory while it parses the line.
 - A screen row that guesses a reply's exact time and command number
   could still end it; the guess is a 32-bit time and a counter.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-14. Issue #815 (PR #818) took the prod guard out of the
+first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back. The AI
+assistant was removed in the rebuild (ADR 0022). Neither works on a tmux
+pane in release 0.1.0; batching, flow control, recording, triggers and
+password fill do.
