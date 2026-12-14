@@ -103,6 +103,7 @@ pub(super) fn run(scenario: &str) {
             | "wrapped-ctrl-u-overlap"
             | "wrapped-ctrl-e-overlap"
             | "wrapped-ctrl-e-utf8-overlap"
+            | "wrapped-ctrl-a-e-utf8-overlap"
     ) {
         fixture.check_pending_note(old, first);
         return;
@@ -314,8 +315,10 @@ impl<'a> Handoff<'a> {
                 "wrapped-ctrl-u-overlap"
                     | "wrapped-ctrl-e-overlap"
                     | "wrapped-ctrl-e-utf8-overlap"
+                    | "wrapped-ctrl-a-e-utf8-overlap"
                     | "escaped-enter-wrapped-ctrl-e"
                     | "escaped-enter-wrapped-ctrl-e-utf8"
+                    | "escaped-enter-wrapped-ctrl-a-e-utf8"
             )
         {
             let cols = if self.scenario == "idle-ctrl-u-wide" {

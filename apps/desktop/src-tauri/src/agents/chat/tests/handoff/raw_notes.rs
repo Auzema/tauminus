@@ -320,6 +320,7 @@ impl Handoff<'_> {
         assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
         self.verify_guarded_paste(&raw, &note, &mut wire, &Value::Null);
         assert_eq!(self.consume_notes(&note["notes"]), 1);
+        assert_eq!(self.consume_notes(&note["notes"]), 0);
         assert!(self.prepare_notes().is_null());
         witness(format_args!(
             "Raw post-Stop witness {}",
@@ -345,7 +346,9 @@ impl Handoff<'_> {
         };
         let mut first_line = match self.scenario {
             "escaped-enter-wrapped-ctrl-e" => format!("{}q", "x".repeat(115)),
-            "escaped-enter-wrapped-ctrl-e-utf8" => format!("{}é", "x".repeat(115)),
+            "escaped-enter-wrapped-ctrl-e-utf8" | "escaped-enter-wrapped-ctrl-a-e-utf8" => {
+                format!("{}é", "x".repeat(115))
+            }
             "escaped-enter-cap-below" => "x".repeat(8190),
             "escaped-enter-cap-above" => "x".repeat(8191),
             _ => String::from("first line"),
@@ -367,7 +370,7 @@ impl Handoff<'_> {
             write_keys("\\");
             match self.scenario {
                 "escaped-enter-ctrl-e" => write_keys("\x05"),
-                _ if wrapped_ctrl_e => write_keys("\x1b[D\x1b[D\x05"),
+                _ if wrapped_ctrl_e => write_keys(self.wrapped_edit_keys()),
                 "escaped-enter-backspace"
                 | "escaped-enter-utf8-backspace"
                 | "escaped-enter-cap-below"
@@ -413,11 +416,19 @@ impl Handoff<'_> {
         (first_line, suffix)
     }
 
+    fn wrapped_edit_keys(&self) -> &'static str {
+        if self.scenario.contains("-ctrl-a-e-") {
+            "\x1b[D\x1b[D\x01\x05"
+        } else {
+            "\x1b[D\x1b[D\x05"
+        }
+    }
+
     fn check_escaped_enter(&self, raw: &Value, wire: &mut String) {
         let session = &raw["session"];
         let stops = self.folder.join("stopped-prompts");
         let before = fs::read_to_string(&stops).unwrap();
-        let wrapped_ctrl_e = self.scenario.starts_with("escaped-enter-wrapped-ctrl-e");
+        let wrapped_ctrl_e = self.scenario.starts_with("escaped-enter-wrapped-");
         let (first_line, suffix) = self.enter_escaped_draft(raw, wire, wrapped_ctrl_e);
         let (note, extra) = if wrapped_ctrl_e {
             ("row-end note", "")
@@ -661,11 +672,11 @@ impl Handoff<'_> {
                 return Some((format!("{}\x15\r", "x".repeat(117)), "x".repeat(116)));
             }
             "wrapped-ctrl-e-overlap" => 'q',
-            "wrapped-ctrl-e-utf8-overlap" => 'é',
+            "wrapped-ctrl-e-utf8-overlap" | "wrapped-ctrl-a-e-utf8-overlap" => 'é',
             _ => return None,
         };
         let prompt = format!("{}\\{last}", "x".repeat(115));
-        Some((format!("{prompt}\x1b[D\x1b[D\x05\r"), prompt))
+        Some((format!("{prompt}{}\r", self.wrapped_edit_keys()), prompt))
     }
 
     fn submit_pending_turn(&self, session: &Value) -> (&'static str, &'static str) {
@@ -784,7 +795,10 @@ impl Handoff<'_> {
         )
         .unwrap();
         self.wait_for_ack(&format!("{body}post-delivery marker"));
-        if !manual.is_empty() {
+        let wrapped_utf8 = self.scenario.ends_with("-utf8-overlap");
+        if wrapped_utf8 {
+            self.acknowledge(&raw["session"], "ordinary after wrapped edit");
+        } else if !manual.is_empty() {
             self.acknowledge(&raw["session"], "ordinary after split paste");
         }
         self.report_prompt(&raw, 3, HookReport::Idle);
@@ -801,9 +815,11 @@ impl Handoff<'_> {
                 "Post-Stop delivery: wire={wire:?} consumed={}",
                 note["notes"]
             ));
-        } else {
+        }
+        if wrapped_utf8 || !manual.is_empty() {
             self.verify_guarded_paste(&raw, &next, &mut wire, &Value::Null);
             assert_eq!(self.consume_notes(&next["notes"]), 1);
+            assert_eq!(self.consume_notes(&next["notes"]), 0);
             assert!(self.prepare_notes().is_null());
         }
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();

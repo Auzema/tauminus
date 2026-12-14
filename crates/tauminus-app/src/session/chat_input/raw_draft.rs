@@ -81,6 +81,7 @@ fn edit_symbol(ch: char) -> char {
 pub(super) struct RawDraft {
     symbols: String,
     cursor: usize,
+    unknown_home: bool,
     left_edge: Option<ClippedPrefix>,
     right_nonblank: Option<bool>,
     size: TerminalSize,
@@ -115,6 +116,7 @@ impl RawDraft {
     fn lose_position(&mut self, nonblank: bool) {
         self.symbols.clear();
         self.cursor = 0;
+        self.unknown_home = false;
         self.left_edge = Some(ClippedPrefix {
             nonblank,
             line_columns: None,
@@ -123,7 +125,14 @@ impl RawDraft {
         self.application_cursor = false;
     }
 
+    fn discard_unresolved_home(&mut self) {
+        if self.unknown_home {
+            self.lose_position(self.nonblank());
+        }
+    }
+
     fn insert(&mut self, ch: char) {
+        self.discard_unresolved_home();
         let symbol = edit_symbol(ch);
         if self.symbols.len() + symbol.len_utf8() > DRAFT_WINDOW {
             // Drop distant whole graphemes on either side. Leave room for new
@@ -162,6 +171,7 @@ impl RawDraft {
     }
 
     fn left(&mut self, erase: bool) {
+        self.discard_unresolved_home();
         if let Some((at, _)) = self.symbols[..self.cursor]
             .grapheme_indices(true)
             .next_back()
@@ -176,6 +186,7 @@ impl RawDraft {
     }
 
     fn right(&mut self) {
+        self.discard_unresolved_home();
         if let Some(next) = self.symbols[self.cursor..].graphemes(true).next() {
             self.cursor += next.len();
         } else if self.right_nonblank.is_some() {
@@ -224,7 +235,13 @@ impl RawDraft {
 
     fn edit_row(&mut self, byte: u8) {
         let Some(target) = self.edit_target(byte == 0x05) else {
-            self.lose_position(self.nonblank());
+            if byte == 0x01 && self.edit_target(true).is_some() {
+                // Ctrl+A stays on the same logical line. Keep the cursor as a
+                // line anchor only until Ctrl+E resolves the exact position.
+                self.unknown_home = true;
+            } else {
+                self.lose_position(self.nonblank());
+            }
             return;
         };
         if byte == 0x15 {
@@ -357,6 +374,11 @@ impl vte::Perform for RawDraft {
         }
         self.application_cursor = false;
         match byte {
+            0x01 if self.unknown_home => return,
+            0x05 => self.unknown_home = false,
+            _ => self.discard_unresolved_home(),
+        }
+        match byte {
             b'\r' if self.symbols[..self.cursor].ends_with('\\') => {
                 self.symbols
                     .replace_range(self.cursor - 1..self.cursor, "\n");
@@ -487,6 +509,8 @@ mod tests {
             ("x".repeat(115), "q\\\x1b[D\x1b[D\x05\r", 0),
             ("x".repeat(115), "\\é\x1b[D\x1b[D\x05\r", 1),
             ("x".repeat(115), "é\\\x1b[D\x1b[D\x05\r", 0),
+            ("x".repeat(115), "é\\\nq\x1b[D\x1b[D\x01\x05\r", 0),
+            ("x".repeat(115), "\\é\n\\\x1b[D\x1b[D\x01\x05\r", 1),
             ("é".repeat(DRAFT_WINDOW / 2 + 1), "\\\x1b[D\x05\r", 0),
             (" ".repeat(116), "x\x15\r", 0),
             (" ".repeat(116), "xy\x1b[D\x15\r", 1),
@@ -513,6 +537,30 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_home_only_preserves_the_unedited_logical_end() {
+        for prefix in [115, DRAFT_WINDOW + 1] {
+            for (keys, expected) in [
+                ("\x05\r", 0),
+                ("\x01\x05\r", 0),
+                ("\r", 1),
+                ("\x15\x05\r", 1),
+                ("\x7f\x05\r", 1),
+                ("q\x05\r", 1),
+                ("\x1b[C\x05\r", 1),
+                ("\x1b[D\x05\r", 1),
+            ] {
+                let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
+                let mut parser = vte::Parser::default();
+                let line = format!("{}é\\\x01", "x".repeat(prefix));
+                assert_eq!(draft.keys(&mut parser, line.as_bytes()), 0);
+                let submissions = draft.keys(&mut parser, keys.as_bytes());
+                assert_eq!(submissions, expected, "{prefix} {keys:?}");
+                assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
+            }
+        }
+    }
+
+    #[test]
     fn ctrl_e_does_not_treat_a_clipped_backslash_as_the_line_end() {
         for tail in ["\\q", "\\ "] {
             let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
@@ -526,6 +574,8 @@ mod tests {
             }
             assert_eq!(draft.keys(&mut parser, "é".as_bytes()), 0);
             assert!(draft.symbols.ends_with('\\'));
+            let mut home = draft.clone();
+            assert_eq!(home.keys(&mut parser, b"\x01\x05\r"), 1);
             assert_eq!(draft.keys(&mut parser, b"\x05\r"), 1);
             assert_eq!(draft.keys(&mut parser, b"next\r"), 1);
         }
