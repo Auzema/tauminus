@@ -5440,20 +5440,19 @@ fn split_and_move(world: &World) {
         return;
     }
     let old = host_pane_of(world, 1).0;
-    {
-        let mut state = world.tmux.state();
-        for pane in [3, 5, 6] {
-            state
-                .screens
-                .insert(pane, vec![format!("screen of {pane}")]);
-        }
+    // A concurrent listing must never see both windows owning the old pane.
+    let mut state = world.tmux.state();
+    for pane in [3, 5, 6] {
+        state
+            .screens
+            .insert(pane, vec![format!("screen of {pane}")]);
     }
-    if host_has(world, 3) {
-        assign_host_panes(world, &[(3, old)]);
+    if state.windows.iter().any(|w| w.starts_with("@3 ")) {
+        set_panes(&mut state, 3, &[old], old);
     } else {
-        world.tmux.state().windows.push(format!("@3 %{old} 1 w3"));
+        state.windows.push(format!("@3 %{old} 1 w3"));
     }
-    set_host_panes(world, 1, &[5, 6], 5);
+    set_panes(&mut state, 1, &[5, 6], 5);
 }
 
 /// One ordering of creating window 3, swapping its pane with window 1's,
@@ -5581,7 +5580,10 @@ async fn every_ordering_of_create_swap_close_and_listings_tracks_and_publishes_e
 /// Another client gives window `window` these panes, `active` the pane the
 /// host lists for it. A single pane is a window that is not split.
 fn set_host_panes(world: &World, window: u32, panes: &[u32], active: u32) {
-    let mut state = world.tmux.state();
+    set_panes(&mut world.tmux.state(), window, panes, active);
+}
+
+fn set_panes(state: &mut State, window: u32, panes: &[u32], active: u32) {
     let at = state
         .windows
         .iter()
