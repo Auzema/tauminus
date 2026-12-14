@@ -10,7 +10,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use tauri::http::{header::CONTENT_TYPE, request::Builder};
 
 use super::{
-    MAX_ARRAY_ITEMS, MAX_JSON_DEPTH, max_raw_bytes, max_string_bytes, max_total_string_bytes,
+    MAX_ARRAY_ITEMS, MAX_JSON_DEPTH, RAW_NOTE_FRAME_BYTES, RAW_NOTE_METADATA_BYTES, max_raw_bytes,
+    max_string_bytes, max_total_string_bytes,
 };
 
 const CHUNK: usize = 8192;
@@ -185,7 +186,17 @@ struct Frame {
     next_item: bool,
 }
 
+// Guards may follow data. Only a top-level data string starting with the paste
+// marker can provisionally exceed the ordinary limits before check_user_send.
+#[derive(Default)]
+struct RawNote {
+    prefix: [u8; 6],
+    data: bool,
+    frame_bytes: usize,
+}
+
 struct JsonScan {
+    raw_note: Option<RawNote>,
     string: bool,
     escaped: bool,
     hex_left: u8,
@@ -203,6 +214,7 @@ struct JsonScan {
 impl Default for JsonScan {
     fn default() -> Self {
         Self {
+            raw_note: None,
             string: false,
             escaped: false,
             hex_left: 0,
@@ -220,9 +232,41 @@ impl Default for JsonScan {
 }
 
 impl JsonScan {
+    fn count_string(
+        &mut self,
+        decoded: u8,
+        added: usize,
+        mut string_limit: usize,
+        mut total_limit: usize,
+    ) -> io::Result<()> {
+        let offset = self.string_bytes;
+        self.string_bytes += added;
+        self.total_string_bytes += added;
+        if let Some(note) = &mut self.raw_note {
+            if self.depth == 1 {
+                if let Some(slot) = note.prefix.get_mut(offset) {
+                    *slot = decoded;
+                }
+                if note.data && self.string_bytes > string_limit && note.prefix == *b"\x1b[200~" {
+                    string_limit = RAW_NOTE_FRAME_BYTES;
+                    note.frame_bytes = self.string_bytes;
+                }
+            }
+            if note.frame_bytes != 0 {
+                total_limit = note.frame_bytes + RAW_NOTE_METADATA_BYTES;
+            }
+        }
+        if self.string_bytes > string_limit || self.total_string_bytes > total_limit {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
     fn accept(&mut self, bytes: &[u8], string_limit: usize, total_limit: usize) -> io::Result<()> {
         for &byte in bytes {
             if self.string {
+                // Neither a short JSON escape nor a surrogate can match the ASCII prefix.
+                let mut decoded = 0;
                 let added = if self.hex_left != 0 {
                     let digit = char::from(byte).to_digit(16).ok_or_else(refused)?;
                     self.scalar =
@@ -233,6 +277,7 @@ impl JsonScan {
                     } else if (0xd800..=0xdfff).contains(&self.scalar) {
                         2
                     } else {
+                        decoded = u8::try_from(self.scalar).unwrap_or_default();
                         char::from_u32(u32::from(self.scalar))
                             .ok_or_else(refused)?
                             .len_utf8()
@@ -247,6 +292,7 @@ impl JsonScan {
                         1
                     }
                 } else {
+                    decoded = byte;
                     match byte {
                         b'"' => {
                             self.string = false;
@@ -259,11 +305,7 @@ impl JsonScan {
                         _ => 1,
                     }
                 };
-                self.string_bytes += added;
-                self.total_string_bytes += added;
-                if self.string_bytes > string_limit || self.total_string_bytes > total_limit {
-                    return Err(refused());
-                }
+                self.count_string(decoded, added, string_limit, total_limit)?;
             } else {
                 if let Some(frame) = self.depth.checked_sub(1).map(|i| &mut self.frames[i])
                     && frame.array
@@ -295,6 +337,11 @@ impl JsonScan {
                     // Bound object members and numeric/empty collection elements before serde
                     // allocates each Value. Commas in strings have already been handled above.
                     b',' | b':' => {
+                        if self.depth == 1 && let Some(note) = &mut self.raw_note {
+                            note.data = byte == b':'
+                                && self.string_bytes == 4
+                                && note.prefix.starts_with(b"data");
+                        }
                         self.members += usize::from(byte == b':');
                         if byte == b',' && self.depth != 0 {
                             self.frames[self.depth - 1].next_item = true;
@@ -373,20 +420,19 @@ impl Body {
             ""
         };
         let json = content_type == "application/json";
-        // Guards may follow data on the wire. Bound this command provisionally,
-        // then apply the ordinary limits to every non-note body before dispatch.
-        let (string_limit, total_limit) = if command == "agent_write_user_send" {
-            let frame = super::RAW_NOTE_FRAME_BYTES;
-            (frame, frame + super::RAW_NOTE_METADATA_BYTES)
-        } else {
-            (max_string_bytes(command), max_total_string_bytes(command))
-        };
+        let raw_note = (command == "agent_write_user_send").then(RawNote::default);
+        let total_limit = max_total_string_bytes(command);
         // JSON.stringify can expand a decoded control byte to six wire bytes.
         // Leave separate room for bounded numeric arrays, delimiters and metadata.
         let limit = if uri.scheme_str() != Some("ipc") {
             0
         } else if json {
-            total_limit * 6 + MAX_ARRAY_ITEMS * 32
+            let wire_strings = if raw_note.is_some() {
+                RAW_NOTE_FRAME_BYTES + RAW_NOTE_METADATA_BYTES
+            } else {
+                total_limit
+            };
+            wire_strings * 6 + MAX_ARRAY_ITEMS * 32
         } else if content_type == "application/octet-stream" {
             max_raw_bytes(command)
         } else {
@@ -423,9 +469,12 @@ impl Body {
             len: 0,
             limit,
             json,
-            string_limit,
+            string_limit: max_string_bytes(command),
             total_limit,
-            scan: JsonScan::default(),
+            scan: JsonScan {
+                raw_note,
+                ..JsonScan::default()
+            },
             receipt,
         })
     }
@@ -551,7 +600,7 @@ mod tests {
     use tauri::http::Request;
 
     use super::*;
-    use crate::ipc_bounds::{MAX_CLIPBOARD_STRING_BYTES, MAX_STRING_BYTES};
+    use crate::ipc_bounds::{MAX_CLIPBOARD_STRING_BYTES, MAX_STRING_BYTES, MAX_TOTAL_STRING_BYTES};
 
     struct Count<'a> {
         inner: &'a mut dyn Read,
@@ -810,6 +859,39 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn only_a_top_level_paste_can_cross_the_user_send_string_limit() {
+        let request = request("agent_write_user_send", "application/json");
+        let text = vec![b'x'; MAX_STRING_BYTES];
+        for (header, prefix_bytes) in [
+            (r#"{"data":""#, 0),
+            (r#"{"other":"\u001b[200~"#, 6),
+            (r#"{"nested":{"data":"\u001b[200~"#, 6),
+            (r#"{"data":"\u001b[201~"#, 6),
+        ] {
+            let mut body = Body::new(&request, None).unwrap();
+            body.push(header.as_bytes()).unwrap();
+            body.push(&text[prefix_bytes..]).unwrap();
+            assert!(body.push(b"x").is_err(), "{header}");
+        }
+
+        let mut body = Body::new(&request, None).unwrap();
+        body.push(br#"{"data":""#).unwrap();
+        body.push(&text).unwrap();
+        body.push(br#"","other":""#).unwrap();
+        let remaining = MAX_TOTAL_STRING_BYTES - text.len() - "dataother".len();
+        body.push(&text[..remaining]).unwrap();
+        assert!(body.push(b"x").is_err());
+
+        let mut body = Body::new(&request, None).unwrap();
+        body.push(br#"{"d\u0061ta":"\u00"#).unwrap();
+        body.push(br"1B[200~").unwrap();
+        body.push(&text).unwrap();
+        body.push(br#"\u001b[201~","other":""#).unwrap();
+        assert!(body.push(&text[..RAW_NOTE_METADATA_BYTES]).is_err());
+    }
+
     #[test]
     fn json_never_allocates_a_contiguous_body_for_an_oversized_string() {
         let mut body = Body::new(&request("hosts_list", "application/json"), None).unwrap();

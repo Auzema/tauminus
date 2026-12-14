@@ -526,18 +526,7 @@ for line in sys.stdin:
 
 #[test]
 fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation() {
-    const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
-    const TEST: &str = concat!(
-        "agents::chat::tests::",
-        "actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation"
-    );
-
-    if let Ok(scenario) = std::env::var(CHILD) {
-        handoff::run(&scenario);
-        return;
-    }
-    let restart = tempfile::tempdir().unwrap();
-    for scenario in [
+    run_handoff_scenarios(&[
         "new",
         "added",
         "resume",
@@ -596,7 +585,22 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "missing-stop",
         "cold-seed",
         "cold-read",
-    ] {
+    ]);
+}
+
+fn run_handoff_scenarios(scenarios: &[&str]) {
+    const CHILD: &str = "TAUMINUS_CHAT_SENTINEL_CHILD";
+    const TEST: &str = concat!(
+        "agents::chat::tests::",
+        "actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation"
+    );
+
+    if let Ok(scenario) = std::env::var(CHILD) {
+        handoff::run(&scenario);
+        return;
+    }
+    let restart = tempfile::tempdir().unwrap();
+    for &scenario in scenarios {
         let private = tempfile::tempdir().unwrap();
         let config = if scenario.starts_with("cold-") {
             restart.path()
