@@ -4,10 +4,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import type { ProjectView, TaskWorktreeView } from "@/ipc/projects.ts";
-import { projectKey } from "./tree-state.ts";
+import { hostKey, projectKey } from "./tree-state.ts";
 
 export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectView[]) {
   const open = useSyncExternalStore(shell.tree.subscribe, shell.tree.getSnapshot);
+  const expanded = useCallback(
+    (id: string, host: string | null) => open.isOpen(hostKey(host)) && open.isOpen(projectKey(id)),
+    [open],
+  );
   const [loaded, setLoaded] = useState<
     ReadonlyMap<string, { path: string; host: string | null; entries: readonly TaskWorktreeView[] }>
   >(new Map());
@@ -15,8 +19,8 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
   if (previousOpen !== open) {
     setPreviousOpen(open);
     const retained = new Map(loaded);
-    for (const id of loaded.keys()) {
-      if (!open.isOpen(projectKey(id))) retained.delete(id);
+    for (const [id, project] of loaded) {
+      if (!expanded(id, project.host)) retained.delete(id);
     }
     if (retained.size !== loaded.size) setLoaded(retained);
   }
@@ -38,10 +42,17 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
     [shell],
   );
 
-  useEffect(() => shell.projects.onTaskWorktrees(received), [shell, received]);
+  useEffect(() => {
+    const active = observations.current;
+    const unsubscribe = shell.projects.onTaskWorktrees(received);
+    return () => {
+      unsubscribe();
+      active.clear();
+    };
+  }, [shell, received]);
 
   useEffect(() => {
-    const visible = projects.filter((p) => !p.home && open.isOpen(projectKey(p.id)));
+    const visible = projects.filter((p) => !p.home && expanded(p.id, p.host));
     const paths = new Map(visible.map((project) => [project.id, project]));
     for (const [id, observation] of observations.current) {
       const target = paths.get(id);
@@ -57,7 +68,7 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
         const entries = await read();
         if (
           observations.current.get(project.id) === observation &&
-          shell.tree.isOpen(projectKey(project.id))
+          expanded(project.id, project.host)
         )
           shell.projects.publishTaskWorktrees(project, entries);
       } catch {
@@ -66,7 +77,7 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
     };
     const unsubscribe = shell.projects.onTaskWorktreesChanged((id, read) => {
       const project = paths.get(id);
-      if (project && shell.tree.isOpen(projectKey(id))) {
+      if (project && expanded(id, project.host)) {
         void refresh(project, read);
       } else {
         // A rail dialog can publish rows without expanding the project.
@@ -92,7 +103,7 @@ export function useTaskWorktrees(shell: Workbench, projects: readonly ProjectVie
       cancelled = true;
       unsubscribe();
     };
-  }, [shell, projects, open]);
+  }, [shell, projects, expanded]);
   const taskTrees = useMemo(() => {
     const rows = new Map<string, readonly TaskWorktreeView[]>();
     for (const project of projects) {

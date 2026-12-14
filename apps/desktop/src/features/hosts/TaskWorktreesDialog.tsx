@@ -94,7 +94,13 @@ function TaskWorktreesForm({
     let active = true;
     let changed = false;
     const refresh = async (read: () => Promise<TaskWorktreeView[]>) => {
-      const request = read();
+      const previous = pendingRead.current;
+      const request = read().catch((failure) => {
+        if (!previous) throw failure;
+        // A failed notification does not supersede a usable mutation result.
+        if (active && request === pendingRead.current) setError(messageOf(failure));
+        return previous;
+      });
       pendingRead.current = request;
       try {
         const trees = await request;
@@ -161,11 +167,15 @@ function TaskWorktreesForm({
             null,
           ] as const);
       if (!stillSelected(plan.id, plan.path)) return;
-      const current = latestEntries.current;
-      if (!current.some((entry) => entry.path === added.path)) publish([...current, added]);
-      // A list started before creation may omit this checkout. Replace it for
-      // both consumers, even if the dialog is about to close.
-      if (pendingRead.current) shell.projects.taskWorktreesChanged(project.id);
+      const previous = pendingRead.current;
+      const includeCreated = (rows: TaskWorktreeView[]) =>
+        rows.some((entry) => entry.path === added.path) ? rows : [...rows, added];
+      publish(includeCreated(latestEntries.current));
+      // Keep recovery on the shared read so the tree can finish it after
+      // close. A newer observation supersedes both the read and its fallback.
+      if (previous) {
+        shell.projects.taskWorktreesChanged(project.id, () => previous.then(includeCreated));
+      }
       setSetupPlan(undefined);
       if (runSetup) setSetupOutcome({ path: added.path, error: failure });
       else onClose();
@@ -178,7 +188,11 @@ function TaskWorktreesForm({
       if (stillSelected(plan.id, plan.path)) setPending(false);
     }
   };
-  const readyToCreate = !!entries && !pending && (project.host === null || !!remoteSetup);
+  const setupReason =
+    project.host !== null && !remoteSetup
+      ? (setupError ?? "Checking worktree setup over SSH...")
+      : undefined;
+  const readyToCreate = !!entries && !pending && setupReason === undefined;
   const reviewCreate = async () => {
     if (!readyToCreate || !name) return;
     setPending(true);
@@ -238,34 +252,47 @@ function TaskWorktreesForm({
 
     if (!stillSelected(project.id, project.path)) return;
     const previous = pendingRead.current;
-    const request = shell.projects.taskWorktrees(project.id);
+    const selected = (entry: TaskWorktreeView) =>
+      entry.path === removing.path && entry.branch === removing.branch;
+    const afterRemoval = (rows: TaskWorktreeView[]) =>
+      kept === undefined
+        ? rows
+        : rows.filter(
+            (entry) =>
+              !selected(entry) ||
+              (entry.identity && removing.identity && entry.identity !== removing.identity),
+          );
+    if (kept !== undefined) publish(afterRemoval(latestEntries.current));
+    // Only a successful Git list can replace a pending CLI snapshot. Keep
+    // recovery on the request so a later failed notification can use it too.
+    const read = shell.projects.taskWorktrees(project.id);
+    const request = read.catch(async () => {
+      const rows = previous
+        ? await previous.catch(() => latestEntries.current)
+        : latestEntries.current;
+      return afterRemoval(rows);
+    });
     pendingRead.current = request;
     const current = () =>
       request === pendingRead.current && stillSelected(project.id, project.path);
-    const selected = (entry: TaskWorktreeView) =>
-      entry.path === removing.path && entry.branch === removing.branch;
     try {
-      const registered = await request;
-      if (!current()) return;
-      publish(registered);
-      if (!registered.some(selected)) setRemoving(undefined);
+      const registered = await read;
+      if (current() && !registered.some(selected)) setRemoving(undefined);
     } catch (failure) {
       if (kept !== undefined && current()) {
-        // A pending CLI list can contain registrations newer than the rows
-        // on screen. It predates this removal, so exclude only that checkout.
-        const rows = previous
-          ? await previous.catch(() => latestEntries.current)
-          : latestEntries.current;
-        if (!current()) return;
-        publish(rows.filter((entry) => !selected(entry) || entry.identity !== removing.identity));
         setError(
           `Worktree removed. Reopen Task worktrees to refresh the list. ${messageOf(failure)}`,
         );
       }
     } finally {
-      if (request === pendingRead.current) pendingRead.current = undefined;
       if (kept !== undefined) setRemoving(undefined);
       setPending(false);
+    }
+    // A refused removal must still allow Cancel while an older list is pending.
+    const rows = await request;
+    if (current()) {
+      pendingRead.current = undefined;
+      publish(rows);
     }
   };
   const alert = error && (
@@ -425,6 +452,7 @@ function TaskWorktreesForm({
             type="submit"
             form="create-task-worktree"
             disabled={!readyToCreate || !name}
+            {...(setupReason && { reason: setupReason })}
             busy={pending}
           >
             Create worktree

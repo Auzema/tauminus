@@ -107,9 +107,15 @@ export class ProjectsStore {
   }
 
   /** Only interested views read Git. The dialog and tree share one list per change. */
-  taskWorktreesChanged(id: string): void {
+  taskWorktreesChanged(id: string, fallback?: () => Promise<TaskWorktreeView[]>): void {
     let pending: Promise<TaskWorktreeView[]> | undefined;
-    const read = () => (pending ??= this.taskWorktrees(id));
+    const read = () => {
+      if (!pending) {
+        const request = this.taskWorktrees(id);
+        pending = fallback ? request.catch(fallback) : request;
+      }
+      return pending;
+    };
     for (const listener of this.#worktreeChanges) listener(id, read);
   }
 
