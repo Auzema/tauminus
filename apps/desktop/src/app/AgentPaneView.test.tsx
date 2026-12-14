@@ -50,11 +50,12 @@ async function fixture(reason?: string) {
   const rawWrites: string[] = [];
   const writeReply = vi.fn<(data: string) => Promise<void>>(async () => {});
   let rawSession: TerminalSession | undefined;
+  let resumes = 0;
   const open = vi.fn<SessionClient["open"]>(async (spec, size, events) => {
     const result =
       spec.kind === "plain-agent" && spec.fromChat
         ? Object.assign(await base.open({ kind: "local", project: project.id }, size, events), {
-            agentKey: spec.fromChat.key,
+            agentKey: { ...spec.fromChat.key, instance: `plain:resumed-${++resumes}` },
             conversation: spec.conversation ?? thread,
           })
         : await base.open(spec, size, events);
@@ -706,6 +707,118 @@ it("keeps a copy-only draft after another window moves the project", async () =>
   expect(f.chatOpen).toHaveBeenCalledOnce();
   expect(f.send).not.toHaveBeenCalled();
   expect(f.rawWrites).toEqual([]);
+});
+
+async function refreshDuringRawResume(
+  outcome: "moved" | "moved with early reconcile" | "unchanged" | "refused",
+) {
+  const f = await fixture();
+  const { workspace, chat, diffNotes } = f.app;
+  const original = workspace.activeTab!.id;
+  const controller = workspace.terminal(f.pane)!;
+  workspace.split("row", { kind: "local", project: f.project.id });
+  const sibling = workspace.activeTab!.focused;
+  const other = workspace.terminal(sibling)!;
+  await vi.waitFor(() => expect(other.getStatus().kind).toBe("running"));
+  workspace.focusPane(f.pane);
+  f.finish();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
+  const draft = "  original folder\nunsent text  ";
+  await page.getByRole("textbox", { name: "Message" }).fill(draft);
+  const [preview] = diffNotes.noteTargets(f.project.id);
+  expect(preview?.receiver?.kind).toBe("chat");
+  expect(preview?.receiver).toEqual(chat.current(f.project.id, f.pane));
+
+  // On success the new instance has launched, but the controller hasn't received its key yet.
+  const open = f.open.getMockImplementation()!;
+  let reply!: () => void;
+  f.open.mockImplementationOnce(async (...args) => {
+    const session = outcome === "refused" ? undefined : await open(...args);
+    return new Promise<TerminalSession>((resolve, reject) => {
+      reply = () => (session ? resolve(session) : reject(new Error("Raw resume refused")));
+    });
+  });
+  const stop = controller.subscribeSpec(() => {
+    if (outcome === "moved with early reconcile") chat.reconcile();
+  });
+  const handoff = vi.spyOn(chat, "raw");
+  await page.getByRole("button", { name: "Raw CLI", exact: true }).click();
+  await vi.waitUntil(() => !!reply);
+  if (outcome !== "unchanged") await f.projects.setPath(f.project.id, moved);
+  expect(await f.app.projects.load()).toBe(true);
+  const beforeReply = outcome === "unchanged" ? { draft } : { draft, recovery: { folder: path } };
+  expect(chat.snapshot(f.pane)).toMatchObject(beforeReply);
+  reply();
+  await handoff.mock.results[0]!.value;
+  stop();
+  const key = outcome === "refused" ? f.key : { ...f.key, instance: "plain:resumed-1" };
+  expect(controller.spec).toMatchObject({ key, conversation: thread });
+  expect(controller.getStatus().kind).toBe(outcome === "refused" ? "failed" : "running");
+  workspace.newTab(
+    { host: null, project: f.project.id, kind: "terminal" },
+    { kind: "local", project: f.project.id },
+  );
+  workspace.activateTab(original);
+  expect(workspace.terminal(f.pane)).toBe(controller);
+  expect(chat.snapshot(f.pane)?.draft).toBe(draft);
+
+  const sendStaleNotes = () =>
+    diffNotes.sendNotes(f.project.id, preview!, "old notes", [{ id: "old", revision: 1 }]);
+  const copy = page.getByRole("textbox", { name: "Unsent chat draft" });
+  const expectCopyOnly = async () => {
+    await expect.element(copy).toHaveValue(draft);
+    await expect.element(copy).toHaveAttribute("readonly");
+    expect(chat.current(f.project.id, f.pane)).toBeUndefined();
+    expect(f.close).toHaveBeenCalledExactlyOnceWith({ key: f.key, generation: "receiver-a" });
+    await expect(chat.submit(f.pane, draft)).rejects.toThrow("changed");
+    await chat.open(f.pane);
+    expect(f.chatOpen).toHaveBeenCalledOnce();
+  };
+  const replacePane = async () => {
+    const fresh = workspace.replacePane(f.pane, { kind: "local", project: f.project.id })!;
+    expect(chat.snapshot(f.pane)).toBeUndefined();
+    expect(chat.snapshot(fresh)).toBeUndefined();
+    await expect.element(copy).not.toBeInTheDocument();
+    expect(workspace.terminal(sibling)).toBe(other);
+    expect(other.getStatus().kind).toBe("running");
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.rawWrites).toEqual([]);
+  };
+  return { f, controller, expectCopyOnly, sendStaleNotes, replacePane };
+}
+
+it.each(["moved", "moved with early reconcile"] as const)(
+  "keeps the unsent draft with its pane across a project refresh during Raw resume (%s)",
+  async (outcome) => {
+    const { expectCopyOnly, sendStaleNotes, replacePane } = await refreshDuringRawResume(outcome);
+    await expectCopyOnly();
+    expect((await sendStaleNotes()).ok).toBe(false);
+    await replacePane();
+  },
+);
+
+it("keeps the unsent draft with its pane across a project refresh during Raw resume (unchanged)", async () => {
+  const { f, sendStaleNotes, replacePane } = await refreshDuringRawResume("unchanged");
+  const { chat } = f.app;
+  expect(chat.snapshot(f.pane)?.recovery).toBeUndefined();
+  expect(chat.current(f.project.id, f.pane)?.kind).toBe("cli");
+  expect(f.close).not.toHaveBeenCalled();
+  expect((await sendStaleNotes()).ok).toBe(false);
+  await replacePane();
+});
+
+it("keeps the unsent draft with its pane across a project refresh during Raw resume (refused)", async () => {
+  const { f, controller, expectCopyOnly, sendStaleNotes, replacePane } =
+    await refreshDuringRawResume("refused");
+  await expectCopyOnly();
+  expect((await sendStaleNotes()).ok).toBe(false);
+  const { chat } = f.app;
+  // A later launch on this controller cannot complete the refused handoff.
+  await controller.resumeFromChat({ key: f.key, generation: "another-receiver" });
+  chat.reconcile();
+  expect(chat.snapshot(f.pane)).toBeUndefined();
+  await replacePane();
 });
 
 it("returns expected replies to Raw on cancelled trust, then opens Chat on retry", async () => {

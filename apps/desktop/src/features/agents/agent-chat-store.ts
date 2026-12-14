@@ -27,7 +27,8 @@ interface PaneChatState {
 type ChatTerminal = Pick<
   TerminalController,
   "spec" | "setChatInputLocked" | "resumeFromChat" | "rememberConversation"
->;
+> &
+  Partial<Pick<TerminalController, "subscribeSpec">>;
 
 // A failed list cannot retire an existing receiver. Only a verified folder permits delivery.
 type PaneContext = {
@@ -59,6 +60,11 @@ export function chatPaneContext(shell: Workbench, pane: PaneId): PaneContext | u
   return { controller, project, folder: target.path };
 }
 
+interface RawHandoff {
+  turnError?: string;
+  nextKey?: AgentKeyView;
+}
+
 interface Conversation {
   controller: ChatTerminal;
   project: string;
@@ -70,12 +76,17 @@ interface Conversation {
   token: string;
   revision: number;
   sending: boolean;
-  rawHandoff?: { turnError?: string };
+  rawHandoff?: RawHandoff;
   receiverFailure?: string;
   lastRawReceiver?: ChatReceiver;
 }
 
-type DraftOwner = Pick<Conversation, "controller" | "project" | "key" | "state">;
+type DraftOwner = Pick<
+  Conversation,
+  "controller" | "project" | "conversation" | "key" | "state"
+> & {
+  resume?: RawHandoff;
+};
 
 const unavailable = (reason: string) => ({ available: false, reason });
 const changed = "The selected agent session changed.";
@@ -152,7 +163,11 @@ export class AgentChatStore {
   #sameOwner(context: PaneContext, entry: DraftOwner | Conversation) {
     const spec = context.controller.spec;
     if (spec.kind !== "plain-agent" || !spec.key) return false;
-    if ("receiver" in entry && spec.conversation?.id !== entry.conversation) return false;
+    if (
+      ("receiver" in entry || entry.state.recovery) &&
+      spec.conversation?.id !== entry.conversation
+    )
+      return false;
     const resuming = "rawHandoff" in entry && !!entry.rawHandoff;
     return (
       context.controller === entry.controller &&
@@ -337,16 +352,27 @@ export class AgentChatStore {
       return;
     entry.token = String(++this.#sequence);
     this.#update(entry, { pending: true, error: undefined });
+    if (!this.#live(pane, entry)) return;
+    const handoff: RawHandoff = {};
+    entry.rawHandoff = handoff;
+    // The controller publishes the launch key before resumeFromChat resolves.
+    // Bind only the first instance published by this call, even on a reentrant update.
+    const stop = entry.controller.subscribeSpec?.(() => {
+      const spec = entry.controller.spec;
+      if (spec.kind === "plain-agent" && spec.key && spec.key !== entry.key)
+        handoff.nextKey ??= spec.key;
+    });
+    let resumed = false;
     try {
-      entry.rawHandoff = {};
       await entry.controller.resumeFromChat(entry.receiver);
+      resumed = true;
       if (!this.#live(pane, entry)) return;
       const spec = entry.controller.spec;
       if (spec.kind === "plain-agent" && spec.key) entry.key = spec.key;
       entry.lastRawReceiver = entry.receiver;
       delete entry.receiver;
       await entry.controller.setChatInputLocked(false);
-      const failure = entry.receiverFailure ?? entry.rawHandoff.turnError;
+      const failure = entry.receiverFailure ?? handoff.turnError;
       this.#update(entry, {
         view: "cli",
         status: failure ? "failed" : "ready",
@@ -354,9 +380,14 @@ export class AgentChatStore {
         pending: false,
       });
     } catch (error) {
+      if (entry.rawHandoff === handoff) delete entry.rawHandoff;
       if (this.#live(pane, entry)) this.#update(entry, { pending: false, error: detail(error) });
     } finally {
-      delete entry.rawHandoff;
+      stop?.();
+      if (entry.rawHandoff === handoff) delete entry.rawHandoff;
+      const saved = this.#recovered.get(pane);
+      if (saved?.resume === handoff)
+        this.#reconcileDraft(pane, saved, resumed ? "resumed" : "refused");
     }
   }
 
@@ -516,13 +547,39 @@ export class AgentChatStore {
     }
   }
 
-  reconcile() {
-    for (const [pane, saved] of this.#recovered) {
-      const owner = this.#owner(pane);
-      if (owner && this.#sameOwner(owner, saved)) continue;
-      this.#recovered.delete(pane);
-      for (const listener of this.#listeners) listener();
+  #reconcileDraft(pane: PaneId, saved: DraftOwner, result?: "resumed" | "refused") {
+    const owner = this.#owner(pane);
+    const resume = saved.resume;
+    if (result) delete saved.resume;
+    if (owner && this.#sameOwner(owner, saved)) return;
+    const spec = owner?.controller.spec;
+    if (
+      resume &&
+      result !== "refused" &&
+      owner &&
+      spec?.kind === "plain-agent" &&
+      spec.hostId === null &&
+      saved.key.hostId === null &&
+      spec.key?.hostId === null &&
+      saved.key.runtimeId === "pty" &&
+      spec.key.runtimeId === "pty" &&
+      spec.key.instance.startsWith("plain:") &&
+      this.#sameOwner(owner, { ...saved, key: spec.key })
+    ) {
+      // Another spec listener may reconcile before our listener observes the key.
+      // Only the successful reply can commit that change to the copy-only draft.
+      if (!result && !resume.nextKey) return;
+      if (resume.nextKey === spec.key) {
+        if (result === "resumed") saved.key = spec.key;
+        return;
+      }
     }
+    this.#recovered.delete(pane);
+    for (const listener of this.#listeners) listener();
+  }
+
+  reconcile() {
+    for (const [pane, saved] of this.#recovered) this.#reconcileDraft(pane, saved);
     for (const [pane, entry] of this.#panes) {
       if (!this.#matches(this.#owner(pane), entry)) this.#retire(pane, entry);
     }
@@ -543,7 +600,9 @@ export class AgentChatStore {
       this.#recovered.set(pane, {
         controller,
         project,
+        conversation: entry.conversation,
         key: entry.key,
+        ...(entry.receiver && entry.rawHandoff ? { resume: entry.rawHandoff } : {}),
         state: {
           identity: JSON.stringify([project, conversation]),
           recovery: { folder, conversation },
