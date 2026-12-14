@@ -34,7 +34,7 @@ class LoadBudgetTest(unittest.TestCase):
     def test_strict_budgets_and_nearest_rank(self):
         self.assertEqual(check(self.report), [])
         self.assertEqual(self.report["status_p95_ms"], 99)
-        self.assertEqual(self.report["expected_misses"], {RSS: "#223", CPU: "#223"})
+        self.assertEqual(self.report["expected_misses"], {RSS: "#798", CPU: "#798"})
         for key, value, failure in (
             ("status_ms", [1] * 37 + [100] * 3, "event to Agents list p95 < 100 ms"),
             ("attached", 63, "fixture population"), ("detached", 499, "fixture population"),
@@ -66,10 +66,10 @@ class LoadBudgetTest(unittest.TestCase):
         code, saved, warnings = self.run_measured(self.report)
         self.assertEqual(code, 0)
         self.assertEqual(saved["failed"], [])
-        self.assertEqual(saved["expected_misses"], {RSS: "#223", CPU: "#223"})
+        self.assertEqual(saved["expected_misses"], {RSS: "#798", CPU: "#798"})
         self.assertEqual(len(warnings), 2)
         for budget in (RSS, CPU):
-            self.assertTrue(any(budget in warning and "#223" in warning for warning in warnings))
+            self.assertTrue(any(budget in warning and "#798" in warning for warning in warnings))
 
     def test_recovery_requires_removing_each_exemption(self):
         for field, below, recovered, still_missing in (
@@ -78,9 +78,9 @@ class LoadBudgetTest(unittest.TestCase):
         ):
             with self.subTest(budget=recovered):
                 report = {**self.report, field: below}
-                self.assertEqual(check(report), [f"{recovered} now passes. Remove its #223 exemption."])
-                self.assertEqual(report["expected_misses"], {still_missing: "#223"})
-        with patch.dict("bench_session_load.EXPECTED_MISS", {CPU: "#223"}, clear=True):
+                self.assertEqual(check(report), [f"{recovered} now passes. Remove its #798 exemption."])
+                self.assertEqual(report["expected_misses"], {still_missing: "#798"})
+        with patch.dict("bench_session_load.EXPECTED_MISS", {CPU: "#798"}, clear=True):
             self.assertEqual(check(self.report), [RSS])
 
     def test_invalid_measurements_keep_a_readable_failure_report(self):
