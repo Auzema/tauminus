@@ -603,7 +603,7 @@ describe("TerminalController with TerminalView", () => {
     async ({ spec, newline }) => {
       // The history keeps the command's full output when its mark claims it.
       const kept = { id: "c".repeat(32), bytes: 5, cut: false, kept: true };
-      const record = vi.fn((entry: RecordedCommand) =>
+      const record = vi.fn<(entry: RecordedCommand) => Promise<typeof kept> | undefined>((entry) =>
         entry.mark ? Promise.resolve(kept) : undefined,
       );
       const { sessions, controller } = setup({ spec, beginRecord: () => record });

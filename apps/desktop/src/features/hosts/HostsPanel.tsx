@@ -622,10 +622,12 @@ export function HostsPanel({
     // while an identity still has to supply the user; formatEndpoint adds it
     // when it is not 22. Telnet's address is copied as saved.
     const user = view.target?.destination.user ?? "";
-    const saved = view.settings.user ? `${view.settings.user}@${view.address}` : view.address;
+    const savedAddress = view.settings.user
+      ? `${view.settings.user}@${view.address}`
+      : view.address;
     const address =
       view.protocol === "telnet"
-        ? saved
+        ? savedAddress
         : formatEndpoint({ user, host: view.address, port: view.sshPort });
     // The reference's order: what to open, the connection, then the host itself
     // with Delete last. Every item has its mark, so the labels line up.

@@ -88,7 +88,9 @@ interface Scan {
 
 /** Splits records into parts as they are read. O(bytes) in all. */
 export class Parts {
-  readonly parts: Part[] = [{ cols: undefined, records: [], bytes: 0, rows: 0, column: 0 }];
+  /** The part output goes to now: always the last of `parts`. */
+  #last: Part = { cols: undefined, records: [], bytes: 0, rows: 0, column: 0 };
+  readonly parts: Part[] = [this.#last];
   #cols: number | undefined;
   /** The last part is full: output from now on starts the next. */
   #full = false;
@@ -102,13 +104,13 @@ export class Parts {
       this.#cols = record.cols;
       // Lines drawn reflow at a new width, past the rows they were counted
       // at: a part keeps one width, and the next starts at the new one.
-      if (record.kind === "resize" && changed && this.#last().bytes > 0) this.#full = true;
+      if (record.kind === "resize" && changed && this.#last.bytes > 0) this.#full = true;
       if (this.#full) this.#deferred.push(record);
-      else this.#last().records.push(record);
+      else this.#last.records.push(record);
       return;
     }
     if (record.kind !== "bytes") {
-      this.#last().records.push(record);
+      this.#last.records.push(record);
       return;
     }
     let bytes = record.bytes;
@@ -116,17 +118,18 @@ export class Parts {
       if (this.#full) {
         // The viewer draws the next part on from the state this one ends
         // in: the cursor stays in its column, past the last at a new width.
-        this.parts.push({
+        this.#last = {
           cols: this.#cols,
           records: this.#deferred,
           bytes: 0,
           rows: 0,
-          column: Math.min(this.#last().column, Math.max(1, this.#cols ?? 80)),
-        });
+          column: Math.min(this.#last.column, Math.max(1, this.#cols ?? 80)),
+        };
+        this.parts.push(this.#last);
         this.#deferred = [];
         this.#full = false;
       }
-      const part = this.#last();
+      const part = this.#last;
       const cut = cutAt(part, bytes, Math.max(1, this.#cols ?? 80), this.#scan);
       const piece = cut < 0 ? bytes : bytes.subarray(0, cut);
       if (piece.length > 0) {
@@ -137,11 +140,6 @@ export class Parts {
       this.#full = true;
       bytes = bytes.subarray(cut);
     }
-  }
-
-  #last(): Part {
-    // There is always one.
-    return this.parts[this.parts.length - 1] as Part;
   }
 }
 
