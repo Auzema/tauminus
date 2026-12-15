@@ -53,7 +53,7 @@
     "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-resizable-panels": "4.27.0"
+    "react-resizable-panels": "4.27.1"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "6.20.4",
