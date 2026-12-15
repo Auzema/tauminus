@@ -26,6 +26,7 @@ import type { ZmodemClient, ZmodemView } from "@/ipc/zmodem.ts";
 // them a pane takes its size from the terminal inside it.
 import "@/app/styles.css";
 
+import { observedAt } from "@/features/hosts/host-status.ts";
 import { loadKeymap } from "@/features/keymap/editing.ts";
 
 import { ACK_THRESHOLD_BYTES } from "./ack-batcher.ts";
@@ -2724,6 +2725,74 @@ describe("a cached runtime pane on a host link", () => {
     await view.getByTestId("terminal-host").click();
     return { links, sessions, controller, view };
   }
+
+  it("says when the screen was cached as Host tools does", async () => {
+    const { controller, view } = await cachedPane();
+    const { status } = controller;
+    if (status.kind !== "cached") throw new Error("The pane is not cached");
+    const bar = view.getByTestId("cached-terminal");
+    await expect.element(bar).toBeVisible();
+    expect(bar.element().textContent).toContain(
+      `Cached at ${observedAt(status.since, Date.now())}. Input is locked`,
+    );
+  });
+
+  /** A pane cached at 22:56 on 2026-12-13, its link reconnecting, on a frozen clock. */
+  async function cachedLateAtNight() {
+    const links = linked();
+    const { sessions, controller } = setup({ spec: VERIFIED, hostLinks: links.hostLinks });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 13, 22, 56));
+    sessions.events.onExit(null, true);
+    const bar = view.getByTestId("cached-terminal");
+    await vi.waitFor(() =>
+      expect(bar.element().textContent).toContain("Cached at 22:56. Input is locked"),
+    );
+    // A link update keeps the pane cached, and its bar mounted.
+    links.publish(
+      linkStatus({
+        kind: "reconnecting",
+        attempt: 1,
+        retryAtMs: Date.now() + 1000,
+        reason: "The SSH link stopped answering",
+        class: "timeout",
+      }),
+    );
+    expect(controller.status.kind).toBe("cached");
+    return { bar, mounted: bar.element() };
+  }
+
+  it("dates the Cached bar once a pane cached overnight passes midnight", async () => {
+    try {
+      const { bar, mounted } = await cachedLateAtNight();
+      await vi.advanceTimersByTimeAsync(65 * 60_000);
+      await vi.waitFor(() =>
+        expect(bar.element().textContent).toContain("Cached at 2026-12-13 22:56. Input is locked"),
+      );
+      // The same bar, not a new mount.
+      expect(bar.element()).toBe(mounted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dates the Cached bar when the window comes back on a later day", async () => {
+    try {
+      const { bar, mounted } = await cachedLateAtNight();
+      // Asleep through midnight: the clock jumps while the timers wait.
+      vi.setSystemTime(new Date(2026, 11, 14, 8, 5));
+      globalThis.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() =>
+        expect(bar.element().textContent).toContain("Cached at 2026-12-13 22:56. Input is locked"),
+      );
+      expect(bar.element()).toBe(mounted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps the Cached bar and the lock through a greeting, and opens on the first screen's mark", async () => {
     const { links, sessions, controller, view } = await cachedPane();

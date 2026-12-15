@@ -16,7 +16,7 @@
 
 import type { HostRuntimeView, LinkView } from "@/ipc/index.ts";
 
-import { liveState } from "./host-status.ts";
+import { liveState, observedAt } from "./host-status.ts";
 import type { HostInventory } from "./inventory-store.ts";
 
 interface HostAxes {
@@ -43,22 +43,6 @@ interface HostAxesInput {
 
 const PROTOCOL_NAMES: Readonly<Record<string, string>> = { mosh: "Mosh", telnet: "Telnet" };
 const RUNTIME_NAMES: Readonly<Record<string, string>> = { herdr: "Herdr", tmux: "tmux" };
-
-const pad = (value: number) => String(value).padStart(2, "0");
-
-/** `HH:MM` for a time today, `YYYY-MM-DD HH:MM` for an older one. */
-export function observedAt(ms: number, nowMs: number): string {
-  const date = new Date(ms);
-  const now = new Date(nowMs);
-  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  return sameDay
-    ? clock
-    : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`;
-}
 
 function runtimeList(names: readonly string[]): string {
   const shown = names.map((name) => RUNTIME_NAMES[name] ?? name);

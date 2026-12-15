@@ -9,8 +9,12 @@
 // confirmed by current per-runtime evidence; offline or rescanning hosts
 // retain their last confirmed runtime and state last seen / unknown).
 
-import { observedAt } from "@/features/hosts/host-axes.ts";
-import { type LiveState, connectionOf, liveState } from "@/features/hosts/host-status.ts";
+import {
+  type LiveState,
+  connectionOf,
+  liveState,
+  observedAt,
+} from "@/features/hosts/host-status.ts";
 import type { HostInventory } from "@/features/hosts/inventory-store.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";

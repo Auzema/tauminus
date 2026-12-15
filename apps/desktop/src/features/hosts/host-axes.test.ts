@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import type { LinkView, SessionInventoryView } from "@/ipc/index.ts";
 
-import { type HostSessions, connectionState, hostAxes, observedAt } from "./host-axes.ts";
+import { type HostSessions, connectionState, hostAxes } from "./host-axes.ts";
+import { observedAt } from "./host-status.ts";
 import type { HostInventory } from "./inventory-store.ts";
 import {
   connectedLink,

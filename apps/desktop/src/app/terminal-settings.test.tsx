@@ -26,7 +26,7 @@ import {
   picker,
   pickedValue,
 } from "@/design/select-testing.ts";
-import { observedAt } from "@/features/hosts/host-axes.ts";
+import { observedAt } from "@/features/hosts/host-status.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { fakeSessions, fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";

@@ -9,7 +9,12 @@ import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
 import { terminalWheelZoom } from "./wheel-zoom.ts";
 import { PaneFailure } from "./PaneFailure.tsx";
-import { connectionDetail, connectionOf, runtimeIssue } from "@/features/hosts/host-status.ts";
+import {
+  connectionDetail,
+  connectionOf,
+  observedAt,
+  runtimeIssue,
+} from "@/features/hosts/host-status.ts";
 import { sizeText } from "@/features/files/transfer-text.ts";
 import type {
   CompletionState,
@@ -519,6 +524,43 @@ function names(list: string[], more: number): string {
 }
 
 /**
+ * The current time for `observedAt`, read again at local midnight and when the
+ * window comes back from sleep or the background. A view that stays mounted
+ * overnight then dates a time from the day before, as Host tools does (#956).
+ */
+function useCurrentDay(): number {
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    const untilMidnight = () => {
+      const now = new Date();
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      return midnight.getTime() - now.getTime();
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A timer that fires early, or late after sleep, reads the clock again
+    // and waits for the next midnight from there.
+    function read() {
+      const now = Date.now();
+      // Only a new day changes what `observedAt` shows.
+      setNowMs((shown) =>
+        new Date(shown).toDateString() === new Date(now).toDateString() ? shown : now,
+      );
+      clearTimeout(timer);
+      timer = setTimeout(read, untilMidnight());
+    }
+    timer = setTimeout(read, untilMidnight());
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("focus", read);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("focus", read);
+    };
+  }, []);
+  return nowMs;
+}
+
+/**
  * A cached screen and its supervised host state (spec 4.6-R6, 4.6-R7): the
  * time it was last known, and input locked until the host reconnects and
  * sends a fresh screen.
@@ -542,6 +584,7 @@ function CachedPane({
     (connection?.kind === "needsAttention" && connection.retryAtMs !== null);
   // The time this pane's own screen was last live, not the host's.
   const at = status.since;
+  const nowMs = useCurrentDay();
   if (liveSession === "offered") {
     return (
       <div
@@ -676,8 +719,8 @@ function CachedPane({
       className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
     >
       <output className="min-w-0 flex-1">
-        Cached at {new Date(at).toLocaleTimeString()}. Input is locked until the host reconnects and
-        sends a fresh screen. {notice}
+        Cached at {observedAt(at, nowMs)}. Input is locked until the host reconnects and sends a
+        fresh screen. {notice}
       </output>
       {connection && canOpen && connection.kind !== "connecting" && (
         <button
