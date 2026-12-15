@@ -23,7 +23,8 @@ import type {
 import { fakeHostTest } from "./fake-host-test.ts";
 import { readSeed } from "./fake-seed.ts";
 import { SessionCommandError } from "./sessions.ts";
-import { hostPort, isHostName } from "@/features/hosts/add-host.ts";
+import { hostPort } from "@/features/hosts/add-host.ts";
+import { isHostName } from "@/features/ssh/destination.ts";
 
 /** The methods a host tries when neither it nor a group sets any. */
 export const DEFAULT_LOGIN_METHODS: HostLoginView["methods"] = [

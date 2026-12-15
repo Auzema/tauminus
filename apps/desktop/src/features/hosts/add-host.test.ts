@@ -149,6 +149,15 @@ describe("Quick connect", () => {
     expect(applyQuick(edited, "vinh@build-03.internal").name).toBe("Build box");
   });
 
+  it("takes every host name the Host name field takes", () => {
+    expect(applyQuick(emptyForm(), "root@build_01.internal")).toMatchObject({
+      user: "root",
+      host: "build_01.internal",
+      name: "build_01",
+    });
+    expect(applyQuick(emptyForm(), "db.example.com.").host).toBe("db.example.com.");
+  });
+
   it("leaves the form as it is while the text is not a destination yet", () => {
     const start = applyQuick(emptyForm(), "vinh@build-01.internal");
     const typing = applyQuick(start, "vinh@build-01.internal:");
@@ -366,6 +375,16 @@ describe("Add host validation", () => {
     });
     expect(validate({ ...filled(), jump: "socks5://me@proxy:1080" }).jump).toBeDefined();
     expect(validate({ ...filled(), jump: "bad host" }).jump).toBeDefined();
+  });
+
+  it("takes a jump host or proxy whose name has an underscore or a trailing dot", () => {
+    for (const jump of [
+      "ops@bastion_01.internal",
+      "bastion.example.com.:2222",
+      "socks5://proxy_01:1080",
+    ]) {
+      expect(validate({ ...filled(), host: "build_01.internal", jump })).toEqual({});
+    }
   });
 
   it("checks jump hosts as the backend reads the hops it is sent", () => {

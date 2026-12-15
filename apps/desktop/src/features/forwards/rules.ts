@@ -3,7 +3,7 @@
 
 import type { ForwardKindSpec, ForwardSpec } from "@/ipc/index.ts";
 
-import { isHostName, isIpAddress } from "@/features/hosts/add-host.ts";
+import { isHostName, isIpAddress } from "@/features/ssh/destination.ts";
 
 /** Most rules one host keeps, as `MAX_FORWARDS` in tauminus-domain. */
 export const MAX_FORWARDS = 64;

@@ -18,6 +18,7 @@ import {
 } from "@/ipc/index.ts";
 import {
   formatEndpoint,
+  isHostName,
   isUserName,
   parseDestination,
   parseJumps,
@@ -406,53 +407,6 @@ export function jumpsProblem(hops: readonly string[], proxyCommand: boolean): st
     return "This host connects through a ProxyCommand from ~/.ssh/config, which takes no jump hosts";
   }
   return undefined;
-}
-
-/**
- * As the backend's `HostName::parse` takes a new name: an IPv6 literal, or
- * labels of letters, digits, `-` and `_` joined by dots. O(n).
- */
-export function isHostName(host: string): boolean {
-  if (host === "" || host.length > 253) return false;
-  if (host.includes(":")) return isIpv6(host);
-  if (!/^[\w.-]+$/.test(host)) return false;
-  return host
-    .replace(/\.+$/, "")
-    .split(".")
-    .every((label) => label !== "" && label.length <= 63 && !/^-|-$/.test(label));
-}
-
-const HEX_GROUP = /^[\dA-Fa-f]{1,4}$/;
-const OCTET = /^(0|[1-9]\d{0,2})$/;
-
-/** An IPv4 address as the standard library reads one: four octets, no leading zero. */
-function isIpv4(text: string): boolean {
-  const octets = text.split(".");
-  return octets.length === 4 && octets.every((o) => OCTET.test(o) && Number(o) <= 255);
-}
-
-/** An IP address as Rust's `IpAddr::from_str` reads one, with no brackets or zone. O(n). */
-export function isIpAddress(text: string): boolean {
-  return text.includes(":") ? isIpv6(text) : isIpv4(text);
-}
-
-/**
- * An IPv6 literal as the standard library reads one: eight groups, or
- * fewer around a single `::`, the last two maybe an IPv4 address. No zone
- * (`%eth0`): `%` starts a `ProxyCommand` token. O(n).
- */
-function isIpv6(text: string): boolean {
-  let groups = text;
-  const v4 = /^(.*:)([^:]*\.[^:]*)$/.exec(text);
-  if (v4) {
-    if (!isIpv4(v4[2] ?? "")) return false;
-    groups = `${v4[1] ?? ""}0:0`;
-  }
-  const halves = groups.split("::");
-  if (halves.length > 2) return false;
-  const all = halves.flatMap((half) => (half === "" ? [] : half.split(":")));
-  if (!all.every((group) => HEX_GROUP.test(group))) return false;
-  return halves.length === 2 ? all.length <= 7 : all.length === 8;
 }
 
 /**

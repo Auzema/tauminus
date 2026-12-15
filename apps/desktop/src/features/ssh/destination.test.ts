@@ -16,6 +16,9 @@ describe("parseDestination", () => {
     ["[::1]", { user: "", host: "::1", port: 22 }],
     ["fe80::1", { user: "", host: "fe80::1", port: 22 }],
     ["10.0.0.5:65535", { user: "", host: "10.0.0.5", port: 65_535 }],
+    // Names the backend's `HostName::parse` takes: `_` in a label, a trailing dot.
+    ["ops@bastion_01.internal", { user: "ops", host: "bastion_01.internal", port: 22 }],
+    ["bastion.example.com.:2222", { user: "", host: "bastion.example.com.", port: 2222 }],
   ])("accepts %j", (input, expected) => {
     expect(parseDestination(input)).toEqual({ ok: true, value: expected });
   });
