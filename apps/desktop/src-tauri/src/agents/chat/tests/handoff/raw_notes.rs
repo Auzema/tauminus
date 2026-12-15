@@ -589,6 +589,36 @@ impl Handoff<'_> {
         }
     }
 
+    // Keys that leave an empty draft after deleting rows of wide or
+    // ambiguous glyphs.
+    fn utf8_line_deletions(&self) -> String {
+        match self.scenario {
+            // The typed letter fits the row the first deletion leaves,
+            // whichever width the accented glyph takes.
+            "idle-ctrl-u-utf8-retyped" => format!("x{}é\x15y\x15", "界".repeat(57)),
+            // Two Backspaces leave only the first typed letter.
+            "idle-ctrl-u-utf8-erased" => format!("x{}é\x15yzw\x7f\x7f\x15", "界".repeat(57)),
+            // Backspace reaches the kept text: é at one cell, else an x.
+            "idle-ctrl-u-utf8-prefix" => format!("{}éz\x15\x7fy\x15", "x".repeat(115)),
+            // Backspace removes 界 if é takes one cell, else é: the typed
+            // letters fit the first row either way.
+            "idle-ctrl-u-utf8-straddle" => format!("{}é界z\x15\x7fyz\x15", "x".repeat(113)),
+            // Every full row holds at least 58 of these glyphs, so seven
+            // deletions clear 400 whatever their width.
+            "idle-ctrl-u-utf8-long" => format!("{}{}", "é".repeat(400), "\x15".repeat(7)),
+            _ => format!("{}\x15\x15", self.wide_draft()),
+        }
+    }
+
+    // Scenarios whose draft is cleared by deleting rows, after which an
+    // ordinary prompt still gets its own Stop.
+    fn deletes_rows(&self) -> bool {
+        matches!(
+            self.scenario,
+            "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped"
+        ) || self.scenario.starts_with("idle-ctrl-u-utf8")
+    }
+
     fn enter_idle_draft(&self, raw: &Value, wire: &mut String) -> Option<Value> {
         let session = &raw["session"];
         let long_line;
@@ -597,33 +627,8 @@ impl Handoff<'_> {
             "idle-empty-enter" => ("", ""),
             "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
             "idle-ctrl-u" => ("scratch\x15", ""),
-            "idle-ctrl-u-utf8"
-            | "idle-ctrl-u-utf8-mixed"
-            | "idle-ctrl-u-utf8-ambiguous"
-            | "idle-ctrl-u-utf8-accents" => {
-                long_line = format!("{}\x15\x15", self.wide_draft());
-                (long_line.as_str(), "")
-            }
-            "idle-ctrl-u-utf8-retyped" => {
-                // The typed letter fits the row the first deletion leaves,
-                // whichever width the accented glyph takes.
-                long_line = format!("x{}é\x15y\x15", "界".repeat(57));
-                (long_line.as_str(), "")
-            }
-            "idle-ctrl-u-utf8-erased" => {
-                // Two Backspaces leave only the first typed letter.
-                long_line = format!("x{}é\x15yzw\x7f\x7f\x15", "界".repeat(57));
-                (long_line.as_str(), "")
-            }
-            "idle-ctrl-u-utf8-prefix" => {
-                // Backspace reaches the kept text: é at one cell, else an x.
-                long_line = format!("{}éz\x15\x7fy\x15", "x".repeat(115));
-                (long_line.as_str(), "")
-            }
-            "idle-ctrl-u-utf8-straddle" => {
-                // Backspace removes 界 if é takes one cell, else é: the
-                // typed letters fit the first row either way.
-                long_line = format!("{}é界z\x15\x7fyz\x15", "x".repeat(113));
+            utf8 if utf8.starts_with("idle-ctrl-u-utf8") => {
+                long_line = self.utf8_line_deletions();
                 (long_line.as_str(), "")
             }
             "idle-ctrl-u-paste" => {
@@ -730,19 +735,7 @@ impl Handoff<'_> {
                 "Idle note refused: case={} saved={} note_bytes=0",
                 self.scenario, fresh["notes"]
             ));
-            if matches!(
-                self.scenario,
-                "idle-ctrl-u-at-limit"
-                    | "idle-ctrl-u-clipped"
-                    | "idle-ctrl-u-utf8"
-                    | "idle-ctrl-u-utf8-mixed"
-                    | "idle-ctrl-u-utf8-ambiguous"
-                    | "idle-ctrl-u-utf8-accents"
-                    | "idle-ctrl-u-utf8-retyped"
-                    | "idle-ctrl-u-utf8-erased"
-                    | "idle-ctrl-u-utf8-prefix"
-                    | "idle-ctrl-u-utf8-straddle"
-            ) {
+            if self.deletes_rows() {
                 self.acknowledge(session, "ordinary after line deletion");
                 let after_control = fs::read_to_string(&stops).unwrap();
                 let control: String =
@@ -784,20 +777,7 @@ impl Handoff<'_> {
             "Raw Stop witness {}",
             json!({"case":self.scenario,"stops":after.strip_prefix(&before),"wire":wire,"consumed":fresh["notes"]})
         ));
-        if matches!(
-            self.scenario,
-            "idle-ctrl-u-paste"
-                | "idle-ctrl-u-at-limit"
-                | "idle-ctrl-u-clipped"
-                | "idle-ctrl-u-utf8"
-                | "idle-ctrl-u-utf8-mixed"
-                | "idle-ctrl-u-utf8-ambiguous"
-                | "idle-ctrl-u-utf8-accents"
-                | "idle-ctrl-u-utf8-retyped"
-                | "idle-ctrl-u-utf8-erased"
-                | "idle-ctrl-u-utf8-prefix"
-                | "idle-ctrl-u-utf8-straddle"
-        ) {
+        if self.scenario == "idle-ctrl-u-paste" || self.deletes_rows() {
             self.acknowledge(session, "ordinary after line deletion");
             let after_control = fs::read_to_string(&stops).unwrap();
             let control: String =

@@ -180,6 +180,18 @@ struct Tail {
     lines: Vec<Line>,
 }
 
+// The cursor's line when tracking every way is too costly. The line ends no
+// later than `end`, which puts every glyph at its widest: greedy wrapping
+// never ends later with narrower glyphs or fewer of them. The line ends with
+// `typed`, glyphs typed since the bound began and not erased.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Bound {
+    width: usize,
+    start: usize,
+    end: Place,
+    typed: String,
+}
+
 // The lines an edit leaves. Lines with the same glyphs and end are one way,
 // reached through any of their steps' earlier places.
 struct Ways {
@@ -298,6 +310,7 @@ pub(super) struct RawDraft {
     left_edge: Option<ClippedPrefix>,
     right_nonblank: Option<bool>,
     tail: Option<Tail>,
+    bound: Option<Bound>,
     size: TerminalSize,
     submissions: u64,
     application_cursor: bool,
@@ -325,13 +338,16 @@ impl RawDraft {
     }
 
     fn nonblank(&self) -> bool {
-        let prior = self
-            .tail
-            .as_ref()
-            .map_or(self.symbols.len(), |tail| tail.start);
+        let prior = match (&self.tail, &self.bound) {
+            (Some(tail), _) => tail.start,
+            (None, Some(bound)) => bound.start,
+            (None, None) => self.symbols.len(),
+        };
         self.left_edge.as_ref().is_some_and(|edge| edge.nonblank)
             || self.right_nonblank == Some(true)
             || has_text(&self.symbols[..prior])
+            // The symbols since the start keep every glyph the line can have.
+            || (self.bound.is_some() && has_text(&self.symbols[prior..]))
             || self.tail.as_ref().is_some_and(|tail| {
                 tail.lines.iter().any(|line| {
                     line.glyphs(&self.symbols)
@@ -350,6 +366,7 @@ impl RawDraft {
         });
         self.right_nonblank = Some(nonblank);
         self.tail = None;
+        self.bound = None;
         self.application_cursor = false;
     }
 
@@ -357,19 +374,15 @@ impl RawDraft {
     // possible lines. Other edits fall back to a lost position, nonblank if
     // any of them has text.
     fn drop_tail(&mut self) {
-        if self.tail.is_some() {
+        if self.tail.is_some() || self.bound.is_some() {
             self.lose_position(self.nonblank());
         }
     }
 
     // Takes the lines an edit leaves. Once every way has the same glyphs, the
     // line is known exactly and later edits need no widths. Too many ways
-    // fall back to a lost position, nonblank if any of them has text.
+    // fall back to the bound of their latest end.
     fn settle(&mut self, mut tail: Tail, lines: Vec<Line>) {
-        let any_text = lines.iter().any(|line| {
-            line.glyphs(&self.symbols)
-                .any(|symbol| !blank_symbol(symbol))
-        });
         let Some(first) = lines.first() else {
             self.lose_position(true);
             return;
@@ -389,12 +402,138 @@ impl RawDraft {
             tail.compact();
         }
         if tail.lines.len() > TAIL_LINES || tail.steps.len() > TAIL_STEPS {
-            let prior = self.left_edge.as_ref().is_some_and(|edge| edge.nonblank)
-                || has_text(&self.symbols[..tail.start]);
-            self.lose_position(prior || any_text);
+            let bound = self.bound_of(&tail);
+            self.settle_bound(bound);
             return;
         }
         self.tail = Some(tail);
+    }
+
+    // The latest end of any way the line can be, and the glyphs every way
+    // ends with.
+    fn bound_of(&self, tail: &Tail) -> Bound {
+        let end = tail
+            .lines
+            .iter()
+            .map(|line| tail.steps[line.step].end)
+            .max()
+            .unwrap_or((0, tail.width));
+        let mut ways: Vec<_> = tail
+            .lines
+            .iter()
+            .map(|line| line.glyphs(&self.symbols).rev())
+            .collect();
+        let mut typed = Vec::new();
+        'common: loop {
+            let mut shared = None;
+            for glyphs in &mut ways {
+                match (glyphs.next(), shared) {
+                    (Some(symbol), None) => shared = Some(symbol),
+                    (Some(symbol), Some(other)) if symbol == other => {}
+                    _ => break 'common,
+                }
+            }
+            match shared {
+                Some(symbol) => typed.push(symbol),
+                None => break,
+            }
+        }
+        Bound {
+            width: tail.width,
+            start: tail.start,
+            end,
+            typed: typed.into_iter().rev().collect(),
+        }
+    }
+
+    // A bound that reaches row 0 proves the line empty.
+    fn settle_bound(&mut self, bound: Bound) {
+        if bound.end.0 == 0 {
+            self.symbols.truncate(bound.start);
+            self.cursor = self.symbols.len();
+        } else {
+            self.bound = Some(bound);
+        }
+    }
+
+    // Ctrl+U deletes the last row, so the line ends at most on the row
+    // before, which can be full. What was typed may be gone.
+    fn delete_bound_row(&mut self) {
+        let Some(mut bound) = self.bound.take() else {
+            return;
+        };
+        bound.end = (bound.end.0.saturating_sub(1), bound.width);
+        bound.typed.clear();
+        self.settle_bound(bound);
+    }
+
+    // Typing moves the bound by the glyph's widest measure.
+    fn type_at_bound(&mut self, symbol: char) -> bool {
+        let Some(bound) = &mut self.bound else {
+            return false;
+        };
+        let Some((_, most)) = symbol_cells(symbol) else {
+            return false;
+        };
+        if symbol == '\n'
+            || most > bound.width
+            || self.symbols.len() + symbol.len_utf8() > DRAFT_WINDOW
+        {
+            return false;
+        }
+        self.symbols.push(symbol);
+        self.cursor = self.symbols.len();
+        bound.typed.push(symbol);
+        bound.end = advance(bound.end, most, bound.width);
+        true
+    }
+
+    // Backspace frees at least one cell of the last row, or ends the row
+    // before. An empty later line would join the line before instead, so
+    // without typed text that needs the first line.
+    fn erase_at_bound(&mut self) -> bool {
+        let Some(mut bound) = self.bound.take() else {
+            return false;
+        };
+        if bound.typed.pop().is_none() && (self.left_edge.is_some() || bound.start != 0) {
+            self.bound = Some(bound);
+            return false;
+        }
+        let (rows, used) = bound.end;
+        bound.end = if used > 1 {
+            (rows, used - 1)
+        } else {
+            (rows.saturating_sub(1), bound.width)
+        };
+        self.settle_bound(bound);
+        true
+    }
+
+    // Enter after a bound: only typed text shows how the line ends.
+    fn enter_at_bound(&mut self) {
+        let Some(bound) = &self.bound else {
+            return;
+        };
+        if bound.typed.ends_with('\\') {
+            // A typed backslash continues the draft on a new line.
+            self.symbols.pop();
+            let nonblank = self.left_edge.as_ref().is_some_and(|edge| edge.nonblank)
+                || has_text(&self.symbols);
+            self.symbols.clear();
+            self.cursor = 0;
+            self.left_edge = Some(ClippedPrefix {
+                nonblank,
+                line_columns: Some(0),
+            });
+            self.bound = None;
+        } else if self.nonblank() {
+            self.submissions += 1;
+            self.symbols.clear();
+            self.cursor = 0;
+            self.left_edge = None;
+            self.right_nonblank = None;
+            self.bound = None;
+        }
     }
 
     // Ctrl+U at the end of the line deletes its last row. Walking back from
@@ -591,13 +730,20 @@ impl RawDraft {
         let Some(width) = self.row_width() else {
             return false;
         };
+        let mut widest = (0, width);
+        for symbol in self.symbols[start..].chars() {
+            let Some((_, most)) = symbol_cells(symbol).filter(|cells| cells.1 <= width) else {
+                return false;
+            };
+            widest = advance(widest, most, width);
+        }
         let mut steps = vec![Step {
             end: (0, width),
             before: Vec::new(),
         }];
         let mut level = vec![0];
         for symbol in self.symbols[start..].chars() {
-            let Some((least, most)) = symbol_cells(symbol).filter(|cells| cells.1 <= width) else {
+            let Some((least, most)) = symbol_cells(symbol) else {
                 return false;
             };
             let mut next: std::collections::BTreeMap<Place, Vec<usize>> =
@@ -609,7 +755,14 @@ impl RawDraft {
                 }
             }
             if next.len() > TAIL_LINES || steps.len() + next.len() > TAIL_STEPS {
-                return false;
+                self.bound = Some(Bound {
+                    width,
+                    start,
+                    end: widest,
+                    typed: String::new(),
+                });
+                self.delete_bound_row();
+                return true;
             }
             level.clear();
             for (end, mut before) in next {
@@ -656,7 +809,7 @@ impl RawDraft {
 
     fn insert(&mut self, ch: char) {
         let symbol = edit_symbol(ch);
-        if self.type_at_tail(symbol) {
+        if self.type_at_tail(symbol) || self.type_at_bound(symbol) {
             return;
         }
         self.drop_tail();
@@ -707,7 +860,7 @@ impl RawDraft {
     }
 
     fn left(&mut self, erase: bool) {
-        if erase && self.erase_at_tail() {
+        if erase && (self.erase_at_tail() || self.erase_at_bound()) {
             return;
         }
         self.drop_tail();
@@ -932,6 +1085,21 @@ impl vte::Perform for RawDraft {
                 // The cursor is already at the line end.
                 0x05 => return,
                 0x08 if self.erase_at_tail() => return,
+                _ => self.drop_tail(),
+            }
+        }
+        if self.bound.is_some() {
+            match byte {
+                0x15 => {
+                    self.delete_bound_row();
+                    return;
+                }
+                b'\r' => {
+                    self.enter_at_bound();
+                    return;
+                }
+                0x05 => return,
+                0x08 if self.erase_at_bound() => return,
                 _ => self.drop_tail(),
             }
         }
@@ -1187,6 +1355,8 @@ mod tests {
             (format!("x{}é", "界".repeat(57)), 2),
             ("é".repeat(66), 2),
             ("é".repeat(117), 3),
+            // Too many ways to track: the widest rows bound it instead.
+            ("é".repeat(400), 7),
             (format!("first\n{}", "é".repeat(66)), 2),
         ] {
             for deletions in 1..=rows {
@@ -1206,9 +1376,39 @@ mod tests {
                 if deletions == rows && !prior {
                     assert_eq!(draft.symbols, "");
                     assert_eq!(draft.tail, None);
+                    assert_eq!(draft.bound, None);
                 }
                 assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
             }
+        }
+    }
+
+    #[test]
+    fn the_widest_rows_bound_a_line_with_too_many_ways() {
+        let six = "\x15".repeat(6);
+        for (keys, expected) in [
+            ("\x15".repeat(7) + "\r", 0),
+            ("\x15".repeat(3) + "\r", 1),
+            // A typed backslash still continues the draft.
+            ("\x15\\\r".to_owned(), 0),
+            ("\x15\\x\r".to_owned(), 1),
+            // Backspace frees a cell of the last row the bound allows.
+            (six.clone() + "\x7f\x15\r", 0),
+            (six.clone() + "\x08\x15\r", 0),
+            (six + "\x7f\r", 1),
+        ] {
+            let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
+            let mut parser = vte::Parser::default();
+            assert_eq!(draft.keys(&mut parser, "é".repeat(400).as_bytes()), 0);
+            assert_eq!(draft.keys(&mut parser, b"\x15"), 0);
+            assert!(draft.bound.is_some());
+            assert_eq!(draft.tail, None);
+            assert_eq!(
+                draft.keys(&mut parser, &keys.as_bytes()[1..]),
+                expected,
+                "{keys:?}"
+            );
+            assert_eq!(draft.keys(&mut parser, b"next\r"), 1);
         }
     }
 
