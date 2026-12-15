@@ -80,6 +80,7 @@ pub(super) fn run(scenario: &str) {
             | "idle-ctrl-u-utf8-ambiguous"
             | "idle-ctrl-u-utf8-accents"
             | "idle-ctrl-u-utf8-retyped"
+            | "idle-ctrl-u-utf8-erased"
             | "idle-ctrl-a"
             | "idle-ctrl-a-refused"
             | "idle-ctrl-u-at-limit"

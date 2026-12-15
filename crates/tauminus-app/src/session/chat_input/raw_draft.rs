@@ -123,6 +123,9 @@ struct Tail {
     // glyph. Row 0 at full width is an empty line.
     end: Place,
     before_last: Place,
+    // The same bounds before the typed text, which Backspace replays from.
+    base: Place,
+    base_before_last: Place,
     typed: usize,
 }
 
@@ -244,6 +247,8 @@ impl RawDraft {
             self.tail = Some(Tail {
                 end,
                 before_last: end,
+                base: end,
+                base_before_last: end,
                 typed: self.symbols.len(),
                 ..tail
             });
@@ -279,17 +284,48 @@ impl RawDraft {
         false
     }
 
-    // Backspace over typed text removes the real line's last glyph.
-    fn erase_typed(&mut self) -> bool {
-        let Some(tail) = self.tail.filter(|tail| tail.typed < self.symbols.len()) else {
+    // Backspace removes the real line's last glyph. Over typed text, replay
+    // the typed glyphs that remain, so each further Backspace steps back too.
+    // Before any typed text, the line ends no later than the place before its
+    // last glyph. An empty real line would instead join the line before, so
+    // that case needs the line to be the first.
+    fn erase_at_tail(&mut self) -> bool {
+        let Some(mut tail) = self.tail else {
             return false;
         };
+        if tail.typed == self.symbols.len() {
+            if self.left_edge.is_some() || self.symbols.contains('\n') {
+                return false;
+            }
+            let end = tail.before_last;
+            if end.0 == 0 {
+                self.symbols.clear();
+                self.cursor = 0;
+                self.tail = None;
+            } else {
+                self.tail = Some(Tail {
+                    end,
+                    before_last: end,
+                    base: end,
+                    base_before_last: end,
+                    ..tail
+                });
+            }
+            return true;
+        }
         self.symbols.pop();
         self.cursor = self.symbols.len();
-        self.tail = Some(Tail {
-            end: tail.before_last,
-            ..tail
-        });
+        tail.end = tail.base;
+        tail.before_last = tail.base_before_last;
+        let mut buffer = [0; 4];
+        for symbol in self.symbols[tail.typed..].chars() {
+            // Typing measured each of these glyphs.
+            let most =
+                glyph_cells(symbol.encode_utf8(&mut buffer)).map_or(tail.width, |cells| cells.1);
+            tail.before_last = tail.end;
+            tail.end = advance(tail.end, most, tail.width);
+        }
+        self.tail = Some(tail);
         true
     }
 
@@ -315,6 +351,8 @@ impl RawDraft {
             width,
             end: (0, width),
             before_last: (0, width),
+            base: (0, width),
+            base_before_last: (0, width),
             typed: self.symbols.len(),
         };
         for glyph in self.symbols[start..].graphemes(true) {
@@ -325,6 +363,8 @@ impl RawDraft {
             tail.before_last = tail.end;
             tail.end = advance(tail.end, most, width);
         }
+        tail.base = tail.end;
+        tail.base_before_last = tail.before_last;
         (tail.end.0 > 0).then_some(tail)
     }
 
@@ -395,7 +435,7 @@ impl RawDraft {
     }
 
     fn left(&mut self, erase: bool) {
-        if erase && self.erase_typed() {
+        if erase && self.erase_at_tail() {
             return;
         }
         self.drop_tail();
@@ -648,7 +688,7 @@ impl vte::Perform for RawDraft {
                 }
                 // The cursor is already at the line end.
                 0x05 => return,
-                0x08 if self.erase_typed() => return,
+                0x08 if self.erase_at_tail() => return,
                 _ => self.drop_tail(),
             }
         }
@@ -806,6 +846,13 @@ mod tests {
             (format!("x{}é", "界".repeat(57)), "\x15y\x15\r", 0),
             (format!("x{}é", "界".repeat(57)), "\x15y\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15yz\x7f\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15yzw\x7f\x7f\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15yzw\x7f\x08\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15yzw\x7f\x15\r", 1),
+            // Backspace before any typed text removes an unknown glyph.
+            (format!("x{}é", "界".repeat(57)), "\x15y\x7f\x7f\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15\x7f\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15\x7f\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15yz\x15\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15 \x15\r", 0),
             (format!("x{}é", "界".repeat(57)), "\x15\\\r", 0),
