@@ -4,6 +4,7 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { messageOf } from "@/features/hosts/hosts-store.ts";
+import { countText } from "@/design/count.ts";
 import { Select } from "@/design/Select.tsx";
 import type { BookmarkSpec, RecordingView, RecordingsClient } from "@/ipc/index.ts";
 
@@ -247,7 +248,9 @@ const Search = memo(function Search({ controller }: { controller: PlayerControll
       />
       {result && (
         <output className="text-xs text-muted">
-          {query ? `${result.matched} of ${result.total} lines` : `${result.total} lines`}
+          {query
+            ? `${result.matched} of ${countText(result.total, "line")}`
+            : countText(result.total, "line")}
           {result.matched > result.hits.length && `; first ${result.hits.length} shown`}
         </output>
       )}

@@ -718,7 +718,7 @@ it.each(["utf-8", "utf-16le", "utf-16be", "windows-1252"] as const)(
     const readsBeforeSearch = readRange.mock.calls.length;
     await page.getByLabelText("Search entire file").fill(needle);
     await page.getByRole("button", { name: "Find", exact: true }).click();
-    await expect.element(page.getByText("1 matches", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("1 match", { exact: true })).toBeVisible();
     expect(view.state.doc.toString()).toContain(legacy ? "\u00c3\u00a9" : "a");
     expect(readRange.mock.calls.slice(readsBeforeSearch).map((call) => [call[2], call[3]])).toEqual(
       legacy ? [[pageSize, pageSize]] : [],
@@ -815,7 +815,7 @@ it.each([1711111111, null])(
       hit += 8;
       bytes.set(needle, hit);
       await page.getByRole("button", { name: "Find", exact: true }).click();
-      await expect.element(page.getByText("1 matches", { exact: true })).toBeVisible();
+      await expect.element(page.getByText("1 match", { exact: true })).toBeVisible();
       await choose(page.getByRole("button", { name: "Search matches" }), String(hit));
       await expect
         .poll(() => f.store.getSnapshot().docs.get("p")?.body)
@@ -940,7 +940,7 @@ it("keeps the detected encoding when a search is cancelled during navigation", a
       encodingProvisional: false,
     });
   expect(view.state.doc.sliceString(0, 2)).toBe("\u00c3\u00a9");
-  await expect.element(page.getByText("1 matches", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("1 match", { exact: true })).toBeVisible();
   // The match stays listed: the picker's list holds it.
   await matches.click();
   await expect.element(page.getByRole("option", { name: "Byte 8", exact: true })).toBeVisible();

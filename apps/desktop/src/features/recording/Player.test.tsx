@@ -113,3 +113,16 @@ it("closes a pending read without posting to its worker and loads a reopened rec
     load.mockRestore();
   }
 });
+
+it("counts one line of output as one line, not one lines", async () => {
+  const client = fakeRecordings(() => false);
+  client.seed("one line", '{"version":2,"width":80,"height":24}\n[0,"o","ready"]\n');
+  const [recording] = await client.list();
+  const view = await render(
+    <Player client={client} recording={recording!} onUnlock={() => {}} onBack={() => {}} />,
+  );
+  const status = () => view.getByRole("status").query()?.textContent;
+  await expect.poll(status).toBe("1 line");
+  await view.getByLabelText("Search log").fill("ready");
+  await expect.poll(status).toBe("1 of 1 line");
+});
