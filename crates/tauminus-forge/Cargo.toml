@@ -3,7 +3,7 @@
 
 [package]
 name = "tauminus-forge"
-description = "Git forge adapters: GitHub owner avatars over HTTPS and their disk cache"
+description = "Public developer service adapters: GitHub owner avatars and their disk cache, npm release versions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,8 @@ publish.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
+# The dist-tags document of an npm package.
+serde_json.workspace = true
 tauminus-app.workspace = true
 tauminus-domain.workspace = true
 tokio = { workspace = true, features = ["fs", "time"] }

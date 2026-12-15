@@ -346,6 +346,7 @@ test("a font size chosen in Terminal settings resizes the open terminal and surv
   ).toBeVisible();
   expect(await size()).toBe("13px");
   await field.fill("17");
+  await field.press("Enter");
   await expect.poll(size).toBe("17px");
   await page.reload();
   await expect(rows).toBeVisible();

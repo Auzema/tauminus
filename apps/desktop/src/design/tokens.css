@@ -110,6 +110,9 @@
   --terminal-foreground: #151b21;
   --terminal-cursor: #151b21;
   --terminal-selection: #d7e3f1;
+  /* Find: every match, and the one the bar is on. */
+  --terminal-find-match: #f2d99a;
+  --terminal-find-active: #f0a43c;
   --terminal-black: #3a4048;
   --terminal-red: #b3403b;
   --terminal-green: #3f7d4c;
@@ -227,6 +230,8 @@
     --terminal-foreground: #e8e8e8;
     --terminal-cursor: #e8e8e8;
     --terminal-selection: #36404b;
+    --terminal-find-match: #57491b;
+    --terminal-find-active: #8a540f;
     --terminal-black: #262626;
     --terminal-red: #e6a2a0;
     --terminal-green: #a4c7ab;
@@ -344,6 +349,8 @@
   --terminal-foreground: #e8e8e8;
   --terminal-cursor: #e8e8e8;
   --terminal-selection: #36404b;
+  --terminal-find-match: #57491b;
+  --terminal-find-active: #8a540f;
   --terminal-black: #262626;
   --terminal-red: #e6a2a0;
   --terminal-green: #a4c7ab;
@@ -460,6 +467,9 @@
   --terminal-foreground: #151b21;
   --terminal-cursor: #151b21;
   --terminal-selection: #d7e3f1;
+  /* Find: every match, and the one the bar is on. */
+  --terminal-find-match: #f2d99a;
+  --terminal-find-active: #f0a43c;
   --terminal-black: #3a4048;
   --terminal-red: #b3403b;
   --terminal-green: #3f7d4c;

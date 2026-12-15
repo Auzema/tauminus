@@ -35,10 +35,7 @@ pub(crate) async fn telnet_connect(
         .await
         .map_err(|e| CommandError::new(ErrorCode::NotFound, e.to_string()))?;
     gate.check(&hosts, &id).await?;
-    let sink = ChannelSink {
-        output: on_output,
-        exit: on_exit,
-    };
+    let sink = ChannelSink::new(on_output, on_exit);
     let session = telnet.open(&target, size.try_into()?, sink).await?;
     SessionHandle::try_from(session)
 }

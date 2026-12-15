@@ -227,6 +227,15 @@ describe("dirty Dialog", () => {
     await expect.element(screen.getByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("leaves focus in the field on a press on Close, so Keep editing returns to it", async () => {
+    // A field that saves on blur must not be left by the press that starts an exit.
+    const screen = await ask("close");
+    await expect.element(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+    await screen.getByRole("button", { name: "Keep editing" }).click();
+    await expect.element(screen.getByLabelText("Name")).toHaveFocus();
+    await expect.element(screen.getByLabelText("Name")).toHaveValue("web-1");
+  });
+
   it("keeps an open question when another exit comes, and takes that exit on Discard", async () => {
     const left: string[] = [];
     const leave: RefObject<((then: () => void) => void) | null> = { current: null };

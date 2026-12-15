@@ -216,7 +216,7 @@ fn client() -> Result<Client, String> {
 }
 
 /// rustls with ring and the platform verifier.
-fn tls() -> Result<ClientConfig, String> {
+pub(crate) fn tls() -> Result<ClientConfig, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Ok(ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

@@ -964,7 +964,9 @@ fn manage_host_discovery<R: tauri::Runtime>(
                         Arc::clone(state),
                     )),
                 )
-                .with_session_scanner(Arc::new(tauminus_runtime::TmuxScanner)),
+                .with_session_scanner(Arc::new(tauminus_runtime::TmuxScanner))
+                // Asked only on an explicit dependency check (spec 22.3).
+                .with_release_registry(Arc::new(tauminus_forge::NpmReleases::new())),
             );
             // A successful check of a host's runtimes ends the unknown state of an interrupted run.
             installs.observe_checks();

@@ -539,6 +539,11 @@ export class Workbench {
 
   #cover: (() => boolean) | undefined;
 
+  /** Whether a view, such as the editor, covers the work area and its panes now. */
+  workAreaCovered(): boolean {
+    return this.#cover !== undefined;
+  }
+
   /**
    * A view over the work area, such as the editor, takes the focus meant for
    * the terminal it covers: `focus` moves focus into it and says whether it

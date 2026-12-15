@@ -58,6 +58,76 @@ function utf8Length(point: string): number {
   return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
 }
 
+/** One logical line: its text, where each code point sits, and the row after it. */
+interface LogicalLine {
+  readonly text: string;
+  readonly places: Place[];
+  /** UTF-8 bytes of `text`. */
+  readonly bytes: number;
+  /** The first row after the line, or after `lastRow`. */
+  readonly next: number;
+}
+
+/**
+ * The logical line that starts at buffer row `row`: that row and the rows
+ * wrapped onto it, up to `lastRow`. Empty cells read as spaces, but those
+ * at the end of a row are left out: a wide character that did not fit
+ * moves to the next row and leaves one, and the line the user reads has no
+ * gap there. The text stops at `maxBytes` UTF-8 bytes and a cell at its
+ * first few code points. O(rows × cols) for the rows read.
+ */
+function readLine(
+  buffer: GridBuffer,
+  row: number,
+  cols: number,
+  { lastRow, maxBytes }: { lastRow: number; maxBytes: number },
+): LogicalLine {
+  let text = "";
+  const where: Place[] = [];
+  let bytes = 0;
+  let full = false;
+  let at = row;
+  do {
+    const line = buffer.getLine(at);
+    const across = line === undefined || full ? 0 : cols;
+    // This row's code points up to its last non-empty cell, and theirs.
+    const points: string[] = [];
+    const rowWhere: Place[] = [];
+    let kept = 0;
+    for (let col = 0; col < across; col += 1) {
+      const cell = line?.getCell(col);
+      const width = cell?.getWidth() ?? 1;
+      // The second half of a wide character.
+      if (width === 0) continue;
+      const chars = cell?.getChars() ?? "";
+      // A cell holds a character and the marks combined with it; a host
+      // can stack thousands. The first few are what anyone matches.
+      let inCell = 0;
+      for (const point of chars === "" ? " " : chars) {
+        if (inCell === MAX_CELL_POINTS) break;
+        inCell += 1;
+        points.push(point);
+        rowWhere.push({ row: at, col, width });
+      }
+      if (chars !== "") kept = points.length;
+    }
+    for (let index = 0; index < kept; index += 1) {
+      const point = points[index] ?? "";
+      const size = utf8Length(point);
+      if (bytes + size > maxBytes) {
+        full = true;
+        break;
+      }
+      bytes += size;
+      text += point;
+      const place = rowWhere[index];
+      if (place) where.push(place);
+    }
+    at += 1;
+  } while (at < buffer.length && at <= lastRow && buffer.getLine(at)?.isWrapped);
+  return { text, places: where, bytes, next: at };
+}
+
 /**
  * The logical lines that show in a viewport of `rows` rows of `cols`
  * cells, including the start of one wrapped from above the screen and the
@@ -80,54 +150,15 @@ export function visibleLines(buffer: GridBuffer, cols: number, rows: number): Sc
   let row = first;
   let total = 0;
   while (row <= bottom && total < MAX_SCAN_BYTES) {
-    const start = row;
-    let text = "";
-    const where: Place[] = [];
-    let bytes = 0;
-    let full = false;
-    const limit = Math.min(MAX_TEXT_BYTES, MAX_SCAN_BYTES - total);
-    do {
-      const line = buffer.getLine(row);
-      const across = line === undefined || full ? 0 : cols;
-      // This row's code points up to its last non-empty cell, and theirs.
-      const points: string[] = [];
-      const rowWhere: Place[] = [];
-      let kept = 0;
-      for (let col = 0; col < across; col += 1) {
-        const cell = line?.getCell(col);
-        const width = cell?.getWidth() ?? 1;
-        // The second half of a wide character.
-        if (width === 0) continue;
-        const chars = cell?.getChars() ?? "";
-        // A cell holds a character and the marks combined with it; a host
-        // can stack thousands. The first few are what anyone matches.
-        let inCell = 0;
-        for (const point of chars === "" ? " " : chars) {
-          if (inCell === MAX_CELL_POINTS) break;
-          inCell += 1;
-          points.push(point);
-          rowWhere.push({ row, col, width });
-        }
-        if (chars !== "") kept = points.length;
-      }
-      for (let at = 0; at < kept; at += 1) {
-        const point = points[at] ?? "";
-        const size = utf8Length(point);
-        if (bytes + size > limit) {
-          full = true;
-          break;
-        }
-        bytes += size;
-        text += point;
-        const place = rowWhere[at];
-        if (place) where.push(place);
-      }
-      row += 1;
-    } while (row < buffer.length && row <= bottom + MORE_ROWS && buffer.getLine(row)?.isWrapped);
-    total += bytes;
-    texts.push(text);
-    places.push(where);
-    spans.push([start, row - 1]);
+    const line = readLine(buffer, row, cols, {
+      lastRow: bottom + MORE_ROWS,
+      maxBytes: Math.min(MAX_TEXT_BYTES, MAX_SCAN_BYTES - total),
+    });
+    total += line.bytes;
+    texts.push(line.text);
+    places.push(line.places);
+    spans.push([row, line.next - 1]);
+    row = line.next;
   }
   return { texts, places, rows: spans, screen: [buffer.viewportY, bottom] };
 }

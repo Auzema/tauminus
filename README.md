@@ -153,6 +153,10 @@ follows.
   avatars.githubusercontent.com), sending only the owner's name, and keeps it
   for 7 days. Turn this off with Settings, Appearance & preferences, Show
   repository avatars.
+- **Agent CLI versions.** When you click Check dependencies for a host, it
+  reads the latest version of Claude Code, Codex, OpenCode and Gemini CLI
+  from registry.npmjs.org, from this device, sending only the four package
+  names. It asks for all four on every check, whatever the host has.
 - **Sync.** Once you choose a sync target, it syncs with that target on a
   schedule, end-to-end encrypted, and with nothing else.
 - **Windows installers** download Microsoft's WebView2 runtime when the system

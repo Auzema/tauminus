@@ -544,10 +544,7 @@ pub(crate) async fn runtime_attach<R: tauri::Runtime>(
     let agents = app.state::<crate::agents::AgentsState>();
     // A PTY of a session never joins an agent record, so nothing is reserved
     // against the stream cap for it: see `AgentsState::pty_attached`.
-    let sink = ChannelSink {
-        output: on_output,
-        exit: on_exit,
-    };
+    let sink = ChannelSink::new(on_output, on_exit);
     let monitor = crate::host_links::start_after_open(&hosts, &links, &host).await;
     let record_key = key.clone();
     let attached = opening
@@ -693,10 +690,7 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
                 .saved_shell(&login)
                 .await;
             let access = ssh_hosts(&app)?;
-            let sink = ChannelSink {
-                output: on_output,
-                exit: on_exit,
-            };
+            let sink = ChannelSink::new(on_output, on_exit);
             tmux.create(
                 dial,
                 &login,
@@ -805,10 +799,7 @@ pub(crate) async fn runtime_pane_attach(
             WindowId(window),
             PaneId(pane),
             size.try_into()?,
-            ChannelSink {
-                output: on_output,
-                exit: on_exit,
-            },
+            ChannelSink::new(on_output, on_exit),
         )
         .await?;
     SessionHandle::try_from(session)

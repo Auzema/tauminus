@@ -305,7 +305,7 @@ export interface SessionEvents {
    * Called once when the session ends. `lost` says the connection went
    * away first: the remote shell may still be there to connect to again.
    */
-  onExit(exitCode: number | null, lost?: boolean): void;
+  onExit(exitCode: number | null, lost?: boolean, outputBytes?: number): void;
   /** Called for each question an SSH connect raises. Without it, every prompt is declined. */
   onPrompt?: PromptHandler;
   /** Stops a pending saved-host open. An opened session is closed separately. */
@@ -482,7 +482,7 @@ export const tauriSessions: SessionClient = {
         output.onmessage = (buffer) => events.onOutput(new Uint8Array(buffer), index++);
       } else output.onmessage = (buffer) => events.onOutput(new Uint8Array(buffer));
       const exit = new Channel<SessionExit>();
-      exit.onmessage = (event) => events.onExit(event.exitCode, event.lost);
+      exit.onmessage = (event) => events.onExit(event.exitCode, event.lost, event.outputBytes);
       return [output, exit] as const;
     };
     const prompts = () => promptChannel(events.onPrompt);

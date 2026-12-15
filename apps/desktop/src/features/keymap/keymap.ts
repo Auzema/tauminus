@@ -46,6 +46,7 @@ export type Action =
   | "terminal.nextCommand"
   | "terminal.copyCommand"
   | "terminal.copyOutput"
+  | "terminal.find"
   | "terminal.zoomIn"
   | "terminal.zoomOut"
   | "terminal.zoomReset"
@@ -112,6 +113,7 @@ export const ACTIONS: readonly Action[] = [
   "terminal.nextCommand",
   "terminal.copyCommand",
   "terminal.copyOutput",
+  "terminal.find",
   "terminal.zoomIn",
   "terminal.zoomOut",
   "terminal.zoomReset",
@@ -186,6 +188,8 @@ const OTHER: Bindings = {
   "terminal.nextCommand": ["ctrl+arrowdown"],
   "terminal.copyCommand": [],
   "terminal.copyOutput": [],
+  // Free in shells, as Ctrl+Shift keys are (ADR 0040); Ctrl+F is readline's.
+  "terminal.find": ["ctrl+shift+f"],
   "terminal.zoomIn": ["ctrl+equal"],
   "terminal.zoomOut": ["ctrl+minus"],
   "terminal.zoomReset": ["ctrl+0"],
@@ -256,6 +260,7 @@ const MAC: Bindings = {
   "terminal.nextCommand": ["meta+arrowdown"],
   "terminal.copyCommand": [],
   "terminal.copyOutput": [],
+  "terminal.find": ["meta+f"],
   "terminal.zoomIn": ["meta+equal"],
   "terminal.zoomOut": ["meta+minus"],
   "terminal.zoomReset": ["meta+0"],

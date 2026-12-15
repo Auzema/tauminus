@@ -2662,6 +2662,42 @@ it("previews a PDF inline without showing its source and opens it in the editor"
   await expect.element(preview).not.toBeInTheDocument();
 });
 
+it("stops finding in the terminal an open file covers, and offers no find there", async () => {
+  const f = await fixture();
+  const editor = new EditorStore();
+  vi.spyOn(f.shell.projects, "getSnapshot").mockReturnValue({
+    status: "ready",
+    projects: [project],
+  });
+  f.shell.workspace.newTab({ host: null, project: project.id, kind: "terminal" });
+  const view = await render(
+    <div style={{ width: 1500, height: 800 }}>
+      <Root shell={f.shell} inspector={f.store} editor={editor} />
+    </div>,
+  );
+  const controller = await vi.waitFor(() => {
+    const active = f.shell.activeController();
+    expect(active?.getStatus().kind).toBe("running");
+    return active!;
+  });
+  const write = (text: string) =>
+    new Promise<void>((done) => controller.terminal.write(text, done));
+  await write("hit\r\n");
+  controller.find.open("hit");
+  await vi.waitFor(() => expect(controller.find.state.count).toBe(1));
+  expect(f.shell.commands.unavailableReason("terminal.find")).toBeUndefined();
+  await view.getByRole("treeitem", { name: /^README/ }).dblClick();
+  await expect.element(view.getByRole("textbox", { name: "Edit README" })).toBeVisible();
+  expect(controller.find.held).toBe(0);
+  expect(f.shell.commands.unavailableReason("terminal.find")).toBe(
+    "The open file covers the terminal",
+  );
+  await write("hit again\r\n");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(controller.find.state.count).toBe(1);
+  await view.unmount();
+});
+
 it("opens a file in the editor, and answers the editor's Reveal in tree and View diff", async () => {
   const f = await fixture();
   const editor = new EditorStore();

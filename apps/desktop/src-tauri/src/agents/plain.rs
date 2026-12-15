@@ -332,10 +332,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         &sessions,
         stream,
         meta,
-        ChannelSink {
-            output: on_output,
-            exit: on_exit,
-        },
+        ChannelSink::new(on_output, on_exit),
     )
 }
 

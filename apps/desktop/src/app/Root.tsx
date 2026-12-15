@@ -728,6 +728,7 @@ export function Root({
                     <AgentPaneContext value={shell}>
                       <PaneTree
                         key={active.id}
+                        covered={editing && !suspended}
                         workspace={workspace}
                         broadcast={shell.terminalInput.broadcast}
                         tab={active}
