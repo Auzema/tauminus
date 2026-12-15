@@ -320,33 +320,43 @@ export function terminalShortcuts(platform: Platform): Readonly<Record<string, s
 const MODIFIERS = ["ctrl", "alt", "shift", "meta"] as const;
 type Modifier = (typeof MODIFIERS)[number];
 
-/** Named keys accepted in bindings, besides single letters and digits. */
+/**
+ * Named keys accepted in bindings, besides single letters, digits and F1-F12,
+ * with how each is shown. A key is accepted only once it has a label here.
+ */
+const KEY_LABELS: Readonly<Record<string, string>> = {
+  tab: "Tab",
+  enter: "Enter",
+  escape: "Esc",
+  space: "Space",
+  backspace: "Backspace",
+  delete: "Delete",
+  home: "Home",
+  end: "End",
+  pageup: "PgUp",
+  pagedown: "PgDn",
+  arrowleft: "←",
+  arrowright: "→",
+  arrowup: "↑",
+  arrowdown: "↓",
+  bracketleft: "[",
+  bracketright: "]",
+  comma: ",",
+  period: ".",
+  slash: "/",
+  minus: "-",
+  equal: "=",
+  backslash: "\\",
+  semicolon: ";",
+  quote: "'",
+  backquote: "`",
+};
+
+/** macOS names the Backspace key Delete, so both delete keys show as Apple's symbols. */
+const MAC_KEY_LABELS: Readonly<Record<string, string>> = { backspace: "⌫", delete: "⌦" };
+
 const NAMED_KEYS = new Set([
-  "tab",
-  "enter",
-  "escape",
-  "space",
-  "backspace",
-  "delete",
-  "home",
-  "end",
-  "pageup",
-  "pagedown",
-  "arrowleft",
-  "arrowright",
-  "arrowup",
-  "arrowdown",
-  "bracketleft",
-  "bracketright",
-  "comma",
-  "period",
-  "slash",
-  "minus",
-  "equal",
-  "backslash",
-  "semicolon",
-  "quote",
-  "backquote",
+  ...Object.keys(KEY_LABELS),
   ...Array.from({ length: 12 }, (_, i) => `f${i + 1}`),
 ]);
 
@@ -479,7 +489,8 @@ export function buildKeymap(
 export function displayChord(chord: string, platform: Platform): string {
   const parts = chord.split("+");
   const key = parts.pop() ?? "";
-  const label = KEY_LABELS[key] ?? key.toUpperCase();
+  const label =
+    (platform === "mac" ? MAC_KEY_LABELS[key] : undefined) ?? KEY_LABELS[key] ?? key.toUpperCase();
   if (platform === "mac") {
     const symbols: Record<string, string> = { ctrl: "⌃", alt: "⌥", shift: "⇧", meta: "⌘" };
     return parts.map((m) => symbols[m] ?? m).join("") + label;
@@ -487,30 +498,6 @@ export function displayChord(chord: string, platform: Platform): string {
   const names: Record<string, string> = { ctrl: "Ctrl", alt: "Alt", shift: "Shift", meta: "Super" };
   return [...parts.map((m) => names[m] ?? m), label].join("+");
 }
-
-const KEY_LABELS: Record<string, string> = {
-  arrowleft: "←",
-  arrowright: "→",
-  arrowup: "↑",
-  arrowdown: "↓",
-  pageup: "PgUp",
-  pagedown: "PgDn",
-  bracketleft: "[",
-  bracketright: "]",
-  tab: "Tab",
-  enter: "Enter",
-  escape: "Esc",
-  space: "Space",
-  comma: ",",
-  period: ".",
-  slash: "/",
-  minus: "-",
-  equal: "=",
-  backslash: "\\",
-  semicolon: ";",
-  quote: "'",
-  backquote: "`",
-};
 
 function validOverrides(overrides: unknown, problems: KeymapProblem[]): Bindings {
   if (typeof overrides !== "object" || overrides === null || Array.isArray(overrides)) {
