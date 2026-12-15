@@ -40,6 +40,7 @@ fn entry(command: &str, output: &str) -> HistoryEntry {
         command: command.into(),
         output: output.into(),
         exit: Some(0),
+        full_output: None,
     }
 }
 

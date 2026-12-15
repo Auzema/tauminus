@@ -28,5 +28,10 @@ zmodem2.workspace = true
 # No SIMD paths: an avatar is a few KiB.
 zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 
+[dev-dependencies]
+# Reads the cases shared with the TypeScript tests
+# (tests/shell_marks/vectors.json).
+serde_json.workspace = true
+
 [lints]
 workspace = true

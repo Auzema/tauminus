@@ -173,16 +173,16 @@ The comparison starts at `0ac58f03`, the parent of the commit introducing the re
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. The **Last activity** date is the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. Lefthook, its 11 platform binaries and react-resizable-panels were checked on 2026-12-14, and the X11 entries on 2026-12-15. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. The **Last activity** date is the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
-The managed HTTP inventory check on 2026-12-10 passed Cargo's bans, licences and sources checks, the pnpm production audit and REUSE lint. The Cargo advisory check reported RUSTSEC-2026-0662 for `p521@0.14.0`, also present in the base branch's lockfile.
+The managed HTTP inventory check on 2026-12-10 passed Cargo's bans, licences and sources checks, the pnpm production audit and REUSE lint. The Cargo advisory check reported RUSTSEC-2026-0662 for `p521@0.14.0`, also present in the base branch's lockfile. The X11 inventory check on 2026-12-15 passed all four Cargo checks, the pnpm production audit and REUSE lint. Cargo reported the second `x11rb` and `x11rb-protocol` versions as duplicate-version warnings, which `deny.toml` allows.
 
 The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell widths for wrapping and editing. It still drops combining marks from the stored text. With the locked Cargo and desktop dependencies installed, run `node ci/agent-widths.mjs` to compare every Unicode scalar. After updating either width provider, regenerate the differing ranges with `node ci/agent-widths.mjs --write` and run the comparison again.
 
 <details>
-<summary>Rust packages (133)</summary>
+<summary>Rust packages (134)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance | Last activity | Bytes |
 | --- | --- | --- | --- | --- | ---: |
@@ -313,7 +313,8 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `windows-threading@0.101.0` | Windows threading | MIT OR Apache-2.0 | Active | 2026-12-08 | 11,284 |
 | `windows-time@0.101.0` | Windows time types | MIT OR Apache-2.0 | Active | 2026-12-08 | 12,681 |
 | `wry@0.58.2` | Cross-platform WebView rendering library | Apache-2.0 OR MIT | Active | 2026-12-06 | 235,667 |
-| `x11rb@0.13.2` | Rust bindings to X11 | MIT OR Apache-2.0 | Active | 2026-11-11 | 220,549 |
+| `x11rb@0.14.0` | Rust bindings to X11 | MIT OR Apache-2.0 | Active | 2026-12-14 | 219,227 |
+| `x11rb-protocol@0.14.0` | Rust bindings to X11 | MIT OR Apache-2.0 | Active | 2026-12-14 | 513,842 |
 | `xattr@1.6.1` | unix extended filesystem attributes | MIT OR Apache-2.0 | Active | 2026-12-01 | 15,952 |
 | `yaml_serde@0.10.7` | Decodes YAML errors from `gcloud` so the cloud adapter can recognize a refused VM launch | MIT OR Apache-2.0 | Active | 2026-08-18 | 72,752 |
 | `zeroize@1.9.2` | Securely clear secrets from memory with a simple trait built on stable Rust primitives which guarantee memory is zeroed using an operation will not be 'optimized away' by the compiler. Uses a portable pure Rust implementation that works everywhere, even WASM, with `asm!` optimizations on select platforms | Apache-2.0 OR MIT | Active | 2026-12-07 | 30,529 |
@@ -471,18 +472,18 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `@xterm/headless@6.0.0` | A headless terminal component that runs in Node.js | MIT | Active | 2026-12-07 | 1,957,834 |
 | `artichokie@0.4.5` | Mutual callable worker thread pool with fallback | MIT | Active | 2026-12-04 | 16,757 |
 | `crelt@1.0.7` | Tiny DOM-element-creation utility | MIT | Listed | 2026-06-27 | 6,020 |
-| `lefthook-android-arm64@2.2.3` | The Android ARM64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 14,034,117 |
-| `lefthook-darwin-arm64@2.2.3` | The macOS ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 13,043,054 |
-| `lefthook-darwin-x64@2.2.3` | The macOS 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 14,023,700 |
-| `lefthook-freebsd-arm64@2.2.3` | The FreeBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 12,657,738 |
-| `lefthook-freebsd-x64@2.2.3` | The FreeBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 13,702,210 |
-| `lefthook-linux-arm64@2.2.3` | The Linux ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 12,723,258 |
-| `lefthook-linux-x64@2.2.3` | The Linux 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 13,763,634 |
-| `lefthook-openbsd-arm64@2.2.3` | The OpenBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 12,723,387 |
-| `lefthook-openbsd-x64@2.2.3` | The OpenBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 13,710,515 |
-| `lefthook-windows-arm64@2.2.3` | The Windows ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 12,961,182 |
-| `lefthook-windows-x64@2.2.3` | The Windows 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-07 | 14,217,110 |
-| `lefthook@2.2.3` | Simple git hooks manager | MIT | Active | 2026-12-07 | 28,637 |
+| `lefthook-android-arm64@2.3.1` | The Android ARM64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,034,117 |
+| `lefthook-darwin-arm64@2.3.1` | The macOS ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,042,990 |
+| `lefthook-darwin-x64@2.3.1` | The macOS 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,027,732 |
+| `lefthook-freebsd-arm64@2.3.1` | The FreeBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,274 |
+| `lefthook-freebsd-x64@2.3.1` | The FreeBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,702,210 |
+| `lefthook-linux-arm64@2.3.1` | The Linux ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,258 |
+| `lefthook-linux-x64@2.3.1` | The Linux 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,767,730 |
+| `lefthook-openbsd-arm64@2.3.1` | The OpenBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,387 |
+| `lefthook-openbsd-x64@2.3.1` | The OpenBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,718,707 |
+| `lefthook-windows-arm64@2.3.1` | The Windows ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,965,790 |
+| `lefthook-windows-x64@2.3.1` | The Windows 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,221,718 |
+| `lefthook@2.3.1` | Simple git hooks manager | MIT | Active | 2026-12-11 | 28,637 |
 | `magic-string@1.4.5` | Modify strings, generate sourcemaps | MIT | Active | 2026-10-27 | 104,305 |
 | `marked@17.0.4` | A markdown parser built for speed | MIT | Active | 2026-12-07 | 444,469 |
 | `oxfmt@0.80.0` | Formatter for the JavaScript Oxidation Compiler | MIT | Active | 2026-12-08 | 9,721,355 |
@@ -491,7 +492,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `playwright-core@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active | 2026-12-08 | 13,971,424 |
 | `playwright@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active | 2026-12-08 | 5,064,151 |
 | `postcss@8.5.33` | Tool for transforming styles with JS plugins | MIT | Active | 2026-12-06 | 221,284 |
-| `react-resizable-panels@4.24.2` | React components for resizable panel groups and layouts | MIT | Active | 2026-12-07 | 2,742,632 |
+| `react-resizable-panels@4.27.1` | React components for resizable panel groups and layouts | MIT | Active | 2026-12-12 | 2,946,881 |
 | `rolldown@1.2.19` | Fast JavaScript/TypeScript bundler in Rust with Rollup-compatible API | MIT | Active | 2026-12-08 | 884,684 |
 | `style-mod@4.1.5` | A minimal CSS module shim | MIT | Listed | 2026-11-17 | 23,260 |
 | `tailwindcss@4.3.5` | A utility-first CSS framework for rapidly building custom user interfaces | MIT | Active | 2026-12-07 | 787,200 |
@@ -548,6 +549,7 @@ On disk today, in the app's config directory, all written by the backend:
 | `vault.json` | identities, encrypted (see Vault) |
 | `history.db`, `history.pending` | encrypted history and entries recorded while locked (see History) |
 | `recordings/` | session recordings |
+| `outputs/` | each command's full output, sealed, in the local data folder (see History) |
 | `known_hosts` | host keys Tauminus recorded, hashed, mode 0600 |
 | `sync-review.json` | sync review state |
 | `transfers/` | what an upload needs to resume |
@@ -875,7 +877,8 @@ every session.
 
 `tauminus-agents` reads an agent pane's output for screen rules and OSC
 reports ([ADR 0037](adr/0037-agent-status-from-events.md)). It plugs into the
-pump as a second tap next to the recording tap (`TapKind::Agent`), behind the
+pump as a second tap next to the recording tap (`TapKind::Agent`; the third,
+`TapKind::Outputs`, keeps commands' full output, see History), behind the
 `ScreenModel` port. The desktop installs it when an agent stream is attached.
 
 ```
@@ -1076,6 +1079,27 @@ encrypted by SQLCipher). With it locked, each is sealed to the history's
 X25519 public key and appended to `history.pending`; the next unlock
 imports them. Searching needs the vault open. Details in
 [ADR 0008](adr/0008-history.md).
+
+A command's full output, from its C mark to its D, is kept by the backend
+in `outputs/<id>.out.sealed`, sealed to the vault's recordings key, and the
+history entry names it ([ADR 0048](adr/0048-full-command-output.md)). A
+third tap on the pump, `TapKind::Outputs`, put on each shell pane as its
+session attaches, reads the OSC 133 marks, numbers commands from the first
+byte as the view does, and, while the pane is watched, hands each command's
+output to one writer thread for every pane:
+
+```
+Pump ─tap─► Archiver (never waits) ─bounded queue (8 MiB a session, 32 MiB in all, 4096 jobs)─► outputs-writer
+               │ MarkScanner, CommandCounter                                                       │ seals 64 KiB, flushes ≤ 1 s
+               ▼                                                                                   ▼
+        table of finished outputs ◄── claim(session, number, status) from history_record     outputs/<id>.out.sealed
+```
+
+The view claims an output when it records the command; a status that
+differs from the backend's turns the pane's keeping off. Outputs not claimed
+in a minute are deleted, and forgetting history deletes the outputs its
+deleted rows name. Retention (30 days, 2 GiB, 20,000 files) is applied on a
+thread of its own, never on the writer.
 
 Costs: a search is an FTS5 match read newest first, so it stops at the
 result limit: each of 13 queries has a 95th percentile under 3 ms over a

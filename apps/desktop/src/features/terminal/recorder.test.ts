@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Marker, Screen, ScreenLine } from "./screen-line.ts";
 import { CommandRecorder, type RecordedCommand } from "./recorder.ts";
+import { MarkCounter } from "./shell-marks.ts";
 
 const PROMPT = "user@box:~$ ";
 
@@ -141,6 +142,25 @@ function setup(prompt = PROMPT) {
   screen.print(prompt);
   const commands = () => recorded.map((r) => r.command);
   return { screen, recorder, recorded, type, run, tick, commands };
+}
+
+/** A shell that marks its prompts, counted as the controller counts them. */
+function marked() {
+  const parts = setup("");
+  const counter = new MarkCounter();
+  const mark = (data: string) => parts.recorder.shellMark(data, counter.handle(data));
+  const command = (keys: string, output: string, end: string | undefined) => {
+    mark("A");
+    parts.screen.print("$ ");
+    mark("B");
+    parts.type(keys);
+    parts.recorder.input("\r");
+    parts.screen.print("\n");
+    mark("C");
+    parts.screen.print(`${output}\n`);
+    if (end) mark(end);
+  };
+  return { ...parts, mark, command, counter };
 }
 
 describe("CommandRecorder", () => {
@@ -1307,5 +1327,99 @@ describe("CommandRecorder", () => {
     recorder.shellMark("A");
     expect(recorded.map((r) => r.command)).toEqual(["python3"]);
     expect(JSON.stringify(recorded)).not.toContain("hunter2");
+  });
+
+  describe("numbers each command as the backend does, for its full output", () => {
+    it("claims by the number the marks gave and the status the end carried", () => {
+      const { recorded, mark, command } = marked();
+      command("make", "ok", "D;2");
+      command("ls", "file", "D;0");
+      mark("A");
+      expect(recorded.map((r) => r.mark)).toEqual([
+        { ordinal: 1, exit: 2 },
+        { ordinal: 2, exit: 0 },
+      ]);
+    });
+
+    it("keeps counting where the marks are not the recorder's to read", () => {
+      const { recorder, recorded, mark, command } = marked();
+      // A command the recorder never saw start, as one sent by a snippet's
+      // automation before the pane recorded: the backend numbered it all the same.
+      mark("A");
+      mark("B");
+      mark("C");
+      mark("D;0");
+      command("whoami", "me", "D;0");
+      mark("A");
+      recorder.flush();
+      expect(recorded.map((r) => [r.command, r.mark])).toEqual([
+        ["whoami", { ordinal: 2, exit: 0 }],
+      ]);
+    });
+
+    it("ends a command at the next prompt with no status, as the backend does", () => {
+      const { recorded, mark, command } = marked();
+      command("true", "", undefined);
+      mark("A");
+      expect(recorded[0]?.mark).toEqual({ ordinal: 1, exit: null });
+    });
+
+    it("claims nothing for a command the marks did not number", () => {
+      const { recorded, mark, screen, type, recorder } = marked();
+      // A C with no B before it starts nothing, there or in the backend.
+      mark("A");
+      screen.print("$ ");
+      type("date");
+      recorder.input("\r");
+      mark("C");
+      mark("D;0");
+      mark("A");
+      expect(recorded.map((r) => r.command)).toEqual(["date"]);
+      expect(recorded[0]).not.toHaveProperty("mark");
+    });
+
+    it("claims nothing when two commands ran under one", () => {
+      const { recorded, mark, command, screen } = marked();
+      command("tmux", "", undefined);
+      // A shell inside the full-screen program: its prompt ends the backend's
+      // command and numbers another while the recorder still runs this one.
+      screen.type = "alternate";
+      mark("A");
+      mark("B");
+      mark("C");
+      mark("D;0");
+      screen.type = "normal";
+      mark("A");
+      expect(recorded.map((r) => r.command)).toEqual(["tmux"]);
+      expect(recorded[0]).not.toHaveProperty("mark");
+    });
+
+    it("ends a command the session ended in, with no status", () => {
+      const { recorder, recorded, command } = marked();
+      command("tail -f log", "line", undefined);
+      recorder.flush();
+      expect(recorded[0]?.mark).toEqual({ ordinal: 1, exit: null });
+    });
+
+    it("claims nothing for a command whose end may be unread", () => {
+      const { recorder, recorded, command } = marked();
+      command("make", "building", undefined);
+      recorder.flush("dispose", false);
+      expect(recorded.map((r) => r.command)).toEqual(["make"]);
+      expect(recorded[0]).not.toHaveProperty("mark");
+    });
+
+    it("records as before without the counter", () => {
+      const { recorder, recorded, screen, type } = setup("");
+      recorder.shellMark("A");
+      recorder.shellMark("B");
+      type("pwd");
+      recorder.input("\r");
+      screen.print("\n");
+      recorder.shellMark("C");
+      recorder.shellMark("D;0");
+      recorder.shellMark("A");
+      expect(recorded[0]).not.toHaveProperty("mark");
+    });
   });
 });

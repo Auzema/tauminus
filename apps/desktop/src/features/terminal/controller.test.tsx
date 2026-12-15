@@ -148,7 +148,11 @@ describe("TerminalController with TerminalView", () => {
   )(
     "keeps the last $spec.kind command when exit overtakes its output (newline $newline)",
     async ({ spec, newline }) => {
-      const record = vi.fn<(entry: RecordedCommand) => void>();
+      // The history keeps the command's full output when its mark claims it.
+      const kept = { id: "c".repeat(32), bytes: 5, cut: false, kept: true };
+      const record = vi.fn((entry: RecordedCommand) =>
+        entry.mark ? Promise.resolve(kept) : undefined,
+      );
       const { sessions, controller } = setup({ spec, beginRecord: () => record });
       await mount(controller);
       sessions.resolveOpen();
@@ -178,9 +182,13 @@ describe("TerminalController with TerminalView", () => {
             command: "make",
             output: "first\n" + line,
             exit: 3,
+            // Claimed once, by its number and the status its end carried.
+            mark: { ordinal: 1, exit: 3 },
           }),
         ),
       );
+      await vi.waitFor(() => expect(controller.outputTarget?.fullOutput).toEqual(kept));
+      expect(record).toHaveBeenCalledOnce();
     },
   );
 
@@ -2431,7 +2439,9 @@ async function withFill(
   const recorded: RecordedCommand[] = [];
   const { sessions, controller } = setup({
     spec: sshTo("db.example"),
-    beginRecord: () => (entry) => recorded.push(entry),
+    beginRecord: () => (entry) => {
+      recorded.push(entry);
+    },
   });
   const fillOffer = vi.fn<NonNullable<TerminalSession["fillOffer"]>>(async () => offer);
   const fillPassword = vi.fn<NonNullable<TerminalSession["fillPassword"]>>(async () => {});
@@ -4622,5 +4632,89 @@ describe("files the host sends", () => {
     expect(client.reveal).toHaveBeenCalled();
     await screen.getByRole("button", { name: "Close" }).click();
     await vi.waitFor(() => expect(controller.getZmodem()).toBeUndefined());
+  });
+});
+
+describe("a command's full output", () => {
+  const KEPT = { id: "a".repeat(32), bytes: 5, cut: false, kept: true };
+
+  /** A Telnet pane whose recorder answers a numbered command with its kept output. */
+  async function keeping(answer: typeof KEPT | null = KEPT) {
+    const recorded: RecordedCommand[] = [];
+    const watched: [number, GridSize][] = [];
+    const opened: [string, string][] = [];
+    const { sessions, controller } = setup({
+      spec: { kind: "telnet", hostId: "box", label: "box" },
+      beginRecord: () => (entry) => {
+        recorded.push(entry);
+        return Promise.resolve(entry.mark ? answer : null);
+      },
+      watchOutputs: (session, size) => watched.push([session, size]),
+      openOutput: (output, title) => opened.push([output.id, title]),
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const show = (text: string) =>
+      new Promise<void>((resolve) => {
+        sessions.events.onOutput(new TextEncoder().encode(text));
+        // Parsed once a write after it is.
+        controller.terminal.write("", resolve);
+      });
+    /** A command the shell's marks number, typed and run. */
+    const run = async (command: string, end: string) => {
+      await show("\u001b]133;A\u0007$ \u001b]133;B\u0007");
+      controller.type(`${command}\r`);
+      await show(`${command}\r\n\u001b]133;C\u0007out\r\n\u001b]133;${end}\u0007`);
+    };
+    return { sessions, controller, view, recorded, watched, opened, show, run };
+  }
+
+  it("claims by the session's numbering, which a reopened view goes on with", async () => {
+    const { sessions, controller, view, recorded, watched, opened, show, run } = await keeping();
+    // Watched at the size the session opened at; resizes after it follow.
+    expect(watched).toEqual([[1, sessions.opened[0]?.size]]);
+    // A command the recorder never ran still takes a number.
+    await show("\u001b]133;A\u0007\u001b]133;B\u0007\u001b]133;C\u0007\u001b]133;D;0\u0007");
+    // The view goes and comes back; the session and its count stay.
+    await view.unmount();
+    await mount(controller);
+    await run("make", "D;2");
+    await show("\u001b]133;A\u0007$ ");
+    expect(recorded.map((entry) => [entry.command, entry.mark])).toEqual([
+      ["make", { ordinal: 2, exit: 2 }],
+    ]);
+    await vi.waitFor(() => expect(controller.copyTarget?.fullOutput).toEqual(KEPT));
+    expect(controller.outputTarget?.id).toBe(controller.copyTarget?.id);
+    controller.openBlockOutput(controller.copyTarget?.id ?? -1);
+    expect(opened).toEqual([[KEPT.id, "make"]]);
+  });
+
+  it("counts a new session from its own first byte", async () => {
+    const { sessions, controller, recorded, watched, show, run } = await keeping();
+    await run("ls", "D;0");
+    await show("\u001b]133;A\u0007$ ");
+    sessions.events.onExit(null, true);
+    await vi.waitFor(() => expect(controller.status.kind).toBe("failed"));
+    controller.retry();
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    expect(watched).toHaveLength(2);
+    await run("pwd", "D;0");
+    await show("\u001b]133;A\u0007$ ");
+    expect(recorded.map((entry) => [entry.command, entry.mark?.ordinal])).toEqual([
+      ["ls", 1],
+      ["pwd", 1],
+    ]);
+  });
+
+  it("offers nothing the backend did not keep", async () => {
+    const { controller, recorded, show, run } = await keeping(null);
+    await run("date", "D;0");
+    await show("\u001b]133;A\u0007$ ");
+    await vi.waitFor(() => expect(recorded).toHaveLength(1));
+    await vi.waitFor(() => expect(controller.copyTarget).toBeDefined());
+    expect(controller.copyTarget?.fullOutput).toBeUndefined();
+    expect(controller.outputTarget).toBeUndefined();
   });
 });

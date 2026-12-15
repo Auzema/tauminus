@@ -4,11 +4,13 @@
 //! The history's files: `history.db` (SQLCipher) and `history.pending`
 //! (entries sealed while the vault is locked), next to the vault.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tauminus_app::history::{HistoryBackend, HistoryError, HistoryStore};
+use tauminus_app::history::{Forgotten, HistoryBackend, HistoryError, HistoryStore};
 use tauminus_app::vault::HistoryKeys;
+use tauminus_domain::command_output::OutputId;
 use tauminus_domain::{HistoryEntry, HistoryHit, HistoryQuery, Retention};
 
 use crate::history::{HistoryDb, HistoryError as DbError, HistoryKeyPair, PendingLog};
@@ -82,12 +84,20 @@ impl HistoryStore for Open {
             .map_err(store_error)
     }
 
-    fn clear(&self, host: Option<&str>) -> Result<u64, HistoryError> {
-        self.0.clear(host).map_err(store_error)
+    fn clear(&self, host: Option<&str>) -> Result<Forgotten, HistoryError> {
+        self.0.forget(host).map_err(store_error)
     }
 
-    fn clear_session(&self, session: &str) -> Result<u64, HistoryError> {
-        self.0.clear_session(session).map_err(store_error)
+    fn clear_session(&self, session: &str) -> Result<Forgotten, HistoryError> {
+        self.0.forget_session(session).map_err(store_error)
+    }
+
+    fn named_outputs(&self) -> Result<HashSet<OutputId>, HistoryError> {
+        self.0.named_outputs().map_err(store_error)
+    }
+
+    fn unlink_outputs(&self) -> Result<u64, HistoryError> {
+        self.0.unlink_outputs().map_err(store_error)
     }
 }
 

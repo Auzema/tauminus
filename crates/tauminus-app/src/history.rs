@@ -8,9 +8,17 @@
 //! With it locked, each is sealed to the history's public key and kept in
 //! a pending file that only the vault's private key opens; the next unlock
 //! moves them into the database. Searching needs the vault open.
+//!
+//! A command may name its full output, kept in a sealed file of its own
+//! (ADR 0048). Forgetting commands deletes the outputs they name, and each
+//! prune hands the outputs still named to [`OutputLinks::sweep`], so an
+//! output no command names does not stay.
 
-use std::sync::{Arc, PoisonError, Weak};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
+use tauminus_domain::command_output::OutputId;
 use tauminus_domain::{HistoryEntry, HistoryHit, HistoryQuery, Retention};
 use thiserror::Error;
 use tokio::sync::Mutex;
@@ -63,6 +71,24 @@ pub enum Recorded {
     Dropped,
 }
 
+/// What a forget removed: how many commands, and the full outputs they
+/// named, read as they were deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Forgotten {
+    pub removed: u64,
+    pub outputs: Vec<OutputId>,
+}
+
+/// What happens to commands' full outputs as the history changes. Called
+/// on a blocking thread.
+pub trait OutputLinks: Send + Sync + 'static {
+    /// The commands naming `ids` were forgotten.
+    fn forgotten(&self, ids: Vec<OutputId>);
+    /// After a prune: `named` is every output a command still names, so
+    /// the others can go once nothing may still claim them.
+    fn sweep(&self, named: HashSet<OutputId>);
+}
+
 /// The encrypted database, open.
 pub trait HistoryStore: Send + Sync {
     /// Stores `entries` when `open` still holds once the database's writer
@@ -83,8 +109,12 @@ pub trait HistoryStore: Send + Sync {
         now_ms: i64,
         open: &dyn Fn() -> bool,
     ) -> Result<u64, HistoryError>;
-    fn clear(&self, host: Option<&str>) -> Result<u64, HistoryError>;
-    fn clear_session(&self, session: &str) -> Result<u64, HistoryError>;
+    fn clear(&self, host: Option<&str>) -> Result<Forgotten, HistoryError>;
+    fn clear_session(&self, session: &str) -> Result<Forgotten, HistoryError>;
+    /// Every full output a command names.
+    fn named_outputs(&self) -> Result<HashSet<OutputId>, HistoryError>;
+    /// Commands name no full output any more; how many did.
+    fn unlink_outputs(&self) -> Result<u64, HistoryError>;
 }
 
 /// Where the history lives: the database and the pending file.
@@ -130,6 +160,11 @@ pub struct History {
     unlocked: tokio::sync::watch::Receiver<bool>,
     /// Whether a prune runs, and the database to prune after it.
     pruning: Arc<std::sync::Mutex<Pruning>>,
+    /// Told when commands naming full outputs go.
+    links: Arc<OnceLock<Arc<dyn OutputLinks>>>,
+    /// A command naming a full output was sealed since the last import:
+    /// the database does not name all that is named, so no sweep runs.
+    unimported: Arc<AtomicBool>,
 }
 
 /// One prune at a time. A database opened meanwhile, after a lock and
@@ -167,9 +202,18 @@ impl History {
             }),
             unlocked: open.clone(),
             pruning: Arc::default(),
+            links: Arc::default(),
+            unimported: Arc::default(),
         });
         tokio::spawn(follow(Arc::downgrade(&history), open));
         history
+    }
+
+    /// Tells `links` from now on when commands naming full outputs go. Set
+    /// once, at start, before any pane keeps output; later calls are
+    /// ignored. Outputs forgotten before it are left for the first sweep.
+    pub fn link_outputs(&self, links: Arc<dyn OutputLinks>) {
+        let _ = self.links.set(links);
     }
 
     /// Keeps `entry`: in the database while the vault is open, sealed
@@ -228,7 +272,11 @@ impl History {
             return Ok(Recorded::Dropped);
         };
         let backend = Arc::clone(&self.backend);
+        let names_output = entry.full_output.is_some();
         let sealed = blocking(move || backend.seal(&public, &entry)).await?;
+        if sealed && names_output {
+            self.unimported.store(true, Ordering::Release);
+        }
         Ok(if sealed {
             Recorded::Sealed
         } else {
@@ -258,19 +306,41 @@ impl History {
         blocking(move || db.output(id)).await
     }
 
-    /// Forgets one saved host's commands, or all of them.
+    /// Forgets one saved host's commands, or all of them, and the full
+    /// outputs they name.
     pub async fn clear(&self, host: Option<String>) -> Result<u64, HistoryError> {
         let db = self.db().await?;
-        blocking(move || db.clear(host.as_deref())).await
+        let links = Arc::clone(&self.links);
+        blocking(move || {
+            let forgotten = db.clear(host.as_deref())?;
+            // Closed before files are deleted: it does not outlive a lock.
+            drop(db);
+            forgetting(&links, forgotten)
+        })
+        .await
     }
 
-    /// Forgets commands for an exact terminal session. Other panes keep their history.
+    /// Forgets commands for an exact terminal session, and the full outputs
+    /// they name. Other panes keep their history.
     pub async fn clear_session(&self, session: String) -> Result<u64, HistoryError> {
         if session.is_empty() || session.len() > 256 {
             return Err(HistoryError::Invalid("invalid history session".into()));
         }
         let db = self.db().await?;
-        blocking(move || db.clear_session(&session)).await
+        let links = Arc::clone(&self.links);
+        blocking(move || {
+            let forgotten = db.clear_session(&session)?;
+            drop(db);
+            forgetting(&links, forgotten)
+        })
+        .await
+    }
+
+    /// Commands name no full output any more, as when every one was
+    /// deleted. Needs the vault open.
+    pub async fn unlink_outputs(&self) -> Result<u64, HistoryError> {
+        let db = self.db().await?;
+        blocking(move || db.unlink_outputs()).await
     }
 
     async fn db(&self) -> Result<Arc<dyn HistoryStore>, HistoryError> {
@@ -323,6 +393,8 @@ impl History {
         }
         let known = keys.previous.clone();
         let backend = Arc::clone(&self.backend);
+        // Before the import: anything sealed after it starts sets it again.
+        self.unimported.store(false, Ordering::Release);
         let db = blocking(move || {
             let db = backend.open(&keys)?;
             let unreadable = backend.import(&keys, &mut |entries| {
@@ -388,6 +460,8 @@ impl History {
         let pruning = Arc::clone(&self.pruning);
         let retention = Arc::clone(&self.retention);
         let backend = Arc::clone(&self.backend);
+        let links = Arc::clone(&self.links);
+        let unimported = Arc::clone(&self.unimported);
         // A lock stops it between chunks, so its connection to the
         // database, and the key, do not outlive the lock by more than one.
         let unlocked = self.unlocked.clone();
@@ -400,10 +474,28 @@ impl History {
                     Ok(removed) => tracing::info!(removed, "history pruned"),
                     Err(e) => tracing::warn!(error = %e, "history prune failed"),
                 }
+                // Pending commands were imported before the first prune, so
+                // what the database names is all that is named, unless one
+                // was sealed since with the vault open.
+                let named = match links.get() {
+                    Some(links) if *unlocked.borrow() && !unimported.load(Ordering::Acquire) => {
+                        match db.named_outputs() {
+                            Ok(named) => Some((Arc::clone(links), named)),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "could not list kept outputs");
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                // The connection closes before the sweep lists the files.
+                drop(db);
+                if let Some((links, named)) = named {
+                    links.sweep(named);
+                }
                 let mut state = pruning.lock().unwrap_or_else(PoisonError::into_inner);
                 let Some(next) = state.next.take() else {
-                    // Its connection closes before the prune says it is done.
-                    drop(db);
                     state.running = false;
                     return;
                 };
@@ -455,6 +547,24 @@ async fn follow(history: Weak<History>, mut open: tokio::sync::watch::Receiver<b
             history.close().await;
         }
     }
+}
+
+/// Hands the full outputs forgotten commands named to `links`, on the
+/// blocking thread that forgot them: deleting files waits on the disk.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the blocking closure returns the forget's result"
+)]
+fn forgetting(
+    links: &OnceLock<Arc<dyn OutputLinks>>,
+    forgotten: Forgotten,
+) -> Result<u64, HistoryError> {
+    if let Some(links) = links.get()
+        && !forgotten.outputs.is_empty()
+    {
+        links.forgotten(forgotten.outputs);
+    }
+    Ok(forgotten.removed)
 }
 
 async fn blocking<T: Send + 'static>(

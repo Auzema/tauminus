@@ -20,6 +20,7 @@ fn entry(command: &str) -> HistoryEntry {
         command: command.into(),
         output: "secret output".into(),
         exit: Some(0),
+        full_output: None,
     }
 }
 
@@ -179,4 +180,45 @@ fn a_damaged_length_sets_the_file_aside_and_loses_nothing() {
     let commands: Vec<_> = read.entries.iter().map(|e| e.command.as_str()).collect();
     assert_eq!(commands, ["cmd0", "cmd3"]);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_full_output_goes_through_the_pending_file() {
+    let log = log("full");
+    let keys = HistoryKeyPair::random().unwrap();
+    let mut kept = entry("kept");
+    kept.full_output = Some(FullOutput {
+        id: OutputId::from_random([9; 16]),
+        bytes: 1234,
+        cut: true,
+    });
+    assert!(log.append(&keys.public(), &kept).unwrap());
+    assert!(log.append(&keys.public(), &entry("plain")).unwrap());
+    assert_eq!(log.read(&keys).unwrap().entries, [kept, entry("plain")]);
+}
+
+#[test]
+fn records_from_before_full_output_still_read() {
+    // As written before the field existed: no fullOutput key at all.
+    let old = br#"{"host":"web","project":null,"session":null,"label":"web","atMs":42,"command":"ls","output":"secret output","exit":0}"#;
+    let record: EntryRecord = serde_json::from_slice(old).unwrap();
+    assert!(record.full_output.is_none());
+    // And a record with no full output is written the same way.
+    let plain = EntryRecord {
+        full_output: None,
+        ..serde_json::from_slice(old).unwrap()
+    };
+    assert_eq!(serde_json::to_vec(&plain).unwrap(), old);
+}
+
+#[test]
+fn a_full_output_that_is_not_an_id_is_dropped() {
+    for id in ["../../etc/passwd", "ABCDEF0123456789ABCDEF0123456789", ""] {
+        let record = FullRecord {
+            id: id.into(),
+            bytes: 1,
+            cut: false,
+        };
+        assert!(record.read().is_none(), "{id}");
+    }
 }

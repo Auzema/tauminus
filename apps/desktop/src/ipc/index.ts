@@ -26,6 +26,7 @@ import type { LifecycleClient } from "./lifecycle.ts";
 import type { RecentsClient } from "./recents.ts";
 import type { SnippetsClient } from "./snippets.ts";
 import type { TriggersClient } from "./triggers.ts";
+import type { CommandOutputsClient } from "./command-outputs.ts";
 import type { HistoryClient } from "./history.ts";
 import type { SyncClient } from "./sync.ts";
 import type { VaultClient } from "./vault.ts";
@@ -181,6 +182,12 @@ export {
   type TriggersClient,
 } from "./triggers.ts";
 export { type ExitFilterSpec, type HistoryClient, type HistoryHitSpec } from "./history.ts";
+export {
+  type CommandOutputsClient,
+  type FullOutputSpec,
+  type OutputFormatSpec,
+  type OutputUsageSpec,
+} from "./command-outputs.ts";
 export {
   type ReportView,
   type ReviewView,
@@ -350,6 +357,17 @@ export async function historyClient(): Promise<HistoryClient> {
     return (await import("./fake-history.ts")).fakeHistory(() => fakeHistoryEnabled(localStorage));
   }
   return (await import("./history.ts")).tauriHistory;
+}
+
+/** Commands' full output; the `e2e` build keeps it in memory. */
+export async function commandOutputsClient(): Promise<CommandOutputsClient> {
+  if (import.meta.env.MODE === "e2e") {
+    const { fakeFullOutputEnabled } = await import("./fake-settings.ts");
+    return (await import("./fake-command-outputs.ts")).fakeCommandOutputs(() =>
+      fakeFullOutputEnabled(localStorage),
+    );
+  }
+  return (await import("./command-outputs.ts")).tauriCommandOutputs;
 }
 
 /**

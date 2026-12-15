@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! An append-only file of frames sealed to an X25519 public key, for
-//! session recordings and what goes with them. Writing needs only the
+//! session recordings and what goes with them, and commands' full output. Writing needs only the
 //! public key, so a locked app can record; reading needs the secret one,
 //! which only the vault holds.
 //!
@@ -51,6 +51,8 @@ pub(crate) enum Kind {
     Recording,
     Checkpoints,
     Notes,
+    /// A command's full output (ADR 0048).
+    CommandOutput,
 }
 
 impl Kind {
@@ -59,6 +61,7 @@ impl Kind {
             Self::Recording => "recording",
             Self::Checkpoints => "checkpoints",
             Self::Notes => "notes",
+            Self::CommandOutput => "command-output",
         }
     }
 }

@@ -38,6 +38,8 @@ export interface CommandBlock {
   readonly ms: number | undefined;
   /** The exit status D carried; `undefined` when it carried none. */
   readonly exit: number | undefined;
+  /** Names the command's full output, when the backend numbered it (ADR 0048). */
+  readonly outputKey?: string | undefined;
 }
 
 interface Open {
@@ -46,6 +48,7 @@ interface Open {
   folder: string | undefined;
   output?: LineMarker | undefined;
   startedAt?: number | undefined;
+  outputKey?: string | undefined;
 }
 
 interface BlockDeps {
@@ -97,11 +100,12 @@ export class BlockTracker {
   }
 
   /**
-   * One OSC 133 mark, with the folder the prompt reported. `true` when the
+   * One OSC 133 mark, with the folder the prompt reported, and for a C
+   * that numbered a command, the key of its full output. `true` when the
    * blocks changed. A B only counts after its prompt's A, as ShellMarks
    * reads them: a B in a program's output starts nothing.
    */
-  handle(data: string, folder: string | undefined): boolean {
+  handle(data: string, folder: string | undefined, outputKey?: string): boolean {
     switch (data.charAt(0)) {
       case "A":
         // A secondary prompt (kitty's `k=s`) continues the same command.
@@ -122,6 +126,7 @@ export class BlockTracker {
         if (!open || open.output) return false;
         open.output = this.#deps.mark("start");
         open.startedAt = this.#deps.now();
+        open.outputKey = outputKey;
         return false;
       }
       case "D":
@@ -203,6 +208,7 @@ export class BlockTracker {
       folder: open.folder,
       ms: open.startedAt === undefined ? undefined : Math.max(0, this.#deps.now() - open.startedAt),
       exit: code === undefined ? undefined : Number(code),
+      ...(open.outputKey === undefined ? {} : { outputKey: open.outputKey }),
     });
     this.#next += 1;
     while (this.#blocks.length > this.#max) {

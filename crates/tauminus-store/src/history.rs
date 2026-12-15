@@ -11,8 +11,11 @@
 //! nhập". A hidden index column holds a token per host and per exit status,
 //! so those filters intersect posting lists instead of scanning. Each row
 //! also keeps when it was stored, which never decreases with the rowid, so
-//! a start time becomes a rowid bound.
+//! a start time becomes a rowid bound. A row may name the command's full
+//! output, kept in a sealed file of its own (ADR 0048), with its size and
+//! whether it was cut.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -20,6 +23,8 @@ use std::time::{Duration, Instant};
 use parking_lot::FairMutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
+use tauminus_app::history::Forgotten;
+use tauminus_domain::command_output::{FullOutput, OutputId};
 use tauminus_domain::{
     EXCERPT_FROM, ExitFilter, HistoryEntry, HistoryHit, HistoryQuery, Retention,
 };
@@ -31,7 +36,7 @@ mod pending;
 
 pub use pending::{HistoryKeyPair, Pending, PendingLog};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, thiserror::Error)]
@@ -144,8 +149,9 @@ impl HistoryDb {
                 tx.query_row("SELECT max(recorded) FROM entries", [], |r| r.get(0))?;
             let mut recorded = now_ms.max(last.unwrap_or(i64::MIN));
             let mut add = tx.prepare_cached(
-                "INSERT INTO entries (host, label, at, exit, command, output, size, meta, recorded, project, session)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO entries (host, label, at, exit, command, output, size, meta, recorded, project, session,
+                                      full_output, full_bytes, full_cut)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?;
             for entry in entries {
                 let entry = entry.clone().bounded();
@@ -173,6 +179,12 @@ impl HistoryDb {
                     recorded,
                     entry.project,
                     entry.session,
+                    entry.full_output.as_ref().map(|f| f.id.as_str()),
+                    entry
+                        .full_output
+                        .as_ref()
+                        .map(|f| i64::try_from(f.bytes).unwrap_or(i64::MAX)),
+                    entry.full_output.as_ref().map(|f| f.cut),
                 ])?;
             }
         }
@@ -204,6 +216,7 @@ impl HistoryDb {
         let row = |r: &rusqlite::Row<'_>| {
             let host: String = r.get(1)?;
             let head: String = r.get(6)?;
+            let full_output = full_output(r.get(9)?, r.get(10)?, r.get(11)?);
             let hit = HistoryHit {
                 id: r.get(0)?,
                 host: (!host.is_empty()).then_some(host),
@@ -217,6 +230,7 @@ impl HistoryDb {
                 // snippet() reads the whole output, at a cost that grows
                 // with the square of the words searched.
                 snippet: query.excerpt(&head),
+                full_output,
             };
             Ok(hit)
         };
@@ -228,7 +242,8 @@ impl HistoryDb {
         let hits = if let Some(fts) = fts_match(query) {
             let mut statement = conn.prepare_cached(
                 "SELECT e.id, e.host, e.label, e.at, e.exit, e.command,
-                        substr(e.output, 1, ?7), e.project, e.session
+                        substr(e.output, 1, ?7), e.project, e.session,
+                        e.full_output, e.full_bytes, e.full_cut
                  FROM entries_fts JOIN entries e ON e.id = entries_fts.rowid
                  WHERE entries_fts MATCH ?1
                    AND entries_fts.rowid BETWEEN ?2 AND ?3
@@ -251,7 +266,8 @@ impl HistoryDb {
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             let mut statement = conn.prepare_cached(
-                "SELECT e.id, e.host, e.label, e.at, e.exit, e.command, '', e.project, e.session
+                "SELECT e.id, e.host, e.label, e.at, e.exit, e.command, '', e.project, e.session,
+                        e.full_output, e.full_bytes, e.full_cut
                  FROM entries e
                  WHERE e.id BETWEEN ?1 AND ?2 AND e.at BETWEEN ?3 AND ?4
                  ORDER BY e.id DESC LIMIT ?5",
@@ -344,6 +360,18 @@ impl HistoryDb {
         param: impl rusqlite::ToSql,
         open: &dyn Fn() -> bool,
     ) -> Result<usize, HistoryError> {
+        self.delete_chunks_naming(sql, param, open, None)
+    }
+
+    /// As [`Self::delete_chunks`]; with `named`, `sql` returns each deleted
+    /// row's `full_output`, and the valid ones are added to it.
+    fn delete_chunks_naming(
+        &self,
+        sql: &str,
+        param: impl rusqlite::ToSql,
+        open: &dyn Fn() -> bool,
+        mut named: Option<&mut Vec<OutputId>>,
+    ) -> Result<usize, HistoryError> {
         let mut removed = 0;
         let mut chunk = Chunk::default();
         loop {
@@ -352,9 +380,24 @@ impl HistoryDb {
             }
             let conn = self.lock();
             let started = Instant::now();
-            let n = conn
-                .prepare_cached(sql)?
-                .execute(rusqlite::params![&param, chunk.rows])?;
+            let mut statement = conn.prepare_cached(sql)?;
+            let n = match named.as_deref_mut() {
+                None => statement.execute(rusqlite::params![&param, chunk.rows])?,
+                Some(named) => {
+                    let mut rows = statement.query(rusqlite::params![&param, chunk.rows])?;
+                    let mut n = 0;
+                    while let Some(row) = rows.next()? {
+                        n += 1;
+                        if let Some(id) = row.get::<_, Option<String>>(0)?
+                            && let Ok(id) = OutputId::parse(&id)
+                        {
+                            named.push(id);
+                        }
+                    }
+                    n
+                }
+            };
+            drop(statement);
             drop(conn);
             chunk.took(started.elapsed());
             removed += n;
@@ -370,6 +413,16 @@ impl HistoryDb {
     /// and then the index is merged, which drops their words; everything
     /// goes at once, with one reset of the index.
     pub fn clear(&self, host: Option<&str>) -> Result<u64, HistoryError> {
+        Ok(self.forget(host)?.removed)
+    }
+
+    pub fn clear_session(&self, session: &str) -> Result<u64, HistoryError> {
+        Ok(self.forget_session(session)?.removed)
+    }
+
+    /// As [`Self::clear`], with the full outputs the deleted rows named,
+    /// read as they are deleted.
+    pub fn forget(&self, host: Option<&str>) -> Result<Forgotten, HistoryError> {
         self.clear_where(host.map(|id| {
             (
                 "SELECT id FROM entries INDEXED BY entries_host WHERE host = ?1 LIMIT ?2",
@@ -378,14 +431,17 @@ impl HistoryDb {
         }))
     }
 
-    pub fn clear_session(&self, session: &str) -> Result<u64, HistoryError> {
+    /// As [`Self::clear_session`], with the full outputs the deleted rows
+    /// named.
+    pub fn forget_session(&self, session: &str) -> Result<Forgotten, HistoryError> {
         self.clear_where(Some((
             "SELECT id FROM entries WHERE session = ?1 LIMIT ?2",
             session,
         )))
     }
 
-    fn clear_where(&self, selection: Option<(&str, &str)>) -> Result<u64, HistoryError> {
+    fn clear_where(&self, selection: Option<(&str, &str)>) -> Result<Forgotten, HistoryError> {
+        let mut outputs = Vec::new();
         let removed = if let Some((select, value)) = selection {
             // Row by row, secure-delete rewrites index pages for each row;
             // in bulk it is cheaper to leave tombstones and then merge the
@@ -393,10 +449,11 @@ impl HistoryDb {
             self.lock().execute_batch(
                 "INSERT INTO entries_fts (entries_fts, rank) VALUES ('secure-delete', 0);",
             )?;
-            let removed = self.delete_chunks(
-                &format!("DELETE FROM entries WHERE id IN ({select})"),
+            let removed = self.delete_chunks_naming(
+                &format!("DELETE FROM entries WHERE id IN ({select}) RETURNING full_output"),
                 value,
                 &|| true,
+                Some(&mut outputs),
             );
             // Whatever happened, word-by-word deletion comes back on and the
             // index is merged, which drops the deleted rows' words. The
@@ -416,6 +473,18 @@ impl HistoryDb {
                 "DROP TRIGGER entries_removed;
                  INSERT INTO entries_fts (entries_fts) VALUES ('delete-all');",
             )?;
+            {
+                // In the same transaction as the delete: none is missed.
+                let mut named = tx.prepare(
+                    "SELECT full_output FROM entries INDEXED BY entries_full
+                     WHERE full_output IS NOT NULL",
+                )?;
+                for id in named.query_map([], |r| r.get::<_, String>(0))? {
+                    if let Ok(id) = OutputId::parse(&id?) {
+                        outputs.push(id);
+                    }
+                }
+            }
             let removed = tx.execute("DELETE FROM entries", [])?;
             tx.execute_batch(REMOVED_TRIGGER)?;
             tx.commit()?;
@@ -424,7 +493,41 @@ impl HistoryDb {
         // Hand the freed, zeroed pages back.
         self.lock()
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        Ok(removed as u64)
+        Ok(Forgotten {
+            removed: removed as u64,
+            outputs,
+        })
+    }
+
+    /// Every full output a command names. O(rows naming one), from the
+    /// partial index.
+    pub fn named_outputs(&self) -> Result<HashSet<OutputId>, HistoryError> {
+        let conn = self.reader.lock();
+        let mut statement = conn.prepare_cached(
+            "SELECT full_output FROM entries INDEXED BY entries_full
+             WHERE full_output IS NOT NULL",
+        )?;
+        let mut ids = HashSet::new();
+        for id in statement.query_map([], |r| r.get::<_, String>(0))? {
+            if let Ok(id) = OutputId::parse(&id?) {
+                ids.insert(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Commands name no full output any more, as when every one was
+    /// deleted; how many did. In chunks, so recording goes on meanwhile.
+    pub fn unlink_outputs(&self) -> Result<u64, HistoryError> {
+        // Every id sorts after "": the term reads the partial index only.
+        let unlinked = self.delete_chunks(
+            "UPDATE entries SET full_output = NULL, full_bytes = NULL, full_cut = NULL
+             WHERE id IN (SELECT id FROM entries INDEXED BY entries_full
+                          WHERE full_output > ?1 LIMIT ?2)",
+            "",
+            &|| true,
+        )?;
+        Ok(unlinked as u64)
     }
 
     /// How many commands are kept.
@@ -568,6 +671,15 @@ fn fts_match(query: &HistoryQuery) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" AND "))
 }
 
+/// A row's full output, when it names a valid one.
+fn full_output(id: Option<String>, bytes: Option<i64>, cut: Option<bool>) -> Option<FullOutput> {
+    Some(FullOutput {
+        id: OutputId::parse(&id?).ok()?,
+        bytes: u64::try_from(bytes?).ok()?,
+        cut: cut.unwrap_or(false),
+    })
+}
+
 /// One exact metadata token per scope. Hex keeps punctuation out of FTS syntax.
 fn scope_token(kind: char, id: &str) -> String {
     let mut token = String::with_capacity(1 + id.len() * 2);
@@ -619,10 +731,21 @@ fn initialize(conn: &mut Connection) -> Result<(), HistoryError> {
             "ALTER TABLE entries ADD COLUMN project TEXT;
              ALTER TABLE entries ADD COLUMN session TEXT;",
         )?;
+    }
+    if version < 3 {
+        // Older commands kept no full output.
+        tx.execute_batch(
+            "ALTER TABLE entries ADD COLUMN full_output TEXT;
+             ALTER TABLE entries ADD COLUMN full_bytes INTEGER;
+             ALTER TABLE entries ADD COLUMN full_cut INTEGER;",
+        )?;
+    }
+    if version < SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     tx.execute_batch(
-        "CREATE INDEX IF NOT EXISTS entries_session ON entries(session) WHERE session IS NOT NULL;",
+        "CREATE INDEX IF NOT EXISTS entries_session ON entries(session) WHERE session IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS entries_full ON entries(full_output) WHERE full_output IS NOT NULL;",
     )?;
     // A clear cut short may have left word-by-word deletion off.
     tx.execute_batch("INSERT INTO entries_fts (entries_fts, rank) VALUES ('secure-delete', 1);")?;

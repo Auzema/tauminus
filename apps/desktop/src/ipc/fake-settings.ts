@@ -285,6 +285,33 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
     device: true,
   },
   {
+    id: "history.keepFullOutput",
+    group: "history",
+    kind: { type: "bool" },
+    default: true,
+    apply: "now",
+    host: false,
+    device: true,
+  },
+  {
+    id: "history.fullOutputDays",
+    group: "history",
+    kind: { type: "int", min: 1, max: 3650 },
+    default: 30,
+    apply: "now",
+    host: false,
+    device: true,
+  },
+  {
+    id: "history.fullOutputMiB",
+    group: "history",
+    kind: { type: "int", min: 64, max: 65536 },
+    default: 2048,
+    apply: "now",
+    host: false,
+    device: true,
+  },
+  {
     id: "files.historyKeep",
     group: "files",
     kind: { type: "int", min: 0, max: 200 },
@@ -625,6 +652,12 @@ function load(storage: Storage | undefined): State {
 
 export function fakeHistoryEnabled(storage: Storage): boolean {
   return load(storage).app["history.enabled"] !== false;
+}
+
+/** Full output is kept with the history, and only while both are on. */
+export function fakeFullOutputEnabled(storage: Storage): boolean {
+  const app = load(storage).app;
+  return app["history.enabled"] !== false && app["history.keepFullOutput"] !== false;
 }
 
 /** A promise for the outcome of `work`, rejected when it throws. */

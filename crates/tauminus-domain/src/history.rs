@@ -6,6 +6,8 @@
 
 use thiserror::Error;
 
+use crate::command_output::FullOutput;
+
 mod redact;
 
 pub(crate) use redact::redact;
@@ -35,6 +37,8 @@ pub struct HistoryEntry {
     pub output: String,
     /// The exit status, when the shell reports one (OSC 133).
     pub exit: Option<i32>,
+    /// The command's whole output, kept apart and sealed (ADR 0048).
+    pub full_output: Option<FullOutput>,
 }
 
 impl HistoryEntry {
@@ -159,6 +163,8 @@ pub struct HistoryHit {
     pub exit: Option<i32>,
     pub command: String,
     pub snippet: String,
+    /// The command's whole output, when it is kept (ADR 0048).
+    pub full_output: Option<FullOutput>,
 }
 
 /// Which exit statuses a search keeps.

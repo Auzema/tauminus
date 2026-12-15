@@ -109,6 +109,15 @@ pub struct SessionManager {
     /// Where file transfers ask and keep files; none, and output is shown
     /// as it is.
     transfers: std::sync::OnceLock<Arc<dyn TransferHost>>,
+    /// Makes each session's [`TapKind::Outputs`] tap as it attaches.
+    outputs: std::sync::OnceLock<Arc<dyn TapMaker>>,
+}
+
+/// Makes a tap for each session as it attaches, so the tap hears the
+/// session from its first byte.
+pub trait TapMaker: Send + Sync + std::fmt::Debug + 'static {
+    /// The tap for `session`, or none. Called once, before its pump starts.
+    fn tap(&self, session: SessionId, meta: &SessionMeta) -> Option<Arc<dyn OutputTap>>;
 }
 
 #[derive(Debug)]
@@ -282,13 +291,15 @@ impl Recent {
 }
 
 /// Who listens to a session's output. Each kind has one slot, so a
-/// recording and an agent pane's screen model hear the same session
-/// without knowing of each other.
+/// recording, an agent pane's screen model and the keeping of commands'
+/// output hear the same session without knowing of each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TapKind {
     Recording,
     /// The screen model of an agent pane (ADR 0037).
     Agent,
+    /// Keeps each command's full output (ADR 0048).
+    Outputs,
 }
 
 /// The taps, and whether the pump has ended: a tap put on after that would
@@ -300,6 +311,7 @@ struct TapSlot(Mutex<Taps>);
 struct Taps {
     recording: Option<Arc<dyn OutputTap>>,
     agent: Option<Arc<dyn OutputTap>>,
+    outputs: Option<Arc<dyn OutputTap>>,
     ended: bool,
 }
 
@@ -308,12 +320,17 @@ impl Taps {
         match kind {
             TapKind::Recording => &mut self.recording,
             TapKind::Agent => &mut self.agent,
+            TapKind::Outputs => &mut self.outputs,
         }
     }
 
-    /// Both taps, cloned so they are called outside the lock. O(1).
-    fn both(&self) -> [Option<Arc<dyn OutputTap>>; 2] {
-        [self.recording.clone(), self.agent.clone()]
+    /// Every tap, cloned so they are called outside the lock. O(1).
+    fn all(&self) -> [Option<Arc<dyn OutputTap>>; 3] {
+        [
+            self.recording.clone(),
+            self.agent.clone(),
+            self.outputs.clone(),
+        ]
     }
 }
 
@@ -323,6 +340,7 @@ impl std::fmt::Debug for TapSlot {
         f.debug_struct("TapSlot")
             .field("recording", &taps.recording.is_some())
             .field("agent", &taps.agent.is_some())
+            .field("outputs", &taps.outputs.is_some())
             .field("ended", &taps.ended)
             .finish()
     }
@@ -336,7 +354,14 @@ impl SessionManager {
             slots: Arc::new(Semaphore::new(config.max_sessions)),
             sessions: Arc::default(),
             transfers: std::sync::OnceLock::new(),
+            outputs: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Gives each session attached from now on the [`TapKind::Outputs`] tap
+    /// `maker` makes. Set once; sessions attached before have none.
+    pub fn set_outputs_tap_maker(&self, maker: Arc<dyn TapMaker>) {
+        let _ = self.outputs.set(maker);
     }
 
     /// Lets sessions that can carry one take file transfers (ADR 0025),
@@ -443,6 +468,10 @@ impl SessionManager {
             chat_input,
             ..SessionControl::default()
         });
+        // In place before the pump starts: it hears the first byte.
+        if let Some(maker) = self.outputs.get() {
+            lock(&control.tap.0).outputs = maker.tap(id, &meta);
+        }
         let transfer = match (meta.transfers, self.transfers.get()) {
             (true, Some(host)) => {
                 // The protocol's bytes, in order, without the pump waiting;
@@ -516,7 +545,11 @@ impl SessionManager {
             let taps = {
                 let mut taps = lock(&ending.tap.0);
                 taps.ended = true;
-                [taps.recording.take(), taps.agent.take()]
+                [
+                    taps.recording.take(),
+                    taps.agent.take(),
+                    taps.outputs.take(),
+                ]
             };
             for tap in taps.into_iter().flatten() {
                 tap.end();
@@ -748,7 +781,7 @@ impl SessionManager {
     pub async fn resize(&self, id: SessionId, size: TerminalSize) -> Result<(), SessionError> {
         self.send(id, TerminalInput::Resize(size)).await?;
         if let Ok(control) = self.control(id) {
-            let taps = lock(&control.tap.0).both();
+            let taps = lock(&control.tap.0).all();
             for tap in taps.into_iter().flatten() {
                 tap.resize(size);
             }
@@ -781,8 +814,8 @@ impl SessionManager {
 
     /// Puts `tap` in the session's `kind` slot, or takes it off with
     /// `None`, returning the one it replaces; that one hears nothing more
-    /// but is not ended, which is the caller's to do. The other slot is left
-    /// alone.
+    /// but is not ended, which is the caller's to do, except an outputs
+    /// tap, which is ended here. The other slots are left alone.
     pub fn set_tap(
         &self,
         id: SessionId,
@@ -799,6 +832,12 @@ impl SessionManager {
             // After the tap is in place, under the lock, so what the pump
             // reads next is tapped from its first byte.
             control.agent_tap_set.notify_one();
+        }
+        drop(taps);
+        // An outputs tap hears nothing more: it ends, so what it holds for
+        // the session is let go.
+        if let (TapKind::Outputs, Some(replaced)) = (kind, &replaced) {
+            replaced.end();
         }
         Ok(replaced)
     }
@@ -1277,10 +1316,11 @@ impl<S: OutputSink> Pump<S> {
         }
     }
 
-    /// What the view is about to get, for a recording and an agent pane's
-    /// screen model. O(1) under the lock; the taps run outside it.
+    /// What the view is about to get, for a recording, an agent pane's
+    /// screen model and the keeping of commands' output. O(1) under the
+    /// lock; the taps run outside it.
     fn tap(&self, batch: &[u8]) {
-        let taps = lock(&self.control.tap.0).both();
+        let taps = lock(&self.control.tap.0).all();
         for tap in taps.into_iter().flatten() {
             tap.output(batch);
         }

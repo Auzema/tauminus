@@ -902,7 +902,7 @@ async fn a_lost_link_reaches_the_sink_and_retires_the_session() {
     ));
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct RecordingTap {
     output: Mutex<Vec<u8>>,
     sizes: Mutex<Vec<TerminalSize>>,
@@ -993,18 +993,19 @@ fn tap_on(h: &Harness, id: SessionId, kind: TapKind) -> Arc<RecordingTap> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_recording_and_an_agent_tap_both_hear_the_session() {
+async fn a_recording_an_agent_and_an_outputs_tap_all_hear_the_session() {
     let h = Harness::new(config());
     let (id, remote) = h.open_ok();
     let recording = tap_on(&h, id, TapKind::Recording);
     let agent = tap_on(&h, id, TapKind::Agent);
+    let outputs = tap_on(&h, id, TapKind::Outputs);
     output(&remote, b"shared").await;
     let size = TerminalSize::new(120, 40).unwrap();
     h.sessions.resize(id, size).await.unwrap();
     drop(remote);
     settle().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    for tap in [&recording, &agent] {
+    for tap in [&recording, &agent, &outputs] {
         assert_eq!(*lock(&tap.output), b"shared");
         assert_eq!(*lock(&tap.sizes), [size]);
         assert_eq!(tap.ended.load(Ordering::Relaxed), 1);
@@ -1046,6 +1047,81 @@ async fn taking_one_tap_off_leaves_the_other_kind_on() {
     assert_eq!(recording.ended.load(Ordering::Relaxed), 0);
 }
 
+/// Gives local sessions the one tap.
+#[derive(Debug)]
+struct Maker {
+    tap: Arc<RecordingTap>,
+    asked: Mutex<Vec<SessionId>>,
+}
+
+impl TapMaker for Maker {
+    fn tap(&self, session: SessionId, meta: &SessionMeta) -> Option<Arc<dyn OutputTap>> {
+        lock(&self.asked).push(session);
+        (meta.kind == tauminus_domain::SessionKind::Local)
+            .then(|| Arc::clone(&self.tap) as Arc<dyn OutputTap>)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_made_tap_hears_the_first_byte() {
+    let h = Harness::new(config());
+    let maker = Arc::new(Maker {
+        tap: Arc::new(RecordingTap::default()),
+        asked: Mutex::default(),
+    });
+    h.sessions
+        .set_outputs_tap_maker(Arc::clone(&maker) as Arc<dyn TapMaker>);
+    let (events_tx, events) = mpsc::channel(64);
+    let (input, _input_rx) = mpsc::channel(64);
+    // Output is waiting before the pump starts.
+    events_tx
+        .send(TerminalEvent::Output(b"first".to_vec()))
+        .await
+        .unwrap();
+    let id = h.sessions.attach(
+        h.sessions.reserve().unwrap(),
+        TerminalStream {
+            input,
+            events,
+            terminator: Box::new(CountingTerminator {
+                terminated: Arc::default(),
+                killed: Arc::default(),
+            }),
+        },
+        h.sink.clone(),
+        SessionMeta::local(),
+    );
+    assert_eq!(*lock(&maker.asked), [id]);
+    drop(events_tx);
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*lock(&maker.tap.output), b"first");
+    assert_eq!(maker.tap.ended.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn taking_the_outputs_tap_off_leaves_the_others_on() {
+    let h = Harness::new(config());
+    let (id, remote) = h.open_ok();
+    let recording = tap_on(&h, id, TapKind::Recording);
+    let outputs = tap_on(&h, id, TapKind::Outputs);
+    assert!(
+        h.sessions
+            .set_tap(id, TapKind::Outputs, None)
+            .unwrap()
+            .is_some()
+    );
+    output(&remote, b"later").await;
+    drop(remote);
+    settle().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(lock(&outputs.output).is_empty());
+    // Ended once, when it was taken off, not again with the session.
+    assert_eq!(outputs.ended.load(Ordering::Relaxed), 1);
+    assert_eq!(*lock(&recording.output), b"later");
+    assert_eq!(recording.ended.load(Ordering::Relaxed), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn no_tap_of_either_kind_goes_on_an_ended_session() {
     let h = Harness::new(config());
@@ -1053,7 +1129,7 @@ async fn no_tap_of_either_kind_goes_on_an_ended_session() {
     drop(remote);
     settle().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    for kind in [TapKind::Recording, TapKind::Agent] {
+    for kind in [TapKind::Recording, TapKind::Agent, TapKind::Outputs] {
         let tap = Arc::new(RecordingTap::default());
         assert!(
             h.sessions

@@ -7,7 +7,7 @@ import { RestoreFolderError, TerminalController } from "@/features/terminal/cont
 import { paneIds } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, Workspace } from "@/features/workspace/workspace.ts";
 import { rememberPaneConversation, resumeLostPane } from "@/app/agent-conversation.ts";
-import type { SessionSpec, PromptHandler } from "@/ipc/index.ts";
+import type { FullOutputSpec, GridSize, SessionSpec, PromptHandler } from "@/ipc/index.ts";
 import {
   groupKey,
   plainSshSpec,
@@ -180,6 +180,14 @@ export function createWorkspace(
         ...(savedHostId(spec) ? { prod: app.hosts.prodMarkFor(savedHostId(spec) ?? "") } : {}),
         ...(app.terminalTools.historyClient
           ? { beginRecord: () => app.terminalTools.recorderFor(paneId, spec) }
+          : {}),
+        ...(app.terminalTools.outputsClient
+          ? {
+              watchOutputs: (session: number, size: GridSize) =>
+                app.terminalTools.watchOutputs(session, size),
+              openOutput: (output: FullOutputSpec, title: string) =>
+                app.terminalTools.openOutput(output, title),
+            }
           : {}),
         ...(app.triggers
           ? {

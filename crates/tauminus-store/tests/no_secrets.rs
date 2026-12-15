@@ -143,6 +143,7 @@ async fn no_secret_reaches_a_file_or_a_log() {
         command: format!("{COMMAND} {TOKEN}"),
         output: format!("{PLAIN_OUTPUT} {OUTPUT} {TOKEN}"),
         exit: Some(0),
+        full_output: None,
     };
     let all = HistoryQuery {
         limit: 10,

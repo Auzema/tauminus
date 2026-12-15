@@ -156,6 +156,23 @@ describe("BlockTracker", () => {
     expect(tracker.running).toBe(false);
     expect(tracker.blocks).toEqual([]);
   });
+
+  it("names the full output the backend numbered for the command", () => {
+    const { state, tracker } = screen();
+    for (const [typed, key] of [
+      ["make", "1:1"],
+      ["ls", undefined],
+    ] as const) {
+      tracker.handle("A", undefined);
+      tracker.handle("B", undefined);
+      state.typed = typed;
+      state.line += 1;
+      tracker.handle("C", undefined, key);
+      state.line += 1;
+      tracker.handle("D;0", undefined);
+    }
+    expect(tracker.blocks.map((block) => block.outputKey)).toEqual(["1:1", undefined]);
+  });
 });
 
 describe("a block's header", () => {

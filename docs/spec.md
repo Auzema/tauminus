@@ -539,13 +539,15 @@ own message and action.
   at the shell's own prompt, and the app adds no input of its own. When the
   shell marks its prompts (OSC 133), each finished command and its output
   form a block: hovering it tints its rows and shows its folder, run time
-  and a non-zero exit, with Copy command and Copy output. Ctrl+Up and
+  and a non-zero exit, with Copy command and Copy output, and Open output
+  when the command's full output was kept (section 16). Ctrl+Up and
   Ctrl+Down (⌘↑, ⌘↓) scroll the previous or next command to the top and
   show its block until a key goes to the shell; past the last command the
   view returns to the end. While a command's output fills the view, a
   header at the top shows its command line, folder and run time, and a
   click scrolls back to it. The palette's Copy command and Copy command
-  output take the chosen block, else the last, and say what they copied.
+  output take the chosen block, else the last, and say what they copied;
+  Open command output takes the chosen block, else the last that kept it.
   Clearing the screen drops the blocks it erased. A shell without OSC 133
   has no blocks. Serial, runtime and agent panes have none.
 - **Find in terminal.** Ctrl+Shift+F (⌘F) opens a small bar at the pane's
@@ -1163,6 +1165,15 @@ runtime reports):
 - Command history by host, project, session, time and result. Copy an old
   command or put it into the input; searching never runs it again.
 - Turn recording off, delete part or all of the history, set retention.
+- Full command output (ADR 0048): with the history on, a shell that marks
+  its commands keeps each one's whole output, sealed with the vault, on this
+  device only, for 30 days and up to 2 GiB by default, never longer than the
+  history. Not for serial, Mosh, tmux or agent panes, and on a host tagged
+  `prod` only when that host's own history is on. The block and the history
+  entry open it read only, at the width it ran at, with Find, Copy, and Save
+  as text or terminal log; output past 64 MiB keeps its last 1 MiB, and what
+  was left out is said in place. Reading needs the vault open. Deleting a
+  command deletes its output; Settings can delete all of it.
 - Recording: start and stop, a mark while recording; replay, pause, seek,
   change speed, keeping the order of output and resizes.
 - Search in logs and recordings; bookmarks and notes; import and export.
@@ -1318,7 +1329,7 @@ runtime reports):
 | Notifications | Needs input, completed, failed, transfer, connection; sound, OS notifications, mute, quiet mode. |
 | Keyboard shortcuts | Search commands, view and edit, conflict detection naming the clashing command, reset; keys for the app told apart from keys passed to the terminal. |
 | Security, vault & sync | Auto-lock, identities and known hosts, secret sources, sync scope and status, conflicts; links to the tools that manage them, never a second form. |
-| History & recordings | On or off, retention, storage location, export, deletion with an explicit scope. |
+| History & recordings | On or off, retention, keeping full command output with its days and size, storage location, export, deletion with an explicit scope, and deleting all full output. |
 | Updates & dependencies | See 22.3. |
 | About & diagnostics | Version and build, environment, support links; view and copy diagnostics with addresses, user names and secrets removed. Logs are never sent by themselves. |
 

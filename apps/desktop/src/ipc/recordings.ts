@@ -68,7 +68,7 @@ declare global {
 }
 
 /** A command may return before the WebView fetches its queued binary messages. */
-async function receiveRecording<T>(
+export async function receiveRecording<T>(
   request: (channel: Channel<ArrayBuffer>) => Promise<T>,
   receive: (buffer: ArrayBuffer) => boolean,
   expectsData: (reply: T) => boolean,
