@@ -3750,9 +3750,10 @@ describe("files the host sends", () => {
     const { sessions, controller, screen, client, send } = await receiving();
     send({ kind: "offered", session: 1, offer: 1, wants: "receive", protocol: "zmodem" });
     send({ kind: "started", session: 1, folder: "/d" });
-    send({ kind: "file", session: 1, name: "big.bin", size: 4096 });
-    send({ kind: "progress", session: 1, bytes: 1024, size: 4096 });
-    await expect.poll(() => banner(screen)).toContain("big.bin · 1.0 KB of 4.0 KB");
+    send({ kind: "file", session: 1, name: "big.bin", size: 1_048_575 });
+    send({ kind: "progress", session: 1, bytes: 1000, size: 1_048_575 });
+    // Sizes read as the file panes show them, in powers of 1000.
+    await expect.poll(() => banner(screen)).toContain("big.bin · 1.0 kB of 1.0 MB");
     controller.focus();
     await userEvent.keyboard("ls");
     controller.terminal.input("\u0003");

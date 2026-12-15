@@ -191,6 +191,19 @@ describe("text helpers", () => {
     expect(durationText(7440)).toBe("2 h 4 min");
     expect(sizeText(1500)).toBe("1.5 kB");
   });
+
+  it("moves to the next unit when rounding reaches it", () => {
+    expect(sizeText(999)).toBe("999 B");
+    expect(sizeText(1000)).toBe("1.0 kB");
+    expect(sizeText(9_949)).toBe("9.9 kB");
+    expect(sizeText(9_999)).toBe("10 kB");
+    expect(sizeText(999_499)).toBe("999 kB");
+    expect(sizeText(999_999)).toBe("1.0 MB");
+    expect(sizeText(1_048_575)).toBe("1.0 MB");
+    expect(sizeText(999_999_999)).toBe("1.0 GB");
+    expect(sizeText(999_999_999_999)).toBe("1.0 TB");
+    expect(sizeText(1_500_000_000_000_000)).toBe("1500 TB");
+  });
 });
 
 it("keeps a unique host label short and identifies a host named like the local machine", () => {

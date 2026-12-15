@@ -10,6 +10,7 @@ import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import { terminalWheelZoom } from "./wheel-zoom.ts";
 import { PaneFailure } from "./PaneFailure.tsx";
 import { connectionDetail, connectionOf, runtimeIssue } from "@/features/hosts/host-status.ts";
+import { sizeText } from "@/features/files/transfer-text.ts";
 import type {
   CompletionState,
   LiveSessionStep,
@@ -19,7 +20,7 @@ import type {
 import { BlockLayer } from "./BlockLayer.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
-import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
+import { type ZmodemState, SETTLE } from "./zmodem.ts";
 
 interface TerminalViewProps {
   controller: TerminalController;
@@ -439,8 +440,8 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           <span className="min-w-0 flex-1 truncate">
             {state.folder === null ? "Sending" : "Receiving"} {state.name ?? "files"}
             {state.size === null
-              ? ` · ${formatBytes(state.bytes)}`
-              : ` · ${formatBytes(state.bytes)} of ${formatBytes(state.size)}`}
+              ? ` · ${sizeText(state.bytes)}`
+              : ` · ${sizeText(state.bytes)} of ${sizeText(state.size)}`}
             <span className="text-faint"> · Ctrl+C stops</span>
           </span>
           {state.size !== null && state.size > 0 && (

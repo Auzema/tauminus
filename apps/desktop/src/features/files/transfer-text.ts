@@ -43,14 +43,20 @@ export function transferHostName(hosts: ReadonlyMap<string, string>, id: string)
 export function sizeText(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;
   const units = ["kB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unit = "B";
-  for (const next of units) {
-    if (value < 1000) break;
+  let value = bytes / 1000;
+  let unit = 0;
+  // The unit follows the rounded figure: 999,999 bytes is 1.0 MB, not 1000 kB.
+  while (Number(rounded(value)) >= 1000 && unit < units.length - 1) {
     value /= 1000;
-    unit = next;
+    unit += 1;
   }
-  return `${value.toFixed(value < 10 ? 1 : 0)} ${unit}`;
+  return `${rounded(value)} ${units[unit]}`;
+}
+
+/** One decimal below 10 (`9.5`), whole numbers from there (`10`, not `10.0`). */
+function rounded(value: number): string {
+  const tenths = value.toFixed(1);
+  return Number(tenths) < 10 ? tenths : value.toFixed(0);
 }
 
 /** `45 s`, `3 min 5 s`, `2 h 4 min`: the two largest units. */
