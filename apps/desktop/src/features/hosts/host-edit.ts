@@ -24,6 +24,7 @@ import {
   hostProblem,
   jumpsProblem,
   labelProblem,
+  portOf,
   rustTrim,
 } from "./add-host.ts";
 
@@ -36,10 +37,10 @@ export function list(text: string): string[] | undefined {
   return items.length > 0 ? items : undefined;
 }
 
+/** A blank Port field inherits (`undefined`); `null` is one Add host refuses. */
 function port(text: string): number | null | undefined {
   if (text.trim() === "") return undefined;
-  const value = Number(text);
-  return Number.isInteger(value) ? value : null;
+  return portOf(text) ?? null;
 }
 
 /**
@@ -208,10 +209,7 @@ const MAX_TAG = 32;
 const MAX_PATH = 4096;
 
 function portProblem(text: string): string | undefined {
-  const number = port(text);
-  return number === null || (number !== undefined && (number < 1 || number > 65_535))
-    ? "Port must be 1 to 65535"
-    : undefined;
+  return port(text) === null ? "Port must be 1 to 65535" : undefined;
 }
 
 /** Why `UserName::parse` refuses the user the form sends (`trim() || null`), or undefined. */

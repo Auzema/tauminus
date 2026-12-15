@@ -456,6 +456,17 @@ function parseProxy(
   };
 }
 
+/**
+ * The port in a Port field: 1 to 5 digits after trimming, 1 to 65535, or
+ * undefined. No sign, decimal point, exponent or `0x`, `0o`, `0b` prefix.
+ */
+export function portOf(text: string): number | undefined {
+  const value = text.trim();
+  if (!/^\d{1,5}$/.test(value)) return undefined;
+  const port = Number(value);
+  return port >= 1 && port <= 65_535 ? port : undefined;
+}
+
 function seconds(text: string, min: number, max: number): boolean {
   const value = text.trim();
   return value === "" || (/^\d{1,4}$/.test(value) && Number(value) >= min && Number(value) <= max);
@@ -486,7 +497,7 @@ export function validate(
   const port = form.port.trim();
   if (port === "" && inherits && inherits.port == null) {
     // Empty, as saved: the host keeps the port it inherits.
-  } else if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65_535) {
+  } else if (portOf(port) === undefined) {
     errors.port = "Port must be 1 to 65535";
   }
   const user = form.user.trim();
