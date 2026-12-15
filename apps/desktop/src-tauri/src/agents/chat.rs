@@ -264,6 +264,7 @@ impl Prepared {
                 ("SSH_AUTH_SOCK".into(), String::new()),
                 ("SSH_AGENT_PID".into(), String::new()),
             ],
+            integration: false,
         }
     }
 

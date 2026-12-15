@@ -227,7 +227,7 @@ pub(crate) async fn git_diff_notes_set_pending(
             pending,
         )
         .await
-        .map_err(state_error)
+        .map_err(|error| state_error_ref(&error))
 }
 
 #[tauri::command]
