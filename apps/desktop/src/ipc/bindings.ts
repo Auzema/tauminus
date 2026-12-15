@@ -2147,7 +2147,7 @@ export type ErrorCode = "invalid_argument" | "not_found" |
  *  A request was sent and its result is not known. It is never repeated
  *  by itself.
  */
-"unconfirmed" | "internal" | "not_a_repository" | "git_file_absent" | "folder_unavailable";
+"unconfirmed" | "internal" | "not_a_repository" | "git_file_absent" | "folder_unavailable" | "unsupported_codex_approval";
 
 /**
  *  The source of the latest report that changed or confirmed the status.
