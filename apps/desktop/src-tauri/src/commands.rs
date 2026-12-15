@@ -105,10 +105,7 @@ pub(crate) async fn session_open<R: tauri::Runtime>(
         }
     }
     let shells = shells.inner().clone();
-    let sink = ChannelSink {
-        output: on_output,
-        exit: on_exit,
-    };
+    let sink = ChannelSink::new(on_output, on_exit);
     // Finding the shells reads folders and spawning a process blocks for a
     // fork and exec; keep both off the async worker threads.
     let id = tauri::async_runtime::spawn_blocking(move || {

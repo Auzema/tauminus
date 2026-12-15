@@ -122,10 +122,7 @@ pub(crate) async fn serial_open(
 ) -> Result<SessionHandle, CommandError> {
     let settings = settings(&spec)?;
     let serial = serial.inner().clone();
-    let sink = ChannelSink {
-        output: on_output,
-        exit: on_exit,
-    };
+    let sink = ChannelSink::new(on_output, on_exit);
     // Opening a port blocks on the driver.
     let id = tauri::async_runtime::spawn_blocking(move || serial.open(&settings, sink))
         .await

@@ -302,10 +302,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
         .await?;
     drop(selected);
     meta.agent = true;
-    let (sink, handle) = agents.sessions.sink(ChannelSink {
-        output: on_output,
-        exit: on_exit,
-    });
+    let (sink, handle) = agents.sessions.sink(ChannelSink::new(on_output, on_exit));
     let session = sessions.attach(session_slot, stream, sink, meta);
     handle.set(session).expect("new stream handle");
     let conversation = conversation.reference();

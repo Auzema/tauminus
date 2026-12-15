@@ -422,10 +422,10 @@ async fn run(app: &AppHandle, view: &Webview, dir: &Path) -> Result<Value> {
         .open(
             &LocalShell::default(),
             TerminalSize::default(),
-            crate::ipc::ChannelSink {
-                output: tauri::ipc::Channel::new(|_| Ok(())),
-                exit: tauri::ipc::Channel::new(|_| Ok(())),
-            },
+            crate::ipc::ChannelSink::new(
+                tauri::ipc::Channel::new(|_| Ok(())),
+                tauri::ipc::Channel::new(|_| Ok(())),
+            ),
         )
         .err()
         .context("65th PTY admitted")?;

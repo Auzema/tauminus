@@ -58,10 +58,7 @@ pub(crate) async fn mosh_connect(
 ) -> Result<SessionHandle, CommandError> {
     let login = login(&hosts, &vault, &gate, &id).await?;
     let prompter = prompter(&broker, on_prompt);
-    let sink = ChannelSink {
-        output: on_output,
-        exit: on_exit,
-    };
+    let sink = ChannelSink::new(on_output, on_exit);
     let session = mosh
         .open_saved(&login, size.try_into()?, sink, prompter)
         .await?;
