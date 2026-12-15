@@ -778,6 +778,11 @@ pub enum ConnectError {
     FolderUnavailable(&'static str),
     #[error("SSH protocol error: {0}")]
     Protocol(String),
+    /// Signed in, and the server cannot do what was asked: OpenSSH for
+    /// Windows has no POSIX `sh` to run a script. Trying again does the
+    /// same, so the view offers no retry for that host.
+    #[error("{0}")]
+    Unsupported(&'static str),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     /// A password manager held a secret this sign-in needed, and did
@@ -1309,7 +1314,8 @@ pub trait SshConnector: Send + Sync + 'static {
     }
 
     /// Runs `script` with `sh -s` on the target, without a PTY or agent
-    /// forwarding, signing in as a connect would.
+    /// forwarding, signing in as a connect would. A target known to have
+    /// no POSIX `sh`, as OpenSSH for Windows, is refused before it runs.
     fn run_script<'a>(
         &'a self,
         target: &'a SshTarget,

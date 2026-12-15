@@ -217,6 +217,14 @@ pub(crate) enum PaneTreeSpec {
         #[serde(default, rename = "focusedChild")]
         focused_child: u8,
         sizes: Vec<f64>,
+        #[serde(
+            default,
+            rename = "desktopSizes",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        desktop_sizes: Vec<f64>,
+        #[serde(default, rename = "phoneSizes", skip_serializing_if = "Vec::is_empty")]
+        phone_sizes: Vec<f64>,
         children: Vec<PaneTreeSpec>,
     },
 }
@@ -236,6 +244,8 @@ pub(crate) struct SavedTabSpec {
     #[serde(default)]
     pub(crate) folder: Option<String>,
     pub(crate) tree: PaneTreeSpec,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) window_ratios: std::collections::BTreeMap<String, Vec<f64>>,
 }
 
 /// The tab selected in one project.
@@ -409,6 +419,8 @@ fn tree_of(spec: PaneTreeSpec) -> Result<PaneTree, CommandError> {
             direction,
             focused_child,
             sizes,
+            desktop_sizes,
+            phone_sizes,
             children,
         } => PaneTree::Split {
             direction: match direction {
@@ -417,6 +429,8 @@ fn tree_of(spec: PaneTreeSpec) -> Result<PaneTree, CommandError> {
             },
             focused_child,
             sizes,
+            desktop_sizes,
+            phone_sizes,
             children: children
                 .into_iter()
                 .map(tree_of)
@@ -446,6 +460,7 @@ fn doc_of(spec: WorkspaceSpec) -> Result<WorkspaceDoc, CommandError> {
                 },
                 folder: tab.folder,
                 tree: tree_of(tab.tree)?,
+                window_ratios: tab.window_ratios,
             })
         })
         .collect::<Result<_, CommandError>>()?;
@@ -558,6 +573,8 @@ fn tree_spec(tree: PaneTree) -> PaneTreeSpec {
             direction,
             focused_child,
             sizes,
+            desktop_sizes,
+            phone_sizes,
             children,
         } => PaneTreeSpec::Split {
             direction: match direction {
@@ -566,6 +583,8 @@ fn tree_spec(tree: PaneTree) -> PaneTreeSpec {
             },
             focused_child,
             sizes,
+            desktop_sizes,
+            phone_sizes,
             children: children.into_iter().map(tree_spec).collect(),
         },
     }
@@ -592,6 +611,7 @@ fn workspace_spec(doc: WorkspaceDoc) -> WorkspaceSpec {
                 },
                 folder: tab.folder,
                 tree: tree_spec(tab.tree),
+                window_ratios: tab.window_ratios,
             })
             .collect(),
         active_tab: doc.active_tab,

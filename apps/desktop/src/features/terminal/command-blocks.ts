@@ -213,13 +213,18 @@ function dispose(block: CommandBlock): void {
   block.end.dispose();
 }
 
-/** Run time as a block's header shows it: `0.07s`, `1.4s`, `2m 05s`. */
+/**
+ * Run time as a block's header shows it: `0.07s`, `1.4s`, `2m 05s`. Each form
+ * rounds first and is used only while its rounded value fits, so a time that
+ * rounds up carries into the next form (`1.0s`, `1m 00s`, `2m 00s`).
+ */
 export function runTime(ms: number): string {
-  if (ms < 1000) return `${(ms / 1000).toFixed(2)}s`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const minutes = Math.floor(ms / 60_000);
-  const seconds = Math.round((ms % 60_000) / 1000);
-  return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+  const hundredths = Math.round(ms / 10);
+  if (hundredths < 100) return `${(hundredths / 100).toFixed(2)}s`;
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
 /** The folder a block names: the last part of a long path keeps its `~` or drive. */

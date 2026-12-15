@@ -4,6 +4,7 @@
 import { connectionOf } from "@/features/hosts/host-status.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { WorkspaceSaver, templateOf, workspaceSpecOf } from "@/features/workspace/persist.ts";
+import type { NamedSplits } from "@/features/workspace/pane-ratios.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import {
   HOME_PROJECT,
@@ -856,7 +857,7 @@ export class SavedWorkspaces {
     return result(true);
   }
 
-  #workspaceSpec(): WorkspaceSpec {
+  #workspaceSpec(splits?: NamedSplits): WorkspaceSpec {
     const { workspace, runtimeTabs } = this.#app;
     return workspaceSpecOf(
       workspace.getSharedSnapshot(),
@@ -865,6 +866,7 @@ export class SavedWorkspaces {
       // A tmux control client saves one attachment. Another window may be
       // first on reattach, so a window's name stays with its live pane.
       (pane) => (workspace.terminal(pane)?.tmuxControlPane ? undefined : workspace.paneName(pane)),
+      splits,
     );
   }
 
@@ -921,8 +923,14 @@ export class SavedWorkspaces {
   }
 
   async saveNamedWorkspace(name: string): Promise<void> {
-    if (!this.#workspaceClient) throw new Error("Workspace storage is unavailable.");
-    await this.#workspaceClient.saveNamed(name, this.#workspaceSpec());
+    const client = this.#workspaceClient;
+    if (!client) throw new Error("Workspace storage is unavailable.");
+    const splits: NamedSplits = new Map();
+    const snapshot = this.#workspaceSpec(splits);
+    await this.#app.workspace.captureNamedRatios(splits, snapshot.tabs, (pane) =>
+      this.#app.runtimeTabs.windowKey(pane),
+    );
+    await client.saveNamed(name, snapshot);
   }
 
   #switchingNamed = false;
@@ -990,6 +998,7 @@ export class SavedWorkspaces {
       this.#stopSaving?.();
       this.#heldWorkspace = undefined;
       this.#app.workspace.leaveLayout(keepTerminalOnSwitch);
+      this.#app.workspace.restoreNamedRatios(loaded.workspace.tabs);
       const result = this.#openSaved(loaded, undefined, reuse);
       if (result.saving) this.#startSaving(client);
       this.#app.start.setRestore({ kind: "open" });

@@ -382,6 +382,7 @@ fn connect_errors_map_to_stable_codes() {
             ErrorCode::ConnectFailed,
         ),
         (ConnectError::Protocol("x".into()), ErrorCode::ProtocolError),
+        (ConnectError::Unsupported("x"), ErrorCode::Unsupported),
         (
             ConnectError::Secret(tauminus_app::vault::SecretError {
                 manager: "Vault",

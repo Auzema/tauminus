@@ -1,6 +1,6 @@
 # ADR 0036: A workspace for coding agents across hosts
 
-- Status: accepted
+- Status: accepted, amended 2026-12-14 (shipped as release 0.1.0; the prod guard is deferred to #814)
 - Date: 2026-11-30
 
 ## Context
@@ -125,3 +125,15 @@ ADR 0039 covers which parts run as optional hosted services.
   dependency on herdr-core. Until that is checked, Herdr is an adapter.
 - Agents on This computer stop when the laptop sleeps. Only remote runtimes
   keep running.
+
+## Amendment: release 0.1.0
+
+Amended 2026-12-14. The rebuild shipped as release 0.1.0 on 2026-12-13,
+not under the v0.6 to v1.0 labels of "Order". Issue #815 (PR #818) took
+the prod guard out of that release, with its extension to commands an
+agent runs, and [#814](https://github.com/KKloudTarus/tauminus/issues/814)
+brings it back. Until then the positioning "safe on production" does not
+hold: a host tagged `prod` is a visual cue only, and agents on
+every saved host run supervised (ADR 0038 amendment). The parts of
+"Order" still to come are tracked by the issues listed in
+[plan/epic.md](../plan/epic.md#release-v010-scope).

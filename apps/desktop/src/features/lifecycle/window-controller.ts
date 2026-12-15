@@ -322,6 +322,8 @@ export class WindowLifecycle {
       this.#stopLifecycle = options.lifecycle.watch((event) => {
         if (event.kind === "agentNoticeOpened") {
           this.#app.agentActivity.queueNotification(event.key);
+        } else if (event.kind === "taskWorktreesChanged") {
+          this.#app.projects.taskWorktreesChanged(event.projectId);
         } else if (event.kind === "quitRequested") {
           this.openQuitDialog();
         } else if (event.kind === "maximizedChanged") {

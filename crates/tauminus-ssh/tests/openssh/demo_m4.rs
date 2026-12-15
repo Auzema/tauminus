@@ -38,6 +38,7 @@ async fn save_and_quit(
         panic!("expected remote host")
     };
     let tab = SavedTab {
+        window_ratios: std::collections::BTreeMap::new(),
         id: "build-tab".into(),
         title: "build".into(),
         host: key.host.clone(),

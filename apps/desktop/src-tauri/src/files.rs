@@ -284,6 +284,7 @@ fn connect_code(error: &tauminus_app::ports::ConnectError) -> ErrorCode {
         ConnectError::AuthFailed { .. } => ErrorCode::AuthFailed,
         ConnectError::Secret(_) => ErrorCode::SecretUnavailable,
         ConnectError::Protocol(_) => ErrorCode::ProtocolError,
+        ConnectError::Unsupported(_) => ErrorCode::Unsupported,
         _ => ErrorCode::ConnectFailed,
     }
 }

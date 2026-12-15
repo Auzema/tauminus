@@ -166,6 +166,10 @@ export class FakeLifecycle implements LifecycleClient {
     this.#emit({ kind: "agentNoticeOpened", key });
   }
 
+  worktreeCreated(projectId: string): void {
+    this.#emit({ kind: "taskWorktreesChanged", projectId });
+  }
+
   #emit(event: LifecycleEvent): void {
     for (const listener of this.#listeners) listener(event);
   }

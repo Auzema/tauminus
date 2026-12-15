@@ -11,13 +11,18 @@ import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
 import { ChangesPanel } from "./ChangesPanel.tsx";
 const stable = () => {};
-async function setup(git = new FakeGitClient(), options?: RenderOptions, openPath?: string) {
+async function setup(
+  git = new FakeGitClient(),
+  options?: RenderOptions,
+  openPath?: string,
+  projectRoot = "/demo",
+) {
   const toast = vi.fn<(text: string) => void>();
   const open = vi.fn<(path: string, scope: string, editorPath?: string) => void>();
   const view = await render(
     <ChangesPanel
       project="p"
-      projectRoot="/demo"
+      projectRoot={projectRoot}
       git={git}
       onUnavailable={stable}
       toast={toast}
@@ -438,6 +443,22 @@ it("keeps the focused row mounted while scrolling to the last file in a large li
   await last.click();
   await userEvent.keyboard("{Enter}");
   expect(open).toHaveBeenCalledWith("file-499", "unstaged", "file-499");
+});
+
+it("opens a deleted file the project folder replaced without an editor path", async () => {
+  // The tracked file `web` was deleted and a folder `web` now stands in its
+  // place, opened as the project. The deletion is the project folder itself,
+  // which is no file in its tree: an empty editor path would fail every save.
+  const git = new FakeGitClient();
+  const status = await git.status("p", "manual");
+  status.entries = [
+    { path: "web", state: "deleted", staged: true, exactPath: true, origPath: null },
+  ];
+  vi.spyOn(git, "status").mockResolvedValue(status);
+  const { open } = await setup(git, undefined, undefined, "/demo/web");
+  await expect.element(item("web")).toBeVisible();
+  await item("web").dblClick();
+  expect(open).toHaveBeenCalledWith("web", "staged", undefined);
 });
 
 it("says the tree is clean and offers a push when commits are ahead", async () => {

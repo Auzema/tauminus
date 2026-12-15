@@ -18,6 +18,8 @@ fn host(id: &str) -> PaneTree {
 
 fn split(children: Vec<PaneTree>) -> PaneTree {
     PaneTree::Split {
+        desktop_sizes: Vec::new(),
+        phone_sizes: Vec::new(),
         focused_child: 0,
         direction: Direction::Row,
         sizes: vec![1.0; children.len()],
@@ -27,6 +29,7 @@ fn split(children: Vec<PaneTree>) -> PaneTree {
 
 fn tab(id: &str, project: &str, tree: PaneTree) -> SavedTab {
     SavedTab {
+        window_ratios: WindowRatios::new(),
         id: id.into(),
         title: format!("Tab {id}"),
         host: HostRef::Local,
@@ -76,6 +79,8 @@ fn a_tab_holds_at_most_sixteen_panes() {
 #[test]
 fn an_out_of_range_focus_keeps_the_split_and_selects_its_first_pane() {
     let tree = PaneTree::Split {
+        desktop_sizes: Vec::new(),
+        phone_sizes: Vec::new(),
         direction: Direction::Row,
         sizes: vec![1.0, 1.0],
         focused_child: 2,
@@ -103,6 +108,8 @@ fn unusable_sizes_become_equal_shares() {
         vec![f64::INFINITY, 1.0],
     ] {
         let tree = PaneTree::Split {
+            desktop_sizes: Vec::new(),
+            phone_sizes: Vec::new(),
             focused_child: 0,
             direction: Direction::Column,
             sizes,
@@ -112,6 +119,61 @@ fn unusable_sizes_become_equal_shares() {
             panic!("a split stays a split");
         };
         assert_eq!(sizes, [1.0, 1.0]);
+    }
+}
+
+#[test]
+fn invalid_projected_shares_cannot_discard_the_tab() {
+    let mut saved = tab("tab", "home", local());
+    let valid = format!(r#"{}:[0,["row",0,1]]:desktop:0"#, "a".repeat(64));
+    saved.window_ratios = WindowRatios::from([
+        (valid.clone(), vec![37.0, 63.0]),
+        ("wrong".into(), vec![50.0, 50.0]),
+        (
+            format!(r#"{}:[0,["row",0,1]]:phone:0"#, "a".repeat(64)),
+            vec![0.0, 100.0],
+        ),
+    ]);
+    let doc = WorkspaceDoc {
+        tabs: vec![saved],
+        ..WorkspaceDoc::default()
+    }
+    .check(MAX_PANES)
+    .unwrap();
+    assert_eq!(
+        doc.tabs[0].window_ratios,
+        WindowRatios::from([(valid, vec![37.0, 63.0])])
+    );
+}
+
+#[test]
+fn an_invalid_device_override_keeps_the_shared_sizes_and_the_other_device() {
+    for invalid in [
+        vec![100.0],
+        vec![20.0, 70.0],
+        vec![0.0, 100.0],
+        vec![f64::NAN, 50.0],
+    ] {
+        let tree = PaneTree::Split {
+            direction: Direction::Row,
+            focused_child: 1,
+            sizes: vec![1.0, 3.0],
+            desktop_sizes: invalid,
+            phone_sizes: vec![65.0, 35.0],
+            children: vec![local(), local()],
+        };
+        let PaneTree::Split {
+            sizes,
+            desktop_sizes,
+            phone_sizes,
+            ..
+        } = tree.check().unwrap()
+        else {
+            panic!("lost the split");
+        };
+        assert_eq!(sizes, [1.0, 3.0]);
+        assert_eq!(desktop_sizes, [] as [f64; 0]);
+        assert_eq!(phone_sizes, [65.0, 35.0]);
     }
 }
 
@@ -136,6 +198,8 @@ fn a_pane_name_obeys_the_same_byte_bound_as_a_tab_title() {
 #[test]
 fn an_empty_split_and_oversized_fields_are_refused() {
     let empty = PaneTree::Split {
+        desktop_sizes: Vec::new(),
+        phone_sizes: Vec::new(),
         focused_child: 0,
         direction: Direction::Row,
         sizes: vec![],

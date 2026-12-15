@@ -1,6 +1,6 @@
 # ADR 0015: Telnet
 
-- Status: accepted
+- Status: accepted, amended 2026-12-14 (the prod guard is deferred to #814)
 - Date: 2026-10-23
 
 ## Context
@@ -60,3 +60,10 @@ session ends with the shell. CI installs `busybox-static` on Linux.
   closes.
 - A Telnet password is visible to anyone on the path. The editor's
   warning is the only defence the protocol allows.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-14. Issue #815 (PR #818) took the prod guard out of the
+first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back. Until then a
+Telnet host has no guard, like every other host; the history and broadcast
+treat it as above.

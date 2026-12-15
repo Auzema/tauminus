@@ -35,6 +35,8 @@ const ROTATED_TOGETHER: &str = "rotated-together";
 static ROTATED_TOGETHER_TRIES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 static ROTATED_LAST_TRIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Commands the server was asked to run; only one test runs any.
+static EXECS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Accepts password and two-factor logins. `rounds` sets how many
 /// keyboard-interactive challenges come before the verdict; `None` never
@@ -258,6 +260,25 @@ impl server::Handler for Server {
         Ok(())
     }
 
+    /// Answers as cmd.exe, the default shell of OpenSSH for Windows, does.
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        _command: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        EXECS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        session.channel_success(channel)?;
+        session.data(
+            channel,
+            &b"'exec' is not recognized as an internal or external command\r\n"[..],
+        )?;
+        session.exit_status_request(channel, 1)?;
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+
     async fn shell_request(
         &mut self,
         channel: ChannelId,
@@ -433,6 +454,31 @@ async fn windows_ssh_identification_disables_chrooted_sftp_project_files() {
         fs.bind_root("/").await,
         Err(FsError::Unsupported(_))
     ));
+}
+
+#[tokio::test]
+async fn a_script_is_refused_on_openssh_for_windows_before_it_runs() {
+    let scratch = Scratch::new("windows-script");
+    let mut server = Server::new();
+    server.windows_banner = true;
+    let port = start_with(&scratch, server).await;
+    let prompter = ScriptedPrompter::new(vec![
+        Answer::TrustHostKey { remember: false },
+        Answer::Secret(secret(PASSWORD)),
+    ]);
+    let result = connector(&scratch)
+        .run_script(
+            &target(port, vec![AuthMethod::Password]),
+            dyn_prompter(&prompter),
+            Arc::default(),
+            "true\n",
+        )
+        .await;
+    assert!(
+        matches!(&result, Err(ConnectError::Unsupported(message)) if message.contains("OpenSSH for Windows")),
+        "{result:?}"
+    );
+    assert_eq!(EXECS.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

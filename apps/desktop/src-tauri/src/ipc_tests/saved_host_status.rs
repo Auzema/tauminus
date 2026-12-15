@@ -137,7 +137,7 @@ fn saved_host_views_hide_stale_paths_and_install_tokens() {
     let inventory = || call(&app, "inventory_get", json!({"hostId": id})).unwrap();
     assert_eq!(inventory()["probes"], json!([]));
     let uncached = tmux();
-    assert_eq!(uncached["status"], "unknown");
+    assert_eq!(uncached["status"], "notChecked");
     assert!(uncached["source"].is_null());
     assert_eq!(status()["phase"], "idle");
 
@@ -174,7 +174,7 @@ fn saved_host_views_hide_stale_paths_and_install_tokens() {
         json!([{"endpoint": ENDPOINT, "sinceMs": 42.0, "current": true}])
     );
     let pending = tmux();
-    assert_eq!(pending["status"], "unknown");
+    assert_eq!(pending["status"], "unconfirmed");
     assert_eq!(pending["availableVersion"], before["availableVersion"]);
     assert!(pending["action"].is_null());
     for cmd in [

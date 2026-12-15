@@ -24,51 +24,60 @@ const labels: Record<string, string> = {
   gemini: "Gemini CLI",
 };
 const states: Record<HostDependencyView["status"], string> = {
-  unknown: "Unknown",
+  notChecked: "Not checked",
   notInstalled: "Not installed",
+  installed: "Installed",
   upToDate: "Up to date",
   updateAvailable: "Update available",
   unsupported: "Unsupported",
   checkFailed: "Check failed",
+  unconfirmed: "Unconfirmed",
 };
 
 /** Each state's mark, as the reference draws them. */
 const marks: Record<HostDependencyView["status"], ReactNode> = {
-  unknown: <NotInstalled aria-hidden="true" />,
+  notChecked: <NotInstalled aria-hidden="true" />,
   notInstalled: <NotInstalled aria-hidden="true" />,
+  installed: <CheckCircle aria-hidden="true" />,
   upToDate: <CheckCircle aria-hidden="true" />,
   updateAvailable: <UpdateAvailable aria-hidden="true" />,
   unsupported: <Cancelled aria-hidden="true" />,
   checkFailed: <Offline aria-hidden="true" />,
+  unconfirmed: <NotInstalled aria-hidden="true" />,
 };
 
 /**
  * One line of facts, as the reference writes it: "Installed 3.4, available 3.5.
- * Source: apt. Needs sudo. Checked 13:50". Facts nobody has read are left out
- * rather than written as Unknown. The versions keep their own element.
+ * Source: apt. Needs sudo". Facts nobody has read, or that the state already
+ * says, are left out. The check time shows only when it differs from the
+ * section's (`checked`). The versions keep their own element.
  */
-function facts(row: HostDependencyView, runtime: boolean): ReactNode {
+function facts(row: HostDependencyView, runtime: boolean, checked: number | null): ReactNode {
   const parts: ReactNode[] = [];
   const available =
     runtime && row.availableVersion && row.availableVersion !== row.version
       ? `, available ${row.availableVersion}`
       : "";
-  parts.push(
-    row.version ? (
+  // The state already says Installed; the line then names only the version.
+  if (row.version) {
+    parts.push(
       <span key="v">
-        Installed <span>{row.version}</span>
+        {row.status === "installed" ? "Version" : "Installed"} <span>{row.version}</span>
         {available}
-      </span>
-    ) : (
-      <span key="v">
-        {row.status === "notInstalled" ? "Not installed" : "Installed version unknown"}
-        {available}
-      </span>
-    ),
-  );
+      </span>,
+    );
+  } else if (found.has(row.status)) {
+    // Found, but its version could not be read. Rows where nothing was found say nothing.
+    parts.push(<span key="v">Version unknown{available}</span>);
+  }
   if (row.source) parts.push(runtime ? `Source: ${row.source}` : row.source);
   if (runtime && row.permission) parts.push(`Needs ${row.permission}`);
-  if (row.checkedMs !== null) parts.push(`Checked ${checkedAt(row.checkedMs)}`);
+  if (
+    row.checkedMs !== null &&
+    (checked === null || checkedAt(row.checkedMs) !== checkedAt(checked))
+  ) {
+    parts.push(`Checked ${checkedAt(row.checkedMs)}`);
+  }
   return parts.flatMap((part, i) => (i === 0 ? [part] : [". ", part]));
 }
 
@@ -80,6 +89,9 @@ function checkedAt(ms: number): string {
     : at.toLocaleDateString();
 }
 
+/** States that mean the executable was found on the host. */
+const found = new Set<HostDependencyView["status"]>(["installed", "upToDate", "updateAvailable"]);
+
 function canUpdate(row: HostDependencyView, online: boolean, checking: boolean): string | null {
   if (!online) return "Host is offline";
   if (checking) return "A dependency check is running";
@@ -87,6 +99,7 @@ function canUpdate(row: HostDependencyView, online: boolean, checking: boolean):
   if (row.reason) return row.reason;
   if (row.action === "install" && row.status === "notInstalled") return null;
   if (row.action === "update" && row.status === "updateAvailable") return null;
+  if (row.status === "installed") return "Check dependencies to look for an update";
   return states[row.status];
 }
 
@@ -130,11 +143,6 @@ export function HostDependenciesSection({ client, installs, hosts, scope }: Prop
           <span>{host?.name}</span>
         )}
       </div>
-      {host && host.ssh !== false ? (
-        <p className="tm-set-desc">
-          {host.name}. Checks and installs run only on this host, and only when you click.
-        </p>
-      ) : null}
       {host &&
         (host.ssh === false ? (
           <p className="tm-set-note">Dependency checks require an SSH host or This computer.</p>
@@ -267,10 +275,14 @@ function HostInventory({
       : slot
         ? "Review the current operation first"
         : undefined;
+  // The newest check of this host, said once beside its button.
+  const times = rows.flatMap((row) => (row.checkedMs === null ? [] : [row.checkedMs]));
+  const checked = times.length > 0 ? Math.max(...times) : null;
   const renderRow = (row: HostDependencyView) => (
     <DependencyRow
       key={row.id}
       row={row}
+      checked={checked}
       blocked={blocked}
       checkFailed={checkFailed}
       online={online}
@@ -282,14 +294,17 @@ function HostInventory({
   return (
     <>
       <div className="tm-set-subhead">
-        <Button
-          size="sm"
-          disabled={busy || !online}
-          {...(blocked ? { reason: blocked } : {})}
-          onClick={() => read(true)}
-        >
-          {checking ? "Checking…" : "Check dependencies"}
-        </Button>
+        <span className="tm-set-inline-label">
+          <Button
+            size="sm"
+            disabled={busy || !online}
+            {...(blocked ? { reason: blocked } : {})}
+            onClick={() => read(true)}
+          >
+            {checking ? "Checking…" : "Check dependencies"}
+          </Button>
+          {checked !== null && !checking ? <span>Checked {checkedAt(checked)}</span> : null}
+        </span>
         {slot && installs ? (
           <Button size="sm" onClick={() => setDialog(slot)}>
             View operation
@@ -358,6 +373,7 @@ function DependencyList({
 /** One dependency on one line, its actions at the right, as the reference lists them. */
 function DependencyRow({
   row,
+  checked,
   blocked,
   checkFailed,
   online,
@@ -366,6 +382,7 @@ function DependencyRow({
   onRun,
 }: {
   row: HostDependencyView;
+  checked: number | null;
   blocked: string | undefined;
   checkFailed: boolean;
   online: boolean;
@@ -388,7 +405,7 @@ function DependencyRow({
           {marks[status]}
           {states[status]}
         </output>
-        <span className="tm-dep-meta">{facts(row, runtime !== undefined)}</span>
+        <span className="tm-dep-meta">{facts(row, runtime !== undefined, checked)}</span>
         {runtime && row.compatibility ? (
           <span className="tm-dep-meta">{row.compatibility}</span>
         ) : null}

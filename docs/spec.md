@@ -18,6 +18,11 @@ and the [ADRs](adr/), and the schedule in [roadmap.md](roadmap.md).
   what the agent-workspace scope needs and the team spec does not yet cover.
 - Where this spec and an ADR disagree, the ADR records the decision and this
   spec is corrected.
+- Release 0.1.0 shipped on 2026-12-13. A passage marked "Deferred to #N" is
+  out of that release and tracked by the named issue: #807 worker limits,
+  #808 automations, #809 GitHub and Linear workflows, #810 relay, phone and
+  several devices, #811 chat view, Design Mode and the emulator view, #814 the
+  prod guard.
 
 Contents:
 
@@ -235,7 +240,7 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
 | Process | Live; Exited, with its cause (closed by the user, exited by itself, killed by a signal); Unverifiable |
 | Transfer | Queued, Transferring, Paused, Completed, Failed, Cancelled |
 | Tunnel | Saved (not running), Active, Error, Destination not responding |
-| Host dependency | Not installed, Up to date, Update available, Unsupported, Unknown, Check failed |
+| Host dependency | Not checked, Not installed, Installed (no newer version known), Up to date, Update available, Unsupported, Unconfirmed (an interrupted install needs a new check), Check failed |
 | Sync | Syncing, Up to date, Offline, Error, Conflict |
 | Git file | Modified, Added, Deleted, Renamed, Untracked, Conflicted; staged or unstaged |
 
@@ -811,16 +816,16 @@ rebound.
   fails, keep the cached tab and show the error so the user can retry.
 - A session can continue from another device, as rights and the runtime's
   multi-client support allow. Restoring a layout is separate from checking,
-  attaching or starting processes.
-- **One user, several devices on one session:**
+  attaching or starting processes. Deferred to #810.
+- **One user, several devices on one session** (deferred to #810):
   - One device **controls** (sends input, sets the size); the others **watch**
     until control moves.
   - A watching device takes control by choosing **Take control**. Once control
     transfers, the runtime accepts input and resize only from the new holder.
   - Moving focus on one device never changes another device's view.
-  - Controller and watcher roles for tmux belong to the later daemon and relay
-    work (10-R3 to 10-R6). Until then a tmux session attached from two devices
-    has two ordinary tmux clients and accepts input from both
+  - Controller and watcher roles for tmux belong to the daemon and relay
+    work of #810 (10-R3 to 10-R6). Until then a tmux session attached from
+    two devices has two ordinary tmux clients and accepts input from both
     ([ADR 0044](adr/0044-runtimes-and-herdr.md)).
 
 Survival by runtime (the expected defaults; Session info shows what the
@@ -848,6 +853,7 @@ runtime reports):
   finished and saw no interaction for a time the user sets, when the agent can
   be resumed. Opening the tab again resumes the conversation. Never applied to
   a session on screen, in Needs input, or controlled from another device.
+  Deferred to #810.
 - **The three window buttons mean different things:**
   - **Minimize** goes to the taskbar (or the tray, by setting).
   - **Close** goes to the tray by default; it can be set to quit with a
@@ -914,9 +920,11 @@ runtime reports):
   language, line and column, indent, encoding and line endings.
 - Auto save writes shortly after typing stops, and can be turned off. The
   backend checks eligibility before starting the save and again before
-  replacing the destination. Failed saves require manual save; manual save on
-  guarded and production hosts is deferred to #814. A read-only file can only
-  be saved to a new writable path. If eligibility cannot be verified, the
+  replacing the destination. Failed saves require manual save. A host tagged
+  `prod` saves as any other host; the save rules for guarded and production
+  hosts are deferred to #814
+  ([ADR 0041 amendment](adr/0041-editor.md#amendment-manual-save-on-production-hosts-is-deferred-to-814)).
+  A read-only file can only be saved to a new writable path. If eligibility cannot be verified, the
   edits stay unsaved. The state reads Saved with the time, Saving, Unsaved,
   or Not saved.
 - Files up to 10 MB open for editing, up to 100 MB read-only; larger or binary
@@ -1094,9 +1102,9 @@ runtime reports):
 - **Design Mode:** pick an element on the page and send its selector, HTML and
   computed styles to an agent in the same project. The payload is shown before
   sending, with scripts, comments and hidden nodes removed and a size cap, and
-  is labelled to the agent as untrusted page content.
+  is labelled to the agent as untrusted page content. Deferred to #811.
 - A mobile emulator view shows an Android emulator, or iOS Simulator on macOS,
-  running on the user's machine.
+  running on the user's machine. Deferred to #811.
 - Rich previews of images, PDF and Markdown open in the work area.
 
 ## 15 Snippets, autocomplete, broadcast
@@ -1137,7 +1145,7 @@ runtime reports):
   change speed, keeping the order of output and resizes.
 - Search in logs and recordings; bookmarks and notes; import and export.
 - An agent run's recording shows its tool calls, approvals and denials on the
-  timeline (section 27).
+  timeline (section 27). The approvals and denials are deferred to #814.
 - Personal data is kept apart from team logs; viewing, notes, export and
   deletion follow the policy.
 - Secret sign-in input is never recorded.
@@ -1207,7 +1215,7 @@ runtime reports):
   policy allows.
 - Revoking blocks new use and handles live shares; it never promises to take
   back data already copied out.
-- **Live terminal sharing:**
+- **Live terminal sharing** (deferred to #810):
   - Invite a person, or share a link with an expiry; a link is view-only by
     default.
   - One controller at a time: request, grant, hand over and revoke input. A
@@ -1279,7 +1287,7 @@ runtime reports):
 
 | Group | Contents |
 |---|---|
-| Appearance | Theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language. The interface font is separate from the terminal font. |
+| Appearance | Theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language (deferred to #810). The interface font is separate from the terminal font. |
 | Workspace & navigation | Restore last workspace or open a new local terminal at launch, layout and reset, tree state, rail, Agents, Close and Minimize behaviour. |
 | Terminal | Monospace font, size, line height, ligatures, colour scheme, cursor, scrollback, copy and paste, bell, shell integration, default shell per host, clipboard access. |
 | Connections & hosts | Defaults for reconnect, timeout, keepalive, jump host or proxy, inherited identity; links to a host's settings and to running preflight again. In Host scope, the host's **Tag**: `connections.tag` (text, host-only, synced) and `connections.tagColor` (one of six colours, default neutral); only a host's own values count. |
@@ -1300,7 +1308,7 @@ runtime reports):
 - **Stored on the host:** some settings belong to the host itself (the
   default runtime, overridden agent screen rules) and are shared by every
   device that connects to it. Settings says which ones are stored on the host,
-  and they can be changed only while the host is connected.
+  and they can be changed only while the host is connected. Deferred to #810.
 - Settings shows where each value comes from and which settings apply to the
   whole app or to one device. A font missing on a device uses its fallback and
   says so.
@@ -1331,7 +1339,9 @@ actions**; there is no "Update all".
   because tmux is used.
 - **Host dependencies** (choose the host first): tmux and Herdr Core with
   version, time of the check, install source, required permission,
-  compatibility, and status as in 2.5.
+  compatibility when it is a problem, and status as in 2.5. A fact is said
+  once: the time of the host's last check sits beside its button, and a row
+  repeats neither its state nor that time.
   - A failed check keeps the last known data and differs from "not installed".
   - Install or update only on request, on the chosen host, through the method
     that fits the OS and the existing install source; a manual install is never
@@ -1378,8 +1388,8 @@ actions**; there is no "Update all".
       sharing** and **Start**. Every screen of the phone has a way in from this
       list, the tab sheet or a host row.
   - **Session sharing** is shown disabled, with the reason, until a relay
-    exists (section 31). On the desktop, **Share Session…** chooses what
-    viewers see (From now on, or From the start of the session, which warns
+    exists (section 31, deferred to #810). On the desktop, **Share
+    Session…** chooses what viewers see (From now on, or From the start of the session, which warns
     that earlier output can hold secrets) and the link expiry (1 hour, 24
     hours, 7 days) before the link exists. Invite takes team names or emails,
     accents ignored, as chips; an email outside the team is told to use the
@@ -1388,19 +1398,22 @@ actions**; there is no "Update all".
     a live mark and the viewer count; the status bar shows "Sharing N
     sessions". Nothing is written into the terminal. Until the relay exists
     the share is a preview that lives in the window only. Push notifications and the native apps wait for the
-    relay and for the apps themselves; the layout ships first.
+    relay and for the apps themselves
+    ([#810](https://github.com/KKloudTarus/tauminus/issues/810)); the layout
+    ships first.
   - Extra terminal keys and an area for writing long prompts; that area shows
     the target host and project before sending to the selected pane. Copy and
     paste, picking files and images, and voice input where the device supports
-    them.
+    them. Picking files from the device and voice input are deferred to #810.
   - When the OS suspends the app: state is kept, and the app reconnects and
     reattaches on return. Processes on a host are told apart from tasks that
     need the client running (a transfer from the device, a local forward).
+    Deferred to #810.
   - A push message carries only a wake-up (31). By setting, the notification
     shown can hold no details at all, only "a session needs you", so project
-    names and agent output never show on the lock screen.
+    names and agent output never show on the lock screen. Deferred to #810.
   - Opening a session also open on the desktop follows the control and watch
-    rules of section 10.
+    rules of section 10. Deferred to #810.
   - Nothing works only on hover. Landscape works; the on-screen keyboard never
     covers an input or the continue button.
 
@@ -1444,8 +1457,8 @@ actions**; there is no "Update all".
    an agent starts, automations) runs only on the user's action or an
    automation the user set up. A worker never gets more rights than the agent
    that started it, and an automation always runs supervised (sections 26,
-   27, 29). The clause that it never targets a host the prod guard protects
-   is deferred to #814.
+   27, 29). Automations are deferred to #808. The clause that it never
+   targets a host the prod guard protects is deferred to #814.
 9. Every action targets the right host and scope.
 10. "Not known" is never shown as "stopped", "done" or "succeeded".
 
@@ -1460,14 +1473,15 @@ actions**; there is no "Update all".
   and destination before creation. Choose Create and run setup, Create without setup,
   or Cancel. Setup stops at the first failed command and keeps the checkout.
 - A worktree is created on the user's action, from New tab, from the palette,
-  from an issue (section 29), or by an agent through the `tauminus` command
-  below. It shows in the tree under its project.
+  from an issue (section 29, deferred to #809), or by an agent through the
+  `tauminus` command below. It shows in the tree under its project.
 - **Fan-out:** one prompt sent to several agents, each in its own worktree,
   with a view that compares their results and diffs.
 - **The `tauminus` command:** an agent can create worktrees and start workers
   through it. A worker stays on its parent's host and project, never gets more
   rights than its parent (never full access unless the parent has it). Each
   new worker receives its own session and inherits no orchestration grant.
+  No limit caps how many workers run at once; #807 revisits that.
 - Starting a run with orchestration enabled authorizes it for that run and
   project, including the project's configured setup commands. The backend
   verifies each request against the authorized parent session. The grant ends
@@ -1494,7 +1508,8 @@ actions**; there is no "Update all".
   worktree creation.
 - Review loop: the diff of a worktree (section 12), line notes sent back to
   the agent, a drafted commit message and pull request from the diff, failing
-  checks and review comments sent back to the agent (section 29).
+  checks and review comments sent back to the agent (section 29). Sending
+  failing checks and review comments is deferred to #809.
 - An agent run can be replayed from its recording, with its tool calls on the
   timeline (section 16).
 - Removing a worktree asks first and states whether its branch and changes
@@ -1508,9 +1523,13 @@ actions**; there is no "Update all".
 ([ADR 0038](adr/0038-agents-on-guarded-hosts.md))
 
 - **Modes:** supervised (every action the agent's CLI holds for approval in its
-  supervised mode waits for the user) or full access. The mode is stored per device and never synced.
-  Full access needs the user's yes in a system dialog that names the host; the
-  web view cannot grant it.
+  supervised mode waits for the user) or full access. The mode is stored per
+  device and never synced. Full access applies to This computer only: an agent
+  on a saved host runs supervised, and the desktop refuses full access there
+  before any dialog opens
+  ([ADR 0038 amendment](adr/0038-agents-on-guarded-hosts.md#amendment-the-guard-rules-are-deferred-to-814)).
+  On This computer, full access needs the user's yes in a system dialog that
+  names the host; the web view cannot grant it.
 - **The prod guard covers agents** (deferred to #814; a host tagged `prod`
   starts agents like any other host). An agent runs its own tool calls on the
   host, outside the pane's input. On a guarded host:
@@ -1541,6 +1560,8 @@ actions**; there is no "Update all".
 
 ## 28 Chat view
 
+Deferred to #811.
+
 - Each agent session can show the **raw CLI** (the default) or a **chat view**.
 - The chat view is a second process that resumes the same conversation from
   the agent's structured output; switching view stops one and resumes the
@@ -1557,9 +1578,9 @@ actions**; there is no "Update all".
 - **GitHub and Linear:** issues listed per project, a worktree started from an
   issue, commit messages and pull requests drafted from the diff, failing
   checks and review comments sent to the agent. Tokens are vault records the
-  web view never reads back.
-- **Automations:** GitHub, Linear and Slack events, schedules and webhooks can
-  start an agent run.
+  web view never reads back. Deferred to #809.
+- **Automations** (deferred to #808): GitHub, Linear and Slack events,
+  schedules and webhooks can start an agent run.
   - Without a hosted service, the app polls through the user's own `gh` and
     `linear` CLIs. Webhooks need the Hub, self-hosted or hosted (section 31).
   - Webhooks are checked by HMAC in constant time, with a replay window and an
@@ -1568,7 +1589,7 @@ actions**; there is no "Update all".
   - A triggered run is always supervised, never targets a guarded host, and
     never runs in full access.
 - Automations are separate from triggers (17): a trigger acts on terminal
-  output, an automation on outside events.
+  output, an automation on outside events. Deferred to #808.
 
 ## 30 Cloud machines
 
@@ -1590,25 +1611,25 @@ actions**; there is no "Update all".
     self-hosted or hosted. Push notifications for the official phone apps go
     through keys the publisher holds, so they come from the hosted relay only;
     with a self-hosted relay, the official apps fetch updates when opened, and
-    a self-built app can use its own push keys;
+    a self-built app can use its own push keys (deferred to #810);
   - the **Hub** for teams (section 19): self-hosted or hosted;
   - **webhook intake and automations** that run while the laptop is closed:
     on a self-hosted Hub or hosted; without either, the app polls through the
-    user's own CLIs;
+    user's own CLIs (deferred to #808);
   - **cloud VMs:** through the user's own cloud CLI for free, or managed VMs
     in the hosted offering.
 - The relay and the Hub keep end-to-end encryption: they store and log only
   ciphertext and wrapped keys, so their operator cannot read vault contents,
-  terminal output or agent transcripts.
+  terminal output or agent transcripts. The relay part is deferred to #810.
 - Webhook intake and automations necessarily read event payloads and hold the
   tokens the user grants them; a managed VM runs the user's code on the
   operator's machines. Each says so where the user turns it on, and keeps only
-  what it needs.
+  what it needs. The webhook intake and automation part is deferred to #808.
 - Push payloads carry only a wake-up; content is fetched over the encrypted
-  channel.
+  channel. Deferred to #810.
 - Pairing a device uses a QR code with a short code to compare; each device
   can be revoked. A phone's approval is signed by its device key and bound to
   the exact action, with a nonce and a short expiry; approving on a guarded
-  host needs biometrics on the phone.
+  host needs biometrics on the phone. Deferred to #810.
 - A self-hosted deployment and the hosted one speak the same protocol; moving
   between them is a setting.

@@ -11,9 +11,9 @@ to do that on its own. Most shells do not: bash, zsh, fish before 4.0 and
 PowerShell mark nothing unless the user installs an integration script. PowerShell is the default shell on Windows, so blocks
 never appeared there.
 
-Other terminals solve this the same way. VS Code and Warp start the shell with
-a script of their own that reads the user's startup files and then adds
-prompt and command hooks. Fish 4 sends OSC 133 itself.
+A terminal can get these marks without asking the user to install anything:
+it starts the shell with a script of its own that reads the user's startup
+files and then adds prompt and command hooks. Fish 4 sends OSC 133 itself.
 
 ## Decision
 

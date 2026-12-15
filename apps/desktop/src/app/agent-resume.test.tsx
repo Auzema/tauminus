@@ -8,11 +8,13 @@ import { Root } from "./Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
+import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
+import type { TaskWorktreeView } from "@/ipc/projects.ts";
 import { SessionCommandError, type SessionClient } from "@/ipc/sessions.ts";
 
 const ID = "00112233-4455-4677-8899-aabbccddeeff";
@@ -38,6 +40,8 @@ function screenText() {
 
 async function restored({
   local = false,
+  windows = false,
+  savedFolder,
   cli = "claude-code",
   reject = false,
   transient = false,
@@ -48,6 +52,8 @@ async function restored({
   id: conversationId = ID,
 }: {
   local?: boolean;
+  windows?: boolean;
+  savedFolder?: string;
   cli?: "claude-code" | "codex";
   reject?: boolean;
   transient?: boolean;
@@ -60,12 +66,14 @@ async function restored({
   const hosts = fakeHosts();
   const { id } = (await hosts.saveHost({ label: "Work", address: "reconnect.test" })).hosts[0]!;
   const host = local ? null : id;
+  const folder = windows ? "C:\\work\\reports" : FOLDER;
   const projects = fakeProjects({
-    home: "/home/me",
-    folders: [{ host, path: FOLDER }],
+    home: windows ? "C:\\Users\\test" : "/home/me",
+    localWindows: windows,
+    folders: [{ host, path: folder }, ...(savedFolder ? [{ host, path: savedFolder }] : [])],
     hosts: () => [id],
   });
-  const { added: project } = await projects.add({ host, name: "Reports", path: FOLDER });
+  const { added: project } = await projects.add({ host, name: "Reports", path: folder });
   const sessions = fakeSessionsOver(projects);
   let finishAgent: ((code: number) => void) | undefined;
   let agentOutput: ((text: string) => void) | undefined;
@@ -85,19 +93,20 @@ async function restored({
     }
     return sessions.open(spec, size, events);
   });
-  app = new Workbench({
+  const options = {
+    ...(windows ? { preflight: new FakeInventory() } : {}),
     sessions: { ...sessions, open },
     agentSessions: fakeAgents,
     hosts,
     projects,
     runtime: fakeRuntimeClient,
-    defaultRuntime: () => "tmux",
+    defaultRuntime: () => "tmux" as const,
     vault: fakeVault(),
-    userAgent: "test",
+    userAgent: windows ? "Windows" : "test",
     storage: localStorage,
     root: document.documentElement,
     clipboard: undefined,
-  });
+  };
   const store = fakeWorkspace();
   const conversation = retained ? { conversation: { cli, id: conversationId, hostId: host } } : {};
   await store.save({
@@ -108,6 +117,7 @@ async function restored({
         title: "Report agent",
         hostId: host,
         projectId: project.id,
+        ...(windows ? { folder: savedFolder ?? folder } : {}),
         kind: "agent",
         tree: {
           kind: "pane",
@@ -132,14 +142,25 @@ async function restored({
     ],
   });
   if (transient) fakeRuntimeControls.failNextCheck("The host is temporarily unreachable.");
-  await app.hosts.load();
-  await app.projects.load();
-  await app.savedWorkspaces.restoreWorkspace(store);
-  const view = await render(<Root shell={app} />);
-  await vi.waitFor(() => expect(terminal().getStatus().kind).toBe("failed"));
+  const mount = async () => {
+    app = new Workbench(options);
+    await app.hosts.load();
+    await app.projects.load();
+    await app.savedWorkspaces.restoreWorkspace(store);
+    const view = await render(<Root shell={app} />);
+    await vi.waitFor(() => expect(terminal().getStatus().kind).toBe("failed"));
+    return view;
+  };
+  const view = await mount();
   const tab = app.workspace.activeTab!.id;
   return {
+    open,
     view,
+    reopen: async () => {
+      await view.unmount();
+      app.dispose();
+      return mount();
+    },
     resume: view.getByRole("button", { name: "Resume conversation" }),
     opened: () => open.mock.calls.map(([spec]) => spec.kind),
     host,
@@ -156,6 +177,228 @@ async function restored({
     },
   };
 }
+
+const RESCAN = "Settings > Agents & sessions > Agent CLIs > Rescan";
+const ADVICE = /Some Codex builds cannot start in supervised mode on Windows\..*Rescan/u;
+const REFUSAL = "Tauminus could not verify supervised approvals for this Codex build on Windows.";
+const PRIVATE_DETAIL = "private diagnostic from the CLI";
+
+function refuseOnce(open: Awaited<ReturnType<typeof restored>>["open"]) {
+  const requests: unknown[] = [];
+  open.mockImplementationOnce(async (spec) => {
+    if (spec.kind === "plain-agent") requests.push(spec.takeRequest?.());
+    throw new SessionCommandError({ code: "unsupported_codex_approval", message: PRIVATE_DETAIL });
+  });
+  return requests;
+}
+
+async function expectCodexRefusal(view: Awaited<ReturnType<typeof restored>>["view"]) {
+  const alert = view.getByRole("alert");
+  await expect.element(alert.getByText("Codex did not start")).toBeVisible();
+  await expect.element(alert.getByText(REFUSAL, { exact: false })).toBeVisible();
+  await expect.element(alert.getByText(RESCAN, { exact: false })).toBeVisible();
+  expect(view.getByText(/Could not start the shell/u).query()).toBeNull();
+  expect(view.getByText(PRIVATE_DETAIL, { exact: false }).query()).toBeNull();
+  return alert;
+}
+
+async function openNewTabMenu(page: Awaited<ReturnType<typeof restored>>["view"]) {
+  const menu = page.getByRole("menu", { name: "New tab on This computer" });
+  await page.getByRole("button", { name: "New tab", exact: true }).click();
+  return menu;
+}
+
+async function expectFreshCodexRetry(
+  { view, project, open, opened, store, tab, reopen }: Awaited<ReturnType<typeof restored>>,
+  openMenu: typeof openNewTabMenu,
+  task?: TaskWorktreeView,
+) {
+  const folder = task?.path ?? project.path;
+  const request = {
+    cli: "codex",
+    args: [],
+    projectId: project.id,
+    folder,
+    hostId: null,
+    executable: null,
+    ...(task && { taskCheckout: { projectId: project.id, projectPath: project.path, ...task } }),
+  };
+  const requests = refuseOnce(open);
+  const showChoices = async (page: typeof view) => {
+    const preview = vi.spyOn(app.workspace, "openPreview");
+    const menu = await openMenu(page);
+    const codex = menu.getByRole("menuitem", { name: "Codex", exact: true });
+    await expect.element(menu.getByText(folder, { exact: true })).toBeVisible();
+    await expect.element(menu).toHaveAccessibleDescription(ADVICE);
+    await expect.element(codex).toHaveAccessibleDescription(ADVICE);
+    await expect.element(menu.getByText(RESCAN, { exact: false })).toBeVisible();
+    expect(preview).not.toHaveBeenCalled();
+    expect(fakeAgents.starts).toEqual([]);
+    return codex;
+  };
+  const first = await showChoices(view);
+  expect(opened()).toEqual(["unavailable"]);
+  const saves = store.saves;
+  await first.click();
+  const alert = await expectCodexRefusal(view);
+  const guidance = task
+    ? /Task worktrees.*Choose agent/u
+    : /Check the project and working folder, then choose Codex again/u;
+  await expect.element(alert.getByText(guidance)).toBeVisible();
+  expect(terminal().spec).toMatchObject({ project: project.id, folder });
+  expect(requests).toEqual([request]);
+  const refusedTab = app.workspace.activeTab!.id;
+  expect(refusedTab).not.toBe(tab);
+  app.workspace.renameTab(refusedTab, "After launch refusal");
+  await store.close();
+  expect(store.saves).toBeGreaterThan(saves);
+  expect(store.saved?.activeTab).toBe(refusedTab);
+  const saved = store.saved?.tabs.find((item) => item.id === refusedTab);
+  expect(saved?.title).toBe("After launch refusal");
+  expect(saved).toMatchObject({ hostId: null, projectId: project.id, folder, kind: "agent" });
+  expect(saved?.tree).toEqual({
+    kind: "pane",
+    launch: { kind: "unavailable", label: "Codex", reason: "notRestorable" },
+  });
+  expect(opened()).toEqual(["unavailable", "plain-agent"]);
+  expect(fakeAgents.starts).toEqual([]);
+
+  const restoredView = await reopen();
+  expect(app.workspace.activeTab).toMatchObject({ id: refusedTab, project: project.id, folder });
+  expect(restoredView.getByRole("button", { name: "Resume conversation" }).query()).toBeNull();
+  const retry = await showChoices(restoredView);
+  expect(opened()).toEqual(["unavailable", "plain-agent", "unavailable"]);
+  await retry.click();
+  await vi.waitFor(() => expect(fakeAgents.starts).toEqual([request]));
+  expect(opened()).toEqual(["unavailable", "plain-agent", "unavailable", "plain-agent"]);
+}
+
+it("waits for explicit Codex reselection in the same project folder after restore", async () => {
+  const state = await restored({ local: true, windows: true, retained: false });
+  expect(state.opened()).toEqual(["unavailable"]);
+  await expectFreshCodexRetry(state, openNewTabMenu);
+});
+
+it("waits for explicit Codex reselection in the same task worktree after restore", async () => {
+  const state = await restored({ local: true, windows: true, retained: false });
+  const { project } = state;
+  const task = await app.projects.createWorktree(project.id, project.path, "summary");
+  expect(task.path).not.toBe(project.path);
+  expect(task.identity).toBeTruthy();
+
+  const openTaskMenu = async (page: typeof state.view) => {
+    const menu = await openNewTabMenu(page);
+    const worktrees = menu.getByRole("menuitem", { name: "Create task worktree…" });
+    await expect.element(worktrees).toBeVisible();
+    await expect.element(worktrees).not.toHaveAttribute("aria-disabled", "true");
+    await worktrees.click();
+    const dialog = page.getByRole("dialog", { name: "Task worktrees for Reports" });
+    await dialog.getByRole("button", { name: `Choose agent for ${task.branch}` }).click();
+    return menu;
+  };
+  await expectFreshCodexRetry(state, openTaskMenu, task);
+});
+
+it("keeps the saved project, folder and thread through refusal and explicit restore", async () => {
+  const savedFolder = "C:\\work\\reports\\archive";
+  const { view, resume, opened, open, project, store, tab, reopen } = await restored({
+    local: true,
+    windows: true,
+    savedFolder,
+    cli: "codex",
+    plainRemote: "plainAgentExited",
+  });
+  expect(savedFolder).not.toBe(project.path);
+  expect(store.saved?.tabs[0]?.tree).toMatchObject({ launch: { reason: "plainAgentExited" } });
+  const saves = store.saves;
+  const requests = refuseOnce(open);
+  await expect.element(resume).toHaveAccessibleDescription(ADVICE);
+  await expect.element(view.getByText(ID)).toBeVisible();
+  expect(opened()).toEqual(["unavailable"]);
+  await resume.click();
+  const alert = await expectCodexRefusal(view);
+  await expect.element(alert.getByText(ID)).toBeVisible();
+  expect(requests).toEqual([
+    {
+      hostId: null,
+      cli: "codex",
+      args: ["resume", ID],
+      projectId: project.id,
+      folder: savedFolder,
+      executable: null,
+    },
+  ]);
+  expect(app.workspace.activeTab?.id).toBe(tab);
+  expect(app.workspace.paneCount).toBe(1);
+  app.workspace.renameTab(tab, "After resume refusal");
+  await store.close();
+  expect(store.saves).toBeGreaterThan(saves);
+  expect(store.saved).toMatchObject({
+    activeTab: tab,
+    tabs: [
+      {
+        id: tab,
+        title: "After resume refusal",
+        hostId: null,
+        kind: "agent",
+        projectId: project.id,
+        folder: savedFolder,
+        tree: {
+          launch: {
+            kind: "unavailable",
+            reason: "plainAgent",
+            conversation: { cli: "codex", hostId: null, id: ID },
+          },
+        },
+      },
+    ],
+  });
+  expect(opened()).toEqual(["unavailable", "plain-agent"]);
+  expect(fakeAgents.starts).toEqual([]);
+
+  const restoredView = await reopen();
+  expect(app.workspace.activeTab).toMatchObject({
+    id: tab,
+    project: project.id,
+    folder: savedFolder,
+  });
+  expect(terminal().lostConversation).toEqual({ cli: "codex", hostId: null, id: ID });
+  const action = restoredView.getByRole("button", { name: "Resume conversation" });
+  await expect.element(action).toHaveAccessibleDescription(ADVICE);
+  await expect.element(restoredView.getByText(ID)).toBeVisible();
+  expect(opened()).toEqual(["unavailable", "plain-agent", "unavailable"]);
+  expect(fakeAgents.starts).toEqual([]);
+  await action.click();
+  await vi.waitFor(() => expect(fakeAgents.starts).toEqual(requests));
+  expect(opened()).toEqual(["unavailable", "plain-agent", "unavailable", "plain-agent"]);
+});
+
+it("leaves an ordinary refusal with similar text on the existing shell path", async () => {
+  const { view, resume, open, opened } = await restored({
+    local: true,
+    windows: true,
+    cli: "codex",
+  });
+  const message = "No verified supervised approval policy for Codex";
+  open.mockRejectedValueOnce(new SessionCommandError({ code: "launch_failed", message }));
+  await resume.click();
+  await vi.waitFor(() => expect(screenText()).toContain(message));
+  expect(view.getByText(REFUSAL, { exact: false }).query()).toBeNull();
+  expect(opened()).toEqual(["unavailable", "plain-agent", "local"]);
+});
+
+it("does not display arbitrary saved text as a thread ID", async () => {
+  const { view, resume, opened } = await restored({
+    local: true,
+    windows: true,
+    cli: "codex",
+    id: PRIVATE_DETAIL,
+  });
+  await expect.element(resume).toHaveAccessibleDescription(ADVICE);
+  expect(view.getByText(PRIVATE_DETAIL, { exact: false }).query()).toBeNull();
+  expect(opened()).toEqual(["unavailable"]);
+  expect(fakeAgents.starts).toEqual([]);
+});
 
 it("explains a non-restorable local Codex pane without offering a connection retry", async () => {
   const { view, resume, opened } = await restored({ local: true, cli: "codex", retained: false });
@@ -278,6 +521,7 @@ it("keeps an invalid Claude reference inert until clicked, then displays the cau
 
 it("restores a local Codex conversation inertly and opens its project shell when the resume command fails during startup", async () => {
   const { resume, opened, project, tab, exitAgent } = await restored({ local: true, cli: "codex" });
+  await expect.element(resume).not.toHaveAccessibleDescription(ADVICE);
   await expect.element(resume).toBeEnabled();
   expect(fakeAgents.starts).toEqual([]);
   await resume.click();

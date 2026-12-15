@@ -355,7 +355,7 @@ it("bounds and escapes oversized questions, transfer paths, and status explanati
   };
   agents.restore(agent, "codex");
   agents.report(agent, { activity: "needsInput", inputKind: "question", question });
-  await page.getByRole("button", { name: "1 need input", exact: true }).click();
+  await page.getByRole("button", { name: "1 needs input", exact: true }).click();
   const attention = page.getByRole("dialog", { name: "Needs input" });
   const questionLabel = attention.getByText(`${shownQuestion} · ${shownSession}`, { exact: true });
   await expect.element(questionLabel).toBeVisible();

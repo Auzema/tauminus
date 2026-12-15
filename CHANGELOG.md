@@ -1,0 +1,84 @@
+# Changelog
+
+All notable changes to Tauminus are recorded in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Fixed
+
+- Command-block copy waits for the clipboard write and reports a copy that
+  failed, instead of announcing a copy that left older text on the clipboard
+  ([#892](https://github.com/KKloudTarus/tauminus/pull/892)).
+- A saved pane that cannot reopen says why, and no longer blames the network
+  or offers a retry that cannot work
+  ([#894](https://github.com/KKloudTarus/tauminus/pull/894)).
+- Changes keeps per-file line counts when Git converts line endings
+  (`core.autocrlf`) ([#901](https://github.com/KKloudTarus/tauminus/pull/901)).
+- Host connection actions in Settings stay inside the pane at small window
+  sizes ([#903](https://github.com/KKloudTarus/tauminus/pull/903)).
+- Command-block hover actions fit inside the pane when the project path is
+  long ([#904](https://github.com/KKloudTarus/tauminus/pull/904)).
+- Supervised Codex on Windows explains when the profile path makes its socket
+  path too long ([#905](https://github.com/KKloudTarus/tauminus/pull/905)).
+- Git status, diff and file paging work on macOS, FreeBSD and BusyBox hosts.
+  Launches from Windows network folders that cannot be listed work, and
+  reviewed pushes to a `git://` remote no longer stall on Windows
+  ([#909](https://github.com/KKloudTarus/tauminus/pull/909)).
+- tmux keeps the full detach grace period when you switch away from a window a
+  second time ([#917](https://github.com/KKloudTarus/tauminus/pull/917)).
+- Saved workspaces restore the pane names set with Rename Pane
+  ([#918](https://github.com/KKloudTarus/tauminus/pull/918)).
+- The Broadcast paused badge stays readable beside the pane controls
+  ([#936](https://github.com/KKloudTarus/tauminus/pull/936)).
+
+## [0.1.0] - 2026-12-13
+
+The first release of the rebuilt Tauminus: a terminal and coding-agent
+workspace across your hosts, organised as Host, Project and Tab. Builds are not
+code-signed; see [docs/install.md](docs/install.md#unsigned-builds).
+
+### Added
+
+- Workspace: a Host, Project and Tab tree with an icon rail, drag to reorder,
+  tabs, split panes with maximise, named workspaces and restore on start.
+- Command palette with a shortcut editor, and a Start screen with a launch
+  choice.
+- Phone layout with the same workspace at a small window width.
+- Terminal: local shells, SSH, Telnet, serial and Mosh.
+- Automatic shell integration for bash, zsh, fish and PowerShell: command
+  blocks with exit status and run time, Ctrl+Up and Ctrl+Down (Cmd on macOS)
+  to move between commands, a sticky command header, and copying a command or
+  its output from the palette.
+- Command and file suggestions, gated clipboard access, recordings, triggers
+  and highlight rules.
+- Add host step by step with connection checks and identity verification.
+  Import from SSH config, PuTTY, MobaXterm, SecureCRT, CSV or a cloud.
+- SSH keys, certificates, agents, FIDO2, ProxyJump, ProxyCommand and proxies.
+  Sessions reconnect after network drops.
+- Host tools: hosts, keys and vaults, tunnels, two-pane file transfers, scoped
+  history and session logs.
+- tmux and Herdr session discovery and reattachment.
+- Agents: start supported coding agents, such as Codex, on this computer or a
+  saved SSH host. Saved hosts run agents in supervised mode; full access is
+  available on This computer only.
+- One Agents list with each session's status evidence. Send paths, diff lines
+  and files to an agent.
+- Task worktrees from New tab or the palette, with a review loop.
+- Project file tree and editor, Git changes, diff, stage and commit.
+- Transfers between hosts, port forwarding and a web preview of forwarded
+  ports.
+- An encrypted vault on your device for secrets, encrypted history, and no
+  account.
+- Sync, end-to-end encrypted, through a folder, a git remote or S3-compatible
+  storage.
+- Production hosts are marked. The command guard is not in this release and
+  returns with [#814](https://github.com/KKloudTarus/tauminus/issues/814).
+- Signed updates that install in place when you ask. Installers and updates
+  are served from download.kkloudtarus.net.
+
+[Unreleased]: https://github.com/KKloudTarus/tauminus/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/KKloudTarus/tauminus/releases/tag/v0.1.0

@@ -354,7 +354,7 @@ fn check_vault_user_and_jumps(app: &App<tauri::test::MockRuntime>, local: Option
     call(
         app,
         "group_save",
-        json!({"group":{"id":"vault-group","name":"Vault group","settings":{"identity":identity}}}),
+        json!({"group":{"id":"vault-group","name":"Vault group","settings":{"identity":identity,"port":2222}}}),
     )
     .unwrap();
     for (id, jumps, expected) in [
@@ -371,6 +371,8 @@ fn check_vault_user_and_jumps(app: &App<tauri::test::MockRuntime>, local: Option
             .iter()
             .find(|item| item["id"] == id)
             .unwrap();
+        // The group's port stays known while the identity supplies the user.
+        assert_eq!(host_view["sshPort"], 2222, "{host_view}");
         call(app, "link_disable", json!({"id":id,"disabled":true})).unwrap();
         let login = tauri::async_runtime::block_on(crate::ssh::login(
             &app.state::<crate::hosts::Hosts>(),

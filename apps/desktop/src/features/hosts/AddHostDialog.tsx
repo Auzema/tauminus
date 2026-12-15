@@ -65,6 +65,7 @@ import {
   authMethod,
   emptyForm,
   failureOf,
+  formEdited,
   identitiesFor,
   importedCommand,
   limitsOf,
@@ -83,6 +84,8 @@ import {
   withChoice,
   withIdentity,
   withIdentityUser,
+  withOwnPort,
+  withOwnUser,
 } from "./add-host.ts";
 import { leftMessage } from "./add-host-environment.ts";
 import { type AddedHost, useEnvironmentSteps } from "./AddHostEnvironment.tsx";
@@ -595,7 +598,7 @@ export function AddHostDialog({
     );
   }
 
-  const dirty = !added && edited(form, initial);
+  const dirty = !added && formEdited(form, initial);
   const savingImport = sshConfig.saving || fileOrCloud.saving;
   // The modes are offered on Connection, before anything was tried, and
   // never for a saved host (spec 4.4: the switch shows on step 1 only).
@@ -1095,7 +1098,10 @@ function ConnectionStep({
                 {...(inherits?.port == null && login && { placeholder: String(login.port) })}
                 value={form.port}
                 onBlur={touch("port")}
-                onChange={(e) => set({ port: e.target.value })}
+                onChange={(e) => {
+                  const port = e.target.value;
+                  setForm((f) => withOwnPort(f, port));
+                }}
               />
             )}
           </Field>
@@ -1116,7 +1122,10 @@ function ConnectionStep({
                 {...(inherits && inherits.user == null && login && { placeholder: login.user })}
                 value={form.user}
                 onBlur={touch("user")}
-                onChange={(e) => set({ user: e.target.value })}
+                onChange={(e) => {
+                  const user = e.target.value;
+                  setForm((f) => withOwnUser(f, user));
+                }}
               />
             )}
           </Field>
@@ -1354,12 +1363,6 @@ function signsHint(signs: SignsAs | undefined): string | undefined {
   const who = signs.inherited ? `${signs.name}, which this host inherits,` : signs.name;
   if (signs.locked) return `${who} is in the locked vault: a user it names signs in instead`;
   return signs.user === undefined ? undefined : `${who} signs in as ${signs.user}`;
-}
-
-/** Whether any field of the Connection form differs from how it opened. */
-function edited(form: HostForm, initial: HostForm) {
-  const was = new Map(Object.entries(initial));
-  return Object.entries(form).some(([field, value]) => was.get(field) !== value);
 }
 
 function Fieldset({

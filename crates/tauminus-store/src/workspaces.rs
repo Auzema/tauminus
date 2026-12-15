@@ -16,7 +16,7 @@ use tauminus_app::workspaces::{
     LegacyPane, LegacyPayload, LegacySkip, LegacyTree, LegacyWorkspace, PaneTreeCodec,
 };
 use tauminus_domain::workspace::{
-    Conversation, Direction, PaneLaunch, PaneTree, Transport, UnavailableReason,
+    Conversation, Direction, PaneLaunch, PaneTree, Transport, UnavailableReason, WindowRatios,
 };
 use tauminus_domain::{Encoding, Parity, SerialFlow, SerialSettings, StopBits};
 
@@ -35,6 +35,24 @@ pub struct JsonPaneTrees;
 struct TreeFile {
     version: u32,
     tree: Node,
+    #[serde(
+        default,
+        rename = "windowRatios",
+        skip_serializing_if = "WindowRatios::is_empty",
+        deserialize_with = "window_ratios"
+    )]
+    window_ratios: WindowRatios,
+}
+
+fn window_ratios<'de, D: serde::Deserializer<'de>>(input: D) -> Result<WindowRatios, D::Error> {
+    let value = Value::deserialize(input)?;
+    let Value::Object(records) = value else {
+        return Ok(WindowRatios::new());
+    };
+    Ok(records
+        .into_iter()
+        .filter_map(|(key, value)| serde_json::from_value(value).ok().map(|sizes| (key, sizes)))
+        .collect())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,9 +71,30 @@ enum Node {
             skip_serializing_if = "is_first_child"
         )]
         focused_child: u8,
+        #[serde(default, deserialize_with = "split_sizes")]
         sizes: Vec<f64>,
+        #[serde(
+            default,
+            rename = "desktopSizes",
+            deserialize_with = "split_sizes",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        desktop_sizes: Vec<f64>,
+        #[serde(
+            default,
+            rename = "phoneSizes",
+            deserialize_with = "split_sizes",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        phone_sizes: Vec<f64>,
         children: Vec<Node>,
     },
+}
+
+// A bad share is a layout fallback, never a reason to lose the tab's panes.
+// The domain repairs empty shares and checks each class independently.
+fn split_sizes<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<f64>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(input)?).unwrap_or_default())
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -181,21 +220,22 @@ fn is_first_child(index: &u8) -> bool {
 }
 
 impl PaneTreeCodec for JsonPaneTrees {
-    fn encode(&self, tree: &PaneTree) -> String {
+    fn encode_with_ratios(&self, tree: &PaneTree, ratios: &WindowRatios) -> String {
         let file = TreeFile {
             version: VERSION,
             tree: node_of(tree),
+            window_ratios: ratios.clone(),
         };
         // Only strings, numbers, and finite floats: this cannot fail.
         serde_json::to_string(&file).unwrap_or_default()
     }
 
-    fn decode(&self, text: &str) -> Result<PaneTree, String> {
+    fn decode_with_ratios(&self, text: &str) -> Result<(PaneTree, WindowRatios), String> {
         let file: TreeFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if file.version != VERSION {
             return Err(format!("version {} is not known", file.version));
         }
-        tree_of(file.tree)
+        Ok((tree_of(file.tree)?, file.window_ratios))
     }
 }
 
@@ -213,6 +253,8 @@ fn node_of(tree: &PaneTree) -> Node {
             direction,
             focused_child,
             sizes,
+            desktop_sizes,
+            phone_sizes,
             children,
         } => Node::Split {
             direction: match direction {
@@ -220,6 +262,8 @@ fn node_of(tree: &PaneTree) -> Node {
                 Direction::Column => DirectionRecord::Column,
             },
             focused_child: *focused_child,
+            desktop_sizes: desktop_sizes.clone(),
+            phone_sizes: phone_sizes.clone(),
             // A size that is not finite is written as an equal share; the
             // tree's check repairs the rest.
             sizes: sizes
@@ -319,6 +363,8 @@ fn tree_of(node: Node) -> Result<PaneTree, String> {
             direction,
             focused_child,
             sizes,
+            desktop_sizes,
+            phone_sizes,
             children,
         } => PaneTree::Split {
             direction: match direction {
@@ -327,6 +373,8 @@ fn tree_of(node: Node) -> Result<PaneTree, String> {
             },
             focused_child,
             sizes,
+            desktop_sizes,
+            phone_sizes,
             children: children
                 .into_iter()
                 .map(tree_of)

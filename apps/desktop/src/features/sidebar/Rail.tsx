@@ -30,6 +30,7 @@ import { ProjectIcon } from "@/features/hosts/ProjectIcon.tsx";
 import { TabAgentIcon } from "@/features/workspace/AgentTabStatus.tsx";
 import { orderHosts } from "@/features/hosts/reorder.ts";
 import { useOpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { inputCountLabel } from "@/features/agents/agents-list.ts";
 import type { ProjectView } from "@/ipc/index.ts";
 
 import { AgentsFlyout } from "./AgentsFlyout.tsx";
@@ -123,10 +124,7 @@ export function Rail({ shell }: RailProps) {
     shell.agentSessions?.getSnapshot(),
   );
   const needsInput = agentsSnapshot?.needsInput ?? 0;
-  const agentsLabel =
-    needsInput > 0
-      ? `Agents, ${needsInput} ${needsInput === 1 ? "needs" : "need"} input`
-      : "Agents";
+  const agentsLabel = needsInput > 0 ? `Agents, ${inputCountLabel(needsInput)}` : "Agents";
 
   const close = useCallback((refocus: boolean) => {
     const was = opener.current;

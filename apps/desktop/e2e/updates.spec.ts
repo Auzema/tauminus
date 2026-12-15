@@ -166,7 +166,7 @@ test("updates the selected host through Settings and leaves the app update pendi
   await deps.getByRole("button", { name: "Dependency host" }).click();
   await page.getByRole("option", { name: "This computer", exact: true }).click();
   const runtime = deps.getByRole("region", { name: "tmux", exact: true });
-  await expect(runtime.getByRole("status")).toHaveText("Unknown");
+  await expect(runtime.getByRole("status")).toHaveText("Not checked");
   await deps.getByRole("button", { name: "Check dependencies" }).click();
   await runtime.getByRole("button", { name: "Update", exact: true }).click();
   const review = page.getByRole("dialog", { name: "Update tmux on This computer" });

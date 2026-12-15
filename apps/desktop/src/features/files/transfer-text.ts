@@ -43,14 +43,20 @@ export function transferHostName(hosts: ReadonlyMap<string, string>, id: string)
 export function sizeText(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;
   const units = ["kB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unit = "B";
-  for (const next of units) {
-    if (value < 1000) break;
+  let value = bytes / 1000;
+  let unit = 0;
+  // The unit follows the rounded figure: 999,999 bytes is 1.0 MB, not 1000 kB.
+  while (Number(rounded(value)) >= 1000 && unit < units.length - 1) {
     value /= 1000;
-    unit = next;
+    unit += 1;
   }
-  return `${value.toFixed(value < 10 ? 1 : 0)} ${unit}`;
+  return `${rounded(value)} ${units[unit]}`;
+}
+
+/** One decimal below 10 (`9.5`), whole numbers from there (`10`, not `10.0`). */
+function rounded(value: number): string {
+  const tenths = value.toFixed(1);
+  return Number(tenths) < 10 ? tenths : value.toFixed(0);
 }
 
 /** `45 s`, `3 min 5 s`, `2 h 4 min`: the two largest units. */
@@ -101,6 +107,16 @@ export function actionsFor(
   }
 }
 
+/**
+ * Whole percent of an unfinished transfer's `done` in `total`, rounded down
+ * and held at 99%: a copy can still fail after its last byte, while the
+ * source is checked and the destination published. Only the completed state
+ * says the transfer is done.
+ */
+function shareText(done: number, total: number): string {
+  return `${Math.min(99, Math.floor((100 * done) / total))}%`;
+}
+
 /** Active, queued and paused jobs contribute their actual bytes to the summary. */
 export function queueSummary(rows: readonly TransferView[]) {
   const pending = rows.filter(
@@ -114,7 +130,7 @@ export function queueSummary(rows: readonly TransferView[]) {
   const done = pending.reduce((n, row) => n + (row.done ?? 0), 0);
   const percent =
     total > 0 && pending.every((row) => row.total !== null)
-      ? Math.min(100, Math.round((100 * done) / total)) + "%"
+      ? shareText(done, total)
       : "Progress unknown";
   const rate = active.length
     ? active.every((row) => row.speed !== null)
@@ -153,16 +169,15 @@ export function statusText(view: TransferView): string {
 }
 
 function stateText(view: TransferView): string {
-  const done = view.done ?? 0;
-  const total = view.total ?? 0;
-  const share = total > 0 ? Math.round((done / total) * 100) : 100;
   switch (view.status.kind) {
     case "queued":
       return "Queued";
     case "transferring": {
       if (view.stopping) return "Stopping";
       if (view.note !== null) return view.note;
-      const parts = [view.total && view.done !== null ? `${share}%` : "Transferring"];
+      const parts = [
+        view.total && view.done !== null ? shareText(view.done, view.total) : "Transferring",
+      ];
       if ((view.resumedFrom ?? 0) > 0) parts.push(`resumed at ${sizeText(view.resumedFrom ?? 0)}`);
       if (view.speed !== null) parts.push(`${sizeText(view.speed)}/s`);
       if (view.secondsLeft !== null) parts.push(`${durationText(view.secondsLeft)} left`);

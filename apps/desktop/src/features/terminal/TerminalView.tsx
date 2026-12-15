@@ -1,14 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
+import { CodexApprovalNote } from "@/features/agents/CodexApprovalNote.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
 import { terminalWheelZoom } from "./wheel-zoom.ts";
 import { PaneFailure } from "./PaneFailure.tsx";
-import { connectionDetail, connectionOf, runtimeIssue } from "@/features/hosts/host-status.ts";
+import {
+  connectionDetail,
+  connectionOf,
+  observedAt,
+  runtimeIssue,
+} from "@/features/hosts/host-status.ts";
+import { sizeText } from "@/features/files/transfer-text.ts";
 import type {
   CompletionState,
   LiveSessionStep,
@@ -18,10 +25,11 @@ import type {
 import { BlockLayer } from "./BlockLayer.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
-import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
+import { type ZmodemState, SETTLE } from "./zmodem.ts";
 
 interface TerminalViewProps {
   controller: TerminalController;
+  localWindows?: boolean;
   className?: string;
   onUnlockVault?: (retry: () => void) => void;
   /** Shows the review of the pane's saved host, then retries. */
@@ -46,6 +54,7 @@ const HOST_PAD = "pl-3 pr-0 pt-2";
 /** Shows a terminal. Mounting attaches it; unmounting detaches it and keeps the session. */
 export function TerminalView({
   controller,
+  localWindows,
   className,
   onUnlockVault,
   onReview,
@@ -61,6 +70,16 @@ export function TerminalView({
     controller.subscribeSpec,
     () => controller.lostConversation,
   );
+  const adviceId = useId();
+  const explainResume =
+    localWindows && conversation?.cli === "codex" && conversation.hostId === null;
+  const refusal =
+    status.kind === "failed" &&
+    status.code === "unsupported_codex_approval" &&
+    controller.spec.kind === "plain-agent" &&
+    controller.spec.hostId === null
+      ? controller.spec
+      : undefined;
   const liveSession = useSyncExternalStore(controller.subscribe, controller.getLiveSession);
   const prompt = useSyncExternalStore(controller.subscribe, controller.getPrompt);
   const pasteRequest = useSyncExternalStore(controller.subscribe, controller.getPasteRequest);
@@ -129,17 +148,23 @@ export function TerminalView({
       */}
       <div
         ref={hostRef}
-        inert={status.kind === "failed" && status.projectFolder === true}
+        inert={refusal !== undefined || (status.kind === "failed" && status.projectFolder === true)}
         className={`terminal-host box-content min-h-0 flex-1 ${HOST_PAD} pb-1`}
         style={{ minWidth: 0, contain: "strict" }}
         data-testid="terminal-host"
         {...{ [PRESS_FOCUS_ATTR]: "" }}
       />
       <BlockLayer controller={controller} area={rootRef} />
+      {explainResume && controller.resumeConversation && (
+        <div id={adviceId} className="min-h-0 overflow-auto px-3 py-1 text-xs">
+          <CodexApprovalNote conversation={conversation} />
+        </div>
+      )}
       {conversation && controller.resumeConversation && (
         <button
           type="button"
           className="tm-btn tm-btn-primary mx-2 my-1 self-start"
+          aria-describedby={explainResume ? adviceId : undefined}
           onClick={controller.resumeConversation}
         >
           Resume conversation
@@ -161,7 +186,21 @@ export function TerminalView({
           {status.code === null ? "" : ` with code ${status.code}`}
         </output>
       )}
+      {refusal && (
+        <div role="alert" className="absolute inset-0 overflow-auto bg-terminal p-4 text-sm">
+          <strong>Codex did not start</strong>
+          <CodexApprovalNote refused conversation={refusal.conversation} />
+          <p className="mt-2">
+            {refusal.conversation
+              ? "Keep this pane in your workspace. On restore, check the project folder and run mode before choosing Resume conversation."
+              : refusal.taskCheckout
+                ? "Reopen Task worktrees, check the branch and folder, then use Choose agent to select Codex."
+                : "Check the project and working folder, then choose Codex again."}
+          </p>
+        </div>
+      )}
       {status.kind === "failed" &&
+        !refusal &&
         (status.waiting === true ? (
           <HerdrWaiting
             host={controller.defaultTitle}
@@ -406,8 +445,8 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           <span className="min-w-0 flex-1 truncate">
             {state.folder === null ? "Sending" : "Receiving"} {state.name ?? "files"}
             {state.size === null
-              ? ` · ${formatBytes(state.bytes)}`
-              : ` · ${formatBytes(state.bytes)} of ${formatBytes(state.size)}`}
+              ? ` · ${sizeText(state.bytes)}`
+              : ` · ${sizeText(state.bytes)} of ${sizeText(state.size)}`}
             <span className="text-faint"> · Ctrl+C stops</span>
           </span>
           {state.size !== null && state.size > 0 && (
@@ -485,6 +524,43 @@ function names(list: string[], more: number): string {
 }
 
 /**
+ * The current time for `observedAt`, read again at local midnight and when the
+ * window comes back from sleep or the background. A view that stays mounted
+ * overnight then dates a time from the day before, as Host tools does (#956).
+ */
+function useCurrentDay(): number {
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    const untilMidnight = () => {
+      const now = new Date();
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      return midnight.getTime() - now.getTime();
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A timer that fires early, or late after sleep, reads the clock again
+    // and waits for the next midnight from there.
+    function read() {
+      const now = Date.now();
+      // Only a new day changes what `observedAt` shows.
+      setNowMs((shown) =>
+        new Date(shown).toDateString() === new Date(now).toDateString() ? shown : now,
+      );
+      clearTimeout(timer);
+      timer = setTimeout(read, untilMidnight());
+    }
+    timer = setTimeout(read, untilMidnight());
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("focus", read);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("focus", read);
+    };
+  }, []);
+  return nowMs;
+}
+
+/**
  * A cached screen and its supervised host state (spec 4.6-R6, 4.6-R7): the
  * time it was last known, and input locked until the host reconnects and
  * sends a fresh screen.
@@ -508,6 +584,7 @@ function CachedPane({
     (connection?.kind === "needsAttention" && connection.retryAtMs !== null);
   // The time this pane's own screen was last live, not the host's.
   const at = status.since;
+  const nowMs = useCurrentDay();
   if (liveSession === "offered") {
     return (
       <div
@@ -642,8 +719,8 @@ function CachedPane({
       className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
     >
       <output className="min-w-0 flex-1">
-        Cached at {new Date(at).toLocaleTimeString()}. Input is locked until the host reconnects and
-        sends a fresh screen. {notice}
+        Cached at {observedAt(at, nowMs)}. Input is locked until the host reconnects and sends a
+        fresh screen. {notice}
       </output>
       {connection && canOpen && connection.kind !== "connecting" && (
         <button

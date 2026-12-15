@@ -9,6 +9,7 @@ import { Button } from "@/design/Button.tsx";
 import { Select } from "@/design/Select.tsx";
 import { Copy, Upload } from "@/design/icons.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
+import { SessionCommandError } from "@/ipc/sessions.ts";
 import type { VaultStore } from "./vault-store.ts";
 export interface KeyTools {
   hosts: readonly HostView[];
@@ -42,6 +43,10 @@ export const PublicKey = memo(function PublicKey({
 }) {
   const [host, setHost] = useState("");
   const [state, setState] = useState<InstallState>({ kind: "idle" });
+  // Hosts that signed in and said they cannot take a key this way, as
+  // OpenSSH for Windows, with the reason. Trying again would only sign in
+  // again to hear the same.
+  const [unsupported, setUnsupported] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [prompt, setPrompt] = useState<
     { prompt: PromptKind; answer: (answer: AnswerSpec) => void } | undefined
   >();
@@ -51,7 +56,7 @@ export const PublicKey = memo(function PublicKey({
   useEffect(() => () => pending.current?.({ kind: "cancel" }), []);
   const install = () => {
     const target = tools.hosts.find((h) => h.id === host);
-    if (!target) return;
+    if (!target || unsupported.has(target.id)) return;
     setState({ kind: "busy" });
     store
       .installKey(
@@ -73,7 +78,12 @@ export const PublicKey = memo(function PublicKey({
           }),
       )
       .then(() => setState({ kind: "done", label: target.label }))
-      .catch((failure: unknown) => setState({ kind: "failed", text: messageOf(failure) }))
+      .catch((failure: unknown) => {
+        if (failure instanceof SessionCommandError && failure.code === "unsupported") {
+          setUnsupported((known) => new Map(known).set(target.id, failure.message));
+        }
+        setState({ kind: "failed", text: messageOf(failure) });
+      })
       // A prompt still shown when the install ends answers nothing now.
       .finally(() => {
         pending.current = undefined;
@@ -81,6 +91,8 @@ export const PublicKey = memo(function PublicKey({
       });
   };
   const installable = tools.hosts.filter((h) => h.protocol !== "telnet");
+  const refused = host ? unsupported.get(host) : undefined;
+  const reason = host ? refused : "Choose a saved host first";
   return (
     <div className="tm-keys-pub">
       <div className="tm-keys-head">
@@ -104,9 +116,9 @@ export const PublicKey = memo(function PublicKey({
         />
         <Button
           icon={<Upload />}
-          disabled={!host || state.kind === "busy"}
+          disabled={!host || refused !== undefined || state.kind === "busy"}
           busy={state.kind === "busy"}
-          {...(!host ? { reason: "Choose a saved host first" } : {})}
+          {...(reason === undefined ? {} : { reason })}
           onClick={install}
         >
           {state.kind === "busy" ? "Installing…" : "Install on host"}

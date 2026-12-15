@@ -18,6 +18,7 @@ import type {
 } from "@/ipc/index.ts";
 
 import type { LayoutNode, PaneId, Template } from "./layout.ts";
+import type { NamedSplits } from "./pane-ratios.ts";
 import { HOME_PROJECT, type WorkspaceSnapshot } from "./workspace.ts";
 
 /** How a pane was launched, as the backend keeps it. O(1). */
@@ -90,6 +91,7 @@ function treeOf(
   session: (pane: PaneId) => string | undefined,
   seen: Map<string, PaneLaunchSpec>,
   isFocused: (pane: PaneId, session: string | undefined) => boolean,
+  named?: NamedSplits,
 ): { tree: PaneTreeSpec; focused: boolean } | undefined {
   if (root.kind === "pane") {
     const key = session(root.id);
@@ -119,23 +121,22 @@ function treeOf(
     };
   }
   const kept = root.children.flatMap((child, index) => {
-    const saved = treeOf(child, launch, nameOf, session, seen, isFocused);
-    return saved ? [{ ...saved, size: root.sizes[index] ?? 1 }] : [];
+    const saved = treeOf(child, launch, nameOf, session, seen, isFocused, named);
+    return saved ? [{ ...saved, index }] : [];
   });
   if (kept.length === 0) return undefined;
   const [only] = kept;
   if (kept.length === 1 && only) return only;
   const focusedChild = kept.findIndex((child) => child.focused);
-  return {
-    focused: focusedChild >= 0,
-    tree: {
-      kind: "split",
-      direction: root.direction,
-      sizes: kept.map((k) => k.size),
-      children: kept.map((k) => k.tree),
-      ...(focusedChild > 0 ? { focusedChild } : {}),
-    },
+  const tree: PaneTreeSpec = {
+    kind: "split",
+    direction: root.direction,
+    sizes: kept.map((k) => root.sizes[k.index] ?? 1),
+    children: kept.map((k) => k.tree),
+    ...(focusedChild > 0 ? { focusedChild } : {}),
   };
+  named?.set(root, { tree, indices: kept.map((k) => k.index) });
+  return { tree, focused: focusedChild >= 0 };
 }
 
 /**
@@ -149,6 +150,7 @@ export function workspaceSpecOf(
   specOf: (pane: PaneId) => SessionSpec | undefined,
   detachedOf: (pane: PaneId) => boolean = () => false,
   nameOf: (pane: PaneId) => string | undefined = () => undefined,
+  named?: NamedSplits,
 ): WorkspaceSpec {
   const tabs = snapshot.tabs;
   const active = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
@@ -189,6 +191,7 @@ export function workspaceSpecOf(
                   new Map(),
                   (pane, session) =>
                     pane === tab.focused || (session !== undefined && session === focusedSession),
+                  named,
                 )?.tree ?? { kind: "pane", launch: { kind: "local" } }),
       };
     }),

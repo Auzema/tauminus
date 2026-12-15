@@ -1,6 +1,6 @@
 # ADR 0020: Highlight sets and triggers
 
-- Status: accepted
+- Status: accepted, amended 2026-12-14 (the guard's check of a trigger Send is deferred to #814)
 - Date: 2026-10-23
 
 ## Context
@@ -140,3 +140,12 @@ characters that change how text reads unseen are dropped.
 - A trigger fires only on output that arrives while the pane is open, not
   on what it showed before, and a line wrapped across more than 512 rows
   is read from its last 512.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-14. Issue #815 (PR #818) took the prod guard out of the
+first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back. Until then a
+trigger's Send is typed through `TerminalController.type` with no guard
+question and no check when the rule fires. It still enters the history, is
+not broadcast, and keeps its rate limit and the prompt and full-screen
+checks.
