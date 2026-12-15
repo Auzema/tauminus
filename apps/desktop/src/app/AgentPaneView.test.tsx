@@ -208,8 +208,7 @@ it("keeps Find in terminal out of a pane while it shows Chat", async () => {
   expect(controller.find.state.open).toBe(false);
   await f.view.getByRole("button", { name: "Raw CLI", exact: true }).click();
   await vi.waitUntil(
-    () =>
-      f.app.chat.snapshot(f.pane)?.view === "cli" && controller.terminal.textarea?.isConnected,
+    () => f.app.chat.snapshot(f.pane)?.view === "cli" && controller.terminal.textarea?.isConnected,
   );
   // The returned terminal opens without a find bar to take its keys.
   expect(controller.find.state.open).toBe(false);
