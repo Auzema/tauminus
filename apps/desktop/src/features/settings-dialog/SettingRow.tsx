@@ -215,7 +215,9 @@ export function SettingRow({
         </p>
         <p id={noteId} className="tm-set-meta">
           {source ? (
-            <span className={view.source === "host" ? "tm-set-over" : undefined}>{view.source === "host" ? source : t(source)}</span>
+            <span className={view.source === "host" ? "tm-set-over" : undefined}>
+              {view.source === "host" ? source : t(source)}
+            </span>
           ) : null}
           <span>
             {t(

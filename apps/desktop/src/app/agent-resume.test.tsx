@@ -31,6 +31,8 @@ beforeEach(() => {
 afterEach(() => app?.dispose());
 
 const terminal = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
+/** Advances the fake clock by `n` minutes. */
+const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
 
 function screenText() {
   const buffer = terminal().terminal.buffer.active;
@@ -653,7 +655,6 @@ it("sleeps a finished agent off screen and resumes its conversation when shown",
   if (spec.kind !== "plain-agent" || !spec.key) throw new Error("Expected the resumed agent key");
   const key = spec.key;
   fakeAgents.report(key, { source: "hook", activity: "idle", result: "completed" });
-  const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
     // On screen it stays awake, however long it is quiet.

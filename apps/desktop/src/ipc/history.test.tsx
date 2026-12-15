@@ -300,7 +300,7 @@ describe("History on session exit", () => {
         { wrapped: false, echo: false },
         { wrapped: true, echo: false },
         { wrapped: true, echo: true },
-      ].map((options) => ({ kind, ...options })),
+      ].map(({ wrapped, echo }) => ({ kind, wrapped, echo })),
     ),
   )(
     "keeps a hidden login's result at the next unmarked $kind prompt (wrap $wrapped, copy $echo)",

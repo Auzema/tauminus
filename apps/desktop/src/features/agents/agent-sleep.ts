@@ -83,7 +83,10 @@ export class AgentSleep {
       live.add(terminal);
       const spec = terminal.spec;
       if (spec.kind === "plain-agent" && !this.#watched.has(terminal)) {
-        this.#watched.set(terminal, terminal.subscribe(() => this.#poke()));
+        this.#watched.set(
+          terminal,
+          terminal.subscribe(() => this.#poke()),
+        );
       }
       if (terminal.sleeping) {
         if (terminal.watched && terminal.lostConversation) this.#resume(terminal, pane);

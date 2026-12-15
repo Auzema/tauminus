@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Terminal } from "@xterm/headless";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -64,6 +65,25 @@ describe("parts of a kept output", () => {
     parts.add(bytes("a\n".repeat(PART_ROWS)));
     parts.add({ kind: "end", exit: null, cut: false });
     expect(parts.parts).toHaveLength(1);
+  });
+
+  // A line feed or index after the last column brings the cursor back to
+  // it: the next character does not wrap, and the one after it does.
+  it.each([
+    ["a line feed", "\n"],
+    ["a line feed inside a sequence", "\u001b[\n0m"],
+    ["an index", "\u001bD"],
+    ["a C1 index", "\u0084"],
+  ])("count the rows the terminal draws for %s after a full row", async (_, feed) => {
+    const text = `${`abcd${feed}xy${feed}`.repeat(50)}y`;
+    const parts = new Parts();
+    parts.add({ kind: "begin", cols: 4, rows: 10 });
+    parts.add(bytes(text));
+    const term = new Terminal({ cols: 4, rows: 10, scrollback: 1000, allowProposedApi: true });
+    await new Promise<void>((done) => term.write(text, done));
+    const { baseY, cursorY } = term.buffer.active;
+    term.dispose();
+    expect(parts.parts[0]?.rows).toBe(baseY + cursorY);
   });
 
   it("end by the rows a long line wraps to at a narrow width", () => {

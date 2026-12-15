@@ -194,7 +194,7 @@ describe("Quick connect", () => {
       const cleared = applyQuick(form, blank);
       expect(cleared).toMatchObject({ quick: blank, host: "server", user: "", port: "22" });
       expect(validate(cleared).port).toBeUndefined();
-      expect(toInput(cleared).settings.port).toBe(22);
+      expect(toInput(cleared).settings?.port).toBe(22);
     }
   });
 
@@ -204,7 +204,7 @@ describe("Quick connect", () => {
     const typed = withOwnUser(withOwnPort(withOwnPort(named, "2200"), "2222"), "root");
     const dropped = applyQuick(typed, "server");
     expect(dropped).toMatchObject({ user: "root", port: "2222" });
-    expect(toInput(dropped).settings.port).toBe(2222);
+    expect(toInput(dropped).settings?.port).toBe(2222);
     expect(applyQuick(typed, "")).toMatchObject({ user: "root", port: "2222" });
   });
 

@@ -827,7 +827,11 @@ export function fakeSettings(
       run(() => {
         const members = definitions.filter((d) => d.group === group);
         if (members.length === 0) throw new Error(`no group ${group}`);
-        if (host !== undefined) reachable(host, members.map((def) => def.id));
+        if (host !== undefined)
+          reachable(
+            host,
+            members.map((def) => def.id),
+          );
         for (const def of members) {
           if (host === undefined) delete state.app[def.id];
           else if (def.host) delete state.hosts[host]?.[def.id];

@@ -515,12 +515,12 @@ describe("CommandRecorder", () => {
     },
   );
 
-  it.each([true, false])("includes safe output without a newline or D on exit (C %s)", (marked) => {
+  it.each([true, false])("includes safe output without a newline or D on exit (C %s)", (withC) => {
     const { screen, recorder, recorded, type } = setup();
     type("exec printf last");
     recorder.input("\r");
     screen.print("\n");
-    if (marked) recorder.shellMark("C");
+    if (withC) recorder.shellMark("C");
     screen.print("first\nlast");
     recorder.flush("exit");
     expect(recorded).toMatchObject([

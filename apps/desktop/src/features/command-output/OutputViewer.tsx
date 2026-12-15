@@ -243,7 +243,7 @@ export function OutputViewer({
       settled = true;
       setShown({
         kind: "ready",
-        complete: ended === true,
+        complete: ended,
         exit,
         // Its first row went with the scrollback's bound.
         clipped: start?.isDisposed ?? false,
