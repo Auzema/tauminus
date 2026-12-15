@@ -633,7 +633,7 @@ describe("Needs input", () => {
       app.tree.collapseAll();
       const revealed: string[] = [];
       const off = app.tree.onReveal((id) => revealed.push(id));
-      await page.getByRole("button", { name: "1 need input", exact: true }).click();
+      await page.getByRole("button", { name: "1 needs input", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Needs input", exact: true });
       const row = dialog.getByRole("button", { name: /Codex.*Ops on dev/ });
       await expect.element(row).toBeVisible();
@@ -654,7 +654,7 @@ describe("Needs input", () => {
       // Start covers an already active destination, so selecting the tab again cannot dismiss it.
       expect(app.commands.run("app.startScreen")).toEqual({ status: "ran" });
       await expect.element(page.getByRole("tree")).not.toBeInTheDocument();
-      await page.getByRole("button", { name: "1 need input", exact: true }).click();
+      await page.getByRole("button", { name: "1 needs input", exact: true }).click();
       await expect.element(row).toHaveFocus();
       await userEvent.keyboard("{Enter}");
       await expect.element(dialog).not.toBeInTheDocument();
@@ -1129,7 +1129,7 @@ describe("opening a plain agent's row", () => {
     await expect.poll(() => app.tabNames.nameOf(agentTab)).toBe("cmd");
     await expectName("claude");
 
-    await page.getByRole("button", { name: "1 need input", exact: true }).click();
+    await page.getByRole("button", { name: "1 needs input", exact: true }).click();
     const flyout = page.getByRole("dialog", { name: "Needs input", exact: true });
     await expect.element(flyout.getByText("Claude Code · claude", { exact: true })).toBeVisible();
     app.workspace.terminal(pane)!.terminal.write("\u001b]0;Review parser\u0007");
@@ -1222,7 +1222,7 @@ describe("opening a plain agent's row", () => {
     await expect
       .element(region().getByRole("button", { name: "Actions for Release" }))
       .toBeInTheDocument();
-    await page.getByRole("button", { name: "1 need input", exact: true }).click();
+    await page.getByRole("button", { name: "1 needs input", exact: true }).click();
     const flyout = page.getByRole("dialog", { name: "Needs input", exact: true });
     await flyout.getByRole("button", { name: /Claude Code · Release/u }).click();
     await expect.element(flyout).not.toBeInTheDocument();

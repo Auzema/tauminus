@@ -43,6 +43,10 @@ it("announces the Needs input count and keeps a toast above a growing status bar
   expect(agents.element().querySelector(".tm-phone-count")?.textContent).toBe("2");
   await agents.click();
   expect(pick).toHaveBeenCalledWith("Agents");
+  await view.rerender(frame(1, ["First action"]));
+  await expect
+    .element(view.getByRole("button", { name: "Agents, 1 needs input" }))
+    .toBeInTheDocument();
   await view.getByRole("button", { name: "Show notice" }).click();
   await expect.element(view.getByText("Save failed", { exact: true })).toBeVisible();
   const footer = view.getByRole("contentinfo", { name: "Status bar" }).element();
