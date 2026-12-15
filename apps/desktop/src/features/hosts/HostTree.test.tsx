@@ -136,6 +136,7 @@ function savedView(label: string, address: string, user: string): HostView {
       identityFiles: [],
       identitiesOnly: false,
     },
+    sshPort: 22,
     problem: null,
     forwardsAgent: false,
     forwards: [],

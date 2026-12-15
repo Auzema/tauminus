@@ -78,6 +78,7 @@ function saved(settings: HostView["settings"] = {}): HostView {
     tags: ["linux"],
     settings,
     target: null,
+    sshPort: 22,
     problem: null,
     forwardsAgent: false,
     forwards: [],

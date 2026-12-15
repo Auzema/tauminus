@@ -2838,6 +2838,11 @@ export type HostView = {
 	 *  when this is null. A problem prevents opening the terminal.
 	 */
 	target: SshTargetSpec | null,
+	/**
+	 *  The SSH port the host connects on: its own, else the nearest group's,
+	 *  else 22. Known even when `target` is null.
+	 */
+	sshPort: number,
 	problem: string | null,
 	/**  The agent is forwarded, by the host's setting or a group's. */
 	forwardsAgent: boolean,

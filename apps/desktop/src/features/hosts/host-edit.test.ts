@@ -502,6 +502,7 @@ const savedHost = (settings: HostView["settings"], extra: Partial<HostView> = {}
   notes: "",
   favourite: false,
   target: null,
+  sshPort: 22,
   problem: null,
   forwardsAgent: false,
   forwards: [],

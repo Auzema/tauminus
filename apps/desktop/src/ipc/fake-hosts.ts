@@ -151,7 +151,7 @@ function previewTransport(route: SettingsSpec["route"]): string | null {
 
 export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly string[] } {
   let groups: GroupView[] = [];
-  let hosts: Omit<HostView, "target" | "problem" | "forwardsAgent">[] = [];
+  let hosts: Omit<HostView, "target" | "sshPort" | "problem" | "forwardsAgent">[] = [];
   let order: string[] = readStoredOrder(storage);
   let next = 1;
   const id = () => `id${next++}`;
@@ -332,13 +332,14 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
   };
   const list = (): Omit<HostsView, "revision"> => ({
     groups: structuredClone(groups),
-    hosts: fallbackHosts().map((h) =>
-      Object.assign(structuredClone(h), {
+    hosts: fallbackHosts().map((h) => {
+      const port = nearest(h.group, h.settings.port, "port") ?? 22;
+      return Object.assign(structuredClone(h), {
         target: {
           destination: {
             user: nearest(h.group, h.settings.user, "user") ?? ME,
             host: h.address,
-            port: nearest(h.group, h.settings.port, "port") ?? 22,
+            port,
           },
           jumps: [],
           route: { kind: "direct" as const },
@@ -346,10 +347,11 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
           identityFiles: [],
           identitiesOnly: false,
         },
+        sshPort: port,
         problem: null,
         forwardsAgent: forwardsAgent(h),
-      }),
-    ),
+      });
+    }),
     order: [...order],
   });
 
