@@ -13,7 +13,6 @@ const PROMPT_COLUMNS: u16 = 4;
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
 const INLINE_LIMIT: usize = 800;
-const MAX_EDITORS: usize = 8;
 
 #[derive(Clone, Default)]
 struct Paste {
@@ -29,7 +28,7 @@ fn has_text(symbols: &str) -> bool {
         .is_empty()
 }
 
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone)]
 struct ClippedPrefix {
     nonblank: bool,
     line_columns: Option<usize>,
@@ -90,24 +89,49 @@ fn edit_symbol(ch: char) -> char {
     }
 }
 
+// The fewest and most cells a representative glyph can take. An ambiguous
+// glyph takes one cell or two. Compound clusters have no exact measure.
+fn glyph_cells(glyph: &str) -> Option<(usize, usize)> {
+    match glyph {
+        "中" | "😀" | "가" | "각" => Some((2, 2)),
+        _ if glyph.is_ascii() => Some((1, 1)),
+        "é" | "©" => Some((1, 2)),
+        _ => None,
+    }
+}
+
+// The rows a line takes when every glyph has its widest measure. Narrower
+// glyphs never need more rows: greedy wrapping starts each row no earlier.
+fn widest_rows(line: &str, width: usize) -> Option<usize> {
+    let mut rows = 0;
+    let mut used = width;
+    for glyph in line.graphemes(true) {
+        let (_, most) = glyph_cells(glyph)?;
+        if most > width {
+            return None;
+        }
+        if used + most > width {
+            rows += 1;
+            used = 0;
+        }
+        used += most;
+    }
+    Some(rows)
+}
+
 // Scan at most DRAFT_WINDOW bytes. Include the glyph under the cursor: a wide
 // glyph can wrap with one free cell. At line end there is no next glyph to
-// start a new row. An ambiguous glyph takes one cell or two, so keep every
-// row start those widths allow, each with its range of used columns.
-fn wrapped_row_starts(line: &str, cursor: usize, width: usize) -> Option<Vec<usize>> {
+// start a new row. Keep every row start the possible glyph widths allow,
+// each with its range of used columns. The row is known only when all of
+// them agree.
+fn wrapped_row_start(line: &str, cursor: usize, width: usize) -> Option<usize> {
     // (row start, fewest used columns, most used columns)
     let mut rows: Vec<(usize, usize, usize)> = vec![(0, 0, 0)];
     for (at, glyph) in line.grapheme_indices(true) {
         if at > cursor {
             break;
         }
-        let (least, most) = match glyph {
-            "中" | "😀" | "가" | "각" => (2, 2),
-            _ if glyph.is_ascii() => (1, 1),
-            "é" | "©" => (1, 2),
-            // Compound clusters have no exact measure.
-            _ => return None,
-        };
+        let (least, most) = glyph_cells(glyph)?;
         if most > width {
             return None;
         }
@@ -124,7 +148,10 @@ fn wrapped_row_starts(line: &str, cursor: usize, width: usize) -> Option<Vec<usi
             rows.push((at, least.max(width + 1 - fullest), most));
         }
     }
-    Some(rows.into_iter().map(|(start, _, _)| start).collect())
+    match rows.as_slice() {
+        [(row, _, _)] => Some(*row),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -137,26 +164,41 @@ enum CursorState {
     SingleLineAnchor,
 }
 
-// One state of the CLI's editor that the keys so far allow.
-#[derive(Clone, Default, Eq, PartialEq)]
-struct Editor {
+#[derive(Clone, Default)]
+pub(super) struct RawDraft {
     symbols: String,
     cursor: usize,
     cursor_state: CursorState,
     left_edge: Option<ClippedPrefix>,
     right_nonblank: Option<bool>,
+    // The cursor is at the end of the last line, whose text is a prefix of
+    // the kept one and takes at most this many rows. Set when a Ctrl+U row
+    // start depends on glyph widths.
+    tail_rows: Option<usize>,
+    size: TerminalSize,
+    submissions: u64,
+    application_cursor: bool,
+    marker: usize,
+    paste: Option<Paste>,
 }
 
-impl Editor {
-    fn lost(nonblank: bool) -> Self {
+impl RawDraft {
+    pub(super) fn new(size: TerminalSize) -> Self {
         Self {
-            left_edge: Some(ClippedPrefix {
-                nonblank,
-                line_columns: None,
-            }),
-            right_nonblank: Some(nonblank),
+            size,
             ..Self::default()
         }
+    }
+
+    pub(super) fn resize(&mut self, size: TerminalSize) {
+        if size.cols() != self.size.cols() {
+            self.drop_tail();
+        }
+        self.size = size;
+    }
+
+    pub(super) fn forget_prefix(&mut self) {
+        self.lose_position(true);
     }
 
     fn nonblank(&self) -> bool {
@@ -166,7 +208,65 @@ impl Editor {
     }
 
     fn lose_position(&mut self, nonblank: bool) {
-        *self = Self::lost(nonblank);
+        self.symbols.clear();
+        self.cursor = 0;
+        self.cursor_state = CursorState::Exact;
+        self.left_edge = Some(ClippedPrefix {
+            nonblank,
+            line_columns: None,
+        });
+        self.right_nonblank = Some(nonblank);
+        self.tail_rows = None;
+        self.application_cursor = false;
+    }
+
+    // Only row deletions and Enter keep the row bound. Other edits fall back
+    // to a lost position, nonblank if the kept line has text.
+    fn drop_tail(&mut self) {
+        if self.tail_rows.take().is_some() {
+            self.lose_position(self.nonblank());
+        }
+    }
+
+    // Ctrl+U at the end of the line deletes its last row, whatever the glyph
+    // widths are. Once no row can remain, the line is known to be empty.
+    fn delete_tail_row(&mut self, rows: usize) {
+        if rows > 1 {
+            self.tail_rows = Some(rows - 1);
+            return;
+        }
+        let start = self.symbols.rfind('\n').map_or(0, |at| at + 1);
+        self.symbols.truncate(start);
+        self.cursor = start;
+        self.tail_rows = None;
+    }
+
+    // The most rows the cursor's line can take, when the cursor is at its end
+    // and both of its edges are known.
+    fn widest_line_rows(&self) -> Option<usize> {
+        if self.cursor != self.symbols.len() || self.right_nonblank.is_some() {
+            return None;
+        }
+        let start = match self.symbols.rfind('\n') {
+            Some(at) => at + 1,
+            None if self
+                .left_edge
+                .as_ref()
+                .is_none_or(|edge| edge.line_columns == Some(0)) =>
+            {
+                0
+            }
+            None => return None,
+        };
+        widest_rows(&self.symbols[start..], self.row_width()?).filter(|&rows| rows > 0)
+    }
+
+    fn row_width(&self) -> Option<usize> {
+        self.size
+            .cols()
+            .checked_sub(PROMPT_COLUMNS)
+            .map(usize::from)
+            .filter(|&width| width != 0)
     }
 
     fn discard_unresolved_home(&mut self) {
@@ -175,8 +275,10 @@ impl Editor {
         }
     }
 
-    fn insert(&mut self, symbol: char) {
+    fn insert(&mut self, ch: char) {
+        self.drop_tail();
         self.discard_unresolved_home();
+        let symbol = edit_symbol(ch);
         if self.symbols.len() + symbol.len_utf8() > DRAFT_WINDOW {
             // Drop distant whole graphemes on either side. Leave room for new
             // input without losing the edit immediately next to the cursor.
@@ -215,13 +317,15 @@ impl Editor {
 
     fn arrow(&mut self, action: char) {
         match action {
-            _ if self.cursor_state == CursorState::SingleLineAnchor => {}
+            'C' | 'D' if self.cursor_state == CursorState::SingleLineAnchor => {}
             'D' => self.left(false),
-            _ => self.right(),
+            'C' => self.right(),
+            _ => self.forget_prefix(),
         }
     }
 
     fn left(&mut self, erase: bool) {
+        self.drop_tail();
         self.discard_unresolved_home();
         if let Some((at, _)) = self.symbols[..self.cursor]
             .grapheme_indices(true)
@@ -237,6 +341,7 @@ impl Editor {
     }
 
     fn right(&mut self) {
+        self.drop_tail();
         self.discard_unresolved_home();
         if let Some(next) = self.symbols[self.cursor..].graphemes(true).next() {
             self.cursor += next.len();
@@ -245,9 +350,7 @@ impl Editor {
         }
     }
 
-    // Every cursor position the edit can leave. A row start that depends on
-    // ambiguous glyph widths gives one position for each width.
-    fn edit_targets(&self, end: bool, width: Option<usize>) -> Option<Vec<usize>> {
+    fn edit_target(&self, end: bool) -> Option<usize> {
         let limit = match self.symbols[self.cursor..].find('\n') {
             Some(offset) => self.cursor + offset,
             None if self.right_nonblank.is_some() => return None,
@@ -256,10 +359,10 @@ impl Editor {
         // Ctrl+E crosses soft wraps. A known line end needs no estimate of
         // glyph widths or of the columns clipped off the left edge.
         if end {
-            return Some(vec![limit]);
+            return Some(limit);
         }
         // Ctrl+A and Ctrl+U depend on the current visual row.
-        let width = width?;
+        let width = self.row_width()?;
         let (start, clipped) = if let Some(at) = self.symbols[..self.cursor].rfind('\n') {
             (at + 1, 0)
         } else {
@@ -276,10 +379,9 @@ impl Editor {
             }
             let upper: usize = line.chars().map(|ch| 1 + usize::from(!ch.is_ascii())).sum();
             if upper <= width {
-                return Some(vec![start]);
+                return Some(start);
             }
-            let starts = wrapped_row_starts(line, self.cursor - start, width)?;
-            return Some(starts.into_iter().map(|at| start + at).collect());
+            return wrapped_row_start(line, self.cursor - start, width).map(|at| start + at);
         }
         let offset = clipped.checked_add(self.cursor - start)?;
         let column = if self.cursor == limit && offset != 0 {
@@ -287,158 +389,34 @@ impl Editor {
         } else {
             offset % width
         };
-        self.cursor.checked_sub(column).map(|at| vec![at])
+        self.cursor.checked_sub(column)
     }
 
-    // A deletion from more than one possible row start adds an editor for
-    // each start after the first to `forks`.
-    fn edit_row(&mut self, byte: u8, width: Option<usize>, forks: &mut Vec<Self>) {
-        let target = match self.edit_targets(byte == 0x05, width).as_deref() {
-            Some([target]) => *target,
-            Some([first, others @ ..]) if byte == 0x15 => {
-                for &start in others {
-                    let mut fork = self.clone();
-                    fork.symbols.drain(start..fork.cursor);
-                    fork.cursor = start;
-                    forks.push(fork);
-                }
-                *first
-            }
-            _ => {
-                if byte == 0x01 && self.edit_targets(true, width).is_some() {
-                    // Classify once. Only Ctrl+E restores an exact cursor position.
-                    self.cursor_state = if self.left_edge.is_none()
-                        && self.right_nonblank.is_none()
-                        && !self.symbols.contains('\n')
-                    {
-                        CursorState::SingleLineAnchor
-                    } else {
-                        CursorState::LineAnchor
-                    };
+    fn edit_row(&mut self, byte: u8) {
+        let Some(target) = self.edit_target(byte == 0x05) else {
+            if byte == 0x01 && self.edit_target(true).is_some() {
+                // Classify once. Only Ctrl+E restores an exact cursor position.
+                self.cursor_state = if self.left_edge.is_none()
+                    && self.right_nonblank.is_none()
+                    && !self.symbols.contains('\n')
+                {
+                    CursorState::SingleLineAnchor
                 } else {
-                    self.lose_position(self.nonblank());
-                }
-                return;
+                    CursorState::LineAnchor
+                };
+            } else if byte == 0x15
+                && let Some(rows) = self.widest_line_rows()
+            {
+                self.delete_tail_row(rows);
+            } else {
+                self.lose_position(self.nonblank());
             }
+            return;
         };
         if byte == 0x15 {
             self.symbols.drain(target..self.cursor);
         }
         self.cursor = target;
-    }
-
-    // Applies Enter, a line feed or a row edit. Returns whether Enter submitted.
-    fn control(&mut self, byte: u8, width: Option<usize>, forks: &mut Vec<Self>) -> bool {
-        match byte {
-            0x01 if self.cursor_state != CursorState::Exact => return false,
-            0x05 => self.cursor_state = CursorState::Exact,
-            _ => self.discard_unresolved_home(),
-        }
-        match byte {
-            b'\r' if self.symbols[..self.cursor].ends_with('\\') => {
-                self.symbols
-                    .replace_range(self.cursor - 1..self.cursor, "\n");
-            }
-            b'\r' => {
-                // The CLI leaves an empty or whitespace-only draft in its editor.
-                // A gap in our bounded window may still contain submitted text.
-                // Claude also treats U+FEFF as blank. Keep its editing boundary
-                // in the draft until Enter, so cursor movement still sees it.
-                if self.nonblank() {
-                    *self = Self::default();
-                    return true;
-                }
-            }
-            b'\n' => self.insert('\n'),
-            0x08 => self.left(true),
-            _ => self.edit_row(byte, width, forks),
-        }
-        false
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct RawDraft {
-    // Usually one. A row deletion whose start depends on ambiguous glyph
-    // widths keeps an editor for each start until later keys merge them.
-    editors: Vec<Editor>,
-    size: TerminalSize,
-    submissions: u64,
-    application_cursor: bool,
-    marker: usize,
-    paste: Option<Paste>,
-}
-
-impl Default for RawDraft {
-    fn default() -> Self {
-        Self {
-            editors: vec![Editor::default()],
-            size: TerminalSize::default(),
-            submissions: 0,
-            application_cursor: false,
-            marker: 0,
-            paste: None,
-        }
-    }
-}
-
-impl RawDraft {
-    pub(super) fn new(size: TerminalSize) -> Self {
-        Self {
-            size,
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn resize(&mut self, size: TerminalSize) {
-        self.size = size;
-    }
-
-    pub(super) fn forget_prefix(&mut self) {
-        self.editors = vec![Editor::lost(true)];
-        self.application_cursor = false;
-    }
-
-    fn row_width(&self) -> Option<usize> {
-        self.size
-            .cols()
-            .checked_sub(PROMPT_COLUMNS)
-            .map(usize::from)
-            .filter(|&width| width != 0)
-    }
-
-    // Merge equal editors. Past MAX_EDITORS, keep only whether any is nonblank.
-    fn settle(&mut self) {
-        if self.editors.len() > 1 {
-            let mut kept: Vec<Editor> = Vec::with_capacity(self.editors.len());
-            for editor in std::mem::take(&mut self.editors) {
-                if !kept.contains(&editor) {
-                    kept.push(editor);
-                }
-            }
-            self.editors = kept;
-        }
-        if self.editors.len() > MAX_EDITORS {
-            let nonblank = self.editors.iter().any(Editor::nonblank);
-            self.editors = vec![Editor::lost(nonblank)];
-        }
-    }
-
-    fn insert(&mut self, ch: char) {
-        let symbol = edit_symbol(ch);
-        for editor in &mut self.editors {
-            editor.insert(symbol);
-        }
-    }
-
-    fn arrow(&mut self, action: char) {
-        if matches!(action, 'C' | 'D') {
-            for editor in &mut self.editors {
-                editor.arrow(action);
-            }
-        } else {
-            self.forget_prefix();
-        }
     }
 
     pub(super) fn pasting(&self) -> bool {
@@ -549,13 +527,10 @@ impl vte::Perform for RawDraft {
         if std::mem::take(&mut self.application_cursor) {
             self.arrow(ch);
         } else if ch == '\x7f' {
-            for editor in &mut self.editors {
-                editor.left(true);
-            }
+            self.left(true);
         } else {
             self.insert(ch);
         }
-        self.settle();
     }
 
     fn execute(&mut self, byte: u8) {
@@ -563,21 +538,58 @@ impl vte::Perform for RawDraft {
             return;
         }
         self.application_cursor = false;
-        if !matches!(byte, b'\r' | b'\n' | 0x01 | 0x05 | 0x08 | 0x15) {
-            self.forget_prefix();
-            return;
+        if let Some(rows) = self.tail_rows {
+            match byte {
+                0x15 => {
+                    self.delete_tail_row(rows);
+                    return;
+                }
+                b'\r' => {
+                    // The real line may be shorter than the kept one, so a
+                    // trailing backslash proves nothing. Any text submits.
+                    if self.nonblank() {
+                        self.submissions += 1;
+                        self.symbols.clear();
+                        self.cursor = 0;
+                        self.left_edge = None;
+                        self.right_nonblank = None;
+                        self.tail_rows = None;
+                    }
+                    return;
+                }
+                // The cursor is already at the line end.
+                0x05 => return,
+                _ => self.drop_tail(),
+            }
         }
-        let width = self.row_width();
-        let mut forks = Vec::new();
-        let mut submitted = false;
-        for editor in &mut self.editors {
-            submitted |= editor.control(byte, width, &mut forks);
+        match byte {
+            0x01 if self.cursor_state != CursorState::Exact => return,
+            0x05 => self.cursor_state = CursorState::Exact,
+            _ => self.discard_unresolved_home(),
         }
-        // Count Enter when any possible draft held text: a real turn must
-        // hold notes until its Stop.
-        self.submissions += u64::from(submitted);
-        self.editors.append(&mut forks);
-        self.settle();
+        match byte {
+            b'\r' if self.symbols[..self.cursor].ends_with('\\') => {
+                self.symbols
+                    .replace_range(self.cursor - 1..self.cursor, "\n");
+            }
+            b'\r' => {
+                // The CLI leaves an empty or whitespace-only draft in its editor.
+                // A gap in our bounded window may still contain submitted text.
+                // Claude also treats U+FEFF as blank. Keep its editing boundary
+                // in the draft until Enter, so cursor movement still sees it.
+                if self.nonblank() {
+                    self.submissions += 1;
+                    self.symbols.clear();
+                    self.cursor = 0;
+                    self.left_edge = None;
+                    self.right_nonblank = None;
+                }
+            }
+            b'\n' => self.insert('\n'),
+            0x01 | 0x05 | 0x15 => self.edit_row(byte),
+            0x08 => self.left(true),
+            _ => self.forget_prefix(),
+        }
     }
 
     fn csi_dispatch(
@@ -597,7 +609,6 @@ impl vte::Perform for RawDraft {
             return;
         }
         self.arrow(action);
-        self.settle();
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
@@ -612,13 +623,6 @@ impl vte::Perform for RawDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    impl RawDraft {
-        fn only(&self) -> &Editor {
-            assert_eq!(self.editors.len(), 1);
-            &self.editors[0]
-        }
-    }
 
     #[test]
     fn a_full_window_preserves_the_edit_beside_the_cursor() {
@@ -642,7 +646,7 @@ mod tests {
                     submissions,
                     "{prefix}, {keys:?}"
                 );
-                assert!(draft.only().symbols.len() <= DRAFT_WINDOW);
+                assert!(draft.symbols.len() <= DRAFT_WINDOW);
                 assert_eq!(draft.keys(&mut parser, b"next\r"), 1);
             }
         }
@@ -707,7 +711,10 @@ mod tests {
             // way, two deletions clear the draft.
             (format!("x{}é", "界".repeat(57)), "\x15\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15\x15\r", 0),
-            (format!("x{}é", "界".repeat(57)), "\x15y\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15\x15\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15y\x15\r", 1),
+            (format!("x{}é", "界".repeat(57)), "\x15\x05\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15\x1b[D\x15\r", 1),
             (format!("prior\n{}", "界".repeat(59)), "\x15\x15\r", 1),
             (format!(" \n{}", "界".repeat(59)), "\x15\x15\r", 0),
             ("界".repeat(117), "\x15\x15\r", 1),
@@ -763,37 +770,43 @@ mod tests {
                 assert_eq!(draft.keys(&mut parser, byte), 0);
             }
             assert_eq!(draft.keys(&mut parser, b"\x15"), 0);
-            assert_eq!(
-                draft.only().symbols.graphemes(true).count(),
-                retained,
-                "{line}"
-            );
-            assert_eq!(draft.only().cursor, draft.only().symbols.len());
+            assert_eq!(draft.symbols.graphemes(true).count(), retained, "{line}");
+            assert_eq!(draft.cursor, draft.symbols.len());
             assert_eq!(draft.keys(&mut parser, b"\x15\r"), 0);
             assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
         }
     }
 
     #[test]
-    fn ctrl_u_keeps_each_draft_that_ambiguous_widths_allow() {
-        let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
-        let mut parser = vte::Parser::default();
-        let line = format!("x{}é", "界".repeat(57));
-        assert_eq!(draft.keys(&mut parser, line.as_bytes()), 0);
-        assert_eq!(draft.keys(&mut parser, b"\x15"), 0);
-        // One cell clears the only row. Two leave the first row.
-        let mut lengths: Vec<usize> = draft
-            .editors
-            .iter()
-            .map(|editor| editor.symbols.chars().count())
-            .collect();
-        lengths.sort_unstable();
-        assert_eq!(lengths, [0, 58]);
-        assert_eq!(draft.clone().keys(&mut parser, b"\r"), 1);
-        assert_eq!(draft.keys(&mut parser, b"\x15"), 0);
-        assert_eq!(draft.only().symbols, "");
-        assert_eq!(draft.keys(&mut parser, b"\r"), 0);
-        assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
+    fn ctrl_u_bounds_the_rows_that_ambiguous_widths_leave() {
+        // At two cells each, 58 accented glyphs fill a 116-column row.
+        for (line, rows) in [
+            (format!("x{}é", "界".repeat(57)), 2),
+            ("é".repeat(66), 2),
+            ("é".repeat(117), 3),
+            (format!("first\n{}", "é".repeat(66)), 2),
+        ] {
+            for deletions in 1..=rows {
+                let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
+                let mut parser = vte::Parser::default();
+                assert_eq!(draft.keys(&mut parser, line.as_bytes()), 0);
+                for _ in 0..deletions {
+                    assert_eq!(draft.keys(&mut parser, b"\x15"), 0);
+                }
+                let prior = line.contains('\n');
+                let submits = deletions < rows || prior;
+                assert_eq!(
+                    draft.keys(&mut parser, b"\r"),
+                    u64::from(submits),
+                    "{line} {deletions}"
+                );
+                if deletions == rows && !prior {
+                    assert!(draft.symbols.is_empty());
+                    assert_eq!(draft.tail_rows, None);
+                }
+                assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
+            }
+        }
     }
 
     #[test]
@@ -861,7 +874,7 @@ mod tests {
                 assert_eq!(draft.keys(&mut parser, b"\x1b[D"), 0);
             }
             assert_eq!(draft.keys(&mut parser, "é".as_bytes()), 0);
-            assert!(draft.only().symbols.ends_with('\\'));
+            assert!(draft.symbols.ends_with('\\'));
             let mut home = draft.clone();
             assert_eq!(home.keys(&mut parser, b"\x01\x05\r"), 1);
             assert_eq!(draft.keys(&mut parser, b"\x05\r"), 1);
@@ -882,7 +895,7 @@ mod tests {
                 .left_edge
                 .as_ref()
                 .map_or(0, |edge| edge.line_columns.unwrap());
-            assert_eq!(clipped + draft.only().cursor, retained);
+            assert_eq!(clipped + draft.cursor, retained);
             assert_eq!(draft.keys(&mut parser, b"\r"), u64::from(retained != 0));
         }
     }

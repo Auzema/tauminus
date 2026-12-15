@@ -575,13 +575,15 @@ impl Handoff<'_> {
 
     /// A draft whose last glyph starts the second row of a 120-column pane.
     /// The mixed accented one does so whether it takes one cell or two. The
-    /// ambiguous one wraps only in its wide form, so two deletions clear it
-    /// either way.
+    /// ambiguous one wraps only in its wide form, and the accented one takes
+    /// one row or two, so two deletions clear either of them.
     fn wide_draft(&self) -> String {
         if self.scenario.ends_with("-mixed") {
             format!("{}é", "界".repeat(58))
         } else if self.scenario.ends_with("-ambiguous") {
             format!("x{}é", "界".repeat(57))
+        } else if self.scenario.ends_with("-accents") {
+            "é".repeat(66)
         } else {
             "界".repeat(59)
         }
@@ -595,7 +597,10 @@ impl Handoff<'_> {
             "idle-empty-enter" => ("", ""),
             "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
             "idle-ctrl-u" => ("scratch\x15", ""),
-            "idle-ctrl-u-utf8" | "idle-ctrl-u-utf8-mixed" | "idle-ctrl-u-utf8-ambiguous" => {
+            "idle-ctrl-u-utf8"
+            | "idle-ctrl-u-utf8-mixed"
+            | "idle-ctrl-u-utf8-ambiguous"
+            | "idle-ctrl-u-utf8-accents" => {
                 long_line = format!("{}\x15\x15", self.wide_draft());
                 (long_line.as_str(), "")
             }
@@ -710,6 +715,7 @@ impl Handoff<'_> {
                     | "idle-ctrl-u-utf8"
                     | "idle-ctrl-u-utf8-mixed"
                     | "idle-ctrl-u-utf8-ambiguous"
+                    | "idle-ctrl-u-utf8-accents"
             ) {
                 self.acknowledge(session, "ordinary after line deletion");
                 let after_control = fs::read_to_string(&stops).unwrap();
@@ -760,6 +766,7 @@ impl Handoff<'_> {
                 | "idle-ctrl-u-utf8"
                 | "idle-ctrl-u-utf8-mixed"
                 | "idle-ctrl-u-utf8-ambiguous"
+                | "idle-ctrl-u-utf8-accents"
         ) {
             self.acknowledge(session, "ordinary after line deletion");
             let after_control = fs::read_to_string(&stops).unwrap();
