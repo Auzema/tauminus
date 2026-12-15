@@ -440,7 +440,9 @@ a manager (with Homebrew beside it, the two are still ambiguous), and Herdr Core
   the rest. A name that is there but that the account cannot follow (a link into a directory it
   cannot traverse, a `readlink -f` that fails or answers nothing) fails the check, and so does a link
   on the way that sits in a directory others can write (`/bin` to `/w/x` to `/usr/bin` with `/w`
-  writable): the host is refused as untrusted with the manual way, never skipped. Only a directory
+  writable): the host is refused as untrusted with the manual way, never skipped. A host without
+  `readlink` cannot read those links one at a time (`realpath` names only where they end), so there
+  any of the four that is a link, or sits below one, fails the check the same way. Only a directory
   that is not there at all is left out. A manager's maintainer script that runs an unqualified
   `ldconfig` would otherwise run a program a group supplied, as root. The facts read makes the
   check once. The guard of every writing step validates exactly what the approved command will

@@ -179,8 +179,8 @@ pub enum Refusal {
     NeedsRoot,
     /// A tmux that no package manager owns is on the host.
     ManagedOutside,
-    /// The package manager or sudo is at its fixed location but that file or its directory can be
-    /// changed by someone other than root, so it must not run as root.
+    /// A program or system directory needed for installation could not be verified as
+    /// protected from changes by anyone other than root.
     UntrustedProgram,
     /// A packaged tmux is already on the host.
     AlreadyInstalled,
@@ -272,7 +272,7 @@ impl Refusal {
                 "tmux is installed outside a package manager. Tauminus does not add a second copy."
             }
             Self::UntrustedProgram => {
-                "The package manager on this host can be changed by someone other than root, so Tauminus does not run it as root. Install tmux yourself in a terminal tab."
+                "Tauminus could not verify that only root can change the programs and system directories used for installation. Install tmux yourself in a terminal tab."
             }
             Self::AlreadyInstalled => "tmux is already installed on this host.",
             Self::NeedsCheck => "Check the environment of this host first.",
@@ -366,8 +366,8 @@ pub enum FailCause {
     /// A tmux that no package manager owns was on the host when a writing step was about to
     /// run. The step did not run.
     ManagedOutside,
-    /// The check before a writing step found the host's system directories, or a program of the
-    /// approved command, different from what the plan approved. The step did not run.
+    /// The guard could not verify the system directories or programs against the approved
+    /// plan. The step did not run.
     PathChanged,
 }
 
@@ -382,7 +382,7 @@ impl FailCause {
                 "A tmux that no package manager owns was found just before the install wrote a package, so that step did not run."
             }
             Self::PathChanged => {
-                "The host's system directories changed since the plan, so that step did not run. Build the plan again."
+                "Tauminus could not verify the system directories or programs approved in the plan, so that step did not run. Build the plan again."
             }
         }
     }
