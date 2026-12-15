@@ -82,6 +82,7 @@ pub(super) fn run(scenario: &str) {
             | "idle-ctrl-u-utf8-retyped"
             | "idle-ctrl-u-utf8-erased"
             | "idle-ctrl-u-utf8-prefix"
+            | "idle-ctrl-u-utf8-straddle"
             | "idle-ctrl-a"
             | "idle-ctrl-a-refused"
             | "idle-ctrl-u-at-limit"

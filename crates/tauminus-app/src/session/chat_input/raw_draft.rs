@@ -100,9 +100,13 @@ fn glyph_cells(glyph: &str) -> Option<(usize, usize)> {
     }
 }
 
-// A place in a wrapped line: the row and the cells used on it. Greedy
-// wrapping keeps tuple order. Narrower glyphs and shorter prefixes never end
-// later, so a place computed with the widest glyphs bounds the real one.
+fn symbol_cells(symbol: char) -> Option<(usize, usize)> {
+    let mut buffer = [0; 4];
+    glyph_cells(symbol.encode_utf8(&mut buffer))
+}
+
+// A place in a wrapped line: the row and the cells used on it. Row 0 at full
+// width is the empty line, so the first glyph starts row 1.
 type Place = (usize, usize);
 
 fn advance((rows, used): Place, cells: usize, width: usize) -> Place {
@@ -113,20 +117,132 @@ fn advance((rows, used): Place, cells: usize, width: usize) -> Place {
     }
 }
 
-// The end of a line whose Ctrl+U row start depends on glyph widths. The cursor
-// is at the end of the last line. Its real text is some of the kept text
-// before `typed`, in order, followed by the exact text typed since.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+// At most this many ways a line can be after edits whose effect depends on
+// glyph widths, and this many places they remember. Past either, the draft
+// falls back to a lost position.
+const TAIL_LINES: usize = 1024;
+const TAIL_STEPS: usize = 1 << 16;
+
+// A place a line reaches after some glyph, and the places one glyph earlier
+// that lead to it with some width of that glyph. Every path back to the
+// first step, the empty line, is a real choice of widths.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Step {
+    end: Place,
+    before: Vec<usize>,
+}
+
+// One way the cursor's line can be: its glyphs, as byte ranges of the
+// symbols in order, and the step it ends at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Line {
+    parts: Vec<std::ops::Range<usize>>,
+    step: usize,
+}
+
+impl Line {
+    fn glyphs<'a>(&'a self, symbols: &'a str) -> impl DoubleEndedIterator<Item = char> + 'a {
+        self.parts
+            .iter()
+            .flat_map(move |part| symbols[part.clone()].chars())
+    }
+
+    // Takes the last glyph off. Every glyph here is one measured char.
+    fn pop(&mut self, symbols: &str) {
+        let Some(part) = self.parts.last_mut() else {
+            return;
+        };
+        if let Some(symbol) = symbols[part.clone()].chars().next_back() {
+            part.end -= symbol.len_utf8();
+        }
+        if part.end == part.start {
+            self.parts.pop();
+        }
+    }
+}
+
+fn blank_symbol(symbol: char) -> bool {
+    matches!(symbol, ' ' | '\n' | '\u{feff}' | '\u{3000}')
+}
+
+// The cursor's line after a Ctrl+U whose row start depends on glyph widths.
+// The cursor is at the end of that line, which starts at `start` and is one
+// of `lines`. Each remembers the places its glyphs can reach with widths
+// that lead to its end, so Backspace and Ctrl+U step back only along real
+// widths. Typing appends to the symbols, so they keep every glyph some line
+// still has.
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Tail {
     width: usize,
-    // Bounds on the place after the real line and after all but its last
-    // glyph. Row 0 at full width is an empty line.
-    end: Place,
-    before_last: Place,
-    // The same bounds before the typed text, which Backspace replays from.
-    base: Place,
-    base_before_last: Place,
-    typed: usize,
+    start: usize,
+    // Step 0 is the empty line.
+    steps: Vec<Step>,
+    lines: Vec<Line>,
+}
+
+// The lines an edit leaves. Lines with the same glyphs and end are one way,
+// reached through any of their steps' earlier places.
+struct Ways {
+    seen: std::collections::HashMap<(Vec<std::ops::Range<usize>>, Place), usize>,
+    lines: Vec<Line>,
+}
+
+impl Ways {
+    fn new() -> Self {
+        Self {
+            seen: std::collections::HashMap::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, steps: &mut Vec<Step>, line: Line) {
+        let key = (line.parts.clone(), steps[line.step].end);
+        let Some(&at) = self.seen.get(&key) else {
+            self.seen.insert(key, self.lines.len());
+            self.lines.push(line);
+            return;
+        };
+        let known = self.lines[at].step;
+        if known == line.step {
+            return;
+        }
+        let mut before = steps[known].before.clone();
+        before.extend_from_slice(&steps[line.step].before);
+        before.sort_unstable();
+        before.dedup();
+        steps.push(Step { end: key.1, before });
+        self.lines[at].step = steps.len() - 1;
+    }
+}
+
+impl Tail {
+    // Keeps only the steps the lines can reach, renumbered.
+    fn compact(&mut self) {
+        let mut map = vec![usize::MAX; self.steps.len()];
+        let mut kept = Vec::new();
+        map[0] = 0;
+        kept.push(0);
+        let mut pending: Vec<usize> = self.lines.iter().map(|line| line.step).collect();
+        while let Some(step) = pending.pop() {
+            if map[step] != usize::MAX {
+                continue;
+            }
+            map[step] = kept.len();
+            kept.push(step);
+            pending.extend_from_slice(&self.steps[step].before);
+        }
+        let steps = kept
+            .iter()
+            .map(|&old| Step {
+                end: self.steps[old].end,
+                before: self.steps[old].before.iter().map(|&at| map[at]).collect(),
+            })
+            .collect();
+        self.steps = steps;
+        for line in &mut self.lines {
+            line.step = map[line.step];
+        }
+    }
 }
 
 // Scan at most DRAFT_WINDOW bytes. Include the glyph under the cursor: a wide
@@ -209,9 +325,19 @@ impl RawDraft {
     }
 
     fn nonblank(&self) -> bool {
+        let prior = self
+            .tail
+            .as_ref()
+            .map_or(self.symbols.len(), |tail| tail.start);
         self.left_edge.as_ref().is_some_and(|edge| edge.nonblank)
             || self.right_nonblank == Some(true)
-            || has_text(&self.symbols)
+            || has_text(&self.symbols[..prior])
+            || self.tail.as_ref().is_some_and(|tail| {
+                tail.lines.iter().any(|line| {
+                    line.glyphs(&self.symbols)
+                        .any(|symbol| !blank_symbol(symbol))
+                })
+            })
     }
 
     fn lose_position(&mut self, nonblank: bool) {
@@ -227,120 +353,229 @@ impl RawDraft {
         self.application_cursor = false;
     }
 
-    // Typing at the end, Backspace over typed text, row deletions, Ctrl+E and
-    // Enter keep the bound. Other edits fall back to a lost position,
-    // nonblank if the kept line has text.
+    // Typing at the end, Backspace, row deletions, Ctrl+E and Enter keep the
+    // possible lines. Other edits fall back to a lost position, nonblank if
+    // any of them has text.
     fn drop_tail(&mut self) {
-        if self.tail.take().is_some() {
+        if self.tail.is_some() {
             self.lose_position(self.nonblank());
         }
     }
 
-    // Ctrl+U at the end of the line deletes its last row, whatever the glyph
-    // widths are. What remains is shorter than the line, and it ends at most
-    // on the row before. Once no row can remain, the line is known empty.
-    fn delete_tail_row(&mut self, tail: Tail) {
-        let end = tail
-            .before_last
-            .min((tail.end.0.saturating_sub(1), tail.width));
-        if end.0 > 0 {
-            self.tail = Some(Tail {
-                end,
-                before_last: end,
-                base: end,
-                base_before_last: end,
-                typed: self.symbols.len(),
-                ..tail
-            });
+    // Takes the lines an edit leaves. Once every way has the same glyphs, the
+    // line is known exactly and later edits need no widths. Too many ways
+    // fall back to a lost position, nonblank if any of them has text.
+    fn settle(&mut self, mut tail: Tail, lines: Vec<Line>) {
+        let any_text = lines.iter().any(|line| {
+            line.glyphs(&self.symbols)
+                .any(|symbol| !blank_symbol(symbol))
+        });
+        let Some(first) = lines.first() else {
+            self.lose_position(true);
+            return;
+        };
+        if lines
+            .iter()
+            .all(|line| line.glyphs(&self.symbols).eq(first.glyphs(&self.symbols)))
+        {
+            let text: String = first.glyphs(&self.symbols).collect();
+            self.symbols.truncate(tail.start);
+            self.symbols.push_str(&text);
+            self.cursor = self.symbols.len();
             return;
         }
-        let start = self.symbols.rfind('\n').map_or(0, |at| at + 1);
-        self.symbols.truncate(start);
-        self.cursor = start;
-        self.tail = None;
-    }
-
-    // Typing after the bound moves it by the widest measure of the glyph.
-    // Representatives that can be measured never join an earlier cluster.
-    fn type_at_tail(&mut self, symbol: char) -> bool {
-        let Some(tail) = self.tail else {
-            return false;
-        };
-        let mut buffer = [0; 4];
-        if let Some((_, most)) = glyph_cells(symbol.encode_utf8(&mut buffer))
-            && symbol != '\n'
-            && most <= tail.width
-            && self.symbols.len() + symbol.len_utf8() <= DRAFT_WINDOW
-        {
-            self.symbols.push(symbol);
-            self.cursor = self.symbols.len();
-            self.tail = Some(Tail {
-                before_last: tail.end,
-                end: advance(tail.end, most, tail.width),
-                ..tail
-            });
-            return true;
+        tail.lines = lines;
+        if tail.steps.len() > TAIL_STEPS {
+            tail.compact();
         }
-        false
-    }
-
-    // Backspace removes the real line's last glyph. Over typed text, replay
-    // the typed glyphs that remain, so each further Backspace steps back too.
-    // Before any typed text, the line ends no later than the place before its
-    // last glyph, and every measured glyph frees at least one cell of its row
-    // or ends the row before. An empty real line would instead join the line
-    // before, so that case needs the line to be the first.
-    fn erase_at_tail(&mut self) -> bool {
-        let Some(mut tail) = self.tail else {
-            return false;
-        };
-        if tail.typed == self.symbols.len() {
-            if self.left_edge.is_some() || self.symbols.contains('\n') {
-                return false;
-            }
-            let (rows, used) = tail.end;
-            let freed = if used == 0 {
-                (rows.saturating_sub(1), tail.width)
-            } else {
-                (rows, used - 1)
-            };
-            let end = tail.before_last.min(freed);
-            if end.0 == 0 {
-                self.symbols.clear();
-                self.cursor = 0;
-                self.tail = None;
-            } else {
-                self.tail = Some(Tail {
-                    end,
-                    before_last: end,
-                    base: end,
-                    base_before_last: end,
-                    ..tail
-                });
-            }
-            return true;
-        }
-        self.symbols.pop();
-        self.cursor = self.symbols.len();
-        tail.end = tail.base;
-        tail.before_last = tail.base_before_last;
-        let mut buffer = [0; 4];
-        for symbol in self.symbols[tail.typed..].chars() {
-            // Typing measured each of these glyphs.
-            let most =
-                glyph_cells(symbol.encode_utf8(&mut buffer)).map_or(tail.width, |cells| cells.1);
-            tail.before_last = tail.end;
-            tail.end = advance(tail.end, most, tail.width);
+        if tail.lines.len() > TAIL_LINES || tail.steps.len() > TAIL_STEPS {
+            let prior = self.left_edge.as_ref().is_some_and(|edge| edge.nonblank)
+                || has_text(&self.symbols[..tail.start]);
+            self.lose_position(prior || any_text);
+            return;
         }
         self.tail = Some(tail);
+    }
+
+    // Ctrl+U at the end of the line deletes its last row. Walking back from
+    // the end along real widths, the row starts after the first place on the
+    // row before.
+    fn delete_tail_row(&mut self) {
+        let Some(mut tail) = self.tail.take() else {
+            return;
+        };
+        let mut ways = Ways::new();
+        for line in std::mem::take(&mut tail.lines) {
+            let rows = tail.steps[line.step].end.0;
+            if rows <= 1 {
+                let empty = Line {
+                    parts: Vec::new(),
+                    step: 0,
+                };
+                ways.add(&mut tail.steps, empty);
+                continue;
+            }
+            // Each step is one glyph after the step before it, so the steps
+            // reached at one depth all leave the same glyphs.
+            let mut level = vec![line.step];
+            let mut rest = line;
+            while !level.is_empty() {
+                rest.pop(&self.symbols);
+                let mut next = Vec::new();
+                for &step in &level {
+                    for before in tail.steps[step].before.clone() {
+                        if tail.steps[before].end.0 == rows {
+                            next.push(before);
+                        } else {
+                            let parts = rest.parts.clone();
+                            ways.add(
+                                &mut tail.steps,
+                                Line {
+                                    parts,
+                                    step: before,
+                                },
+                            );
+                        }
+                    }
+                }
+                next.sort_unstable();
+                next.dedup();
+                level = next;
+            }
+        }
+        self.settle(tail, ways.lines);
+    }
+
+    // Typing after the line appends the glyph to every way it can be.
+    // Representatives that can be measured never join an earlier cluster.
+    fn type_at_tail(&mut self, symbol: char) -> bool {
+        let Some(tail) = &self.tail else {
+            return false;
+        };
+        let Some((least, most)) = symbol_cells(symbol) else {
+            return false;
+        };
+        let at = self.symbols.len();
+        let after = at + symbol.len_utf8();
+        if symbol == '\n' || most > tail.width || after > DRAFT_WINDOW {
+            return false;
+        }
+        let Some(mut tail) = self.tail.take() else {
+            return false;
+        };
+        self.symbols.push(symbol);
+        self.cursor = self.symbols.len();
+        let mut ways = Ways::new();
+        for line in std::mem::take(&mut tail.lines) {
+            let mut parts = line.parts;
+            match parts.last_mut() {
+                Some(part) if part.end == at => part.end = after,
+                _ => parts.push(at..after),
+            }
+            for cells in least..=most {
+                let end = advance(tail.steps[line.step].end, cells, tail.width);
+                tail.steps.push(Step {
+                    end,
+                    before: vec![line.step],
+                });
+                let step = tail.steps.len() - 1;
+                let parts = parts.clone();
+                ways.add(&mut tail.steps, Line { parts, step });
+            }
+        }
+        self.settle(tail, ways.lines);
         true
     }
 
-    // Where the cursor's line ends with every glyph at its widest, when the
-    // cursor is at that end and both of its edges are known.
-    fn widest_tail(&self) -> Option<Tail> {
+    // Backspace removes the last glyph of each way the line can be, back to
+    // the places its widths came from. An empty first line stays empty. An
+    // empty later line would join the line before instead.
+    fn erase_at_tail(&mut self) -> bool {
+        let Some(tail) = &self.tail else {
+            return false;
+        };
+        let first = self.left_edge.is_none() && tail.start == 0;
+        if !first && tail.lines.iter().any(|line| line.parts.is_empty()) {
+            return false;
+        }
+        let Some(mut tail) = self.tail.take() else {
+            return false;
+        };
+        let mut ways = Ways::new();
+        for mut line in std::mem::take(&mut tail.lines) {
+            if line.parts.is_empty() {
+                ways.add(&mut tail.steps, line);
+                continue;
+            }
+            line.pop(&self.symbols);
+            for before in tail.steps[line.step].before.clone() {
+                let parts = line.parts.clone();
+                ways.add(
+                    &mut tail.steps,
+                    Line {
+                        parts,
+                        step: before,
+                    },
+                );
+            }
+        }
+        self.settle(tail, ways.lines);
+        true
+    }
+
+    // Enter submits a line with text unless a backslash ends it, which
+    // continues the draft on a new line instead.
+    fn enter_at_tail(&mut self) {
+        let Some(tail) = &self.tail else {
+            return;
+        };
+        let prior = self.left_edge.as_ref().is_some_and(|edge| edge.nonblank)
+            || has_text(&self.symbols[..tail.start]);
+        let (mut submits, mut continues, mut stays) = (false, false, false);
+        let mut continued_text = prior;
+        for line in &tail.lines {
+            let mut glyphs = line.glyphs(&self.symbols);
+            if glyphs.next_back() == Some('\\') {
+                continues = true;
+                continued_text |= glyphs.any(|symbol| !blank_symbol(symbol));
+            } else if prior
+                || line
+                    .glyphs(&self.symbols)
+                    .any(|symbol| !blank_symbol(symbol))
+            {
+                submits = true;
+            } else {
+                stays = true;
+            }
+        }
+        if submits {
+            self.submissions += 1;
+            self.symbols.clear();
+            self.cursor = 0;
+            self.left_edge = None;
+            self.right_nonblank = None;
+            self.tail = None;
+        } else if continues && !stays {
+            // Keep the earlier text only as a flag before the new line,
+            // whose start is then known.
+            self.symbols.clear();
+            self.cursor = 0;
+            self.left_edge = Some(ClippedPrefix {
+                nonblank: continued_text,
+                line_columns: Some(0),
+            });
+            self.tail = None;
+        } else if continues {
+            // Either a blank line stays or the draft continues.
+            self.lose_position(true);
+        }
+    }
+
+    // Ctrl+U at the end of a line whose last row start depends on glyph
+    // widths: start from every place the whole line can end.
+    fn enter_tail(&mut self) -> bool {
         if self.cursor != self.symbols.len() || self.right_nonblank.is_some() {
-            return None;
+            return false;
         }
         let start = match self.symbols.rfind('\n') {
             Some(at) => at + 1,
@@ -351,28 +586,58 @@ impl RawDraft {
             {
                 0
             }
-            None => return None,
+            None => return false,
         };
-        let width = self.row_width()?;
-        let mut tail = Tail {
-            width,
+        let Some(width) = self.row_width() else {
+            return false;
+        };
+        let mut steps = vec![Step {
             end: (0, width),
-            before_last: (0, width),
-            base: (0, width),
-            base_before_last: (0, width),
-            typed: self.symbols.len(),
-        };
-        for glyph in self.symbols[start..].graphemes(true) {
-            let (_, most) = glyph_cells(glyph)?;
-            if most > width {
-                return None;
+            before: Vec::new(),
+        }];
+        let mut level = vec![0];
+        for symbol in self.symbols[start..].chars() {
+            let Some((least, most)) = symbol_cells(symbol).filter(|cells| cells.1 <= width) else {
+                return false;
+            };
+            let mut next: std::collections::BTreeMap<Place, Vec<usize>> =
+                std::collections::BTreeMap::new();
+            for &step in &level {
+                for cells in least..=most {
+                    let end = advance(steps[step].end, cells, width);
+                    next.entry(end).or_default().push(step);
+                }
             }
-            tail.before_last = tail.end;
-            tail.end = advance(tail.end, most, width);
+            if next.len() > TAIL_LINES || steps.len() + next.len() > TAIL_STEPS {
+                return false;
+            }
+            level.clear();
+            for (end, mut before) in next {
+                before.dedup();
+                level.push(steps.len());
+                steps.push(Step { end, before });
+            }
         }
-        tail.base = tail.end;
-        tail.base_before_last = tail.before_last;
-        (tail.end.0 > 0).then_some(tail)
+        let whole = start..self.symbols.len();
+        let lines = level
+            .into_iter()
+            .map(|step| Line {
+                parts: if whole.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![whole.clone()]
+                },
+                step,
+            })
+            .collect();
+        self.tail = Some(Tail {
+            width,
+            start,
+            steps,
+            lines,
+        });
+        self.delete_tail_row();
+        true
     }
 
     fn row_width(&self) -> Option<usize> {
@@ -524,11 +789,7 @@ impl RawDraft {
                 } else {
                     CursorState::LineAnchor
                 };
-            } else if byte == 0x15
-                && let Some(tail) = self.widest_tail()
-            {
-                self.delete_tail_row(tail);
-            } else {
+            } else if byte != 0x15 || !self.enter_tail() {
                 self.lose_position(self.nonblank());
             }
             return;
@@ -658,39 +919,14 @@ impl vte::Perform for RawDraft {
             return;
         }
         self.application_cursor = false;
-        if let Some(tail) = self.tail {
+        if self.tail.is_some() {
             match byte {
                 0x15 => {
-                    self.delete_tail_row(tail);
-                    return;
-                }
-                b'\r' if tail.typed < self.symbols.len() && self.symbols.ends_with('\\') => {
-                    // A typed backslash ends the real line and continues the
-                    // draft. Keep the earlier text only as a flag before the
-                    // new line, whose start is then known.
-                    self.symbols.pop();
-                    let nonblank = self.nonblank();
-                    self.symbols.clear();
-                    self.cursor = 0;
-                    self.left_edge = Some(ClippedPrefix {
-                        nonblank,
-                        line_columns: Some(0),
-                    });
-                    self.tail = None;
+                    self.delete_tail_row();
                     return;
                 }
                 b'\r' => {
-                    // Without a typed last glyph, the real line may be shorter
-                    // than the kept one, so a kept backslash proves nothing.
-                    // Any text submits.
-                    if self.nonblank() {
-                        self.submissions += 1;
-                        self.symbols.clear();
-                        self.cursor = 0;
-                        self.left_edge = None;
-                        self.right_nonblank = None;
-                        self.tail = None;
-                    }
+                    self.enter_at_tail();
                     return;
                 }
                 // The cursor is already at the line end.
@@ -866,6 +1102,16 @@ mod tests {
             (format!("{}éz", "x".repeat(115)), "\x15\x08y\x15\r", 0),
             (format!("{}éz", "x".repeat(115)), "\x15\x7fyz\x15\r", 1),
             (format!("{}éz", "x".repeat(115)), "\x15y\x15\r", 1),
+            // Backspace removes 界 if é takes one cell, else é. Each way
+            // keeps the widths that made it, so yz fits the first row.
+            (format!("{}é界z", "x".repeat(113)), "\x15\x7fyz\x15\r", 0),
+            (format!("{}é界z", "x".repeat(113)), "\x15\x08yz\x15\r", 0),
+            (format!("{}é界z", "x".repeat(113)), "\x15\x7fyzw\x15\r", 1),
+            (
+                format!("{}é界z", "x".repeat(113)),
+                "\x15\x7f\x7fyzw\x15\r",
+                0,
+            ),
             (format!("x{}é", "界".repeat(57)), "\x15yz\x15\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15 \x15\r", 0),
             (format!("x{}é", "界".repeat(57)), "\x15\\\r", 0),
@@ -958,7 +1204,7 @@ mod tests {
                     "{line} {deletions}"
                 );
                 if deletions == rows && !prior {
-                    assert!(draft.symbols.is_empty());
+                    assert_eq!(draft.symbols, "");
                     assert_eq!(draft.tail, None);
                 }
                 assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
