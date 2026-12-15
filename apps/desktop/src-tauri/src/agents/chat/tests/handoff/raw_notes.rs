@@ -615,6 +615,11 @@ impl Handoff<'_> {
                 long_line = format!("x{}é\x15yzw\x7f\x7f\x15", "界".repeat(57));
                 (long_line.as_str(), "")
             }
+            "idle-ctrl-u-utf8-prefix" => {
+                // Backspace reaches the kept text: é at one cell, else an x.
+                long_line = format!("{}éz\x15\x7fy\x15", "x".repeat(115));
+                (long_line.as_str(), "")
+            }
             "idle-ctrl-u-paste" => {
                 // Replay the writes expected by the controller backpressure test.
                 let manual = "\x1b[200~ratch\x1b[201~";
@@ -729,6 +734,7 @@ impl Handoff<'_> {
                     | "idle-ctrl-u-utf8-accents"
                     | "idle-ctrl-u-utf8-retyped"
                     | "idle-ctrl-u-utf8-erased"
+                    | "idle-ctrl-u-utf8-prefix"
             ) {
                 self.acknowledge(session, "ordinary after line deletion");
                 let after_control = fs::read_to_string(&stops).unwrap();
@@ -782,6 +788,7 @@ impl Handoff<'_> {
                 | "idle-ctrl-u-utf8-accents"
                 | "idle-ctrl-u-utf8-retyped"
                 | "idle-ctrl-u-utf8-erased"
+                | "idle-ctrl-u-utf8-prefix"
         ) {
             self.acknowledge(session, "ordinary after line deletion");
             let after_control = fs::read_to_string(&stops).unwrap();

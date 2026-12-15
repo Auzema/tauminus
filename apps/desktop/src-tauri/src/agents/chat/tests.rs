@@ -595,6 +595,7 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-ctrl-u-utf8-accents",
         "idle-ctrl-u-utf8-retyped",
         "idle-ctrl-u-utf8-erased",
+        "idle-ctrl-u-utf8-prefix",
         "wrapped-ctrl-u-utf8",
         "wrapped-ctrl-u-utf8-mixed",
         "wrapped-ctrl-u-overlap",

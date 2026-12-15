@@ -287,8 +287,9 @@ impl RawDraft {
     // Backspace removes the real line's last glyph. Over typed text, replay
     // the typed glyphs that remain, so each further Backspace steps back too.
     // Before any typed text, the line ends no later than the place before its
-    // last glyph. An empty real line would instead join the line before, so
-    // that case needs the line to be the first.
+    // last glyph, and every measured glyph frees at least one cell of its row
+    // or ends the row before. An empty real line would instead join the line
+    // before, so that case needs the line to be the first.
     fn erase_at_tail(&mut self) -> bool {
         let Some(mut tail) = self.tail else {
             return false;
@@ -297,7 +298,13 @@ impl RawDraft {
             if self.left_edge.is_some() || self.symbols.contains('\n') {
                 return false;
             }
-            let end = tail.before_last;
+            let (rows, used) = tail.end;
+            let freed = if used == 0 {
+                (rows.saturating_sub(1), tail.width)
+            } else {
+                (rows, used - 1)
+            };
+            let end = tail.before_last.min(freed);
             if end.0 == 0 {
                 self.symbols.clear();
                 self.cursor = 0;
@@ -853,6 +860,12 @@ mod tests {
             (format!("x{}é", "界".repeat(57)), "\x15y\x7f\x7f\x15\r", 0),
             (format!("x{}é", "界".repeat(57)), "\x15\x7f\x15\r", 0),
             (format!("x{}é", "界".repeat(57)), "\x15\x7f\r", 1),
+            // Each Backspace into the kept text frees at least one cell.
+            (format!("{}éz", "x".repeat(115)), "\x15\x7fy\x15\r", 0),
+            (format!("{}éz", "x".repeat(115)), "\x15\x7f\x7fyz\x15\r", 0),
+            (format!("{}éz", "x".repeat(115)), "\x15\x08y\x15\r", 0),
+            (format!("{}éz", "x".repeat(115)), "\x15\x7fyz\x15\r", 1),
+            (format!("{}éz", "x".repeat(115)), "\x15y\x15\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15yz\x15\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15 \x15\r", 0),
             (format!("x{}é", "界".repeat(57)), "\x15\\\r", 0),
