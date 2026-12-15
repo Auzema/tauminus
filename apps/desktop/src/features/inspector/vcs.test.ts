@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
+import { gitRoot } from "./git-root.ts";
 import { folderStatuses, ignoreQuery, isIgnored, projectPrefix, vcsOf } from "./vcs.ts";
 
 it("reads one state from a porcelain code", () => {
@@ -33,6 +34,12 @@ it("places a project inside its repository", () => {
   expect(projectPrefix("/r/apps/web", "/r")).toBe("apps/web/");
   expect(projectPrefix("/rx", "/r")).toBeUndefined();
   expect(projectPrefix("/elsewhere", "/r")).toBeUndefined();
+});
+
+it("places a Windows project inside its repository whatever its letter case", () => {
+  expect(projectPrefix(gitRoot("D:\\tamius\\repo"), gitRoot("D:/Tamius/repo"))).toBe("");
+  expect(projectPrefix(gitRoot("D:\\tamius\\repo\\web"), gitRoot("D:/Tamius/repo"))).toBe("web/");
+  expect(projectPrefix("/R/web", "/r")).toBeUndefined();
 });
 
 it("dims a path when it or a folder above it is ignored", () => {
