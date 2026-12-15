@@ -45,10 +45,22 @@ export function Fingerprint({ line, short = false }: { line: string | null; shor
     : "Unavailable";
 }
 
-function validity(seconds: string): string {
-  if (seconds === "18446744073709551615") return "No expiry";
+function moment(seconds: string): string {
   const date = new Date(Number(seconds) * 1000);
   return Number.isFinite(date.getTime()) ? date.toLocaleString() : seconds + " seconds after epoch";
+}
+
+/**
+ * A certificate's `[valid after, valid before]` in seconds, read as
+ * `ssh-keygen -L` reads it: 0 is no start and u64::MAX is no end.
+ */
+export function certificateValidity([after, before]: readonly [string, string]): string {
+  const start = after !== "0";
+  const end = before !== "18446744073709551615";
+  if (start && end) return moment(after) + " to " + moment(before);
+  if (start) return "From " + moment(after);
+  if (end) return "Until " + moment(before);
+  return "Forever";
 }
 
 export function IdentityDetails({
@@ -179,10 +191,7 @@ export function IdentityDetails({
         {identity.certificateValidity && (
           <div>
             <dt>Certificate validity</dt>
-            <dd>
-              {validity(identity.certificateValidity[0])} to{" "}
-              {validity(identity.certificateValidity[1])}
-            </dd>
+            <dd>{certificateValidity(identity.certificateValidity)}</dd>
           </div>
         )}
         <dt>Used by</dt>
