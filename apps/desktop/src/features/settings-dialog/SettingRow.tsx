@@ -3,6 +3,7 @@
 
 import { type CSSProperties, useId, useState } from "react";
 
+import { composing, shown as onScreen } from "@/design/focus.ts";
 import { Button, Select, Switch, TextInput } from "@/design/index.ts";
 import type { SelectOption } from "@/design/index.ts";
 import {
@@ -192,6 +193,9 @@ export function SettingRow({
         placeholder={entry.placeholder}
         validateText={entry.validateText}
         disabled={inherited}
+        // An instant setting takes effect on each write (a shorter retention deletes
+        // history), so it waits until the edit is done; a pending one waits for Apply.
+        whenDone={view.apply === "now"}
         onChange={onChange}
       />
     );
@@ -252,6 +256,7 @@ function TextControl({
   unit,
   placeholder,
   disabled,
+  whenDone,
   onChange,
 }: {
   id: string;
@@ -262,13 +267,28 @@ function TextControl({
   value: SettingValue;
   unit: string | undefined;
   disabled: boolean;
+  /**
+   * Write once the edit is done (leaving the field, or Enter outside input method
+   * composition), not per keystroke. A field hidden or removed with an edit in it
+   * was not left by the user, so the edit is not written: Escape or a press outside
+   * closing the dialog drops it, and while the dialog asks Keep editing or Discard,
+   * or a phone layout goes back to the group list, it stays a draft.
+   */
+  whenDone: boolean;
   onChange: (value: SettingValue) => void;
 }) {
-  // The text typed while it is not a valid value. Otherwise the value shows.
+  // The text typed and not written: while it is not a valid value, or, when the
+  // write waits until the edit is done, until then. Otherwise the value shows.
   const [draft, setDraft] = useState<string>();
   const errorId = `${id}-error`;
   const validate = (text: string) => problem(kind, text) ?? validateText?.(text);
   const invalid = draft === undefined ? undefined : validate(draft);
+  const parse = (text: string): SettingValue => (kind.type === "int" ? Number(text) : text);
+  const finish = () => {
+    const done = draft !== undefined && !disabled && !validate(draft) ? parse(draft) : value;
+    if (done !== value) onChange(done);
+    setDraft(undefined);
+  };
   return (
     <span className="tm-set-num">
       <span className="tm-set-field" style={unit ? unitWidth(unit) : undefined}>
@@ -280,15 +300,26 @@ function TextControl({
           inputMode={kind.type === "int" ? "numeric" : undefined}
           aria-describedby={invalid ? `${describedBy} ${errorId}` : describedBy}
           aria-invalid={invalid ? true : undefined}
-          onBlur={() => setDraft(undefined)}
+          onBlur={(e) => {
+            if (!whenDone) setDraft(undefined);
+            // Focus also leaves when the field is hidden under it, as when the
+            // dialog shows its Discard question or a phone goes back to the
+            // groups. Only a blur that leaves the field on screen finishes.
+            else if (onScreen(e.currentTarget)) finish();
+          }}
+          onKeyDown={(e) => {
+            // The Enter that confirms an input method candidate can come with
+            // isComposing false and keyCode 229; only an ordinary Enter finishes.
+            if (whenDone && e.key === "Enter" && !composing(e.nativeEvent)) finish();
+          }}
           onChange={(e) => {
             const text = e.currentTarget.value;
-            if (validate(text)) {
+            if (whenDone || validate(text)) {
               setDraft(text);
               return;
             }
             setDraft(undefined);
-            onChange(kind.type === "int" ? Number(text) : text);
+            onChange(parse(text));
           }}
         />
         {unit ? <span className="tm-set-unit">{unit}</span> : null}

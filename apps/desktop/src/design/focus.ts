@@ -26,7 +26,8 @@ export function composing(e: { isComposing?: boolean; keyCode?: number }): boole
   return e.isComposing === true || e.keyCode === 229;
 }
 
-function shown(el: HTMLElement): boolean {
+/** The element has a box on screen: false inside a hidden or display: none ancestor. */
+export function shown(el: HTMLElement): boolean {
   return el.getClientRects().length > 0;
 }
 
