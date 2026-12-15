@@ -45,10 +45,17 @@ export class FakeHostDependencies implements HostDependenciesClient {
               action: "update" as const,
             }
           : row.id === "claude" && row.version === null
-            ? { status: "installed" as const, version: "2.1.4", source: "npm" }
-            : row.status === "notChecked"
-              ? { status: "notInstalled" as const }
-              : {},
+            ? {
+                status: "updateAvailable" as const,
+                version: "2.1.4",
+                availableVersion: "2.1.5",
+                source: "Node package",
+              }
+            : row.id === "gemini" && row.version === null
+              ? { status: "installed" as const, version: "0.73.0" }
+              : row.status === "notChecked"
+                ? { status: "notInstalled" as const }
+                : {},
       ),
     );
     this.saved.set(host, next);

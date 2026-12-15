@@ -9,7 +9,9 @@ use tauminus_app::preflight::InventoryStore;
 use tauminus_app::state::{InventoryCacheRecord, StateError, StateStore};
 use tauminus_domain::{
     HostRef,
-    preflight::{CheckStatus, Discovery, HostInventory, ProbeResult, SignIn, TmuxPackage},
+    preflight::{
+        CheckStatus, Discovery, HostInventory, LatestRelease, ProbeResult, SignIn, TmuxPackage,
+    },
 };
 
 pub struct StateInventory {
@@ -36,8 +38,22 @@ struct Document {
     tmux_package: Option<StoredPackage>,
     #[serde(default)]
     agent_sources: std::collections::BTreeMap<String, (String, String)>,
+    #[serde(default)]
+    agent_latest: std::collections::BTreeMap<String, StoredLatest>,
     probes: Vec<Probe>,
 }
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "LatestRelease")]
+struct Latest {
+    version: Option<String>,
+    failed: Option<String>,
+    checked_ms: i64,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredLatest(#[serde(with = "Latest")] LatestRelease);
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "TmuxPackage")]
 struct Package {
@@ -91,6 +107,11 @@ fn encode(inventory: &HostInventory) -> Result<String, StateError> {
         version: 1,
         tmux_package: inventory.tmux_package.clone().map(StoredPackage),
         agent_sources: inventory.agent_sources.clone(),
+        agent_latest: inventory
+            .agent_latest
+            .iter()
+            .map(|(cli, read)| (cli.clone(), StoredLatest(read.clone())))
+            .collect(),
         default_shell: inventory.default_shell.clone(),
         host_binding: inventory.host_binding.clone(),
         probes: inventory
@@ -192,6 +213,11 @@ fn decode(payload: &str) -> Result<HostInventory, StateError> {
         host_binding: document.host_binding,
         tmux_package: document.tmux_package.map(|p| p.0),
         agent_sources: document.agent_sources,
+        agent_latest: document
+            .agent_latest
+            .into_iter()
+            .map(|(cli, read)| (cli, read.0))
+            .collect(),
     })
 }
 impl InventoryStore for StateInventory {
@@ -253,6 +279,16 @@ mod tests {
             agent_sources: [(
                 "codex".into(),
                 ("/usr/bin/codex".into(), "Node package".into()),
+            )]
+            .into(),
+            agent_latest: [(
+                "codex".into(),
+                LatestRelease {
+                    version: Some("0.9.1".into()),
+                    failed: None,
+                    checked_ms: 42,
+                    path: Some("/usr/bin/codex".into()),
+                },
             )]
             .into(),
             probes: vec![ProbeResult {

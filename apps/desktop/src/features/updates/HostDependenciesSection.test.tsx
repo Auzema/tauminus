@@ -78,7 +78,7 @@ describe("Host dependencies in Settings", () => {
     expect(codex.getByRole("button", { name: "Update" }).query()).toBeNull();
   });
 
-  it("reads an unchecked host as Not checked and a found agent CLI as Installed with its version", async () => {
+  it("reads an unchecked host as Not checked, then each found CLI against its newest release", async () => {
     const deps = new FakeHostDependencies();
     await render(
       <HostDependenciesSection
@@ -92,9 +92,13 @@ describe("Host dependencies in Settings", () => {
     await expect.element(claude.getByRole("status")).toHaveTextContent("Not checked");
     expect(claude.element().textContent).not.toMatch(/Installed|unknown/);
     await button("Check dependencies").click();
-    await expect.element(claude.getByRole("status")).toHaveTextContent("Installed");
-    await expect.element(claude.getByText("2.1.4", { exact: true })).toBeVisible();
-    expect(claude.element().textContent).toContain("Version 2.1.4");
+    await expect.element(claude.getByRole("status")).toHaveTextContent("Update available");
+    expect(claude.element().textContent).toContain("Installed 2.1.4, available 2.1.5");
+    // An agent CLI updates through its own method: instructions, no Update button.
+    expect(claude.getByRole("button", { name: "Update" }).query()).toBeNull();
+    const gemini = page.getByRole("region", { name: "Gemini CLI", exact: true });
+    await expect.element(gemini.getByRole("status")).toHaveTextContent("Installed");
+    expect(gemini.element().textContent).toContain("Version 0.73.0");
     const codex = page.getByRole("region", { name: "Codex", exact: true });
     await expect.element(codex.getByRole("status")).toHaveTextContent("Not installed");
     // Said once: the state is not repeated below it, and the check time sits by its button.

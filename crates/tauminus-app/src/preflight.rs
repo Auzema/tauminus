@@ -259,6 +259,27 @@ impl Preflight {
         Ok((inventory, true))
     }
 
+    /// Changes the stored inventory of `host` under the writer lock, only while the host
+    /// still resolves to `binding` and the stored row is for that binding. Returns the stored
+    /// inventory, changed or not.
+    pub async fn amend(
+        &self,
+        host: &HostRef,
+        binding: Option<&str>,
+        change: &(dyn Fn(&mut HostInventory) + Sync),
+        checked_ms: i64,
+    ) -> Result<HostInventory, StateError> {
+        let _guard = self.writer.lock().await;
+        self.still_current(host, binding).await?;
+        let mut inventory = Self::repairable(self.store.get(host).await)?;
+        if inventory.host_binding.as_deref() != binding {
+            return Ok(inventory);
+        }
+        change(&mut inventory);
+        self.store.put(host, &inventory, checked_ms).await?;
+        Ok(inventory)
+    }
+
     /// Records transport/family-discovery failure through the same inventory path.
     /// `attempted` is the binding of the login the check resolved, taken from the same
     /// lookup that built its lease, never from a second one. A failure for a binding the

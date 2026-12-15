@@ -120,6 +120,8 @@ struct Host {
     /// The dry check of a plan's recovery does not come back with its frame: a program of the
     /// check does not run.
     dry_fails: AtomicBool,
+    /// What the check of each other probe group (an agent CLI's) prints.
+    groups: Mutex<HashMap<String, String>>,
     /// An installer that runs as root outlives the shell above it. Only a check that goes through
     /// `sudo` sees it: the host hides root's processes from the account.
     root_child: AtomicBool,
@@ -207,6 +209,7 @@ impl Host {
             sudo_ok: AtomicBool::new(true),
             root_child: AtomicBool::new(false),
             dry_fails: AtomicBool::new(false),
+            groups: Mutex::default(),
         })
     }
 
@@ -304,8 +307,16 @@ impl Host {
                 }
                 locked(&self.runtimes).clone()
             }
-            _ => Ok(String::new()),
+            other => Ok(locked(&self.groups).get(other).cloned().unwrap_or_default()),
         }
+    }
+
+    /// The host has `cli` at `path`, and its `--version` prints `version`.
+    fn has_cli(&self, cli: &str, path: &str, version: &str) {
+        locked(&self.groups).insert(
+            cli.to_owned(),
+            format!("found\t{cli}\t{path}\t{version}\tunknown\tno\n"),
+        );
     }
 
     fn classify_quiet(request: &ExecRequest) -> Option<Seen> {
@@ -933,6 +944,10 @@ struct Rig {
 }
 
 fn rig(facts: &str) -> Rig {
+    rig_with(facts, None)
+}
+
+fn rig_with(facts: &str, releases: Option<Arc<dyn crate::ports::ReleaseRegistry>>) -> Rig {
     let host = Host::new(facts);
     let leases = Arc::new(Leases {
         host: Arc::clone(&host),
@@ -951,16 +966,18 @@ fn rig(facts: &str) -> Rig {
         Arc::clone(&bind) as Arc<dyn HostBindings>,
     ));
     let runs = Arc::new(Runs::default());
-    let installs = Arc::new(
-        HostInstalls::new(
-            Arc::clone(&leases) as Arc<dyn InstallLeases>,
-            Arc::clone(&hosts) as Arc<dyn InstallHosts>,
-            Arc::clone(&preflight),
-            Arc::clone(&clock) as Arc<dyn Clock>,
-            Arc::clone(&runs) as Arc<dyn InstallRuns>,
-        )
-        .with_session_scanner(Arc::new(dependencies_test::Scanner)),
-    );
+    let mut installs = HostInstalls::new(
+        Arc::clone(&leases) as Arc<dyn InstallLeases>,
+        Arc::clone(&hosts) as Arc<dyn InstallHosts>,
+        Arc::clone(&preflight),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&runs) as Arc<dyn InstallRuns>,
+    )
+    .with_session_scanner(Arc::new(dependencies_test::Scanner));
+    if let Some(releases) = releases {
+        installs = installs.with_release_registry(releases);
+    }
+    let installs = Arc::new(installs);
     installs.observe_checks();
     Rig {
         installs,

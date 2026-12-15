@@ -55,7 +55,7 @@ const marks: Record<HostDependencyView["status"], ReactNode> = {
 function facts(row: HostDependencyView, runtime: boolean, checked: number | null): ReactNode {
   const parts: ReactNode[] = [];
   const available =
-    runtime && row.availableVersion && row.availableVersion !== row.version
+    row.availableVersion && row.availableVersion !== row.version
       ? `, available ${row.availableVersion}`
       : "";
   // The state already says Installed; the line then names only the version.

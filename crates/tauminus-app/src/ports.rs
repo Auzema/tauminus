@@ -643,6 +643,17 @@ pub trait OutputSink: Send + Sync + 'static {
 /// prompts happen once per session, so the box costs nothing that matters.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// The newest published release of a package, read from its public registry
+/// (spec 22.3). Asked only when the user checks a host's dependencies, for every
+/// agent CLI at once, so the request does not tell which ones the host has.
+/// `Err` is a short reason for the user, without a URL.
+pub trait ReleaseRegistry: Send + Sync {
+    fn latest<'a>(
+        &'a self,
+        package: &'a tauminus_domain::agent_release::CliPackage,
+    ) -> BoxFuture<'a, Result<String, String>>;
+}
+
 /// A string that is wiped from memory when dropped: passwords, passphrases,
 /// one-time codes.
 pub type Secret = Zeroizing<String>;
