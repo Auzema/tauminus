@@ -1263,6 +1263,11 @@ button.tm-set-info {
 .tm-set-inline-label > .tm-select {
   min-width: 140px;
 }
+/* A label beside a control stays one word: the control shrinks, not the label. */
+.tm-set-inline-label > span {
+  flex: none;
+  white-space: nowrap;
+}
 .tm-set-upd-section > .tm-set-desc {
   margin: 0;
 }

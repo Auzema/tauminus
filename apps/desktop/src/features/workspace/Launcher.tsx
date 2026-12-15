@@ -12,10 +12,11 @@ import type { AgentStartResultView, AgentStartView } from "@/ipc/agents.ts";
 import { parseAgentArguments } from "@/ipc/agent-arguments.ts";
 import { HOME_PROJECT } from "./workspace.ts";
 import { tauriLinks } from "@/ipc/links.ts";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 
 import { type Workbench } from "@/app/workbench.ts";
 import { type LaunchPlace, type TabLauncher } from "@/app/window-state.ts";
+import { CodexApprovalNote } from "@/features/agents/CodexApprovalNote.tsx";
 import { sessionHost } from "@/features/workspace/session-place.ts";
 import {
   AgentMark,
@@ -124,6 +125,7 @@ export function agentRows(
   setup: (url: string) => void,
   unavailable?: (group: string) => string | undefined,
   launch?: (group: string) => void,
+  codexAdviceId?: string,
 ): MenuItem[] {
   const installed: MenuItem[] = [];
   const missing: MenuItem[] = [];
@@ -139,6 +141,7 @@ export function agentRows(
       installed.push({
         label,
         icon: <AgentIcon agent={label} fallback={<AgentMark />} />,
+        ...(group === "codex" && codexAdviceId ? { descriptionId: codexAdviceId } : {}),
         // The command's name, as the reference shows it; the folder adds nothing here.
         ...(probe?.data[0] ? { hint: commandName(probe.data[0].path) } : {}),
         ...(launch && !reason && probe?.status === "found" && probe.data.length
@@ -279,6 +282,11 @@ export function Launcher({
   }, [hostId, shell]);
 
   const probes = inventory?.host === hostId ? inventory.value.probes : [];
+  const adviceId = useId();
+  const explainCodex =
+    hostId === null &&
+    shell.localOs === "Windows" &&
+    probes.some((probe) => probe.group === "codex" && probe.status === "found");
   const found = (group: string, name: string) =>
     probes.some(
       (probe) =>
@@ -587,6 +595,7 @@ export function Launcher({
           },
           reasonForAgent,
           (group) => void launch(group),
+          explainCodex ? adviceId : undefined,
         )
       : [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
     ...(customExecutable
@@ -608,6 +617,11 @@ export function Launcher({
       <strong>{place.host}</strong>
       <span>{taskCheckout?.path ?? place.path ?? "No project"}</span>
       {windowsProject && <span>Terminals start in the host's default folder</span>}
+      {explainCodex && (
+        <span id={adviceId}>
+          <CodexApprovalNote />
+        </span>
+      )}
     </>
   );
   if (screen) {
@@ -630,6 +644,7 @@ export function Launcher({
               type="button"
               disabled={!item.run}
               aria-expanded={item.expanded}
+              aria-describedby={item.descriptionId}
               role={item.toggled === undefined ? undefined : "checkbox"}
               aria-checked={item.toggled}
               onClick={() => {

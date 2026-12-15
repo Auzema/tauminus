@@ -40,8 +40,8 @@ import { useHostSessions } from "./use-host-sessions.ts";
 import { InfoTip } from "@/features/settings-dialog/parts.tsx";
 
 import { hostPort } from "./add-host.ts";
-import { connectionState, hostAxes, observedAt } from "./host-axes.ts";
-import { connectionOf, knownText, runtimeFix } from "./host-status.ts";
+import { connectionState, hostAxes } from "./host-axes.ts";
+import { connectionOf, knownText, observedAt, runtimeFix } from "./host-status.ts";
 import { isProd } from "./hosts-store.ts";
 import { rescanReason } from "./inventory-store.ts";
 

@@ -9,7 +9,12 @@
 // confirmed by current per-runtime evidence; offline or rescanning hosts
 // retain their last confirmed runtime and state last seen / unknown).
 
-import { type LiveState, connectionOf, liveState } from "@/features/hosts/host-status.ts";
+import {
+  type LiveState,
+  connectionOf,
+  liveState,
+  observedAt,
+} from "@/features/hosts/host-status.ts";
 import type { HostInventory } from "@/features/hosts/inventory-store.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import type { Tab } from "@/features/workspace/workspace.ts";
@@ -72,16 +77,16 @@ interface QuitImpactInput {
   readonly lastConfirmed?: ReadonlyMap<string, LastConfirmedRuntime>;
   readonly activeForwards: number;
   readonly transfers: readonly TransferView[] | QuitTransfersState;
-  /** Custom formatter for `last seen <time>` timestamps (defaults to local HH:MM). */
+  /**
+   * Custom formatter for `last seen <time>` timestamps (defaults to local
+   * `HH:MM` today and `YYYY-MM-DD HH:MM` for an earlier day, as Host tools).
+   */
   readonly formatTime?: (ms: number) => string;
 }
 
-/** Formats a Unix millisecond timestamp as 24-hour `HH:MM` in local time. */
+/** A last-seen time in local time, with its date when not from today. */
 function formatLastSeenTime(ms: number): string {
-  const date = new Date(ms);
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${hours}:${minutes}`;
+  return observedAt(ms, Date.now());
 }
 
 /**

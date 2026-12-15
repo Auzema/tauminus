@@ -165,6 +165,15 @@ describe("a block's header", () => {
     expect(runTime(125_000)).toBe("2m 05s");
   });
 
+  it("carries a rounded-up run time into the next unit", () => {
+    expect(runTime(994)).toBe("0.99s");
+    expect(runTime(995)).toBe("1.0s");
+    expect(runTime(59_949)).toBe("59.9s");
+    expect(runTime(59_950)).toBe("1m 00s");
+    expect(runTime(119_499)).toBe("1m 59s");
+    expect(runTime(119_500)).toBe("2m 00s");
+  });
+
   it("names a folder under home with ~", () => {
     expect(placeOf("/home/me/src", "/home/me")).toBe("~/src");
     expect(placeOf("/srv", "/home/me")).toBe("/srv");

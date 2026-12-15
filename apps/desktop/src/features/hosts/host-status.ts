@@ -125,8 +125,25 @@ export function connectionName(connection: ConnectionView): ConnectionName {
   return CONNECTION_NAMES[connection.kind];
 }
 
-function clock(ms: number | null): string | undefined {
-  return ms === null ? undefined : new Date(ms).toLocaleTimeString();
+const pad = (value: number) => String(value).padStart(2, "0");
+
+/** `HH:MM` for a time today, `YYYY-MM-DD HH:MM` for an older one. */
+export function observedAt(ms: number, nowMs: number): string {
+  const date = new Date(ms);
+  const now = new Date(nowMs);
+  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  return sameDay
+    ? clock
+    : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`;
+}
+
+/** A time in the status text, read against the current day like Host tools. */
+function shownTime(ms: number | null): string | undefined {
+  return ms === null ? undefined : observedAt(ms, Date.now());
 }
 
 /** Attempt, next try and reason (spec 2.4-R1). */
@@ -137,13 +154,13 @@ export function connectionDetail(connection: ConnectionView): string {
     case "connected":
       return "Connected";
     case "reconnecting": {
-      const next = clock(connection.retryAtMs);
+      const next = shownTime(connection.retryAtMs);
       return `Reconnecting, attempt ${connection.attempt}${next ? `, next try ${next}` : ""}: ${ERROR_CLASSES[connection.class].message}`;
     }
     case "needsAttention":
       return `Needs attention: ${ERROR_CLASSES[connection.class].message}`;
     case "unreachable": {
-      const since = clock(connection.sinceMs);
+      const since = shownTime(connection.sinceMs);
       return `Unreachable${since ? ` since ${since}` : ""}: ${ERROR_CLASSES[connection.class].message}`;
     }
     default:
@@ -227,7 +244,7 @@ export function freshnessText(status: HostStatusView): string {
     case "live":
       return "Live";
     case "cached": {
-      const at = clock(status.freshness.atMs);
+      const at = shownTime(status.freshness.atMs);
       return at === undefined ? "Cached" : `Cached at ${at}`;
     }
     default:

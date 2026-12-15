@@ -204,6 +204,14 @@ function replaceLostPane(shell: Workbench, pane: PaneId, ref: ConversationSpec):
     }
     if (state.kind === "exited" && !terminal.outputSettled) return;
     stop();
+    // Planning stopped before Codex could inspect the saved thread. Keep its pane intact.
+    if (
+      state.kind === "failed" &&
+      state.code === "unsupported_codex_approval" &&
+      ref.cli === "codex" &&
+      ref.hostId === null
+    )
+      return;
     const rejection = state.kind === "exited" ? rejectedReference(terminal, ref) : undefined;
     if (state.kind === "exited" && terminal.agentResponded && !rejection) return;
     const cause =

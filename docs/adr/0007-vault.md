@@ -107,8 +107,13 @@ Keys are generated with ssh-key (already in the tree through russh) from
 the OS random source, on a blocking thread. Installing a public key runs a
 POSIX `sh` script over an exec channel, signing in with the host's own
 settings, not the identity being installed. The script is sent on stdin to
-`exec sh -s`, which works whatever the login shell is; a server without a
-POSIX `sh` (Windows OpenSSH) reports the failure.
+`exec sh -s`, which works whatever the login shell is. A server that
+identifies itself as OpenSSH for Windows is refused after sign-in, before
+anything runs, with an `unsupported` error that says so: its default shells
+have no `exec`, and with a POSIX default shell an administrator's keys would
+go to `~/.ssh/authorized_keys`, which its sshd does not read for them. The
+key view remembers that host and keeps Install unavailable, with the reason,
+while it is chosen, so a second click cannot start another sign-in.
 
 ## Consequences
 

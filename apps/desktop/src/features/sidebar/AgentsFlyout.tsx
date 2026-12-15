@@ -14,6 +14,7 @@ import { IconButton } from "@/design/Button.tsx";
 import { PanelLeft } from "@/design/icons.tsx";
 import type { Workbench } from "@/app/workbench.ts";
 import { AgentsList, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { inputCountLabel } from "@/features/agents/agents-list.ts";
 import type { AgentsStore } from "@/features/agents/agents-store.ts";
 
 import { FLYOUT_WIDTH, useFlyout } from "./HostFlyout.tsx";
@@ -73,9 +74,7 @@ export function AgentsFlyout({
       <div className="tm-flyout-head">
         <strong className="min-w-0 flex-1 truncate">Agents</strong>
         {needsInput > 0 && (
-          <span className="shrink-0 text-[12px] text-faint">
-            {needsInput} {needsInput === 1 ? "needs" : "need"} input
-          </span>
+          <span className="shrink-0 text-[12px] text-faint">{inputCountLabel(needsInput)}</span>
         )}
         {canPin && (
           <IconButton size="sm" label="Pin sidebar open" icon={<PanelLeft />} onClick={onPin} />

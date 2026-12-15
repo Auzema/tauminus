@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   ConnectionView,
@@ -14,6 +14,7 @@ import type {
 import {
   ERROR_CLASSES,
   type HostStatusView,
+  connectionDetail,
   connectionIssues,
   errorClassOf,
   freshnessText,
@@ -281,5 +282,35 @@ describe("host status", () => {
       needsUpdate: { heading: "Update the runtime", action: "openUpdates", label: "Open updates" },
       checkFailed: undefined,
     });
+  });
+});
+
+const unreachable = (sinceMs: number): ConnectionView => ({
+  kind: "unreachable",
+  sinceMs,
+  class: "timeout",
+  reason: "timed out",
+});
+
+describe("times in the status text", () => {
+  const nowMs = new Date(2026, 11, 14, 9, 30).getTime();
+  const yesterday = new Date(2026, 11, 13, 22, 56, 58).getTime();
+  const today = new Date(2026, 11, 14, 8, 5, 12).getTime();
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("dates a time from an earlier day, as Host tools does", () => {
+    vi.useFakeTimers({ now: nowMs, toFake: ["Date"] });
+    expect(connectionDetail(unreachable(yesterday))).toBe(
+      "Unreachable since 2026-12-13 22:56: The connection timed out.",
+    );
+    expect(connectionDetail(unreachable(today))).toBe(
+      "Unreachable since 08:05: The connection timed out.",
+    );
+    expect(
+      freshnessText(status({ kind: "connected" }, undefined, { kind: "cached", atMs: yesterday })),
+    ).toBe("Cached at 2026-12-13 22:56");
   });
 });

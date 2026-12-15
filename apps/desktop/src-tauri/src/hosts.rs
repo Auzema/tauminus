@@ -178,6 +178,9 @@ pub(crate) struct HostView {
     /// The resolved SSH display target. A saved identity may still supply the user
     /// when this is null. A problem prevents opening the terminal.
     pub(crate) target: Option<SshTargetSpec>,
+    /// The SSH port the host connects on: its own, else the nearest group's,
+    /// else 22. Known even when `target` is null.
+    pub(crate) ssh_port: u16,
     pub(crate) problem: Option<String>,
     /// The agent is forwarded, by the host's setting or a group's.
     pub(crate) forwards_agent: bool,
@@ -360,6 +363,7 @@ fn view(book: &HostBook, inventory: &Inventory, revision: u64) -> HostsView {
                 let (target, problem) = listed_target(book, inventory, h, me.as_ref())
                     .unwrap_or_else(|e| (None, Some(e.to_string())));
                 let forwards_agent = inventory.forwards_agent(&h.id).unwrap_or(false);
+                let (_, ssh_port) = inventory.login_for(h);
                 HostView {
                     notes: h.notes.clone(),
                     favourite: h.favourite,
@@ -370,6 +374,7 @@ fn view(book: &HostBook, inventory: &Inventory, revision: u64) -> HostsView {
                     tags: h.tags().iter().map(|t| t.as_str().to_owned()).collect(),
                     settings: settings_spec(&h.settings),
                     target,
+                    ssh_port,
                     problem,
                     forwards_agent,
                     forwards: h.forwards.iter().map(ForwardSpec::from).collect(),

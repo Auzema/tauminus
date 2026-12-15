@@ -33,6 +33,8 @@ import {
   withSession,
 } from "./host-edit.ts";
 
+import { emptyForm, validate } from "./add-host.ts";
+
 /** `withSession` over nothing, with only an environment drafted. */
 const withEnv = (env: string) =>
   withSession({}, { forwardAgent: "inherit", history: "inherit", encoding: "inherit", env });
@@ -414,7 +416,20 @@ describe("field checks, as the backend parses what the form sends", () => {
       identityAgent: "relative is not an absolute path",
     });
   });
+
+  it("refuses the ports Add host refuses, and sends the port as typed", () => {
+    for (const port of ["0x16", "1e3", "22.0", "+22", "0b10110", "0o26", "-22", "65536"]) {
+      expect(portProblemOf(port)).toBe("Port must be 1 to 65535");
+      expect(validate({ ...emptyForm(), port }).port).toBe("Port must be 1 to 65535");
+    }
+    expect(portProblemOf(" 2222 ")).toBeUndefined();
+    expect(withEdits({}, { user: "", port: " 2222 ", jumps: "" }).port).toBe(2222);
+  });
 });
+
+/** What Edit host says about `port` alone. */
+const portProblemOf = (port: string) =>
+  problemsOf({ label: "web", emptyLabel: "Name it", port, proxyCommand: false }).port;
 
 /** `V<from>` to `V<to - 1>`, each from the group `ops`. */
 const variables = (from: number, to: number) =>
@@ -487,6 +502,7 @@ const savedHost = (settings: HostView["settings"], extra: Partial<HostView> = {}
   notes: "",
   favourite: false,
   target: null,
+  sshPort: 22,
   problem: null,
   forwardsAgent: false,
   forwards: [],

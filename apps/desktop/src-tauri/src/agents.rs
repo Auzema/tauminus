@@ -1995,9 +1995,24 @@ async fn dispatch_run_request<R: tauri::Runtime>(
         RunOperation::CreateWorktree { .. } => {
             let result = projects
                 .create_received_worktree(&agents.sessions, received)
-                .await
-                .map_err(|e| (RunOutcome::from(&e), crate::projects::worktree_error(e)))?;
-            Ok(NativeRunResult::Worktree(result.into()))
+                .await;
+            // A checkout can be registered even if its setup did not finish.
+            // Delivery to the desktop never changes the caller's outcome.
+            if matches!(
+                &result,
+                Ok(_)
+                    | Err(tauminus_app::TaskWorktreeError::CreatedSetup { .. }
+                        | tauminus_app::TaskWorktreeError::CheckoutIncomplete { .. })
+            ) {
+                app.state::<crate::lifecycle::LifecycleState>().send(
+                    crate::lifecycle::LifecycleEvent::TaskWorktreesChanged {
+                        project_id: grant.project_id.as_str().to_owned(),
+                    },
+                );
+            }
+            result
+                .map(|tree| NativeRunResult::Worktree(tree.into()))
+                .map_err(|e| (RunOutcome::from(&e), crate::projects::worktree_error(e)))
         }
     }
 }

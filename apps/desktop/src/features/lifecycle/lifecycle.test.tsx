@@ -55,6 +55,7 @@ function makeHost(id: string, label: string): HostView {
     tags: [],
     settings: {},
     target: null,
+    sshPort: 22,
     problem: null,
     forwardsAgent: false,
     forwards: [],

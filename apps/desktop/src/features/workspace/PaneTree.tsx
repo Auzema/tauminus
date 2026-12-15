@@ -566,6 +566,7 @@ function TerminalPane({
       <AgentPaneView paneId={paneId} controller={controller}>
         <TerminalView
           controller={controller}
+          localWindows={shell?.localOs === "Windows"}
           className="min-h-0 flex-1"
           {...(onUnlockVault ? { onUnlockVault } : {})}
           {...(onReview ? { onReview } : {})}

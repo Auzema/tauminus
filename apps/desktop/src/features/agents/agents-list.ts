@@ -232,8 +232,10 @@ export function inputRows(rows: readonly ListedAgent[]): ListedAgent[] {
     .toSorted((a, b) => (questionTime(a) ?? Infinity) - (questionTime(b) ?? Infinity));
 }
 
+/** The Needs input count in words, the same wherever it is shown or read out. */
 export function inputCountLabel(count: number): string {
-  return count === 0 ? "Nothing needs input" : `${count} need input`;
+  if (count === 0) return "Nothing needs input";
+  return `${count} ${count === 1 ? "needs" : "need"} input`;
 }
 
 /** The number the rail badge shows: sessions waiting for input (7.4-R6). O(n). */

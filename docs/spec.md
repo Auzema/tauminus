@@ -240,7 +240,7 @@ A host has three independent axes ([ADR 0036](adr/0036-agent-workspace.md)).
 | Process | Live; Exited, with its cause (closed by the user, exited by itself, killed by a signal); Unverifiable |
 | Transfer | Queued, Transferring, Paused, Completed, Failed, Cancelled |
 | Tunnel | Saved (not running), Active, Error, Destination not responding |
-| Host dependency | Not installed, Up to date, Update available, Unsupported, Unknown, Check failed |
+| Host dependency | Not checked, Not installed, Installed (no newer version known), Up to date, Update available, Unsupported, Unconfirmed (an interrupted install needs a new check), Check failed |
 | Sync | Syncing, Up to date, Offline, Error, Conflict |
 | Git file | Modified, Added, Deleted, Renamed, Untracked, Conflicted; staged or unstaged |
 
@@ -1339,7 +1339,9 @@ actions**; there is no "Update all".
   because tmux is used.
 - **Host dependencies** (choose the host first): tmux and Herdr Core with
   version, time of the check, install source, required permission,
-  compatibility, and status as in 2.5.
+  compatibility when it is a problem, and status as in 2.5. A fact is said
+  once: the time of the host's last check sits beside its button, and a row
+  repeats neither its state nor that time.
   - A failed check keeps the last known data and differs from "not installed".
   - Install or update only on request, on the chosen host, through the method
     that fits the OS and the existing install source; a manual install is never

@@ -174,6 +174,8 @@ pub(crate) enum ErrorCode {
     GitFileAbsent,
     // The saved working directory could not be opened.
     FolderUnavailable,
+    // Local Windows planning refused supervised Codex before any process started.
+    UnsupportedCodexApproval,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]

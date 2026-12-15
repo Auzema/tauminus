@@ -6,6 +6,9 @@ use crate::host_install::dependencies::{DependencyAction, DependencyStatus, depe
 use crate::inventory::{
     Reason, RuntimeFact, RuntimeState, ScanFacts, SessionRecord, SessionScanner,
 };
+use tauminus_domain::preflight::{
+    CheckStatus, Discovery, HostInventory, ProbeResult, SignIn, TmuxPackage,
+};
 use tauminus_domain::{DiscoveredSession, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey};
 
 pub(super) struct Scanner;
@@ -295,4 +298,217 @@ async fn an_updated_binary_does_not_make_the_existing_old_server_ready() {
     let checked = r.installs.check_dependencies(&r.web).await.unwrap();
     assert_eq!(dependencies(&checked)[0].status, DependencyStatus::UpToDate);
     assert!(!checked.tmux_control().needs_update);
+}
+
+fn found(group: &str, name: &str, path: &str, version: Option<&str>) -> ProbeResult {
+    ProbeResult {
+        group: group.into(),
+        status: CheckStatus::Found,
+        reason: None,
+        checked_ms: 10,
+        observed_ms: Some(10),
+        data: vec![Discovery {
+            name: name.into(),
+            path: path.into(),
+            version: version.map(Into::into),
+            distro_id: None,
+            signed_in: SignIn::Unknown,
+            login: false,
+            args: Vec::new(),
+            observed_ms: Some(10),
+        }],
+    }
+}
+
+fn status_of(inventory: &HostInventory, id: &str) -> DependencyStatus {
+    dependencies(inventory)
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap()
+        .status
+}
+
+#[test]
+fn a_host_never_checked_reads_as_not_checked() {
+    let inventory = HostInventory::default();
+    for id in ["tmux", "herdr", "claude", "codex", "opencode", "gemini"] {
+        assert_eq!(
+            status_of(&inventory, id),
+            DependencyStatus::NotChecked,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_found_agent_cli_reads_as_installed_with_its_version() {
+    let mut inventory = HostInventory::default();
+    inventory.probes.push(found(
+        "claude",
+        "claude",
+        "/usr/local/bin/claude",
+        Some("2.1.4"),
+    ));
+    inventory.probes.push(ProbeResult {
+        group: "codex".into(),
+        status: CheckStatus::NotFound,
+        reason: None,
+        checked_ms: 10,
+        observed_ms: Some(10),
+        data: Vec::new(),
+    });
+    let rows = dependencies(&inventory);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.status, DependencyStatus::Installed);
+    assert_eq!(claude.version.as_deref(), Some("2.1.4"));
+    assert_eq!(claude.action, None);
+    // No package identified: the path is the whole source, with no warning.
+    assert_eq!(claude.source.as_deref(), Some("/usr/local/bin/claude"));
+    assert_eq!(claude.reason, None);
+    assert_eq!(
+        status_of(&inventory, "codex"),
+        DependencyStatus::NotInstalled
+    );
+    // Not probed in this check: still unread, never shown as missing.
+    assert_eq!(
+        status_of(&inventory, "gemini"),
+        DependencyStatus::NotChecked
+    );
+}
+
+#[test]
+fn tmux_found_without_a_package_read_reads_as_installed() {
+    let mut inventory = HostInventory::default();
+    inventory
+        .probes
+        .push(found("runtimes", "tmux", "/usr/bin/tmux", Some("3.4")));
+    assert_eq!(status_of(&inventory, "tmux"), DependencyStatus::Installed);
+}
+
+#[test]
+fn a_found_agent_cli_from_a_known_package_names_its_manager() {
+    let mut inventory = HostInventory::default();
+    inventory.probes.push(found(
+        "codex",
+        "codex",
+        "/usr/lib/node_modules/.bin/codex",
+        Some("0.9.0"),
+    ));
+    inventory.agent_sources.insert(
+        "codex".into(),
+        ("/usr/lib/node_modules/.bin/codex".into(), "npm".into()),
+    );
+    let row = dependencies(&inventory)
+        .into_iter()
+        .find(|row| row.id == "codex")
+        .unwrap();
+    assert_eq!(row.status, DependencyStatus::Installed);
+    assert_eq!(row.source.as_deref(), Some("npm"));
+    assert_eq!(row.reason, None);
+    assert!(
+        row.instructions
+            .unwrap()
+            .starts_with("Use the npm that provides codex")
+    );
+}
+
+#[test]
+fn tmux_with_a_current_package_read_and_no_answer_on_newer_reads_as_installed() {
+    let mut inventory = HostInventory::default();
+    inventory
+        .probes
+        .push(found("runtimes", "tmux", "/usr/bin/tmux", Some("3.4")));
+    inventory.tmux_package = Some(TmuxPackage {
+        source: Some("apt-get".into()),
+        installed: Some("3.4-1".into()),
+        newer: None,
+        checked_ms: 10,
+        ..TmuxPackage::default()
+    });
+    let row = dependencies(&inventory).remove(0);
+    assert_eq!(row.status, DependencyStatus::Installed);
+    assert_eq!(row.action, None);
+    assert_eq!(row.source.as_deref(), Some("apt-get"));
+    // The check already ran: the row says why, so Update never points at it again.
+    assert_eq!(
+        row.reason.as_deref(),
+        Some("Could not tell whether a newer tmux exists.")
+    );
+}
+
+#[test]
+fn only_a_tmux_below_the_minimum_gets_a_compatibility_line() {
+    for (version, server, line) in [
+        ("3.4", None, None),
+        ("3.4", Some("3.4"), None),
+        (
+            "3.4",
+            Some("3.1"),
+            Some(
+                "Installed tmux 3.4. Running server 3.1. Control mode requires tmux 3.2 or later.",
+            ),
+        ),
+        (
+            "3.1",
+            None,
+            Some("Control mode requires tmux 3.2 or later."),
+        ),
+        (
+            "3.1",
+            Some("3.4"),
+            Some(
+                "Installed tmux 3.1. Running server 3.4. Control mode requires tmux 3.2 or later.",
+            ),
+        ),
+    ] {
+        let mut inventory = HostInventory::default();
+        inventory
+            .probes
+            .push(found("runtimes", "tmux", "/usr/bin/tmux", Some(version)));
+        inventory.tmux_package = Some(TmuxPackage {
+            installed: Some(version.into()),
+            newer: Some(false),
+            server_version: server.map(Into::into),
+            checked_ms: 10,
+            ..TmuxPackage::default()
+        });
+        let row = dependencies(&inventory).remove(0);
+        assert_eq!(row.compatibility.as_deref(), line, "{version} {server:?}");
+    }
+}
+
+#[test]
+fn a_clean_negative_probe_says_not_installed_only_in_its_state() {
+    let mut inventory = HostInventory::default();
+    inventory.probes.push(ProbeResult {
+        group: "codex".into(),
+        status: CheckStatus::NotFound,
+        reason: Some(crate::preflight::Reason::NotInstalled.message().into()),
+        checked_ms: 10,
+        observed_ms: Some(10),
+        data: Vec::new(),
+    });
+    let row = dependencies(&inventory)
+        .into_iter()
+        .find(|row| row.id == "codex")
+        .unwrap();
+    assert_eq!(row.status, DependencyStatus::NotInstalled);
+    assert_eq!(row.reason, None);
+}
+
+#[tokio::test]
+async fn an_owned_package_whose_comparison_is_inconclusive_reads_as_installed() {
+    // The repository's candidate is older than the installed package: dpkg says neither
+    // newer nor equal, so the read records `unknown`.
+    let r = rig(&facts("3.4-2", "3.4-1", "unknown"));
+    r.host.set_runtimes(Ok(TMUX_34));
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(checked.tmux_package.as_ref().unwrap().reason, None);
+    let tmux = dependencies(&checked).remove(0);
+    assert_eq!(tmux.status, DependencyStatus::Installed);
+    assert_eq!(tmux.action, None, "no Update without a known newer version");
+    assert_eq!(
+        tmux.reason.as_deref(),
+        Some("Could not tell whether a newer tmux exists.")
+    );
 }

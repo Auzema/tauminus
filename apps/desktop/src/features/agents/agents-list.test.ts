@@ -12,6 +12,7 @@ import {
   cancelRefusal,
   groupOf,
   groupRows,
+  inputCountLabel,
   inputKindText,
   isInProgress,
   needsInputCount,
@@ -207,6 +208,14 @@ describe("groupRows", () => {
 
   it("shows no group when there are no rows", () => {
     expect(groupRows([])).toEqual([]);
+  });
+});
+
+describe("inputCountLabel", () => {
+  it("agrees the verb with the count", () => {
+    expect(inputCountLabel(0)).toBe("Nothing needs input");
+    expect(inputCountLabel(1)).toBe("1 needs input");
+    expect(inputCountLabel(2)).toBe("2 need input");
   });
 });
 

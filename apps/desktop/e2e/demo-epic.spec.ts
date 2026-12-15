@@ -396,10 +396,11 @@ test("the project keeps its tmux session through a commit, transfer, preview and
       await expect(update).toContainText("Ready to restart, postponed.");
       await update.getByRole("button", { name: "Restart…", exact: true }).tap();
       await expect(impact).toContainText("1 active port forward stop until restart");
-      // This SSH link has no fresh runtime report. The inventory scan supplies the last-seen time.
+      // This SSH link has no fresh runtime report. The inventory scan supplies the last-seen
+      // time, from an earlier day, so it carries its date.
       await expect(
         impact.getByRole("listitem").filter({ hasText: host + ": last seen " }),
-      ).toHaveText(/last seen \d{2}:\d{2}, state unknown until reconnect$/u);
+      ).toHaveText(/last seen \d{4}-\d{2}-\d{2} \d{2}:\d{2}, state unknown until reconnect$/u);
       expect(await restartReceipt()).toBeNull();
     };
     await reviewRestart();

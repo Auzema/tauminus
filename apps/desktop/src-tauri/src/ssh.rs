@@ -531,6 +531,7 @@ pub(crate) fn connect_failed(error: &ConnectError) -> CommandError {
         | ConnectError::Io(_) => ErrorCode::ConnectFailed,
         ConnectError::FolderUnavailable(_) => ErrorCode::FolderUnavailable,
         ConnectError::Protocol(_) => ErrorCode::ProtocolError,
+        ConnectError::Unsupported(_) => ErrorCode::Unsupported,
     };
     CommandError::new(code, error.to_string()).with_class(error_class(error))
 }

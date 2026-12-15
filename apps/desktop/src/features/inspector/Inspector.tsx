@@ -53,7 +53,7 @@ import "./inspector.css";
 import { FileIcon } from "./FileIcon.tsx";
 import type { FsEntryView } from "@/ipc/project-files.ts";
 
-import { gitRoot } from "./git-root.ts";
+import { belowRoot, gitRoot } from "./git-root.ts";
 import {
   VCS_WORD,
   folderStatuses,
@@ -700,13 +700,11 @@ function TreePane({
       shell.toast(changesError || "Refresh Git status to open this diff.");
       return;
     }
-    const full = gitRoot(tree.project.path) + "/" + file;
-    const prefix = gitRoot(repo) + "/";
-    if (!full.startsWith(prefix)) {
+    const repoPath = belowRoot(gitRoot(tree.project.path) + "/" + file, gitRoot(repo));
+    if (repoPath === undefined) {
       shell.toast("The file is outside this Git repository.");
       return;
     }
-    const repoPath = full.slice(prefix.length);
     if (shell.workspace.openDiff(tree.project, repoPath, "head", file)) phone?.showDiff();
   };
   const navigate = useRef({ reveal: revealTree, diff: (_file: string) => {} });

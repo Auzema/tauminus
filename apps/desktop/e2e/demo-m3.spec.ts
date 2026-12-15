@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { expect, test } from "@playwright/test";
+import { observedAt } from "../src/features/hosts/host-status.ts";
 import type { FakeLinkFixture } from "../src/ipc/fake-host-links.ts";
 import { frame } from "./pages/index.ts";
 
@@ -77,16 +78,17 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
 
   // Stop the browser clock at the cut so the displayed times can be checked exactly.
   await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
-  const times = await page.evaluate((hostId) => {
+  const cutMs = await page.evaluate((hostId) => {
     const runtime = window.tauminusFakeRuntime;
     if (!runtime) throw new Error("The fake runtime is unavailable");
     runtime.holdMarks();
     runtime.loseLink(hostId, "\r\noutput produced offline\r\n");
-    return {
-      cut: new Date().toLocaleTimeString(),
-      retry: new Date(Date.now() + 30_000).toLocaleTimeString(),
-    };
+    return Date.now();
   }, hostKey.slice(2));
+  const times = {
+    cut: observedAt(cutMs, cutMs),
+    retry: observedAt(cutMs + 30_000, cutMs),
+  };
 
   const cached = ui.focusedPane.getByTestId("cached-terminal");
   await expect(cached).toContainText(`Cached at ${times.cut}. Input is locked`);

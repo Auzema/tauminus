@@ -188,7 +188,7 @@ export async function runPhoneDemo(page: Page, capture?: Capture): Promise<void>
   await capture?.("agent-smart-keys");
   await yes.tap();
   await expect(ui.focusedScreen).toContainText("Answer received: Use short notes");
-  await expect(agentTab).toHaveAccessibleName("Agents, 1 need input");
+  await expect(agentTab).toHaveAccessibleName("Agents, 1 needs input");
   await agentTab.tap();
   await expect(waiting.getByRole("button", { name: /^docs-review\./u })).toBeVisible();
   await expect(review).toHaveCount(0);
