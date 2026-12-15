@@ -76,6 +76,7 @@ pub(super) fn run(scenario: &str) {
             | "idle-ctrl-u-exact"
             | "idle-ctrl-u-wide"
             | "idle-ctrl-u-utf8"
+            | "idle-ctrl-u-utf8-mixed"
             | "idle-ctrl-a"
             | "idle-ctrl-a-refused"
             | "idle-ctrl-u-at-limit"

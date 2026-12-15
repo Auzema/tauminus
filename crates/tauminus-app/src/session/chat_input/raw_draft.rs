@@ -89,32 +89,45 @@ fn edit_symbol(ch: char) -> char {
     }
 }
 
-// Scan at most DRAFT_WINDOW bytes, keeping just the current row start and
-// column. Include the glyph under the cursor: a wide glyph can wrap with
-// one free cell. At line end there is no next glyph to start a new row.
+// Scan at most DRAFT_WINDOW bytes. Include the glyph under the cursor: a wide
+// glyph can wrap with one free cell. At line end there is no next glyph to
+// start a new row. An ambiguous glyph takes one cell or two, so keep every
+// row start those widths allow, each with its range of used columns. The row
+// is known only when all of them agree.
 fn wrapped_row_start(line: &str, cursor: usize, width: usize) -> Option<usize> {
-    let mut row = 0;
-    let mut columns = 0;
+    // (row start, fewest used columns, most used columns)
+    let mut rows: Vec<(usize, usize, usize)> = vec![(0, 0, 0)];
     for (at, glyph) in line.grapheme_indices(true) {
         if at > cursor {
             break;
         }
-        let cells = match glyph {
-            "中" | "😀" | "가" | "각" => 2,
-            _ if glyph.is_ascii() => 1,
-            // Ambiguous widths and compound clusters have no exact measure.
+        let (least, most) = match glyph {
+            "中" | "😀" | "가" | "각" => (2, 2),
+            _ if glyph.is_ascii() => (1, 1),
+            "é" | "©" => (1, 2),
+            // Compound clusters have no exact measure.
             _ => return None,
         };
-        if cells > width {
+        if most > width {
             return None;
         }
-        if columns + cells > width {
-            row = at;
-            columns = 0;
+        // Every row keeps at least one path, so the fullest row decides
+        // whether some width starts a new row at this glyph. Its narrowest
+        // such width is the one that leaves too few cells on that row.
+        let fullest = rows.iter().map(|row| row.2).max().unwrap_or(0);
+        rows.retain_mut(|(_, fewest, used)| {
+            *fewest += least;
+            *used = (*used + most).min(width);
+            *fewest <= width
+        });
+        if fullest + most > width {
+            rows.push((at, least.max(width + 1 - fullest), most));
         }
-        columns += cells;
     }
-    Some(row)
+    match rows.as_slice() {
+        [(row, _, _)] => Some(*row),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -583,6 +596,10 @@ mod tests {
             ("界".repeat(59), "\x15\r", 1),
             ("界".repeat(58), "\x15\r", 0),
             ("界".repeat(59), "\x15\x15\r", 0),
+            (format!("{}é", "界".repeat(58)), "\x15\r", 1),
+            (format!("{}é", "界".repeat(58)), "\x15\x15\r", 0),
+            // One cell fits the first row, two start the next one.
+            (format!("x{}é", "界".repeat(57)), "\x15\x15\r", 1),
             (format!("prior\n{}", "界".repeat(59)), "\x15\x15\r", 1),
             (format!(" \n{}", "界".repeat(59)), "\x15\x15\r", 0),
             ("界".repeat(117), "\x15\x15\r", 1),
@@ -621,6 +638,8 @@ mod tests {
             (120, "界".repeat(58), 0),
             (120, "界".repeat(59), 58),
             (120, "界".repeat(60), 58),
+            (120, format!("{}é", "界".repeat(58)), 58),
+            (120, format!("{}©", "界".repeat(58)), 58),
             (120, "Ａ".repeat(59), 58),
             (120, "😀".repeat(59), 58),
             (120, "각".repeat(59), 58),

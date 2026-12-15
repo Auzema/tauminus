@@ -444,7 +444,7 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
         notify(event)
         if case!="overlap-missing": notify(held)
     else:
-        if case=="wrapped-ctrl-u-utf8" and body.startswith("界"):
+        if case in ("wrapped-ctrl-u-utf8","wrapped-ctrl-u-utf8-mixed") and body.startswith("界"):
             assert sys.argv[4]=="界"*58
             hold_stop()
         elif (case,body) in (("notes-pending-stop","wait for note check"),("notes-split-paste","scratch\rx")):
@@ -461,7 +461,7 @@ if os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")!="unproven" and not pathlib.Pa
             current["sessionId"]=selected
             registration.write_text(json.dumps(current))
         if case and (case.startswith(("escaped-enter","idle-ctrl-")) or
-                     case in ("idle-empty-enter","idle-feff-enter","notes-split-paste","wrapped-ctrl-u-utf8")):
+                     case in ("idle-empty-enter","idle-feff-enter","notes-split-paste","wrapped-ctrl-u-utf8","wrapped-ctrl-u-utf8-mixed")):
             with open("stopped-prompts","a") as f: print(json.dumps(body),file=f)
         if body=="ready" and case in ("replay-stop","conflicting-replay"):
             if case=="conflicting-replay": event["last_assistant_message"]="different reply"
@@ -590,7 +590,9 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-ctrl-u-exact",
         "idle-ctrl-u-wide",
         "idle-ctrl-u-utf8",
+        "idle-ctrl-u-utf8-mixed",
         "wrapped-ctrl-u-utf8",
+        "wrapped-ctrl-u-utf8-mixed",
         "wrapped-ctrl-u-overlap",
         "wrapped-ctrl-e-overlap",
         "wrapped-ctrl-e-utf8-overlap",

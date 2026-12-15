@@ -573,6 +573,16 @@ impl Handoff<'_> {
         }
     }
 
+    /// A draft whose last glyph starts the second row of a 120-column pane.
+    /// The accented one does so whether it takes one cell or two.
+    fn wide_draft(&self) -> String {
+        if self.scenario.ends_with("-mixed") {
+            format!("{}é", "界".repeat(58))
+        } else {
+            "界".repeat(59)
+        }
+    }
+
     fn enter_idle_draft(&self, raw: &Value, wire: &mut String) -> Option<Value> {
         let session = &raw["session"];
         let long_line;
@@ -581,8 +591,8 @@ impl Handoff<'_> {
             "idle-empty-enter" => ("", ""),
             "idle-feff-enter" => ("\u{feff}", "\u{feff}"),
             "idle-ctrl-u" => ("scratch\x15", ""),
-            "idle-ctrl-u-utf8" => {
-                long_line = format!("{}\x15\x15", "界".repeat(59));
+            "idle-ctrl-u-utf8" | "idle-ctrl-u-utf8-mixed" => {
+                long_line = format!("{}\x15\x15", self.wide_draft());
                 (long_line.as_str(), "")
             }
             "idle-ctrl-u-paste" => {
@@ -691,7 +701,10 @@ impl Handoff<'_> {
             ));
             if matches!(
                 self.scenario,
-                "idle-ctrl-u-at-limit" | "idle-ctrl-u-clipped" | "idle-ctrl-u-utf8"
+                "idle-ctrl-u-at-limit"
+                    | "idle-ctrl-u-clipped"
+                    | "idle-ctrl-u-utf8"
+                    | "idle-ctrl-u-utf8-mixed"
             ) {
                 self.acknowledge(session, "ordinary after line deletion");
                 let after_control = fs::read_to_string(&stops).unwrap();
@@ -740,6 +753,7 @@ impl Handoff<'_> {
                 | "idle-ctrl-u-at-limit"
                 | "idle-ctrl-u-clipped"
                 | "idle-ctrl-u-utf8"
+                | "idle-ctrl-u-utf8-mixed"
         ) {
             self.acknowledge(session, "ordinary after line deletion");
             let after_control = fs::read_to_string(&stops).unwrap();
@@ -782,8 +796,9 @@ impl Handoff<'_> {
                 write(part);
             }
             ("scratch\rx".into(), manual)
-        } else if self.scenario == "wrapped-ctrl-u-utf8" {
-            write(&format!("{}\x15\r", "界".repeat(59)));
+        } else if self.scenario.starts_with("wrapped-ctrl-u-utf8") {
+            // One deletion leaves the first row of 58 wide glyphs.
+            write(&format!("{}\x15\r", self.wide_draft()));
             ("界".repeat(58), "")
         } else {
             write("wait for note check\r");
@@ -794,7 +809,8 @@ impl Handoff<'_> {
     fn check_held_turn(&self, raw: &Value, note: &Value, frame: &str) -> &'static str {
         const MARKER: &str = "NOTE-READ-BARRIER";
         let stops = self.folder.join("stopped-prompts");
-        let observe_stop = matches!(self.scenario, "notes-split-paste" | "wrapped-ctrl-u-utf8");
+        let observe_stop = self.scenario == "notes-split-paste"
+            || self.scenario.starts_with("wrapped-ctrl-u-utf8");
         let before = observe_stop.then(|| fs::read_to_string(&stops).unwrap());
         let (prompt, manual) = self.submit_pending_turn(&raw["session"]);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -873,7 +889,7 @@ impl Handoff<'_> {
         }
         let manual = self.check_held_turn(&raw, &note, &frame);
         let stopped = self.folder.join("stopped-prompts");
-        let wide_row = self.scenario == "wrapped-ctrl-u-utf8";
+        let wide_row = self.scenario.starts_with("wrapped-ctrl-u-utf8");
         let before = wide_row.then(|| fs::read_to_string(&stopped).unwrap());
         self.report_prompt(&raw, 2, HookReport::Idle);
         assert!(self.raw_receipt(&raw, &note).unwrap().is_null());
