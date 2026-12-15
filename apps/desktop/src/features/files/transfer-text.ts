@@ -107,6 +107,16 @@ export function actionsFor(
   }
 }
 
+/**
+ * Whole percent of an unfinished transfer's `done` in `total`, rounded down
+ * and held at 99%: a copy can still fail after its last byte, while the
+ * source is checked and the destination published. Only the completed state
+ * says the transfer is done.
+ */
+function shareText(done: number, total: number): string {
+  return `${Math.min(99, Math.floor((100 * done) / total))}%`;
+}
+
 /** Active, queued and paused jobs contribute their actual bytes to the summary. */
 export function queueSummary(rows: readonly TransferView[]) {
   const pending = rows.filter(
@@ -120,7 +130,7 @@ export function queueSummary(rows: readonly TransferView[]) {
   const done = pending.reduce((n, row) => n + (row.done ?? 0), 0);
   const percent =
     total > 0 && pending.every((row) => row.total !== null)
-      ? Math.min(100, Math.round((100 * done) / total)) + "%"
+      ? shareText(done, total)
       : "Progress unknown";
   const rate = active.length
     ? active.every((row) => row.speed !== null)
@@ -159,16 +169,15 @@ export function statusText(view: TransferView): string {
 }
 
 function stateText(view: TransferView): string {
-  const done = view.done ?? 0;
-  const total = view.total ?? 0;
-  const share = total > 0 ? Math.round((done / total) * 100) : 100;
   switch (view.status.kind) {
     case "queued":
       return "Queued";
     case "transferring": {
       if (view.stopping) return "Stopping";
       if (view.note !== null) return view.note;
-      const parts = [view.total && view.done !== null ? `${share}%` : "Transferring"];
+      const parts = [
+        view.total && view.done !== null ? shareText(view.done, view.total) : "Transferring",
+      ];
       if ((view.resumedFrom ?? 0) > 0) parts.push(`resumed at ${sizeText(view.resumedFrom ?? 0)}`);
       if (view.speed !== null) parts.push(`${sizeText(view.speed)}/s`);
       if (view.secondsLeft !== null) parts.push(`${durationText(view.secondsLeft)} left`);
