@@ -3749,6 +3749,19 @@ mod tests {
                 String::from_utf8_lossy(&out.stdout).into_owned(),
             )
         }
+
+        /// Makes the server reap its children. tmux marks a pane dead when its
+        /// terminal closes, which a process does before it exits, and keeps the
+        /// status only once it reaps the child on `SIGCHLD`. A tmux built with
+        /// libutempter removes the pane's login record right then, through a
+        /// helper it runs with `SIGCHLD` at its default, so the signal of the
+        /// pane's process can be lost: the pane stays dead with no status
+        /// until another child of the server ends and the server reaps them
+        /// all. A job's end is one; on a loaded machine the pane's process
+        /// often exits in that window.
+        fn reap(&self) {
+            self.tmux(&["run-shell", "true"]);
+        }
     }
 
     #[cfg(unix)]
@@ -4615,9 +4628,13 @@ mod tests {
                     "#{pane_dead} #{pane_dead_status} #{@tauminus_launch}",
                 ]);
                 assert_eq!(code, Some(0));
-                if pane.starts_with("1 ") {
+                // Dead with its status: tmux reaped the wrapper.
+                if pane.starts_with("1 ") && !pane.starts_with("1  ") {
                     assert_eq!(pane, "1 97 \n");
                     break;
+                }
+                if pane.starts_with("1 ") {
+                    real.reap();
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
@@ -5458,12 +5475,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(dead, "1\n", "the pane ended and was kept");
-        // A tmux built with libutempter removes the pane's login record through
-        // a helper it runs with SIGCHLD at its default, so the signal of a pane
-        // that ends meanwhile is lost: the pane stays dead with no status until
-        // another child of the server ends and the server reaps them all. A
-        // job's end is one.
-        real.tmux(&["run-shell", "true"]);
+        real.reap();
         let targets = [ProcessTarget {
             key: identity.key,
             pane: named,
@@ -5722,7 +5734,10 @@ mod tests {
                 }) = lines.first().copied()
             {
                 dead = Some(status);
-                break;
+                if status.is_some() {
+                    break;
+                }
+                real.reap();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -6570,6 +6585,11 @@ mod tests {
         let identity = real.identity(&name, real.sh(&command, &[]).await);
         // A split window, as the review's case: two panes and a border.
         real.tmux(&["split-window", "-h", "-t", "check:"]);
+        // Both shells are up and idle before any client looks: a shell that
+        // starts late draws its prompt into a screen the check compares.
+        for pane in ["check:.0", "check:.1"] {
+            plain_prompt(&real, pane).await;
+        }
         // Each width with one way the session may hold the title options.
         let id = identity.key.runtime_id.as_str().to_owned();
         for (width, local) in [
@@ -6674,9 +6694,13 @@ mod tests {
         assert!(client_tty_ok(&tty), "{tty:?}");
         let listed = real.tmux(&["list-clients", "-F", "#{client_tty}"]).1;
         assert!(listed.lines().any(|line| line == tty), "{listed:?} {tty}");
-        // Quiet first: the attach's own redraw is over.
-        tokio::time::sleep(Duration::from_millis(500)).await;
         let id = identity.key.runtime_id.as_str();
+        // The attach resized the window, and each shell redraws its prompt
+        // line once it hears of its pane's new size: that is done before
+        // the screen is compared.
+        for pane in [format!("{id}:.0"), format!("{id}:.1")] {
+            sized_prompt(real, &pane).await;
+        }
         let options = || real.tmux(&["show-options", "-t", id]).1;
         let n1 = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
         let n2 = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
@@ -6692,44 +6716,55 @@ mod tests {
                 .min()
         };
         let pane = format!("{id}:.0");
-        // What a pane prints: the alphabet over and over, both nonces as
-        // text, and its own titles that are the nonces.
-        let print = |nonce: &str| {
-            real.tmux(&[
-                "send-keys",
-                "-t",
-                &pane,
-                &format!(
-                    "for i in 1 2 3 4 5 6 7 8; do printf 0123456789abcdef; done; printf '\\033]0;{nonce}\\007\\033]2;{nonce}\\033\\\\{n1}{n2}'"
-                ),
-                "Enter",
-            ]);
-        };
-        print(n1);
-        print(n2);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let print = |nonce: &'static str| print_nonces(real, &pane, nonce, n1, n2);
+        print(n1).await;
+        print(n2).await;
 
         // What a plain redraw of this client sends, to compare with the
         // check's: the screen is idle, so both draw the same panes.
-        let before = bytes().len();
-        real.tmux(&["refresh-client", "-t", &tty]);
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        // One redraw: tmux hides the cursor while it draws. Its panes are
-        // what comes before its last move to the status row, row 24: a line
-        // feed, or a cursor move.
-        let sent = bytes()[before..].to_vec();
-        let hidden = find(&sent, b"\x1b[?25l")
-            .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&sent)));
-        let shown_again = hidden
-            + find(&sent[hidden..], b"\x1b[?25h")
-                .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&sent)));
-        let reference = sent[hidden..shown_again].to_vec();
-        let status_row = [&b"\r\n"[..], b"\x1b[24;1H"]
-            .iter()
-            .filter_map(|mark| reference.windows(mark.len()).rposition(|w| w == *mark))
-            .max()
-            .unwrap_or_else(|| panic!("{width}: {:?}", String::from_utf8_lossy(&reference)));
-        let panes = printed_text(&reference[..status_row]);
+        let redraw_panes = async || {
+            let before = bytes().len();
+            real.tmux(&["refresh-client", "-t", &tty]);
+            // A whole redraw: tmux hides the cursor while it draws, and a
+            // pane's output never does. A part of the screen drawn alone (the
+            // borders, as an attach does too) has no status row. The panes are
+            // what comes before the last move to the status row, row 24: a
+            // line feed, or a cursor move.
+            let whole = |sent: &[u8]| {
+                let mut at = 0;
+                while let Some(hidden) = find(&sent[at..], b"\x1b[?25l").map(|h| at + h) {
+                    let shown = hidden + find(&sent[hidden..], b"\x1b[?25h")?;
+                    let drawn = &sent[hidden..shown];
+                    let status_row = [&b"\r\n"[..], b"\x1b[24;1H"]
+                        .iter()
+                        .filter_map(|mark| drawn.windows(mark.len()).rposition(|w| w == *mark))
+                        .max();
+                    if let Some(row) = status_row {
+                        return Some(printed_text(&drawn[..row]));
+                    }
+                    at = shown;
+                }
+                None
+            };
+            for _ in 0..100 {
+                if let Some(panes) = whole(&bytes()[before..]) {
+                    return panes;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("{width}: {:?}", String::from_utf8_lossy(&bytes()[before..]))
+        };
+        // A redraw of the attach may still be on its way, of the screen as it
+        // was before the prints: two redraws alike are the screen as it is.
+        let mut panes = redraw_panes().await;
+        for _ in 0..10 {
+            let again = redraw_panes().await;
+            if again == panes {
+                break;
+            }
+            panes = again;
+        }
+        assert_eq!(panes, redraw_panes().await, "{width}: the redraws settle");
         assert!(!panes.is_empty(), "{width}");
         assert_eq!(
             title_at(&bytes(), 0, n1).or(title_at(&bytes(), 0, n2)),
@@ -6785,7 +6820,7 @@ mod tests {
         });
         // The pane prints both nonces and sets its title to the second:
         // still no title of tmux's.
-        print(n2);
+        print(n2).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(
             title_at(&bytes(), first_end, n2),
@@ -6842,6 +6877,125 @@ mod tests {
         assert_eq!(options(), held, "{width}: the options are as they were");
         let _ = client.kill().await;
         reader.abort();
+    }
+
+    /// What `pane` shows, its history too, with wrapped lines joined.
+    #[cfg(unix)]
+    fn pane_text(real: &RealTmux, pane: &str) -> String {
+        real.tmux(&["capture-pane", "-p", "-J", "-S", "-", "-t", pane])
+            .1
+    }
+
+    /// Sets the prompt of the shell in `pane` to `> ` and waits until the
+    /// shell shows it on a line of its own: the shell is up, ran the line,
+    /// and is idle at its prompt. Whatever it printed while starting is on
+    /// the screen by then.
+    #[cfg(unix)]
+    async fn plain_prompt(real: &RealTmux, pane: &str) {
+        real.tmux(&["send-keys", "-t", pane, "PS1='> '", "Enter"]);
+        for _ in 0..200 {
+            if pane_text(real, pane).trim_end().lines().last() == Some(">") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{pane}: no prompt: {:?}", pane_text(real, pane));
+    }
+
+    /// Waits until the shell in `pane`, at the prompt [`plain_prompt`] set,
+    /// knows the size tmux gives the pane, and is idle at its prompt. tmux
+    /// tells a pane's terminal of a resize a moment after it redraws its
+    /// clients, and a shell idle at its prompt answers by drawing the prompt
+    /// line again. So the shell prints its terminal's size, until that is the
+    /// pane's: then the resize reached the terminal before the line ran, and
+    /// the shell drew its prompt again, if it had to, before running it.
+    #[cfg(unix)]
+    async fn sized_prompt(real: &RealTmux, pane: &str) {
+        let sizes = |text: &str| {
+            text.lines()
+                .filter(|line| {
+                    let mut parts = line.split(' ');
+                    parts.clone().count() == 2
+                        && parts.all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let mut last = None;
+        for _ in 0..100 {
+            let size = real
+                .tmux(&[
+                    "display-message",
+                    "-p",
+                    "-t",
+                    pane,
+                    "#{pane_height} #{pane_width}",
+                ])
+                .1
+                .trim()
+                .to_owned();
+            // At a narrow width the history reflows into more lines than
+            // tmux keeps, and its oldest go while new ones come: with none
+            // kept, what is counted only grows. The prints that follow count
+            // from here too.
+            real.tmux(&["clear-history", "-t", pane]);
+            let before = sizes(&pane_text(real, pane)).len();
+            // A line of its own for the size, even after a typed line that
+            // fills the pane's width, which tmux joins with the next.
+            real.tmux(&["send-keys", "-t", pane, "echo; stty size", "Enter"]);
+            let mut printed = None;
+            for _ in 0..200 {
+                let text = pane_text(real, pane);
+                let seen = sizes(&text);
+                if seen.len() > before && text.trim_end().lines().last() == Some(">") {
+                    printed = seen.last().cloned();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            match printed {
+                Some(printed) if printed == size => return,
+                Some(printed) => last = Some((printed, size)),
+                None => panic!("{pane}: no size: {:?}", pane_text(real, pane)),
+            }
+            // The terminal still has the old size: tmux tells it later.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!(
+            "{pane}: the size never reached the shell: {last:?} {:?}",
+            pane_text(real, pane)
+        );
+    }
+
+    /// Has the shell in `pane`, at the prompt [`plain_prompt`] set, print the
+    /// alphabet over and over, both nonces as text, and its own titles that
+    /// are `nonce`. Waits until the shell ran it and is back at its prompt:
+    /// the pane shows one more end of that output, with the prompt right
+    /// after it, and nothing it prints is still to come.
+    #[cfg(unix)]
+    async fn print_nonces(real: &RealTmux, pane: &str, nonce: &str, n1: &str, n2: &str) {
+        // The typed line has the nonces after a backslash, never after the
+        // alphabet: only the output ends so.
+        let end = format!("89abcdef{n1}{n2}");
+        let before = pane_text(real, pane).matches(&end).count();
+        real.tmux(&[
+            "send-keys",
+            "-t",
+            pane,
+            &format!(
+                "for i in 1 2 3 4 5 6 7 8; do printf 0123456789abcdef; done; printf '\\033]0;{nonce}\\007\\033]2;{nonce}\\033\\\\{n1}{n2}'"
+            ),
+            "Enter",
+        ]);
+        let idle = format!("{end}>");
+        for _ in 0..200 {
+            let text = pane_text(real, pane);
+            if text.matches(&end).count() > before && text.trim_end().ends_with(&idle) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{pane}: {nonce} not printed: {:?}", pane_text(real, pane));
     }
 
     /// The bytes a stream prints, escape sequences left out: CSI, `ESC`
