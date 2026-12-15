@@ -14,6 +14,7 @@ import {
   emptyForm,
   agentProblem,
   failureOf,
+  formEdited,
   formFrom,
   hopProblem,
   hostProblem,
@@ -37,6 +38,8 @@ import {
   withChoice,
   withIdentity,
   withIdentityUser,
+  withOwnPort,
+  withOwnUser,
 } from "./add-host.ts";
 
 function identity(id: string, publicKey: string | null = "ssh-ed25519 AAAA"): IdentityView {
@@ -147,6 +150,72 @@ describe("Quick connect", () => {
     expect(validate(edited)).toEqual({});
     // Typing in Quick connect again does not take back the typed name.
     expect(applyQuick(edited, "vinh@build-03.internal").name).toBe("Build box");
+  });
+
+  it("gives back the port it wrote once the text names none", () => {
+    let form = emptyForm();
+    const typed = "root@server:2222";
+    for (let i = 1; i <= typed.length; i += 1) form = applyQuick(form, typed.slice(0, i));
+    expect(form.port).toBe("2222");
+    // Backspace through ":2222": "root@server:" is not a destination yet.
+    for (let i = typed.length - 1; i >= "root@server".length; i -= 1) {
+      form = applyQuick(form, typed.slice(0, i));
+    }
+    expect(form).toMatchObject({ quick: "root@server", user: "root", port: "22" });
+  });
+
+  it("gives back the user it wrote, and the person's own port and user", () => {
+    const start = { ...emptyForm(), user: "ops", port: "2200" };
+    const named = applyQuick(start, "root@db.example.com:2222");
+    expect(named).toMatchObject({ user: "root", port: "2222" });
+    expect(applyQuick(named, "db.example.com")).toMatchObject({ user: "ops", port: "2200" });
+  });
+
+  it("keeps a port or user typed over the one it wrote", () => {
+    const named = applyQuick(emptyForm(), "root@db.example.com:2222");
+    const typed = { ...named, user: "deploy", port: "2022" };
+    expect(applyQuick(typed, "db.example.com")).toMatchObject({ user: "deploy", port: "2022" });
+    // And goes back to that typed value, not the one before it.
+    const again = applyQuick(applyQuick(typed, "db.example.com:2300"), "db.example.com");
+    expect(again.port).toBe("2022");
+  });
+
+  it("gives back the user and port it wrote once the text is cleared", () => {
+    let form = emptyForm();
+    const typed = "root@server:2222";
+    for (let i = 1; i <= typed.length; i += 1) form = applyQuick(form, typed.slice(0, i));
+    // Backspace the digits: "root@server:" is not a destination, so Port shows 2.
+    for (let i = typed.length - 1; i >= "root@server:".length; i -= 1) {
+      form = applyQuick(form, typed.slice(0, i));
+    }
+    expect(form).toMatchObject({ quick: "root@server:", user: "root", port: "2" });
+    for (const blank of ["", "   "]) {
+      const cleared = applyQuick(form, blank);
+      expect(cleared).toMatchObject({ quick: blank, host: "server", user: "", port: "22" });
+      expect(validate(cleared).port).toBeUndefined();
+      expect(toInput(cleared).settings.port).toBe(22);
+    }
+  });
+
+  it("keeps a port or user typed back to the one it wrote", () => {
+    const named = applyQuick(emptyForm(), "root@server:2222");
+    // Port to 2200 and back to 2222, User name retyped as root.
+    const typed = withOwnUser(withOwnPort(withOwnPort(named, "2200"), "2222"), "root");
+    const dropped = applyQuick(typed, "server");
+    expect(dropped).toMatchObject({ user: "root", port: "2222" });
+    expect(toInput(dropped).settings.port).toBe(2222);
+    expect(applyQuick(typed, "")).toMatchObject({ user: "root", port: "2222" });
+  });
+
+  it("counts a form showing what it opened with as not edited", () => {
+    const initial = emptyForm();
+    const typed = applyQuick(initial, "db");
+    expect(formEdited(typed, initial)).toBe(true);
+    // Quick connect, Host name and Name cleared: only its record is left.
+    const cleared = { ...applyQuick(typed, ""), host: "", name: "" };
+    expect(cleared.fromQuick).toBeDefined();
+    expect(formEdited(cleared, initial)).toBe(false);
+    expect(formEdited({ ...cleared, port: "2222" }, initial)).toBe(true);
   });
 
   it("takes every host name the Host name field takes", () => {

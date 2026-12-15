@@ -74,6 +74,17 @@ export interface HostForm {
   timeout: string;
   /** Other options, one `Name value` per line: see {@link parseOptions}. */
   options: string;
+  /**
+   * The user and port Quick connect wrote, with what each field held
+   * before. Not a field: typing in User name or Port drops its record.
+   */
+  fromQuick?: { user?: Written | undefined; port?: Written | undefined } | undefined;
+}
+
+/** A value Quick connect wrote into a field, and the field's value before it. */
+interface Written {
+  wrote: string;
+  before: string;
 }
 
 /** A field that can be wrong, so its message shows at it (4.4-R4). */
@@ -411,12 +422,16 @@ export function jumpsProblem(hops: readonly string[], proxyCommand: boolean): st
 
 /**
  * Fills the form from Quick connect: `user@host[:port]`, a bare address, or
- * an IPv6 address in brackets. A part the text leaves out keeps what the
- * form had. The name follows the host until the person types their own.
- * Text that is not a destination yet only updates Quick connect. O(n).
+ * an IPv6 address in brackets. A user or port the text leaves out is the
+ * one the field had before Quick connect wrote one there, or the person's
+ * own. The name follows the host until the person types their own. Blank
+ * text names no user or port. Other text that is not a destination yet
+ * only updates Quick connect. O(n).
  */
 export function applyQuick(form: HostForm, quick: string): HostForm {
   const next = { ...form, quick };
+  // Cleared: no destination ever follows, so the user and port go back now.
+  if (quick.trim() === "") return { ...next, ...followed(form, undefined, undefined) };
   // 0 is never a port the text names, so it marks a port left out.
   const parsed = parseDestination(quick, 0);
   if (!parsed.ok) return next;
@@ -424,11 +439,60 @@ export function applyQuick(form: HostForm, quick: string): HostForm {
   const followsHost = form.name === "" || form.name === shortName(form.host);
   return {
     ...next,
+    ...followed(form, user || undefined, port === 0 ? undefined : String(port)),
     host,
-    user: user === "" ? form.user : user,
-    port: port === 0 ? form.port : String(port),
     name: followsHost ? shortName(host) : form.name,
   };
+}
+
+/**
+ * The form with the person's own User name. Quick connect no longer counts
+ * the field as one it wrote, so text without a user keeps this value, even
+ * one equal to what Quick connect wrote before.
+ */
+export function withOwnUser(form: HostForm, user: string): HostForm {
+  return { ...form, user, fromQuick: { ...form.fromQuick, user: undefined } };
+}
+
+/** The form with the person's own Port, as {@link withOwnUser} has User name. */
+export function withOwnPort(form: HostForm, port: string): HostForm {
+  return { ...form, port, fromQuick: { ...form.fromQuick, port: undefined } };
+}
+
+/**
+ * Whether a field of the form differs from `initial`. What Quick connect
+ * wrote is no field: a form showing what it opened with is not edited.
+ */
+export function formEdited(form: HostForm, initial: HostForm): boolean {
+  const was = new Map(Object.entries(initial));
+  return Object.entries(form).some(
+    ([field, value]) => field !== "fromQuick" && was.get(field) !== value,
+  );
+}
+
+/** User and Port once Quick connect names `user` and `port`, or none where undefined. */
+function followed(
+  form: HostForm,
+  user: string | undefined,
+  port: string | undefined,
+): Pick<HostForm, "user" | "port" | "fromQuick"> {
+  const [userValue, userWritten] = follow(form.user, form.fromQuick?.user, user);
+  const [portValue, portWritten] = follow(form.port, form.fromQuick?.port, port);
+  return { user: userValue, port: portValue, fromQuick: { user: userWritten, port: portWritten } };
+}
+
+/**
+ * A field's value once Quick connect names `named` or, when undefined, none,
+ * with what Quick connect then wrote. A field still showing what Quick
+ * connect wrote goes back to its value before; one edited since keeps the edit.
+ */
+function follow(
+  current: string,
+  written: Written | undefined,
+  named: string | undefined,
+): [string, Written | undefined] {
+  const own = written !== undefined && current === written.wrote ? written.before : current;
+  return named === undefined ? [own, undefined] : [named, { wrote: named, before: own }];
 }
 
 /** `build-01.internal` → `build-01`; an IP address stays whole. */
