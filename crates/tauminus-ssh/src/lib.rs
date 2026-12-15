@@ -261,7 +261,8 @@ impl RusshConnector {
 
     /// Runs `script` with `sh -s` on the last hop, without a PTY, and
     /// returns its exit status and up to 64 KiB of its output. For one-off
-    /// jobs such as adding a key to `authorized_keys`.
+    /// jobs such as adding a key to `authorized_keys`. OpenSSH for Windows
+    /// is refused before anything runs (ADR 0007).
     async fn run(
         &self,
         target: &SshTarget,
@@ -276,6 +277,14 @@ impl RusshConnector {
         let connection = self
             .connect(target, prompter, credentials, false, None)
             .await?;
+        // On OpenSSH for Windows, cmd.exe and PowerShell have no `exec`, and
+        // a POSIX default shell writes where sshd may not read: it takes an
+        // administrator's keys from `administrators_authorized_keys`.
+        if connection.is_windows_server() {
+            return Err(ConnectError::Unsupported(
+                "the server runs OpenSSH for Windows, which cannot run this POSIX sh script",
+            ));
+        }
         let last = connection.last();
         // One bound over everything after sign-in: a live server can stall
         // the channel open, the exec, or the output, and keepalives would

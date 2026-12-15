@@ -6,9 +6,11 @@ import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import { Workbench } from "@/app/workbench.ts";
+import { html } from "@/design/test-support.tsx";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
+import { SessionCommandError } from "@/ipc/sessions.ts";
 import { KeysPage } from "./KeysPage.tsx";
 
 it("keeps the identity when its saved host assignments cannot be loaded", async () => {
@@ -129,6 +131,70 @@ it("keeps a record that held a copied agent token off sync in the editor", async
     await expect
       .poll(async () => (await vault.identities()).map((i) => [i.name, i.sync, i.deviceOnly]))
       .toEqual([["Codex token", false, true]]);
+  } finally {
+    shell.dispose();
+  }
+});
+
+it("keeps Install off for a host that cannot take a key, and on for another", async () => {
+  const hosts = fakeHosts();
+  const vault = fakeVault();
+  await vault.create("fixture passphrase");
+  await vault.saveIdentity({ name: "Deploy", generate: "ed25519" });
+  await hosts.saveHost({ label: "Windows host", address: "win.test" });
+  const { hosts: saved } = await hosts.saveHost({ label: "Linux host", address: "linux.test" });
+  const windows = saved.find((h) => h.label === "Windows host")?.id;
+  const linux = saved.find((h) => h.label === "Linux host")?.id;
+  expect(windows && linux).toBeTruthy();
+  const refusal = "the server runs OpenSSH for Windows, which cannot run this POSIX sh script";
+  // Each call is a sign-in to the host; the Windows one refuses after it.
+  const install = vi.spyOn(vault, "installKey").mockImplementation(async (_identity, host) => {
+    if (host === windows) throw new SessionCommandError({ code: "unsupported", message: refusal });
+  });
+  const shell = new Workbench({
+    hosts,
+    sessions: fakeSessions,
+    vault,
+    userAgent: "test",
+    storage: localStorage,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  const choose = async (label: string) => {
+    await page.getByRole("button", { name: "Host to install the key on" }).click();
+    await page.getByRole("option", { name: label }).click();
+  };
+  try {
+    await shell.hosts.load();
+    await render(<KeysPage shell={shell} host={undefined} />);
+    await page
+      .getByRole("list", { name: "Identities" })
+      .getByRole("button", { name: /^Deploy/u })
+      .click();
+    const button = page.getByRole("button", { name: "Install on host" });
+    await choose("Windows host");
+    await button.click();
+    await expect.element(page.getByRole("alert")).toHaveTextContent(refusal);
+    expect(install).toHaveBeenCalledTimes(1);
+    // The host is known now: Install says why it is unavailable, and a
+    // second click starts no second sign-in.
+    await expect.element(button).toHaveAttribute("aria-disabled", "true");
+    await expect.element(button).toHaveAccessibleDescription(/OpenSSH for Windows/u);
+    html(button.element()).click();
+    expect(install).toHaveBeenCalledTimes(1);
+    await choose("Linux host");
+    await expect.element(button).not.toHaveAttribute("aria-disabled");
+    await button.click();
+    await expect
+      .element(page.getByText("The key is in authorized_keys on Linux host."))
+      .toBeVisible();
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(install.mock.calls.map((call) => call[1])).toEqual([windows, linux]);
+    // Going back to the Windows host finds it still refused.
+    await choose("Windows host");
+    await expect.element(button).toHaveAttribute("aria-disabled", "true");
+    html(button.element()).click();
+    expect(install).toHaveBeenCalledTimes(2);
   } finally {
     shell.dispose();
   }

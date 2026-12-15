@@ -221,6 +221,11 @@ impl Connection {
         self.peer
     }
 
+    /// Whether the target identified itself as OpenSSH for Windows.
+    pub(crate) const fn is_windows_server(&self) -> bool {
+        self.is_windows_server
+    }
+
     /// The hop that reaches the target.
     pub(crate) fn last(&self) -> &Handle<Client> {
         self.hops.last().expect("never empty")

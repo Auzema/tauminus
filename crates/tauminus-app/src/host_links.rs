@@ -212,6 +212,7 @@ impl From<ConnectError> for LinkFailure {
                 Failure::SignInRequired
             }
             ConnectError::HostDisabled => Failure::MissingPermission,
+            ConnectError::Unsupported(_) => Failure::UnsupportedPlatform,
             ConnectError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 Failure::MissingPermission
             }
@@ -242,6 +243,7 @@ pub fn error_class(error: &ConnectError) -> ConnectionErrorClass {
         ConnectError::HostDisabled | ConnectError::FolderUnavailable(_) => {
             ConnectionErrorClass::MissingPermission
         }
+        ConnectError::Unsupported(_) => ConnectionErrorClass::UnsupportedPlatform,
         ConnectError::Io(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
             ConnectionErrorClass::MissingPermission
         }
