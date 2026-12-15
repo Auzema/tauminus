@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! One private, launch-scoped receiver for the CLI's documented Stop hook.
+//! One private, launch-scoped receiver for the CLI's documented `Stop` and
+//! `UserPromptSubmit` hooks.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
@@ -29,15 +30,62 @@ pub(super) struct Stop {
     receipt: Arc<Mutex<Receipts>>,
 }
 
+// A UserPromptSubmit report: the CLI starts a turn for a submitted prompt.
+struct Start {
+    conversation: String,
+    prompt: Option<String>,
+    cwd: PathBuf,
+    transcript: PathBuf,
+}
+
+// A start report whose content was too large or late to read is still a start.
+enum Hook {
+    Start(Option<Start>),
+    Stop(Receipt),
+}
+
 #[derive(Default)]
 struct Receipts {
     handoff: Vec<Receipt>,
     latest: Option<Receipt>,
     // A replay may arrive during any later submission on this socket.
     seen: HashMap<String, [u8; 32]>,
+    // Prompts the CLI reported starting, and the latest of them.
+    started: HashSet<String>,
+    current: Option<String>,
 }
 
 impl Receipts {
+    fn start(&mut self, value: Option<Start>, expected: &str, input: &tauminus_app::ChatInput) {
+        let Some(value) = value else {
+            // An unread start is the latest start: a Stop for any earlier
+            // prompt cannot end it.
+            self.current = None;
+            input.prompt_started();
+            return;
+        };
+        if value.conversation != expected
+            || self.latest.as_ref().is_some_and(|previous| {
+                previous.cwd != value.cwd || previous.transcript != value.transcript
+            })
+        {
+            input.invalidate_raw_turn();
+        }
+        if let Some(prompt) = &value.prompt {
+            // A replayed start reports no new turn.
+            if self.started.contains(prompt) {
+                return;
+            }
+            if self.started.len() >= 65_536 {
+                input.invalidate_raw_turn();
+                return;
+            }
+            self.started.insert(prompt.clone());
+        }
+        self.current = value.prompt;
+        input.prompt_started();
+    }
+
     fn record(&mut self, mut value: Receipt, expected: &str, input: &tauminus_app::ChatInput) {
         if value.conversation != expected {
             input.invalidate_raw_turn();
@@ -75,8 +123,16 @@ impl Receipts {
         if self.handoff.len() <= tauminus_app::CHAT_TURN_LIMIT {
             self.handoff.push(value.clone());
         }
+        // The CLI runs one turn at a time. A Stop for a prompt that started
+        // before the latest start ends that earlier turn only.
+        let earlier =
+            self.started.contains(&value.prompt) && self.current.as_ref() != Some(&value.prompt);
         self.latest = Some(value);
-        input.acknowledge();
+        if earlier {
+            input.acknowledge_earlier();
+        } else {
+            input.acknowledge();
+        }
     }
 }
 
@@ -107,24 +163,38 @@ impl Stop {
         let listener = UnixListener::bind(&socket).ok()?;
         // Fixed system helper, no shell expansion of user data or URLs. All
         // event bytes go to the private Unix socket. No model request is made.
-        let command = format!(
-            "exec /usr/bin/curl -q --silent --max-time 2 --noproxy '*' --unix-socket '{}' --data-binary @- http://localhost/stop",
-            socket.display()
-        );
-        let options = serde_json::json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":command,"timeout":3}]}]}});
+        let hook = |path: &str| {
+            let command = format!(
+                "exec /usr/bin/curl -q --silent --max-time 2 --noproxy '*' --unix-socket '{}' --data-binary @- http://localhost/{path}",
+                socket.display()
+            );
+            serde_json::json!([{"hooks":[{"type":"command","command":command,"timeout":3}]}])
+        };
+        // The receiver answers 204 with no body, so the hook adds no context
+        // to a submitted prompt.
+        let options =
+            serde_json::json!({"hooks":{"Stop":hook("stop"),"UserPromptSubmit":hook("start")}});
         raw.args
             .extend(["--settings".to_owned(), options.to_string()]);
         let receipt = Arc::new(Mutex::new(Receipts::default()));
         let store = Arc::clone(&receipt);
         let task = tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                if let Ok(Some(value)) =
-                    tokio::time::timeout(Duration::from_secs(2), receive(&mut stream, &curl)).await
+                let mut start = false;
+                let received = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    receive(&mut stream, &curl, &mut start),
+                )
+                .await;
                 {
                     let mut stored = store.lock().unwrap_or_else(PoisonError::into_inner);
-                    stored.record(value, &conversation, &input);
-                } else {
-                    input.invalidate_raw_turn();
+                    match received {
+                        Ok(Some(Hook::Start(value))) => stored.start(value, &conversation, &input),
+                        Ok(Some(Hook::Stop(stop))) => stored.record(stop, &conversation, &input),
+                        // The CLI's own start report: notes wait for the next Stop.
+                        _ if start => stored.start(None, &conversation, &input),
+                        _ => input.invalidate_raw_turn(),
+                    }
                 }
                 let _ = stream
                     .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
@@ -165,13 +235,14 @@ impl Stop {
 struct Event {
     hook_event_name: String,
     session_id: String,
-    prompt_id: String,
+    prompt_id: Option<String>,
     cwd: PathBuf,
     transcript_path: PathBuf,
-    last_assistant_message: String,
+    last_assistant_message: Option<String>,
 }
 
-async fn receive(stream: &mut UnixStream, curl: &File) -> Option<Receipt> {
+// Sets `start` once an authenticated helper has begun a start report.
+async fn receive(stream: &mut UnixStream, curl: &File, start: &mut bool) -> Option<Hook> {
     let pid = u32::try_from(stream.peer_cred().ok()?.pid()?).ok()?;
     let actual = std::fs::metadata(format!("/proc/{pid}/exe")).ok()?;
     let executable = curl.metadata().ok()?;
@@ -189,7 +260,7 @@ async fn receive(stream: &mut UnixStream, curl: &File) -> Option<Receipt> {
         }
         current = parent;
     }
-    let mut io = BufReader::new(stream.take(140 * 1024));
+    let mut io = BufReader::new(stream);
     let mut head = String::new();
     let mut content = None;
     for index in 0..24 {
@@ -197,8 +268,12 @@ async fn receive(stream: &mut UnixStream, curl: &File) -> Option<Receipt> {
         if (&mut io).take(2049).read_line(&mut head).await.ok()? == 0 || head.len() > 2048 {
             return None;
         }
-        if index == 0 && head != "POST /stop HTTP/1.1\r\n" {
-            return None;
+        if index == 0 {
+            match head.as_str() {
+                "POST /stop HTTP/1.1\r\n" => {}
+                "POST /start HTTP/1.1\r\n" => *start = true,
+                _ => return None,
+            }
         }
         if head == "\r\n" {
             break;
@@ -213,25 +288,104 @@ async fn receive(stream: &mut UnixStream, curl: &File) -> Option<Receipt> {
         }
     }
     let length = content?;
-    if head != "\r\n" || length > 128 * 1024 {
+    if head != "\r\n" {
         return None;
+    }
+    if length > 128 * 1024 {
+        // A long prompt is only drained: its start needs no content.
+        if !*start {
+            return None;
+        }
+        let mut body = (&mut io).take(u64::try_from(length).ok()?);
+        tokio::io::copy(&mut body, &mut tokio::io::sink())
+            .await
+            .ok()?;
+        return Some(Hook::Start(None));
     }
     let mut bytes = vec![0; length];
     io.read_exact(&mut bytes).await.ok()?;
     let e: Event = serde_json::from_slice(&bytes).ok()?;
-    if e.hook_event_name != "Stop"
-        || !tauminus_agents::launch::is_conversation_uuid(&e.session_id)
-        || !tauminus_agents::launch::is_conversation_uuid(&e.prompt_id)
-        || e.last_assistant_message.is_empty()
+    if !tauminus_agents::launch::is_conversation_uuid(&e.session_id)
+        || (e.hook_event_name == "Stop") == *start
     {
         return None;
     }
-    Some(Receipt {
-        ancestors,
-        conversation: e.session_id,
-        prompt: e.prompt_id,
-        cwd: e.cwd,
-        transcript: e.transcript_path,
-        assistant: Sha256::digest(e.last_assistant_message.as_bytes()).into(),
-    })
+    let prompt = e
+        .prompt_id
+        .filter(|id| tauminus_agents::launch::is_conversation_uuid(id));
+    match e.hook_event_name.as_str() {
+        "UserPromptSubmit" => Some(Hook::Start(Some(Start {
+            conversation: e.session_id,
+            prompt,
+            cwd: e.cwd,
+            transcript: e.transcript_path,
+        }))),
+        "Stop" => {
+            let assistant = e.last_assistant_message.filter(|m| !m.is_empty())?;
+            Some(Hook::Stop(Receipt {
+                ancestors,
+                conversation: e.session_id,
+                prompt: prompt?,
+                cwd: e.cwd,
+                transcript: e.transcript_path,
+                assistant: Sha256::digest(assistant.as_bytes()).into(),
+            }))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONVERSATION: &str = "4f8a2b8e-58c1-4b5e-9d55-2f6b8a1c0d11";
+    const FIRST: &str = "0b6f7f0e-3a9c-4c4e-8f1d-6a2d5e7c9b10";
+    const SECOND: &str = "7c1e9a54-2d3b-4f6a-9e8c-1b5d0a3f6e22";
+
+    fn start(prompt: Option<&str>) -> Start {
+        Start {
+            conversation: CONVERSATION.into(),
+            prompt: prompt.map(Into::into),
+            cwd: "/project".into(),
+            transcript: "/transcript.jsonl".into(),
+        }
+    }
+
+    fn stop(prompt: &str) -> Receipt {
+        Receipt {
+            ancestors: Vec::new(),
+            conversation: CONVERSATION.into(),
+            prompt: prompt.into(),
+            cwd: "/project".into(),
+            transcript: "/transcript.jsonl".into(),
+            assistant: [1; 32],
+        }
+    }
+
+    #[test]
+    fn a_late_stop_never_ends_a_later_turn() {
+        // The later start is read, has no prompt id, or could not be read.
+        for later in [Some(start(Some(SECOND))), Some(start(None)), None] {
+            let input = tauminus_app::ChatInput::default();
+            let mut receipts = Receipts::default();
+            receipts.start(Some(start(Some(FIRST))), CONVERSATION, &input);
+            receipts.start(later, CONVERSATION, &input);
+            receipts.record(stop(FIRST), CONVERSATION, &input);
+            assert!(input.raw_turn().is_none());
+            // A replayed start for the first prompt reports no new turn.
+            receipts.start(Some(start(Some(FIRST))), CONVERSATION, &input);
+            receipts.record(stop(SECOND), CONVERSATION, &input);
+            assert!(input.raw_turn().is_some());
+        }
+    }
+
+    #[test]
+    fn a_start_from_another_conversation_invalidates() {
+        let input = tauminus_app::ChatInput::default();
+        let mut receipts = Receipts::default();
+        receipts.start(Some(start(Some(FIRST))), FIRST, &input);
+        receipts.record(stop(FIRST), CONVERSATION, &input);
+        assert!(input.raw_turn().is_none());
+    }
 }

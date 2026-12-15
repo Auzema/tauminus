@@ -183,13 +183,14 @@ struct Tail {
 // The cursor's line when tracking every way is too costly. The line ends no
 // later than `end`, which puts every glyph at its widest: greedy wrapping
 // never ends later with narrower glyphs or fewer of them. The line ends with
-// `typed`, glyphs typed since the bound began and not erased.
+// `typed`, glyphs not erased since the bound began, each with the bound
+// before it when that is known.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Bound {
     width: usize,
     start: usize,
     end: Place,
-    typed: String,
+    typed: Vec<(char, Option<Place>)>,
 }
 
 // The lines an edit leaves. Lines with the same glyphs and end are one way,
@@ -434,7 +435,7 @@ impl RawDraft {
                 }
             }
             match shared {
-                Some(symbol) => typed.push(symbol),
+                Some(symbol) => typed.push((symbol, None)),
                 None => break,
             }
         }
@@ -483,27 +484,35 @@ impl RawDraft {
         }
         self.symbols.push(symbol);
         self.cursor = self.symbols.len();
-        bound.typed.push(symbol);
+        bound.typed.push((symbol, Some(bound.end)));
         bound.end = advance(bound.end, most, bound.width);
         true
     }
 
-    // Backspace frees at least one cell of the last row, or ends the row
-    // before. An empty later line would join the line before instead, so
-    // without typed text that needs the first line.
+    // Backspace over a glyph typed at the bound restores the bound before it,
+    // across a wrap too. Otherwise it frees at least one cell of the last
+    // row, or ends the row before. An empty later line would join the line
+    // before instead, so without typed text that needs the first line.
     fn erase_at_bound(&mut self) -> bool {
         let Some(mut bound) = self.bound.take() else {
             return false;
         };
-        if bound.typed.pop().is_none() && (self.left_edge.is_some() || bound.start != 0) {
+        let erased = bound.typed.pop();
+        if erased.is_none() && (self.left_edge.is_some() || bound.start != 0) {
             self.bound = Some(bound);
             return false;
         }
+        if let Some((symbol, Some(_))) = erased
+            && self.symbols.ends_with(symbol)
+        {
+            self.symbols.pop();
+            self.cursor = self.symbols.len();
+        }
         let (rows, used) = bound.end;
-        bound.end = if used > 1 {
-            (rows, used - 1)
-        } else {
-            (rows.saturating_sub(1), bound.width)
+        bound.end = match erased {
+            Some((_, Some(before))) => before,
+            _ if used > 1 => (rows, used - 1),
+            _ => (rows.saturating_sub(1), bound.width),
         };
         self.settle_bound(bound);
         true
@@ -514,7 +523,11 @@ impl RawDraft {
         let Some(bound) = &self.bound else {
             return;
         };
-        if bound.typed.ends_with('\\') {
+        if bound
+            .typed
+            .last()
+            .is_some_and(|&(symbol, _)| symbol == '\\')
+        {
             // A typed backslash continues the draft on a new line.
             self.symbols.pop();
             let nonblank = self.left_edge.as_ref().is_some_and(|edge| edge.nonblank)
@@ -759,7 +772,7 @@ impl RawDraft {
                     width,
                     start,
                     end: widest,
-                    typed: String::new(),
+                    typed: Vec::new(),
                 });
                 self.delete_bound_row();
                 return true;
@@ -1395,7 +1408,14 @@ mod tests {
             // Backspace frees a cell of the last row the bound allows.
             (six.clone() + "\x7f\x15\r", 0),
             (six.clone() + "\x08\x15\r", 0),
-            (six + "\x7f\r", 1),
+            (six.clone() + "\x7f\r", 1),
+            // Backspace over a typed glyph restores the bound before it,
+            // across the wrap the glyph caused.
+            (six.clone() + "界\x7f\x15\r", 0),
+            (six.clone() + "界\x08\x15\r", 0),
+            (six.clone() + "界界\x7f\x7f\x15\r", 0),
+            (six.clone() + "界\x7f\r", 1),
+            (six + "界y\x7f\x15\r", 1),
         ] {
             let mut draft = RawDraft::new(TerminalSize::new(120, 38).unwrap());
             let mut parser = vte::Parser::default();

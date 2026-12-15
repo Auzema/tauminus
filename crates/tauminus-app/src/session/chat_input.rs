@@ -11,6 +11,8 @@ use tauminus_domain::TerminalSize;
 
 mod raw_draft;
 use raw_draft::RawDraft;
+#[cfg(test)]
+mod turn_tests;
 
 #[derive(Clone, Copy)]
 pub struct SubmittedPrompt(pub [u8; 32]);
@@ -59,7 +61,12 @@ struct Input {
     turns: Vec<SubmittedPrompt>,
     // Raw note delivery follows completed turns even when editing makes Chat handoff ambiguous.
     raw_epoch: u64,
-    pending_stops: u64,
+    // The CLI reports when each turn starts and stops. Keystrokes only bridge
+    // the gap until it reports a start: Enters that may have submitted while
+    // no turn was reported running, and Enters that may wait behind a turn.
+    idle_enters: u64,
+    queued_enters: u64,
+    running: bool,
     raw_draft: RawDraft,
     raw_keys: vte::Parser,
     pending_paste: Option<(PasteDelivery, RawDraft)>,
@@ -99,11 +106,26 @@ impl Input {
     fn raw_turn(&self) -> Option<u64> {
         (!self.uncertain
             && !self.raw_draft.pasting()
-            && self.pending_stops == 0
+            && !self.running
+            && self.unconfirmed() == 0
             && self.raw_epoch != u64::MAX
             && (self.raw_epoch != 0 || !self.touched)
             && !matches!(self.phase, Phase::Retired))
         .then_some(self.raw_epoch)
+    }
+
+    fn unconfirmed(&self) -> u64 {
+        self.idle_enters.saturating_add(self.queued_enters)
+    }
+
+    // A Stop counts toward a Chat handoff whichever turn it ends.
+    fn stopped(&mut self) {
+        self.raw_epoch = self.raw_epoch.saturating_add(1);
+        self.phase = match self.phase {
+            Phase::AwaitingStop => Phase::Complete,
+            Phase::Retired => Phase::Retired,
+            _ => Phase::Ambiguous,
+        };
     }
 
     fn admit(&mut self) -> bool {
@@ -267,7 +289,11 @@ impl ChatInput {
             } = &mut *state;
             let submissions = raw_draft.keys(raw_keys, data);
             state.raw_epoch = state.raw_epoch.saturating_add(submissions);
-            state.pending_stops = state.pending_stops.saturating_add(submissions);
+            if state.running {
+                state.queued_enters = state.queued_enters.saturating_add(submissions);
+            } else {
+                state.idle_enters = state.idle_enters.saturating_add(submissions);
+            }
         }
         for &byte in data {
             if matches!(state.phase, Phase::Ambiguous) {
@@ -304,23 +330,42 @@ impl ChatInput {
         true
     }
 
-    /// Account for one distinct launch-scoped Stop. Raw may queue prompts, while a
-    /// destructive handoff also requires ordered prompts and verified saved messages.
+    /// The CLI reports that a submitted prompt starts a turn. It reads input in
+    /// order and runs one turn at a time, so a prompt that waited behind a turn
+    /// starts first, and an idle CLI starts a submitted prompt at once. So this
+    /// turn is the oldest waiting prompt or one Enter recorded while no turn
+    /// ran, and no other such Enter can still submit: it submitted nothing, or
+    /// was read while this report was on its way and waits behind this turn
+    /// without coverage. An Enter recorded during a turn may wait for a later
+    /// start, so each start settles one of those.
+    pub fn prompt_started(&self) {
+        let mut s = self.state();
+        s.raw_epoch = s.raw_epoch.saturating_add(1);
+        s.running = true;
+        s.queued_enters = s.queued_enters.saturating_sub(1);
+        s.idle_enters = 0;
+    }
+
+    /// Account for one distinct launch-scoped Stop that ends the latest turn.
+    /// The CLI is then idle unless a prompt waits behind that turn. Without a
+    /// reported start, the Stop settles one Enter.
     pub fn acknowledge(&self) {
         let mut s = self.state();
-        // A Stop for an earlier submission says nothing about the pending
-        // frame. Keep its draft snapshot until the writer reports the outcome.
-        s.raw_epoch = s.raw_epoch.saturating_add(1);
-        if let Some(pending) = s.pending_stops.checked_sub(1) {
-            s.pending_stops = pending;
-        } else {
-            s.uncertain = true;
+        s.stopped();
+        if !s.running {
+            if let Some(queued) = s.queued_enters.checked_sub(1) {
+                s.queued_enters = queued;
+            } else {
+                s.idle_enters = s.idle_enters.saturating_sub(1);
+            }
         }
-        s.phase = match s.phase {
-            Phase::AwaitingStop => Phase::Complete,
-            Phase::Retired => Phase::Retired,
-            _ => Phase::Ambiguous,
-        };
+        s.running = false;
+    }
+
+    /// A distinct Stop for a turn that started before the latest one. It says
+    /// nothing about the latest turn or any Enter recorded since.
+    pub fn acknowledge_earlier(&self) {
+        self.state().stopped();
     }
 
     /// Conflicting or malformed evidence cannot authorize a paste or a handoff.
@@ -473,14 +518,14 @@ mod tests {
         input.acknowledge();
         let idle = input.raw_turn().unwrap();
         record(keys);
-        assert_eq!(input.state().pending_stops, 0, "idle after {keys:?}");
+        assert_eq!(input.state().unconfirmed(), 0, "idle after {keys:?}");
         assert_eq!(input.with_raw_turn(idle, || ()), Some(()));
         record("ordinary\r");
         record(keys);
-        assert_eq!(input.state().pending_stops, 1);
+        assert_eq!(input.state().unconfirmed(), 1);
         assert!(input.raw_turn().is_none());
         input.acknowledge();
-        assert_eq!(input.state().pending_stops, 0);
+        assert_eq!(input.state().unconfirmed(), 0);
         assert!(input.raw_turn().is_some_and(|turn| turn != idle));
     }
 
@@ -512,13 +557,13 @@ mod tests {
             record(head);
             if !tail.is_empty() {
                 assert_eq!(tail, "~");
-                assert_eq!(input.state().pending_stops, 0);
+                assert_eq!(input.state().unconfirmed(), 0);
                 assert!(input.with_raw_turn(idle, || ()).is_none());
                 record(tail);
             }
             assert_eq!(input.raw_turn(), Some(idle));
             record("\r");
-            assert_eq!(input.state().pending_stops, 1);
+            assert_eq!(input.state().unconfirmed(), 1);
             assert!(input.with_raw_turn(idle, || ()).is_none());
             input.acknowledge();
             let next = input.raw_turn().unwrap();
@@ -638,7 +683,7 @@ mod tests {
                 let prior = input.raw_turn().unwrap();
                 record(draft.as_str());
                 record(edits);
-                assert_eq!(input.state().pending_stops, u64::from(submits), "{draft}");
+                assert_eq!(input.state().unconfirmed(), u64::from(submits), "{draft}");
                 assert_eq!(input.with_raw_turn(prior, || ()), (!submits).then_some(()));
                 if submits {
                     input.acknowledge();
@@ -652,7 +697,7 @@ mod tests {
                 record(draft.as_str());
                 record("\x15");
                 record("\x15\r");
-                assert_eq!(input.state().pending_stops, 1);
+                assert_eq!(input.state().unconfirmed(), 1);
                 assert!(input.with_raw_turn(lease, || ()).is_none());
                 input.acknowledge();
                 let next = input.raw_turn().unwrap();
@@ -864,6 +909,7 @@ mod tests {
             let input = ChatInput::default();
             assert!(input.record(&TerminalInput::Text("saved\r".into())));
             input.acknowledge();
+            let lease = input.raw_turn().unwrap();
             let (paste, complete) = queue_paste(&input);
             if stop {
                 input.acknowledge();
@@ -874,7 +920,9 @@ mod tests {
             complete(false);
             assert!(input.permanently_unavailable());
             assert!(!input.has_submission());
-            assert!(input.raw_turn().is_none());
+            // An unpredicted Stop ends the earlier lease. It leaves the CLI
+            // idle, so Raw notes need only a new check.
+            assert_eq!(input.raw_turn().is_some_and(|turn| turn != lease), stop);
             assert!(!end(&input, |_| panic!("the original proof is invalid")));
         }
     }

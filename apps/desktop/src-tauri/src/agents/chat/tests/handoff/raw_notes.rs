@@ -606,6 +606,17 @@ impl Handoff<'_> {
             // Every full row holds at least 58 of these glyphs, so seven
             // deletions clear 400 whatever their width.
             "idle-ctrl-u-utf8-long" => format!("{}{}", "é".repeat(400), "\x15".repeat(7)),
+            // Backspace takes back the wide glyph typed after six deletions,
+            // with either Backspace code. One more deletion clears the rest.
+            "idle-ctrl-u-utf8-long-erased" => {
+                format!("{}{}界\x7f\x15", "é".repeat(400), "\x15".repeat(6))
+            }
+            "idle-ctrl-u-utf8-long-erased-bs" => {
+                format!("{}{}界\x08\x15", "é".repeat(400), "\x15".repeat(6))
+            }
+            // Four deletions clear these glyphs at one cell, so Enter submits
+            // nothing. Keystrokes alone cannot rule out a two-cell row left.
+            "idle-ctrl-u-utf8-guess" => format!("{}{}\x7f", "é".repeat(400), "\x15".repeat(6)),
             _ => format!("{}\x15\x15", self.wide_draft()),
         }
     }
@@ -704,7 +715,7 @@ impl Handoff<'_> {
     fn check_idle_enter(&self, raw: &Value, wire: &mut String) {
         let session = &raw["session"];
         let stops = self.folder.join("stopped-prompts");
-        let before = fs::read_to_string(&stops).unwrap();
+        let mut before = fs::read_to_string(&stops).unwrap();
         let retained_note = self.enter_idle_draft(raw, wire);
         if self.scenario == "idle-ctrl-u-paste" {
             assert_eq!(fs::read_to_string(&stops).unwrap(), before);
@@ -723,7 +734,17 @@ impl Handoff<'_> {
             self.save_note(None, 1, "note after empty Enter");
             self.prepare_notes()
         };
-        let receipt = self.raw_receipt(raw, &fresh);
+        let mut receipt = self.raw_receipt(raw, &fresh);
+        if self.scenario == "idle-ctrl-u-utf8-guess" {
+            // The guessed Enter holds notes until the CLI reports a turn: the
+            // next ordinary prompt's start and Stop settle it.
+            assert!(receipt.is_err());
+            assert_eq!(fs::read_to_string(&stops).unwrap(), before);
+            self.acknowledge(session, "ordinary after a guessed Enter");
+            before = fs::read_to_string(&stops).unwrap();
+            assert_eq!(self.prepare_notes(), fresh);
+            receipt = self.raw_receipt(raw, &fresh);
+        }
         if receipt.is_err() {
             assert_eq!(self.prepare_notes(), fresh);
             assert_eq!(
@@ -991,17 +1012,19 @@ impl Handoff<'_> {
         fs::write(self.folder.join("capture-pastes"), []).unwrap();
         self.acknowledge(&raw["session"], "release overlapping Stops");
         self.report_prompt(&raw, 2, HookReport::Idle);
-        if self.scenario == "overlap-complete" {
-            assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
-            self.verify_guarded_paste(&raw, &preview, &mut String::new(), &Value::Null);
-            assert_eq!(self.consume_notes(&preview["notes"]), 1);
-            assert!(self.prepare_notes().is_null());
-        } else {
+        if self.scenario == "overlap-mismatch" {
             assert!(self.raw_receipt(&raw, &preview).is_err());
             let write = self.write_note(&raw, "unexpected", &Value::Null);
             self.assert_no_note_bytes(&raw, &mut String::new());
             assert!(write.is_err());
             assert_eq!(self.prepare_notes(), preview);
+        } else {
+            // The CLI runs one turn at a time: the later prompt's Stop proves
+            // the first turn ended too, as after an interrupt that sends no Stop.
+            assert!(self.raw_receipt(&raw, &preview).unwrap().is_null());
+            self.verify_guarded_paste(&raw, &preview, &mut String::new(), &Value::Null);
+            assert_eq!(self.consume_notes(&preview["notes"]), 1);
+            assert!(self.prepare_notes().is_null());
         }
         call(&self.app, "session_close", json!({"id":raw["session"]})).unwrap();
     }

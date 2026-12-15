@@ -398,7 +398,7 @@ else:
 transcript=path/(sid+".jsonl");prompt=str(uuid.uuid4());uid=str(uuid.uuid4());reply="synthetic complete reply"
 case=os.environ.get("TAUMINUS_CHAT_SENTINEL_CHILD")
 def notify(e):
-    cmd=json.loads(sys.argv[3])["hooks"]["Stop"][0]["hooks"][0]["command"]
+    cmd=json.loads(sys.argv[3])["hooks"][e["hook_event_name"]][0]["hooks"][0]["command"]
     subprocess.run(cmd,shell=True,check=True,input=json.dumps(e).encode())
 def hold_stop():
     import select,time
@@ -416,6 +416,8 @@ def hold_stop():
     while not pathlib.Path("release-note-stop").exists():
         if time.monotonic()>=deadline: raise TimeoutError("waiting for note check")
         time.sleep(.01)
+# The CLI reports the start of each submitted prompt before running its turn.
+notify(dict(hook_event_name="UserPromptSubmit",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),prompt=body))
 wrapped_prompt={
     "wrapped-ctrl-u-overlap":"x"*116,
     "wrapped-ctrl-e-overlap":"x"*115+"\\q",
@@ -598,6 +600,9 @@ fn actual_foreground_and_sdk_processes_handoff_the_same_project_and_conversation
         "idle-ctrl-u-utf8-prefix",
         "idle-ctrl-u-utf8-straddle",
         "idle-ctrl-u-utf8-long",
+        "idle-ctrl-u-utf8-long-erased",
+        "idle-ctrl-u-utf8-long-erased-bs",
+        "idle-ctrl-u-utf8-guess",
         "wrapped-ctrl-u-utf8",
         "wrapped-ctrl-u-utf8-mixed",
         "wrapped-ctrl-u-overlap",

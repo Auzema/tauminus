@@ -75,15 +75,6 @@ pub(super) fn run(scenario: &str) {
             | "idle-ctrl-u-paste"
             | "idle-ctrl-u-exact"
             | "idle-ctrl-u-wide"
-            | "idle-ctrl-u-utf8"
-            | "idle-ctrl-u-utf8-mixed"
-            | "idle-ctrl-u-utf8-ambiguous"
-            | "idle-ctrl-u-utf8-accents"
-            | "idle-ctrl-u-utf8-retyped"
-            | "idle-ctrl-u-utf8-erased"
-            | "idle-ctrl-u-utf8-prefix"
-            | "idle-ctrl-u-utf8-straddle"
-            | "idle-ctrl-u-utf8-long"
             | "idle-ctrl-a"
             | "idle-ctrl-a-refused"
             | "idle-ctrl-u-at-limit"
@@ -91,6 +82,7 @@ pub(super) fn run(scenario: &str) {
             | "idle-ctrl-u-second-line"
             | "idle-ctrl-u-second-line-home"
     ) || scenario.starts_with("escaped-enter")
+        || scenario.starts_with("idle-ctrl-u-utf8")
     {
         fixture.check_multiline_turn(old, first);
         return;
