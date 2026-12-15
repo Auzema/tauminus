@@ -785,6 +785,7 @@ mod tests {
         HostInventory {
             tmux_package: None,
             agent_sources: std::collections::BTreeMap::new(),
+            agent_latest: std::collections::BTreeMap::new(),
             probes: vec![ProbeResult {
                 group: "shells".into(),
                 status,

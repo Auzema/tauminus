@@ -347,6 +347,9 @@ impl Slot {
 
 pub struct HostInstalls {
     scanner: Option<Arc<dyn crate::inventory::SessionScanner>>,
+    /// Where a dependency check reads the newest agent CLI releases; none in tests that
+    /// do not ask.
+    releases: Option<Arc<dyn crate::ports::ReleaseRegistry>>,
     leases: Arc<dyn InstallLeases>,
     hosts: Arc<dyn InstallHosts>,
     preflight: Arc<Preflight>,
@@ -470,6 +473,7 @@ impl HostInstalls {
     ) -> Self {
         Self {
             scanner: None,
+            releases: None,
             leases,
             hosts,
             preflight,
@@ -481,6 +485,15 @@ impl HostInstalls {
             alternative: Mutex::new(None),
             recovery_failed: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    #[must_use]
+    pub fn with_release_registry(
+        mut self,
+        releases: Arc<dyn crate::ports::ReleaseRegistry>,
+    ) -> Self {
+        self.releases = Some(releases);
+        self
     }
 
     #[must_use]

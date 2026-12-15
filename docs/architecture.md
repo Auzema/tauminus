@@ -22,7 +22,7 @@ crates/
   tauminus-cli/            leaf: runs the user's own CLIs with a fixed argv, a deadline and capped output
   tauminus-cloud/          adapter: hosts from cloud accounts through the providers' CLIs
   tauminus-fido/           leaf: FIDO2 assertions from USB security keys (ctap-hid-fido2)
-  tauminus-forge/          adapter: GitHub project avatars and their local cache
+  tauminus-forge/          adapter: GitHub project avatars and their local cache, npm release versions
   tauminus-guard/          executable: the host helper for agent status hooks, the journal and supervised Codex
   tauminus-import/         adapter: hosts from CSV, PuTTY, MobaXterm and SecureCRT files
   tauminus-managed/        executable: manages EC2 worktree machines through tauminus-cloud

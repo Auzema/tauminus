@@ -1380,6 +1380,15 @@ actions**; there is no "Update all".
 - **Agent CLIs:** listed with their status and how they are managed. A direct
   Update only when a safe update method is known; otherwise **Open
   instructions** for their install source.
+  - Check dependencies also reads the newest release of each CLI's npm
+    package (`registry.npmjs.org`, dist-tags `latest`), from this device and
+    never from the host, for all four CLIs at once so the requests do not
+    tell which ones the host has. Nothing is read without that click.
+  - A found CLI is Up to date or Update available against that release.
+    A copy newer than it, whose version cannot be read, found since that
+    check, or from the Nix store or a Homebrew formula (their own channels,
+    still asked for and the answer dropped), stays Installed. A failed read
+    keeps it Installed and says why.
 - Cases to handle: success, no update, host offline, missing permission,
   sessions running, update failed.
 
