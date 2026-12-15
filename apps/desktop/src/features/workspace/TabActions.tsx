@@ -31,9 +31,9 @@ import type { MenuEntry } from "@/design/Menu.tsx";
 import { type Action, type Keymap, displayChord } from "@/features/keymap/keymap.ts";
 import type { Workbench } from "@/app/workbench.ts";
 
-import { paneAgent } from "@/features/agents/pane-agent.ts";
+import { isRelocatedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts";
 import { cancelAgentAction, cancelReason } from "@/features/agents/cancel-action.tsx";
-import { MAX_TAB_NAME_BYTES, mergeReason, splitReason, type Tab } from "./workspace.ts";
+import { HOME_PROJECT, MAX_TAB_NAME_BYTES, mergeReason, splitReason, type Tab } from "./workspace.ts";
 
 /** Why Share session is unavailable (D23). */
 export const NO_RELAY = "Sharing needs a relay, which this build does not have";
@@ -119,9 +119,12 @@ export function tabActions(
     return current && paneAgent(shell, current.focused);
   };
   const split = tab.root.kind === "split";
+  const uploadProject = isRelocatedAgentPane(shell.workspace.terminal(tab.focused), agent, tab.project)
+    ? (agent.projectId ?? HOME_PROJECT)
+    : tab.project;
   const session = tab.kind !== "preview" && !tab.diff;
   const uploadTarget = shell.diffNotes
-    .targets(tab.project)
+    .targets(uploadProject)
     .find((target) => target.paneId === tab.focused);
   const chord = (action: Action) => {
     const first = keymap.chords(action)[0];
@@ -245,7 +248,7 @@ export function tabActions(
                   label: "Upload File for Agent",
                   icon: <Upload />,
                   ...(shell.files?.uploadForAgent
-                    ? { run: () => shell.agentContext.showAgentUpload(tab.project, uploadTarget) }
+                    ? { run: () => shell.agentContext.showAgentUpload(uploadProject, uploadTarget) }
                     : { reason: "The native file picker is unavailable" }),
                 },
               ]

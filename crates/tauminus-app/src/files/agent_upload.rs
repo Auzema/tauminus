@@ -11,8 +11,6 @@ use super::{Direction, Files, ProjectTransfer, QueuedTarget};
 use crate::ports::{ProjectFs, TransferProgress};
 use crate::{ProjectFiles, ProjectScope};
 
-const LIMIT: u64 = 100 * 1024 * 1024;
-
 #[derive(Clone)]
 pub(super) struct AgentUpload {
     new_nonce: fn() -> u128,
@@ -44,6 +42,9 @@ fn safe_name(name: &str) -> String {
 }
 
 impl Files {
+    /// Maximum size accepted from a local file or a native document provider.
+    pub const AGENT_UPLOAD_LIMIT: u64 = 100 * 1024 * 1024;
+
     /// Queue an opened native picker selection. The transfer list exposes the
     /// sanitized basename and the destination. The source pathname stays native.
     pub async fn upload_for_agent(
@@ -55,7 +56,7 @@ impl Files {
         temp: &str,
     ) -> Result<(u64, String), String> {
         let metadata = source.metadata().map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.len() > LIMIT {
+        if !metadata.is_file() || metadata.len() > Self::AGENT_UPLOAD_LIMIT {
             return Err("Choose a regular file of at most 100 MiB".into());
         }
         let name = safe_name(basename);
@@ -105,7 +106,7 @@ impl AgentUpload {
             tokio::fs::File::from_std(self.source.try_clone().map_err(|e| e.to_string())?);
         source.rewind().await.map_err(|e| e.to_string())?;
         let mut bytes = Vec::new();
-        let mut limited = source.take(LIMIT + 1);
+        let mut limited = source.take(Files::AGENT_UPLOAD_LIMIT + 1);
         tokio::select! {
             biased;
             _ = cancel.changed() => return Err("Upload stopped".into()),

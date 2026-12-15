@@ -1,0 +1,9 @@
+{
+  "cols": 400,
+  "rows": 300,
+  "before": "SECRET\rBEFORE\u001b[?2004h",
+  "beforeResize": "\u001b[",
+  "afterResize": "300;396HAFTER\r",
+  "checkpoint": "\u001b[1;1HBEFORE\u001b[300;396HAFTER\u001b[0m\u001b[300;1H\u001b[0m\u001b[?2004h",
+  "next": "\u001b[300;80H\tlive"
+}

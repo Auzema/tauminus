@@ -299,7 +299,7 @@ impl TmuxSessions {
         )
         .await?;
         let session = self.sessions.attach(
-            slot,
+            slot.with_size(request.size),
             stream,
             sink,
             SessionMeta {
@@ -566,7 +566,7 @@ async fn pass_gate(
             biased;
             event = events.recv() => match event {
                 Some(TerminalEvent::Output(bytes)) => hold(held, &bytes)?,
-                Some(TerminalEvent::Drawn) => {}
+                Some(TerminalEvent::Drawn | TerminalEvent::Resized(_)) => {}
                 Some(TerminalEvent::Lost) => return Err(lost()),
                 Some(TerminalEvent::Exited { .. } | TerminalEvent::Closed) | None => {
                     return Err(step2(&client_error(held)));

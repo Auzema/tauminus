@@ -646,6 +646,10 @@ export class TerminalController {
   #onInput: ((data: string) => void) | undefined;
   /** Whether the pane is on screen; what happens then is seen. */
   #watched = true;
+  /** When output or input last passed through this pane, by `Date.now()`. */
+  #lastInteractionAt = Date.now();
+  /** Agent sleep stopped this pane's agent, which has not resumed (spec 10-R10). */
+  #sleeping = false;
   #activity: PaneAttention = "idle";
   #recording: RecordingView | undefined;
   #serialize: SerializeAddon | undefined;
@@ -696,7 +700,26 @@ export class TerminalController {
    * attach resolves and says whether it marks its first screen: only then is
    * it known whether the cached screen stays on show or goes first.
    */
-  #held: Uint8Array[] | undefined;
+  #held: (Uint8Array | GridSize)[] | undefined;
+  #orderedGrid = false;
+  #pendingGrids = 0;
+  #screenGap = false;
+  #screenEpoch = 0;
+  #checkpointUnavailable = false;
+  #lastPhysicalGrid: GridSize | undefined;
+  #checkpointWriting = false;
+  #checkpointPrefix: Uint8Array | undefined;
+  #screenReplay:
+    | {
+        size: GridSize;
+        contents: string;
+        prefix: Uint8Array;
+        following: (Uint8Array | GridSize)[];
+        bytes: number;
+      }
+    | undefined;
+  #gridPending: (Uint8Array | GridSize)[] = [];
+  #gridHead = 0;
   /** The next attach sets the cached screen aside, as the person asked. */
   #setAsideCache = false;
   /**
@@ -798,6 +821,10 @@ export class TerminalController {
   /** An agent CLI typed in a plain local shell, for its tab's mark. */
   #foreground: ForegroundWatch | undefined;
   #session: TerminalSession | undefined;
+  #watchSize: GridSize | undefined;
+  #desktopControl:
+    | { local: boolean; revision: number; pending?: boolean; error?: string }
+    | undefined;
   #opening = false;
   #startupClipboard: string[] = [];
   #startupClipboardBytes = 0;
@@ -1054,18 +1081,19 @@ export class TerminalController {
           // Terminate any unfinished escape sequence from an older session
           // before xterm parses the first bytes belonging to its replacement.
           if (this.#lastSubmittedEpoch !== undefined && this.#lastSubmittedEpoch !== source.epoch)
-            this.terminal.write("\x18");
+            this.terminal.write(Uint8Array.of(0x18));
           this.#lastSubmittedEpoch = source.epoch;
           source.bytes -= chunk.byteLength;
           if (!source.bytes) this.#submissionEpochs.shift();
         }
+        const data = this.#finishCheckpointPrefix(chunk);
         if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && this.benchmarkOutput) {
           const trace = this.benchmarkOutput;
-          this.terminal.write(chunk, () => {
+          this.terminal.write(data, () => {
             if (this.benchmarkOutput === trace) trace.parsed(chunk);
             parsed();
           });
-        } else this.terminal.write(chunk, parsed);
+        } else this.terminal.write(data, parsed);
       },
       (bytes) => {
         agentQuery = undefined;
@@ -1092,6 +1120,8 @@ export class TerminalController {
           if (!first.bytes) this.#outputEpochs.shift();
         }
         if (this.#asidePending && this.#onlyCurrentOutput()) this.#asidePending();
+        if (this.#gridPending.length && !this.#outputEpochs.length) this.#drainDisplay();
+        if (this.#screenReplay && !this.#outputEpochs.length) this.#renderCheckpoint();
         this.#parsedBytes += bytes;
         const ready = this.#acks.add(bytes);
         if (ready > 0) {
@@ -1120,35 +1150,25 @@ export class TerminalController {
 
     this.#input = new InputQueue(
       {
-        writeText: async (data) => {
-          const session = await this.#writable();
-          if (!session || session !== this.#session || this.#screenLocked) return;
-          await session.write(data);
-          if (data.includes("\r")) this.#foreground?.poke();
-        },
+        writeText: (data) =>
+          this.#withWritable(async (session) => {
+            await session.write(data);
+            if (session === this.#session && data.includes("\r")) this.#foreground?.poke();
+          }),
         writeReply: async (data, epoch) => {
+          // A reply answers a query of one PTY epoch; it never reaches the next.
           if (epoch !== this.#openEpoch) return;
-          const session = await this.#writable();
-          if (
-            session &&
-            epoch === this.#openEpoch &&
-            session === this.#session &&
-            !this.#screenLocked
-          ) {
+          await this.#withWritable(async (session) => {
             if (session.writeReply) await session.writeReply(data);
             else await session.write(data);
-          }
+          });
         },
-        writeBytes: async (data) => {
-          const session = await this.#writable();
-          if (session === this.#session && !this.#screenLocked) await session?.writeBytes(data);
-        },
-        fillPassword: async (seen) => {
-          const session = await this.#writable();
-          if (session !== this.#session) return;
-          if (!session?.fillPassword) throw new Error("this session has no saved host");
-          await session.fillPassword(seen);
-        },
+        writeBytes: (data) => this.#withWritable((session) => session.writeBytes(data)),
+        fillPassword: (seen) =>
+          this.#withWritable(async (session) => {
+            if (!session.fillPassword) throw new Error("this session has no saved host");
+            await session.fillPassword(seen);
+          }, true),
       },
       ignoreEndedSession,
     );
@@ -1434,6 +1454,7 @@ export class TerminalController {
       }
     }
     this.terminal.onData((raw) => {
+      this.#lastInteractionAt = Date.now();
       const fromUser = userInput;
       userInput = false;
       const query = agentQuery;
@@ -1515,6 +1536,65 @@ export class TerminalController {
 
   /** What happened here while it was off screen. For `useSyncExternalStore`. */
   getActivity = (): PaneAttention => this.#activity;
+
+  /** Whether the pane is on screen in this window. */
+  get watched(): boolean {
+    return this.#watched;
+  }
+
+  /** When output or input last passed through this pane, for agent sleep (spec 10-R10). */
+  get lastInteractionAt(): number {
+    return this.#lastInteractionAt;
+  }
+
+  /** Agent sleep stopped this pane's agent; opening the pane resumes it (spec 10-R10). */
+  get sleeping(): boolean {
+    return this.#sleeping;
+  }
+
+  /**
+   * Stops a running plain agent that has a conversation to resume, and keeps
+   * the pane as an exited agent so Resume conversation starts that
+   * conversation again (spec 10-R10). Returns whether the agent stopped. A
+   * close that fails leaves the agent running and the pane awake.
+   */
+  async sleep(): Promise<boolean> {
+    const spec = this.#spec;
+    const session = this.#session;
+    if (
+      this.#disposed ||
+      this.#sleeping ||
+      spec.kind !== "plain-agent" ||
+      spec.conversation === undefined ||
+      session === undefined ||
+      this.#status.kind !== "running"
+    )
+      return false;
+    this.#sleeping = true;
+    try {
+      await session.close();
+    } catch (error) {
+      if (!isEndedSession(error)) {
+        // Wait a whole interval again rather than retry at once.
+        this.#lastInteractionAt = Date.now();
+        this.#sleeping = false;
+        this.#notify();
+        return false;
+      }
+    }
+    if (this.#disposed) return false;
+    // The exit report may arrive later than the close, or not at all.
+    if (this.#session === session) {
+      this.#session = undefined;
+      this.#setStatus({ kind: "exited", code: null });
+    }
+    if (this.#spec.kind === "plain-agent" && !this.#spec.exited) {
+      this.#setSpec({ ...this.#spec, exited: true });
+      this.#specChanged?.();
+    }
+    this.#notify();
+    return true;
+  }
 
   /** On screen or not: coming on screen marks everything seen. */
   setWatched(watched: boolean): void {
@@ -2076,7 +2156,12 @@ export class TerminalController {
 
   get #screenLocked(): boolean {
     return (
-      this.#chatLocked || this.#afterLoss || this.#staleScreen || this.#status.kind === "cached"
+      this.#chatLocked ||
+      this.#screenGap ||
+      this.#desktopControl?.local === false ||
+      this.#afterLoss ||
+      this.#staleScreen ||
+      this.#status.kind === "cached"
     );
   }
 
@@ -2946,6 +3031,7 @@ export class TerminalController {
       accepted?: (() => void) | undefined;
     },
   ): void {
+    this.#lastInteractionAt = Date.now();
     if (this.inputLocked || this.#automatic?.claimed || (this.#automatic && !data)) return;
     if (this.#accepting && !this.#automatic) {
       this.#accepting.follow.push(() => this.#typeInput(data, options));
@@ -3348,6 +3434,7 @@ export class TerminalController {
   /** The prompt the vault may fill now, if the pane shows one. */
   #fillPrompt(): { key: string; text: string; row: number } | undefined {
     if (
+      this.inputLocked ||
       !this.#session?.fillOffer ||
       this.#status.kind !== "running" ||
       this.terminal.buffer.active.type !== "normal" ||
@@ -3461,6 +3548,171 @@ export class TerminalController {
   };
 
   getStatus = (): TerminalStatus => this.#status;
+
+  getDesktopControl = () => this.#desktopControl;
+  getScreenGap = () => this.#screenGap;
+  getCheckpointUnavailable = () => this.#checkpointUnavailable;
+
+  resumeLiveOutput(): void {
+    if (!this.#session || !this.#screenGap || !this.#checkpointUnavailable) return;
+    this.#receiveCheckpoint(
+      this.#lastPhysicalGrid ?? { cols: this.terminal.cols, rows: this.terminal.rows },
+      "",
+      [],
+    );
+  }
+
+  #loseScreen(request = true): void {
+    if (this.#disposed) return;
+    this.#checkpointPrefix = undefined;
+    if (this.#screenGap) {
+      if (this.#screenReplay) {
+        this.#ackDiscarded(this.#screenReplay.bytes);
+        this.#screenReplay = undefined;
+        this.#requestScreen();
+      }
+      return;
+    }
+    this.#screenGap = true;
+    this.#screenEpoch += 1;
+    this.#pendingGrids = 0;
+    // Release the native flow-control window for bytes this view cannot render.
+    // The process can then keep producing output for a fresh attachment.
+    let discarded = 0;
+    for (const frames of [this.#held ?? [], this.#gridPending.slice(this.#gridHead)]) {
+      for (const frame of frames) {
+        if (frame instanceof Uint8Array) discarded += frame.byteLength;
+      }
+    }
+    this.#ackDiscarded(discarded);
+    this.#held = undefined;
+    this.#gridPending = [];
+    this.#gridHead = 0;
+    this.#clearPasteQueue();
+    this.#accepting = undefined;
+    this.#clearGhost();
+    this.#closeCompletion();
+    this.#input.clear();
+    void this.invalidateInput();
+    this.terminal.options.disableStdin = true;
+    this.#notify();
+    if (request) this.#requestScreen();
+  }
+
+  #requestScreen(): void {
+    const session = this.#session;
+    if (session?.recoverScreen) {
+      void session.recoverScreen().catch((error: unknown) => {
+        if (this.#disposed || this.#session !== session || !this.#screenGap || this.#screenReplay)
+          return;
+        if (error instanceof SessionCommandError && error.code === "unavailable") {
+          this.#checkpointUnavailable = true;
+          this.#notify();
+        } else {
+          ignoreEndedSession(error);
+        }
+      });
+    }
+  }
+
+  #receiveCheckpoint(size: GridSize, contents: string, prefix: number[]): void {
+    this.#checkpointUnavailable = false;
+    this.#lastPhysicalGrid = size;
+    // A newly attached view receives its checkpoint before its first live byte.
+    if (!this.#screenGap) this.#loseScreen(false);
+    if (this.#screenReplay) this.#ackDiscarded(this.#screenReplay.bytes);
+    this.#screenReplay = {
+      size,
+      contents,
+      prefix: Uint8Array.from(prefix),
+      following: [],
+      bytes: 0,
+    };
+    this.#renderCheckpoint();
+  }
+
+  #renderCheckpoint(): void {
+    const replay = this.#screenReplay;
+    if (!replay || this.#checkpointWriting || this.#outputEpochs.length) return;
+    this.#checkpointWriting = true;
+    this.#forgetBlocks();
+    this.terminal.reset();
+    this.terminal.resize(replay.size.cols, replay.size.rows);
+    this.#watchSize = replay.size;
+    this.#orderedGrid = true;
+    // Clear both parsers before the paint. The next live byte may complete
+    // an escape sequence restored by this checkpoint.
+    this.#lastSubmittedEpoch = this.#openEpoch;
+    this.terminal.write(Uint8Array.of(0x18));
+    this.terminal.write(replay.contents, () => {
+      this.#checkpointWriting = false;
+      if (this.#disposed) return;
+      if (this.#screenReplay !== replay) {
+        this.#renderCheckpoint();
+        return;
+      }
+      this.#screenReplay = undefined;
+      this.#checkpointPrefix = replay.prefix.length ? replay.prefix : undefined;
+      this.#screenGap = false;
+      for (const frame of replay.following) {
+        if (!(frame instanceof Uint8Array)) this.#pendingGrids++;
+        this.#write(frame);
+      }
+      this.terminal.options.disableStdin = this.#screenLocked;
+      this.#notify();
+    });
+  }
+
+  // xterm 6 drops some scalars when a saved continuation byte is 0x80.
+  // Complete the checkpoint's single partial scalar before handing it to xterm.
+  #finishCheckpointPrefix(chunk: Uint8Array): Uint8Array {
+    const prefix = this.#checkpointPrefix;
+    if (!prefix) return chunk;
+    const lead = prefix[0]!;
+    const width = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+    const tail = chunk.subarray(0, width - prefix.length);
+    const invalid = tail.findIndex((byte) => (byte & 0xc0) !== 0x80);
+    if (invalid !== -1) {
+      // Match xterm: discard the incomplete scalar and parse the new starter.
+      this.#checkpointPrefix = undefined;
+      return chunk.subarray(invalid);
+    }
+    const joined = new Uint8Array(prefix.length + tail.length);
+    joined.set(prefix);
+    joined.set(tail, prefix.length);
+    if (joined.length === width) {
+      this.#checkpointPrefix = undefined;
+      this.terminal.write(joined);
+    } else {
+      this.#checkpointPrefix = joined;
+    }
+    return chunk.subarray(tail.length);
+  }
+
+  async takeControl(): Promise<void> {
+    const session = this.#session;
+    const state = this.#desktopControl;
+    if (
+      this.#screenGap ||
+      !session?.takeControl ||
+      !state ||
+      state.local ||
+      state.pending ||
+      this.#status.kind !== "running"
+    )
+      return;
+    const request = { local: false, revision: state.revision, pending: true };
+    this.#desktopControl = request;
+    this.#notify();
+    try {
+      // The host's role stream confirms success. A delayed reply has no authority.
+      await session.takeControl(request.revision);
+    } catch (error) {
+      if (this.#disposed || this.#session !== session || this.#desktopControl !== request) return;
+      this.#desktopControl = { local: false, revision: state.revision, error: errorMessage(error) };
+      this.#notify();
+    }
+  }
 
   /** The folder the shell's prompt reported (OSC 7), for a shell pane. */
   get folder(): string | undefined {
@@ -3613,6 +3865,7 @@ export class TerminalController {
   /** After a reset: the buffer's lines hold new text, so no mark stands where it was. */
   #forgetBlocks(): void {
     this.#blocks.dispose();
+    this.#taskPorts.reset();
     // The line being typed is marked again at the next prompt.
     this.#marks.dispose();
     this.#stickyText = undefined;
@@ -3721,6 +3974,37 @@ export class TerminalController {
       this.#blockCopy = undefined;
       this.#notify();
     }
+  }
+
+  #receiveControl(local: boolean, revision: number, size?: GridSize): void {
+    const previous = this.#desktopControl;
+    // A streamed change can beat the subscription's initial reply.
+    if (previous && revision < previous.revision) return;
+    if (!this.#orderedGrid) {
+      this.#watchSize = local ? undefined : size;
+      if (!local && size) this.terminal.resize(size.cols, size.rows);
+    }
+    if (previous?.revision === revision) return;
+    this.#desktopControl = { local, revision };
+    if (!local || revision > (previous?.revision ?? 0) + 1) {
+      this.#clearPasteQueue();
+      this.#accepting = undefined;
+      this.#closeCompletion();
+      this.#clearGhost();
+      this.#input.clear();
+      void this.invalidateInput();
+    }
+    this.terminal.options.disableStdin = this.#screenLocked;
+    if (revision !== 0) {
+      this.#checkFill();
+      // A peer may have resized the PTY while the local grid stayed the same.
+      this.#sentSize = undefined;
+      if (local) {
+        if (this.#host) this.#fitGrid();
+        this.#resizeSession();
+      }
+    }
+    this.#notify();
   }
 
   /** Both controls report their latest copy in the pane that owns the block. */
@@ -3943,7 +4227,7 @@ export class TerminalController {
     this.#markLigatures();
     if (plan.domRenderer) this.#retireWebgl();
     if (plan.refit && this.#host) {
-      this.#fit.fit();
+      this.#fitGrid();
       this.#resizeSession();
     }
   }
@@ -4011,7 +4295,7 @@ export class TerminalController {
     }
     this.#acquireWebgl();
     this.#highlighter?.wake();
-    this.#fit.fit();
+    this.#fitGrid();
     this.#resizeSession();
     this.#observer = new ResizeObserver(() => this.#scheduleFit());
     this.#observer.observe(host);
@@ -4147,15 +4431,27 @@ export class TerminalController {
   }
 
   /** The session to send input to, waiting for one that is still opening. */
-  async #writable(): Promise<TerminalSession | undefined> {
-    // Keys typed at a lost session were meant for it, not for the next.
-    if (this.#screenLocked) return undefined;
+  async #withWritable(
+    send: (session: TerminalSession) => Promise<void>,
+    secret = false,
+  ): Promise<void> {
     const epoch = this.#openEpoch;
-    const pending = this.#opening ? this.#opened : undefined;
-    const session = this.#session ?? (await pending);
-    return epoch === this.#openEpoch && !this.#disposed && session === this.#session
-      ? session
-      : undefined;
+    const screen = this.#screenEpoch;
+    const grant = this.#desktopControl?.revision ?? 0;
+    const session = this.#session ?? (this.#opening ? await this.#opened : undefined);
+    if (
+      session &&
+      session === this.#session &&
+      epoch === this.#openEpoch &&
+      screen === this.#screenEpoch &&
+      !this.#disposed &&
+      !this.#screenLocked &&
+      grant === (this.#desktopControl?.revision ?? 0)
+    ) {
+      await send(session);
+    } else if (secret) {
+      throw new Error("The terminal changed before the password was typed");
+    }
   }
 
   /** Resume the native chat owner through the usual PTY callbacks and session epoch. */
@@ -4227,6 +4523,17 @@ export class TerminalController {
     this.#nextDirectory = undefined;
     this.#promptDirectory = undefined;
     const epoch = ++this.#openEpoch;
+    this.#desktopControl = undefined;
+    this.#watchSize = undefined;
+    this.#lastPhysicalGrid = undefined;
+    this.#checkpointUnavailable = false;
+    this.#orderedGrid = false;
+    this.#pendingGrids = 0;
+    this.#screenGap = false;
+    this.#checkpointPrefix = undefined;
+    this.#screenReplay = undefined;
+    this.#gridPending = [];
+    this.#gridHead = 0;
     const current = () => epoch === this.#openEpoch && !this.#disposed;
     /** This session already ended, perhaps before `open` returned. */
     let ended = false;
@@ -4309,6 +4616,29 @@ export class TerminalController {
         signal: abort.signal,
         onPrompt: (prompt, withdrawn) =>
           current() ? this.#ask(prompt, withdrawn) : Promise.resolve(CANCEL),
+        onScreenGap: () => {
+          if (current() && !ended) this.#loseScreen();
+        },
+        onScreenSnapshot: (size, contents, prefix) => {
+          if (current() && !ended) this.#receiveCheckpoint(size, contents, prefix);
+        },
+        onGrid: (size) => {
+          if (!current() || ended) return;
+          this.#lastPhysicalGrid = size;
+          if (this.#screenGap) {
+            this.#write(size);
+            return;
+          }
+          if (++this.#pendingGrids > 256) {
+            this.#loseScreen();
+            return;
+          }
+          this.#orderedGrid = true;
+          this.#write(size);
+        },
+        onControl: (local, revision, size) => {
+          if (current() && !ended) this.#receiveControl(local, revision, size);
+        },
         onOutput: (data, messageIndex) => {
           if (current()) {
             if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && data.byteLength)
@@ -4409,6 +4739,7 @@ export class TerminalController {
         }
         this.#lastAttachedTmuxPane = opened.tmuxPane;
         this.#session = opened;
+        if (this.#screenGap && !this.#screenReplay) this.#requestScreen();
         if (OUTPUT_KINDS.has(this.#spec.kind)) {
           const size = this.#sentSize ?? { cols: this.terminal.cols, rows: this.terminal.rows };
           this.#watchOutputs?.(opened.id, size);
@@ -4628,12 +4959,67 @@ export class TerminalController {
     });
   }
 
-  #write(data: Uint8Array): void {
-    if (this.#disposed) {
+  #ackDiscarded(bytes: number): void {
+    const ready = this.#acks.add(bytes);
+    if (ready > 0) this.#acknowledge(ready);
+    // The exit report counts every byte sent, including those a screen gap
+    // discards. Count them as written and parsed so the exit does not wait.
+    this.#sessionWritten += bytes;
+    this.#sessionParsed += bytes;
+    if (this.#finalOutput && this.#sessionParsed >= this.#finalOutput.bytes) {
+      const { finish } = this.#finalOutput;
+      this.#finalOutput = undefined;
+      finish();
+    }
+  }
+
+  #write(frame: Uint8Array | GridSize): void {
+    if (this.#disposed) return;
+    if (this.#screenGap) {
+      const replay = this.#screenReplay;
+      if (replay) {
+        replay.following.push(frame);
+        if (frame instanceof Uint8Array) replay.bytes += frame.byteLength;
+        if (replay.following.length > 512 || replay.bytes > 512 * 1024) {
+          this.#screenReplay = undefined;
+          this.#ackDiscarded(replay.bytes);
+          this.#requestScreen();
+        }
+      } else if (frame instanceof Uint8Array) this.#ackDiscarded(frame.byteLength);
       return;
     }
     if (this.#held) {
-      this.#held.push(data);
+      this.#held.push(frame);
+      return;
+    }
+    if (this.#gridPending.length || (!(frame instanceof Uint8Array) && this.#outputEpochs.length)) {
+      this.#gridPending.push(frame);
+      return;
+    }
+    this.#display(frame);
+  }
+
+  #drainDisplay(): void {
+    while (this.#gridHead < this.#gridPending.length) {
+      const frame = this.#gridPending[this.#gridHead]!;
+      if (!(frame instanceof Uint8Array) && this.#outputEpochs.length) break;
+      this.#gridHead++;
+      this.#display(frame);
+    }
+    if (this.#gridHead === this.#gridPending.length) {
+      this.#gridPending = [];
+      this.#gridHead = 0;
+    } else if (this.#gridHead * 2 >= this.#gridPending.length) {
+      this.#gridPending = this.#gridPending.slice(this.#gridHead);
+      this.#gridHead = 0;
+    }
+  }
+
+  #display(data: Uint8Array | GridSize): void {
+    if (!(data instanceof Uint8Array)) {
+      this.#pendingGrids--;
+      this.#watchSize = data;
+      this.terminal.resize(data.cols, data.rows);
       return;
     }
     // An empty chunk is the backend's mark that the session's first screen
@@ -4648,6 +5034,7 @@ export class TerminalController {
       this.#awaitingAgentResponse = false;
     }
     this.#sessionWritten += data.byteLength;
+    this.#lastInteractionAt = Date.now();
     if (this.#controlPane) {
       // A query may straddle two chunks: the end of the last goes first.
       const seen = new Uint8Array(this.#queryTail.length + data.length);
@@ -4768,13 +5155,21 @@ export class TerminalController {
   }
 
   /** Resize events arrive in bursts while a window is dragged; apply one per frame. */
+  #fitGrid(): void {
+    // A shared PTY resizes its screen at the writer's ordered acknowledgement.
+    if (this.#orderedGrid && (this.#session || this.#opening)) return;
+    if (this.#desktopControl?.local === false) {
+      if (this.#watchSize) this.terminal.resize(this.#watchSize.cols, this.#watchSize.rows);
+    } else this.#fit.fit();
+  }
+
   #scheduleFit(): void {
     cancelAnimationFrame(this.#frame);
     this.#frame = requestAnimationFrame(() => {
       const proposed = this.#fit.proposeDimensions();
       if (!proposed) return;
       if (proposed.cols !== this.terminal.cols || proposed.rows !== this.terminal.rows) {
-        this.#fit.fit();
+        this.#fitGrid();
       }
       this.#resizeSession();
     });
@@ -4782,15 +5177,26 @@ export class TerminalController {
 
   /** Tells the session the grid size, once per change. */
   #resizeSession(): void {
+    if (this.#screenGap) return;
     const session = this.#session;
-    const { cols, rows } = this.terminal;
-    if (!session || (this.#sentSize?.cols === cols && this.#sentSize.rows === rows)) return;
+    const { cols, rows } =
+      this.#orderedGrid && this.#host
+        ? (this.#fit.proposeDimensions() ?? this.terminal)
+        : this.terminal;
+    if (
+      !session ||
+      this.#desktopControl?.local === false ||
+      (this.#sentSize?.cols === cols && this.#sentSize.rows === rows)
+    )
+      return;
     this.#sentSize = { cols, rows };
     session.resize({ cols, rows }).catch(ignoreEndedSession);
   }
 
   #setStatus(status: TerminalStatus): void {
     this.#status = status;
+    // A session that opens again, as Start new agent does, is awake.
+    if (status.kind === "starting" || status.kind === "running") this.#sleeping = false;
     if (status.kind !== "running") {
       this.#accepting = undefined;
       this.#clearGhost();

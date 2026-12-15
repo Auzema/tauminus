@@ -112,14 +112,31 @@ impl Telnet {
 
     /// Splits the server's bytes into screen data and negotiation replies.
     pub fn receive(&mut self, bytes: &[u8]) -> Output {
+        self.receive_with_naws(bytes, &mut |enabled, protocol, out| {
+            if enabled {
+                Self::push_size(protocol.size, out);
+            }
+        })
+    }
+
+    pub(crate) fn receive_with_naws(
+        &mut self,
+        bytes: &[u8],
+        report_size: &mut impl FnMut(bool, &Self, &mut Vec<u8>),
+    ) -> Output {
         let mut out = Output::default();
         for &byte in bytes {
-            self.step(byte, &mut out);
+            self.step(byte, &mut out, report_size);
         }
         out
     }
 
-    fn step(&mut self, byte: u8, out: &mut Output) {
+    fn step(
+        &mut self,
+        byte: u8,
+        out: &mut Output,
+        report_size: &mut impl FnMut(bool, &Self, &mut Vec<u8>),
+    ) {
         match self.state {
             State::Data => match byte {
                 IAC => self.state = State::Iac,
@@ -157,7 +174,7 @@ impl Telnet {
             },
             State::Option(verb) => {
                 self.state = State::Data;
-                self.negotiate(verb, byte, &mut out.reply);
+                self.negotiate(verb, byte, &mut out.reply, report_size);
             }
             State::Sub => match byte {
                 IAC => self.state = State::SubIac,
@@ -185,7 +202,13 @@ impl Telnet {
         }
     }
 
-    fn negotiate(&mut self, verb: u8, option: u8, reply: &mut Vec<u8>) {
+    fn negotiate(
+        &mut self,
+        verb: u8,
+        option: u8,
+        reply: &mut Vec<u8>,
+        report_size: &mut impl FnMut(bool, &Self, &mut Vec<u8>),
+    ) {
         let index = usize::from(option);
         match verb {
             WILL => {
@@ -221,12 +244,15 @@ impl Telnet {
                 // Only on the change: a request for what is already on gets
                 // no answer (RFC 1143).
                 if option == NAWS && was != Side::Yes && self.us[index] == Side::Yes {
-                    self.push_size(reply);
+                    report_size(true, self, reply);
                 }
             }
             DONT => {
                 if self.us[index] == Side::Yes {
                     reply.extend([IAC, WONT, option]);
+                    if option == NAWS {
+                        report_size(false, self, reply);
+                    }
                 }
                 self.us[index] = Side::No;
             }
@@ -247,14 +273,14 @@ impl Telnet {
         self.size = size;
         let mut out = Vec::new();
         if self.us[usize::from(NAWS)] == Side::Yes {
-            self.push_size(&mut out);
+            Self::push_size(size, &mut out);
         }
         out
     }
 
-    fn push_size(&self, out: &mut Vec<u8>) {
+    pub(crate) fn push_size(size: TerminalSize, out: &mut Vec<u8>) {
         out.extend([IAC, SB, NAWS]);
-        for value in [self.size.cols(), self.size.rows()] {
+        for value in [size.cols(), size.rows()] {
             for byte in value.to_be_bytes() {
                 // A 255 in the size is doubled, as any data byte is.
                 out.push(byte);

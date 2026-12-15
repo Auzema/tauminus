@@ -36,6 +36,16 @@ function resumeArguments({ cli, id, hostId }: ConversationSpec): string[] {
   return ["--resume", id];
 }
 
+/** Whether Resume conversation can start `ref` again: agent sleep stops only such an agent. */
+export function canResume(ref: ConversationSpec): boolean {
+  try {
+    resumeArguments(ref);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Copied pane specs share a single launch request. Reopening cannot start a second agent. */
 export function plainAgentSpec(
   request: AgentStartView,

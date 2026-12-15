@@ -29,7 +29,7 @@ use tauri::ipc::Channel;
 use crate::host_links::ErrorClassView;
 use crate::host_opens::{HostOpenKind, PendingOpens, check_saved_host, parse_host};
 use crate::ipc::{
-    ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
+    ChannelSink, CommandError, ErrorCode, GridSize, SessionExit, SessionHandle, TerminalFrame,
 };
 use crate::ssh::{PromptBroker, PromptRequest, login, prompter};
 
@@ -521,7 +521,7 @@ pub(crate) async fn runtime_attach<R: tauri::Runtime>(
     witness: Option<f64>,
     size: GridSize,
     on_topology: Channel<TopologyView>,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
     on_prompt: Channel<PromptRequest>,
 ) -> Result<RuntimeAttachedView, CommandError> {
@@ -635,7 +635,7 @@ pub(crate) async fn runtime_create<R: tauri::Runtime>(
     request: RuntimeCreateRequest,
     size: GridSize,
     on_topology: Channel<TopologyView>,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
     on_prompt: Channel<PromptRequest>,
 ) -> Result<RuntimeAttachedView, RuntimeCreateError> {
@@ -786,7 +786,7 @@ pub(crate) async fn runtime_pane_attach(
     window: u32,
     pane: u32,
     size: GridSize,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
 ) -> Result<SessionHandle, CommandError> {
     // One path for a pane's stream: wrap the sink, show the pane, set the held tap

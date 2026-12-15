@@ -318,4 +318,40 @@ describe("agent session runtime", () => {
       .toEqual({ text: "plain" });
     expect((await client.list()).find((v) => v.id === key)?.value).toEqual({ text: "tmux" });
   });
+
+  it("says the runtime is stored on the host and keeps it when the host is offline", async () => {
+    let offline = false;
+    const client = fakeSettings(undefined, undefined, { offline: () => offline });
+    await client.override(host.id, key, "plain");
+    offline = true;
+    const preflight = new FakeInventory();
+    const found = await preflight.run(host.id);
+    vi.spyOn(preflight, "get").mockResolvedValue(found);
+    const view = await render(
+      <SettingsDialog
+        client={client}
+        hosts={[host]}
+        host={host.id}
+        group="agents"
+        preflight={preflight}
+        onClose={() => {}}
+      />,
+    );
+    await expect.element(view.getByText("Stored on the host")).toBeVisible();
+    await view.getByRole("button", { name: picker }).click();
+    const option = view.getByRole("option", { name: /^tmux/u });
+    await expect.poll(() => option.element().getAttribute("aria-disabled")).not.toBe("true");
+    await option.click();
+    await view.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect.element(view.getByText(/Not saved\. the host is not connected/u)).toBeVisible();
+    expect((await client.list(host.id)).find((row) => row.id === key)?.value).toEqual({
+      text: "plain",
+    });
+    // Connected again, the same change reaches the host.
+    offline = false;
+    await view.getByRole("button", { name: "Apply", exact: true }).click();
+    await expect
+      .poll(async () => (await client.list(host.id)).find((row) => row.id === key)?.value)
+      .toEqual({ text: "tmux" });
+  });
 });

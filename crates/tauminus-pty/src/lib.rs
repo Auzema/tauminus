@@ -165,6 +165,10 @@ impl PtyLauncher for IntegratedPtyLauncher {
 /// Starts `command`, which runs `shell`, on a new PTY. `before_writer` runs
 /// once the child has started, before the I/O threads; a test uses it to fail
 /// that step.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one launch: open the PTY, spawn, start I/O, and reap the child on failure"
+)]
 fn spawn(
     command: CommandBuilder,
     shell: &LocalShell,
@@ -197,7 +201,10 @@ fn spawn(
     let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
     let (input_tx, input_rx) = mpsc::channel(INPUT_QUEUE);
     let (reader_done_tx, reader_done_rx) = std_mpsc::channel::<()>();
-    let reader_events = events_tx.clone();
+    // A process can redraw as soon as the resize syscall succeeds. Keep its
+    // bytes behind the geometry frame on the same display channel.
+    let writer_events = Arc::new(Mutex::new(events_tx.clone()));
+    let reader_events = Arc::clone(&writer_events);
     let to_waiter = start_waiter(Arc::clone(&guard), reaped, reader_done_rx, events_tx)
         .map_err(launch_error)?;
 
@@ -228,7 +235,20 @@ fn spawn(
         let writer_master = Arc::clone(&master);
         thread::Builder::new()
             .name("pty-writer".into())
-            .spawn(move || write_loop(&writer_master, writer, input_rx, &readiness))?;
+            .spawn(move || {
+                write_loop(
+                    |size| {
+                        writer_master
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .resize(pty_size(size))
+                    },
+                    writer,
+                    input_rx,
+                    &readiness,
+                    &writer_events,
+                );
+            })?;
         // Start the reader last so a thread-start failure always drops its output pipe clone.
         thread::Builder::new()
             .name("pty-reader".into())
@@ -533,7 +553,7 @@ fn pty_size(size: TerminalSize) -> PtySize {
 /// when the loop returns, which tells the waiter the PTY is drained.
 fn read_loop(
     mut reader: Box<dyn Read + Send>,
-    events: &mpsc::Sender<TerminalEvent>,
+    events: &Mutex<mpsc::Sender<TerminalEvent>>,
     _drained: std_mpsc::Sender<()>,
     readiness: &PtyReadiness,
 ) {
@@ -553,7 +573,7 @@ fn read_loop(
 
 fn read_into(
     reader: &mut dyn Read,
-    events: &mpsc::Sender<TerminalEvent>,
+    events: &Mutex<mpsc::Sender<TerminalEvent>>,
     readiness: &PtyReadiness,
     buffer: &mut [u8],
 ) {
@@ -561,8 +581,11 @@ fn read_into(
         match reader.read(buffer) {
             Ok(0) => return,
             Ok(n) => {
+                let bytes = buffer[..n].to_vec();
                 if events
-                    .blocking_send(TerminalEvent::Output(buffer[..n].to_vec()))
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .blocking_send(TerminalEvent::Output(bytes))
                     .is_err()
                 {
                     // The session is gone; its terminator has ended the shell.
@@ -580,11 +603,12 @@ fn read_into(
     }
 }
 
-fn write_loop(
-    master: &Mutex<Box<dyn MasterPty + Send>>,
+fn write_loop<E: std::fmt::Display>(
+    resize: impl Fn(TerminalSize) -> Result<(), E>,
     mut writer: Box<dyn Write + Send>,
     mut input: mpsc::Receiver<TerminalInput>,
     readiness: &PtyReadiness,
+    events: &Mutex<mpsc::Sender<TerminalEvent>>,
 ) {
     while let Some(message) = input.blocking_recv() {
         let (message, delivery) = message.split_delivery();
@@ -608,12 +632,24 @@ fn write_loop(
                 if delivery.as_ref().is_some_and(InputDelivery::is_conditional) {
                     continue;
                 }
-                let resized = master
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .resize(pty_size(size));
-                if let Err(e) = resized {
-                    warn!(error = %e, "pty resize failed");
+                let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+                let resized = if let Some(guard) = &delivery {
+                    let Poll::Ready(Some(result)) =
+                        guard.poll_start(|| Poll::Ready(resize(size)), Result::is_ok)
+                    else {
+                        continue;
+                    };
+                    result
+                } else {
+                    resize(size)
+                };
+                match resized {
+                    Ok(()) => {
+                        if events.blocking_send(TerminalEvent::Resized(size)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => warn!(error = %e, "pty resize failed"),
                 }
                 continue;
             }
@@ -730,35 +766,47 @@ fn write_input(
     delivery: Option<&InputDelivery>,
     readiness: &PtyReadiness,
 ) -> io::Result<()> {
-    if let Some(guard) = delivery.filter(|d| d.is_conditional()) {
+    if let Some(guard) = delivery.filter(|d| d.is_conditional() || d.is_controller()) {
         if !readiness.nonblocking() {
-            guard.skip_busy();
+            if guard.is_conditional() {
+                guard.skip_busy();
+            } else {
+                let _ = guard.poll_start(|| Poll::Ready(false), |sent| *sent);
+            }
             return Ok(());
         }
-        // Only the first syscall occurs under the prompt/target fence.
-        // EAGAIN sends nothing and never registers a write for later.
-        match guard.poll_start(
-            || match writer.write(bytes) {
-                #[cfg(windows)]
-                Ok(0) if !bytes.is_empty() => Poll::Pending,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    Poll::Pending
+        loop {
+            match guard.poll_start(
+                || match writer.write(bytes) {
+                    #[cfg(windows)]
+                    Ok(0) if !bytes.is_empty() => Poll::Pending,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        Poll::Pending
+                    }
+                    sent => Poll::Ready(sent),
+                },
+                |result| matches!(result, Ok(n) if *n > 0),
+            ) {
+                Poll::Ready(Some(Ok(0))) if !bytes.is_empty() => {
+                    return Err(io::ErrorKind::WriteZero.into());
                 }
-                sent => Poll::Ready(sent),
-            },
-            |result| matches!(result, Ok(n) if *n > 0),
-        ) {
-            Poll::Ready(Some(Ok(n))) => bytes = &bytes[n..],
-            Poll::Ready(Some(Err(e))) => return Err(e),
-            Poll::Ready(None) => return Ok(()),
-            // A pending first handoff is refused above. Pending here means
-            // an earlier chunk already started this delivery.
-            Poll::Pending => {}
+                Poll::Ready(Some(Ok(n))) => {
+                    bytes = &bytes[n..];
+                    break;
+                }
+                Poll::Ready(Some(Err(e))) => return Err(e),
+                Poll::Ready(None) => return Ok(()),
+                Poll::Pending if guard.is_controller() => {
+                    // A full pipe might never become writable after this view closes.
+                    thread::park_timeout(Duration::from_millis(4));
+                }
+                Poll::Pending => break,
+            }
         }
     }
     let written = (|| {

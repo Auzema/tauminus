@@ -89,9 +89,53 @@ async function phone(beforeAnswer?: () => Promise<void>, prod = false) {
     terminal,
     received,
     agents,
+    control: (local: boolean, revision: number) =>
+      events!.onControl?.(local, revision, { cols: 100, rows: 40 }),
     output: (text: string) => events!.onOutput(new TextEncoder().encode(text)),
   };
 }
+
+it("keeps an ordinary local draft on a takeover and drops a secret when control leaves", async () => {
+  const { view, command, received, control, output } = await phone();
+  await command.fill("echo keep");
+  const form = command.element().closest("form");
+  if (!form) throw new Error("Missing phone command form");
+  control(false, 1);
+  form.requestSubmit();
+  await expect.element(command).toBeDisabled();
+  await expect.element(command).toHaveValue("echo keep");
+  expect(received).toEqual([]);
+  control(true, 2);
+  await expect.element(command).toBeEnabled();
+  await expect.element(command).toHaveValue("echo keep");
+  await command.click();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => received.join("")).toBe("echo keep\r");
+  output("\r\nPassword: ");
+  const password = view.getByLabelText("Password", { exact: true });
+  await password.fill("synthetic-private");
+  control(false, 3);
+  await expect.element(password).not.toBeInTheDocument();
+  control(true, 4);
+  await expect.element(password).toHaveValue("");
+  expect(received.join("")).toBe("echo keep\r");
+});
+
+it("starts a replacement local pane without the watched pane's draft", async () => {
+  const { command, control, received, terminal } = await phone();
+  await command.fill("original-only");
+  control(false, 1);
+  await expect.element(command).toBeDisabled();
+  shell.workspace.newTab(HOME_TERMINAL, { kind: "local", project: "home" });
+  await expect.element(command).toBeEnabled();
+  expect(shell.workspace.terminal(shell.workspace.activeTab!.focused)?.sessionId).not.toBe(
+    terminal.sessionId,
+  );
+  await expect.element(command).toHaveValue("");
+  await command.fill("replacement");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => received.join("")).toBe("replacement\r");
+});
 
 it("writes the selected control key once and uses the pane's current cursor mode", async () => {
   const { view, command, received, output, terminal } = await phone();
@@ -273,6 +317,43 @@ it("waits for dictation to finish after Stop before sending the complete draft",
     await send.click();
     await expect.poll(() => received).toEqual(["first final"]);
   } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the confirmed draft and releases the microphone while the phone is hidden", async () => {
+  const { engines } = localSpeechFixture();
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  try {
+    const { view, received } = await phone();
+    await view.getByRole("button", { name: "Expand input" }).click();
+    const draft = view.getByPlaceholder("Type a command");
+    const dictate = view.getByRole("button", { name: "Dictate on device" });
+    await dictate.click();
+    const pending = engines[0]!;
+    pending.result("kept");
+    await expect.element(draft).toHaveValue("kept");
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(pending.abort).toHaveBeenCalledOnce();
+    pending.result("background");
+    pending.dispatchEvent(new Event("start"));
+    expect(pending.abort).toHaveBeenCalledTimes(2);
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await expect.element(dictate).toBeVisible();
+    expect(engines).toHaveLength(1);
+    await expect.element(draft).toHaveValue("kept");
+    await dictate.click();
+    pending.dispatchEvent(new Event("end"));
+    const current = engines[1]!;
+    current.result("fresh");
+    current.dispatchEvent(new Event("end"));
+    expect(received).toEqual([]);
+    await view.getByRole("button", { name: "Send to terminal" }).click();
+    await expect.poll(() => received).toEqual(["kept fresh"]);
+  } finally {
+    visibility.mockRestore();
     vi.unstubAllGlobals();
   }
 });

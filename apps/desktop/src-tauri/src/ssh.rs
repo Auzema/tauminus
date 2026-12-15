@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 use crate::host_opens::{HostOpenKind, PendingOpens, check_saved_host, parse_host};
 use crate::ipc::{
-    ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
+    ChannelSink, CommandError, ErrorCode, GridSize, SessionExit, SessionHandle, TerminalFrame,
 };
 use crate::projects::ProjectsState;
 
@@ -559,7 +559,7 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
     size: GridSize,
     project: Option<String>,
     folder: Option<RestoredSshFolder>,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
     on_prompt: Channel<PromptRequest>,
 ) -> Result<SessionHandle, CommandError> {

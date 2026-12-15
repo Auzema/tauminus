@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import type { InterfaceLanguage } from "@/app/language.ts";
 import { applyTheme, type ThemePreference } from "@/app/theme.ts";
 import { type SettingValue, type SettingView, settingFromSpec } from "@/ipc/index.ts";
 
@@ -12,6 +13,7 @@ export function valueOf(views: readonly SettingView[], id: string): SettingValue
 
 export interface Appearance {
   theme: ThemePreference;
+  language: InterfaceLanguage;
   uiFont: string;
   uiSize: "small" | "default" | "large";
   density: "compact" | "default" | "comfortable";
@@ -30,6 +32,7 @@ function pick<T extends string>(
 export function readAppearance(views: readonly SettingView[]): Appearance {
   const font = valueOf(views, "appearance.uiFont");
   return {
+    language: pick(valueOf(views, "appearance.language"), ["en", "vi"], "en"),
     theme: pick(valueOf(views, "appearance.theme"), ["system", "light", "dark"], "system"),
     uiFont: typeof font === "string" && font !== "" ? font : "Geist",
     uiSize: pick(valueOf(views, "appearance.uiSize"), ["small", "default", "large"], "default"),
@@ -91,6 +94,7 @@ export function applyAppearance(
   appearance: Appearance,
   osReduced: boolean,
 ): void {
+  root.lang = appearance.language;
   applyTheme(root, appearance.theme);
   setAttr(root, "data-ui-size", appearance.uiSize === "default" ? null : appearance.uiSize);
   setAttr(root, "data-density", appearance.density === "default" ? null : appearance.density);

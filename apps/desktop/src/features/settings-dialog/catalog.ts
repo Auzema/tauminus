@@ -157,6 +157,15 @@ export const CATALOG: readonly Entry[] = [
     label: "Custom command",
     description: "Full path to the executable on this host.",
   },
+  {
+    id: "agents.sleepAfter",
+    group: "agents",
+    label: "Agent sleep",
+    description:
+      "Stop a finished agent that stays off screen this long. Opening its tab resumes the conversation.",
+    keywords: "sleep idle inactivity resume",
+    optionLabels: { off: "Off", "15": "15 minutes", "30": "30 minutes", "60": "1 hour" },
+  },
   ...Object.entries({
     custom: "Custom command",
     claude: "Claude Code",
@@ -181,6 +190,15 @@ export const CATALOG: readonly Entry[] = [
     description: "System follows the OS setting and changes with it.",
     keywords: "dark light mode colour color",
     optionLabels: { system: "System", dark: "Dark", light: "Light" },
+  },
+  {
+    id: "appearance.language",
+    group: "appearance",
+    label: "Interface language",
+    description:
+      "Settings, navigation and common actions are available in Vietnamese. Other screens use English.",
+    keywords: "locale language English Vietnamese Tiếng Việt ngôn ngữ",
+    optionLabels: { en: "English", vi: "Tiếng Việt" },
   },
   {
     id: "appearance.uiFont",

@@ -10,6 +10,7 @@ import { CATALOG, GROUPS } from "./catalog.ts";
 import {
   effectiveCloseBehavior,
   effectiveMinimizeBehavior,
+  readAgentSleepMs,
   readAgentsRegion,
   readCloseBehavior,
   readFileSettings,
@@ -32,6 +33,11 @@ describe("readers", () => {
     expect(readMinimizeBehavior(before)).toBe("taskbar");
     expect(readShowAvatars(before)).toBe(true);
     expect(readHintShown(before)).toBe(false);
+    expect(readAgentSleepMs(before)).toBeUndefined();
+    await client.set("agents.sleepAfter", "30");
+    expect(readAgentSleepMs(await client.list())).toBe(30 * 60_000);
+    await client.set("agents.sleepAfter", "off");
+    expect(readAgentSleepMs(await client.list())).toBeUndefined();
     await client.set("appearance.avatars", false);
     await client.set("workspace.onLaunch", "terminal");
     await client.set("start.hintShown", true);
@@ -57,6 +63,7 @@ describe("readers", () => {
     expect(readCloseBehavior([])).toBe("tray");
     expect(readMinimizeBehavior([])).toBe("taskbar");
     expect(readShowAvatars([])).toBe(true);
+    expect(readAgentSleepMs([])).toBeUndefined();
   });
 
   it("Close and Minimize honor the tray setting and fall back when no tray is available", async () => {
@@ -140,7 +147,10 @@ describe("catalog", () => {
     const ids = new Set(BUILTIN_DEFINITIONS.map((d) => d.id));
     for (const entry of CATALOG) expect(ids).toContain(entry.id);
     expect(new Set(CATALOG.map((e) => e.id)).size).toBe(CATALOG.length);
-    expect(CATALOG.some((e) => e.id.includes("language"))).toBe(false);
+    expect(CATALOG.find((e) => e.id === "appearance.language")?.optionLabels).toEqual({
+      en: "English",
+      vi: "Tiếng Việt",
+    });
   });
 
   it("offers an unavailable choice only with a reason", () => {
@@ -171,7 +181,7 @@ describe("searchEntries", () => {
       "terminal.font",
     ]);
     expect(searchEntries(CATALOG, "interface zzz")).toEqual([]);
-    expect(searchEntries(CATALOG, "appearance")).toHaveLength(6);
+    expect(searchEntries(CATALOG, "appearance")).toHaveLength(7);
     expect(searchEntries(CATALOG, "github").map((e) => e.id)).toEqual(["appearance.avatars"]);
   });
 });

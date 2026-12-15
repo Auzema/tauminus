@@ -258,15 +258,16 @@ fn guarded_session_info_keeps_the_remote_process_supervised() {
                 "tauri://localhost/"
             );
             let id = "m6";
+            let local_tab = active_tab(&mut app);
+            host_action(&mut app, "Connect");
+            wait_for_new_tab(&mut app, &local_tab);
+            let inventory = command(&mut app, "preflight_run", &json!({"hostId":id}));
+            // The default runtime is stored on the host: it changes only while connected.
             command(
                 &mut app,
                 "settings_override",
                 &json!({"host":id,"id":"agents.defaultRuntime","value":{"text":"tmux"}}),
             );
-            let local_tab = active_tab(&mut app);
-            host_action(&mut app, "Connect");
-            wait_for_new_tab(&mut app, &local_tab);
-            let inventory = command(&mut app, "preflight_run", &json!({"hostId":id}));
             let cli = inventory["probes"]
                 .as_array()
                 .and_then(|probes| probes.iter().find(|probe| probe["group"] == "claude"));

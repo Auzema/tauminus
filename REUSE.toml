@@ -28,6 +28,12 @@ SPDX-FileCopyrightText = ["2018 The xterm.js authors", "2026 Tauminus contributo
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
+path = ["vendor/avt/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = ["Marcin Kulik and asciinema contributors", "2026 Tauminus contributors"]
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
 path = ["patches/@xterm__xterm@6.0.0.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = [

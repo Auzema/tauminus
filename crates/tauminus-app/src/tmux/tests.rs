@@ -99,6 +99,9 @@ fn list_windows(state: &mut State, line: &str) -> Vec<String> {
 /// The reply of a guarded line's check, which has none of its own to log.
 const GUARD_HEAD: &str = "\u{0}guard";
 
+/// The branch a guard takes when the pane is not in the window it names.
+const REFUSAL: &str = "display-message -p 'tauminus-guard-refused ";
+
 /// What the fake tmux holds, and what it was sent.
 #[derive(Default)]
 #[allow(
@@ -114,6 +117,8 @@ pub(super) struct State {
     bracket_paste: bool,
     /// Hold a managed write at the transport, after all control queues.
     hold_write: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// Hold the next client-size reply after tmux has received that command.
+    resize_reply: Option<oneshot::Receiver<bool>>,
     pub(super) commands: Vec<String>,
     /// Printed just before a capture's reply: output the capture holds.
     pub(super) before_capture: Vec<u8>,
@@ -229,9 +234,19 @@ impl FakeTmux {
             for line in text.lines().flat_map(|l| self.expand(l)) {
                 let line = line.as_str();
                 number += 1;
-                let (lines, ok, after) = self.answer(line);
-                let held = ((line.starts_with("capture-pane")
-                    || line.starts_with("display-message -p 'tauminus-guard-refused "))
+                let (lines, mut ok, after) = self.answer(line);
+                if line.starts_with("refresh-client -C ") {
+                    let reply = self.state().resize_reply.take();
+                    if let Some(reply) = reply {
+                        let Ok(accepted) = reply.await else {
+                            self.emit(b"%exit\n").await;
+                            self.state().to_app = None;
+                            return;
+                        };
+                        ok = accepted;
+                    }
+                }
+                let held = ((line.starts_with("capture-pane") || line.starts_with(REFUSAL))
                     && std::mem::take(&mut self.state().hold_capture))
                     || (line.starts_with("list-panes")
                         && std::mem::take(&mut self.state().hold_list_panes));
@@ -306,7 +321,7 @@ impl FakeTmux {
         let mut state = self.state();
         state.commands.push(line.to_owned());
         if let Some(text) = line
-            .strip_prefix("display-message -p 'tauminus-guard-refused ")
+            .strip_prefix(REFUSAL)
             .and_then(|r| r.strip_suffix('\''))
         {
             return (
@@ -738,6 +753,159 @@ async fn a_shown_pane_draws_its_screen_then_streams_and_takes_keys() {
     // The meta is the saved host's, so the guard applies as on SSH.
     assert_eq!(world.sessions.meta(id).unwrap().kind, SessionKind::Ssh);
     assert!(world.sessions.meta(id).unwrap().host.is_some());
+}
+
+#[tokio::test]
+async fn a_tmux_resize_holds_control_through_the_writer_and_the_server_reply() {
+    for answer in [Some(true), Some(false), None] {
+        let world = world("3.4", &["@1 %1 1 shell"]);
+        let opened = world.open().await.unwrap();
+        let sink = Sink::default();
+        let id = world
+            .tmuxes
+            .attach_pane(
+                opened.control,
+                PaneId(1),
+                TerminalSize::new(100, 30).unwrap(),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        until("pane confirmed", || !sink.text().is_empty()).await;
+        let lease = world.sessions.take_control(id).unwrap();
+        let (at_writer, waiting) = oneshot::channel();
+        let (write, ready) = oneshot::channel();
+        let (reply, response) = oneshot::channel();
+        {
+            let mut state = world.tmux.state();
+            state.hold_write = Some((at_writer, ready));
+            state.resize_reply = Some(response);
+        }
+        let size = TerminalSize::new(120, 41).unwrap();
+        world
+            .sessions
+            .resize_from_peer(id, Some(&lease), size)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !world
+                .tmux
+                .commands()
+                .contains(&"refresh-client -C 120x41".to_owned())
+        );
+        write.send(()).unwrap();
+        until("tmux received the peer size", || {
+            world
+                .tmux
+                .commands()
+                .contains(&"refresh-client -C 120x41".to_owned())
+        })
+        .await;
+        assert!(matches!(
+            world.sessions.take_local_control(id),
+            Err(SessionError::ControlBusy)
+        ));
+        if let Some(ok) = answer {
+            reply.send(ok).unwrap();
+            until("local control after the tmux reply", || {
+                world.sessions.take_local_control(id).is_ok()
+            })
+            .await;
+            world
+                .sessions
+                .resize(id, TerminalSize::new(84, 24).unwrap())
+                .await
+                .unwrap();
+            until("tmux received the new controller's size", || {
+                world
+                    .tmux
+                    .commands()
+                    .contains(&"refresh-client -C 84x24".to_owned())
+            })
+            .await;
+            let resizes: Vec<_> = world
+                .tmux
+                .commands()
+                .into_iter()
+                .filter(|cmd| cmd == "refresh-client -C 120x41" || cmd == "refresh-client -C 84x24")
+                .collect();
+            assert_eq!(
+                resizes,
+                ["refresh-client -C 120x41", "refresh-client -C 84x24"]
+            );
+        } else {
+            drop(reply);
+            until("session removed on control exit", || {
+                world.sessions.open_count() == 0
+            })
+            .await;
+            assert!(matches!(
+                world.sessions.take_local_control(id),
+                Err(SessionError::NotFound(_))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_closed_tmux_view_cannot_resize_the_remaining_client() {
+    let world = two_windows();
+    let opened = world.open().await.unwrap();
+    let first = Sink::default();
+    let second = Sink::default();
+    let size = TerminalSize::new(80, 24).unwrap();
+    let closing = world
+        .tmuxes
+        .attach_pane(opened.control, PaneId(1), size, first.clone())
+        .await
+        .unwrap();
+    let live = world
+        .tmuxes
+        .attach_pane(opened.control, PaneId(2), size, second.clone())
+        .await
+        .unwrap();
+    until("both panes confirmed", || {
+        !first.text().is_empty() && !second.text().is_empty()
+    })
+    .await;
+    let (at_writer, waiting) = oneshot::channel();
+    let (resume, ready) = oneshot::channel();
+    world.tmux.state().hold_write = Some((at_writer, ready));
+    world
+        .sessions
+        .resize(closing, TerminalSize::new(121, 41).unwrap())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    world.sessions.close(closing).unwrap();
+    resume.send(()).unwrap();
+    world
+        .sessions
+        .resize(live, TerminalSize::new(84, 24).unwrap())
+        .await
+        .unwrap();
+    until("surviving pane resized", || {
+        world
+            .tmux
+            .commands()
+            .iter()
+            .any(|c| c == "refresh-client -C 84x24")
+    })
+    .await;
+    assert!(
+        !world
+            .tmux
+            .commands()
+            .iter()
+            .any(|c| c == "refresh-client -C 121x41")
+    );
 }
 
 #[tokio::test]
@@ -3091,7 +3259,8 @@ fn detaches(world: &World) -> usize {
         .count()
 }
 
-#[tokio::test]
+// The clock is paused: each wait is exactly as long as it says.
+#[tokio::test(start_paused = true)]
 async fn closing_the_shown_window_keeps_the_client_for_a_replacement() {
     let world = world("3.4", &["@1 %1 1 shown", "@2 %2 1 hidden"]);
     let opened = world.open().await.unwrap();
@@ -3129,7 +3298,8 @@ async fn closing_the_shown_window_keeps_the_client_for_a_replacement() {
     assert_eq!(detaches(&world), 0, "a shown pane keeps the client");
 }
 
-#[tokio::test]
+// The clock is paused: each wait is exactly as long as it says.
+#[tokio::test(start_paused = true)]
 async fn a_client_nobody_replaces_detaches_after_the_grace_and_not_before() {
     let world = world("3.4", &["@1 %1 1 shown", "@2 %2 1 hidden"]);
     let opened = world.open().await.unwrap();
@@ -3167,7 +3337,8 @@ async fn the_client_detaches_at_once_when_no_window_is_left() {
     until("the detach", || detaches(&world) == 1).await;
 }
 
-#[tokio::test]
+// The clock is paused: each wait is exactly as long as it says.
+#[tokio::test(start_paused = true)]
 async fn closing_the_shown_pane_session_keeps_the_client_for_the_next_one() {
     // A switch that closes the old pane before the new one is attached.
     let world = world("3.4", &["@1 %1 1 one", "@2 %2 1 two"]);
@@ -4980,6 +5151,9 @@ async fn a_swap_with_the_layout_held_refuses_the_keys_then_both_windows_recover(
     let before = visible(&world, control, 2).await;
     assign_host_panes(&world, &[(1, 2), (2, 1)]);
     // Typed in both windows before any layout notification: tmux refuses both.
+    // The first refusal lists the windows again, which ends the second
+    // session: it is heard only once both are typed.
+    world.tmux.state().hold_capture = true;
     world
         .sessions
         .write(before[0].0, "lost1".into())
@@ -4990,6 +5164,7 @@ async fn a_swap_with_the_layout_held_refuses_the_keys_then_both_windows_recover(
         .write(before[1].0, "lost2".into())
         .await
         .unwrap();
+    world.tmux.state().release.notify_one();
     until("both end by refusal", || {
         before.iter().all(|(_, sink)| !lock(&sink.exits).is_empty())
     })
@@ -5011,8 +5186,12 @@ async fn a_first_capture_refused_in_both_windows_still_ends_with_both_attached_r
     // The swap came before either attach, and no layout notification yet: the
     // app attaches by the panes it tracks, and both first captures are refused.
     assign_host_panes(&world, &[(1, 2), (2, 1)]);
+    // The first refusal lists the windows again, and the second attach would
+    // see the swap: it is heard only once both attached.
+    world.tmux.state().hold_capture = true;
     let first = attach_told(&world, control, 1, PaneId(1)).await.unwrap();
     let second = attach_told(&world, control, 2, PaneId(2)).await.unwrap();
+    world.tmux.state().release.notify_one();
     until("both end by refusal", || {
         [&first, &second]
             .iter()
@@ -5118,6 +5297,18 @@ async fn run_visible(moves: &[Vis]) {
 
 type Shown = Vec<Option<(SessionId, Sink, PaneId)>>;
 
+/// Whether the app shows `pane` now: a session holds the pane's current entry,
+/// and it has not ended. An entry the map replaced is not the current one, and
+/// one made since is shown by no session yet.
+fn shows(world: &World, control: ControlId, pane: PaneId) -> bool {
+    let client = Arc::clone(&lock(&world.tmuxes.controls)[&control]);
+    let shared = lock(&client.panes).get(&pane).cloned();
+    shared.is_some_and(|shared| {
+        let state = lock(&shared.state);
+        state.phase != Phase::Hidden && state.ended.is_none()
+    })
+}
+
 /// The end of [`run_visible`]: the listings settle, windows whose session
 /// ended are attached again, and each window is checked on its own pane.
 async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessions: &mut Shown) {
@@ -5129,6 +5320,8 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
         (1..=3).all(|w| windows.get(&WindowId(w)) == Some(&host_pane_of(world, w)))
     })
     .await;
+    // A round trip: every reply to what was sent before it is read, so each
+    // session the steps end is ended in the app by now.
     let _ = world.tmuxes.resolve_window(control, WindowId(3)).await;
     // Windows whose session is ended or gone are attached again, as the view
     // does on the event; the others still show their own pane.
@@ -5148,9 +5341,13 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
             )
             .await;
         }
-        let live = sessions[at]
-            .as_ref()
-            .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane == host);
+        // A session on the pane the host has may have ended too, when the map
+        // moved away from it and back, or tmux refused one of its commands:
+        // the app knows at once, and the end reaches the view a moment later,
+        // so the app's own state decides.
+        let live = sessions[at].as_ref().is_some_and(|(_, sink, pane)| {
+            *pane == host && lock(&sink.exits).is_empty() && shows(world, control, host)
+        });
         if !live {
             if let Some((old, _, _)) = sessions[at].take() {
                 let _ = world.sessions.close(old);

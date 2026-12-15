@@ -31,6 +31,15 @@ export function readHintShown(views: readonly SettingView[]): boolean {
   return valueOf(views, "start.hintShown") === true;
 }
 
+/**
+ * How long a finished agent stays awake off screen, in milliseconds, or
+ * `undefined` while agent sleep is off (`agents.sleepAfter`, spec 10-R10).
+ */
+export function readAgentSleepMs(views: readonly SettingView[]): number | undefined {
+  const value = valueOf(views, "agents.sleepAfter");
+  return value === "15" || value === "30" || value === "60" ? Number(value) * 60_000 : undefined;
+}
+
 /** Whether the collapsed sidebar shows names under host icons (`workspace.railLabels`). */
 export function readRailLabels(views: readonly SettingView[]): boolean {
   return valueOf(views, "workspace.railLabels") !== false;

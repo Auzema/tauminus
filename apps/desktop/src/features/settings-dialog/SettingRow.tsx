@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useUiText } from "@/app/language.ts";
 import { type CSSProperties, useId, useState } from "react";
 
 import { composing, shown as onScreen } from "@/design/focus.ts";
@@ -108,6 +109,7 @@ export function SettingRow({
   overrideLabel,
   onUseApp,
 }: RowProps) {
+  const t = useUiText();
   const controlId = useId();
   const noteId = useId();
   if (!view) {
@@ -201,6 +203,7 @@ export function SettingRow({
     );
   })();
   const source = sourceNote(view, host?.name);
+  const effect = EFFECT[view.apply];
   return (
     <div className="tm-set-row" data-inherited={inherited || undefined}>
       <div className="tm-set-text">
@@ -212,10 +215,18 @@ export function SettingRow({
         </p>
         <p id={noteId} className="tm-set-meta">
           {source ? (
-            <span className={view.source === "host" ? "tm-set-over" : undefined}>{source}</span>
+            <span className={view.source === "host" ? "tm-set-over" : undefined}>{view.source === "host" ? source : t(source)}</span>
           ) : null}
-          <span>{view.device || view.localOnly ? "This device only" : "Syncs"}</span>
-          {EFFECT[view.apply] ? <span>{EFFECT[view.apply]}</span> : null}
+          <span>
+            {t(
+              host && view.storedOnHost
+                ? "Stored on the host"
+                : view.device || view.localOnly
+                  ? "This device only"
+                  : "Syncs",
+            )}
+          </span>
+          {effect ? <span>{t(effect)}</span> : null}
           {pending !== undefined ? <span className="tm-set-pending">Not applied yet</span> : null}
           {missing ? (
             <span className="tm-set-warn">

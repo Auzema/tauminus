@@ -11,7 +11,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::hosts::EncodingSpec;
-use crate::ipc::{ChannelSink, CommandError, ErrorCode, OutputChunk, SessionExit, SessionHandle};
+use crate::ipc::{ChannelSink, CommandError, ErrorCode, SessionExit, SessionHandle, TerminalFrame};
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub(crate) struct SerialPortView {
@@ -117,7 +117,7 @@ pub(crate) async fn serial_ports(
 pub(crate) async fn serial_open(
     serial: State<'_, SerialSessions>,
     spec: SerialSpec,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
 ) -> Result<SessionHandle, CommandError> {
     let settings = settings(&spec)?;

@@ -1128,6 +1128,7 @@ impl Draft {
         Some(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "one arm per kind of fact line")]
     fn take(&mut self, kind: &str, a: &str, b: &str) -> Option<()> {
         match kind {
             "codex" | "claude" | "opencode" | "gemini" | "candidate" | "package" => {

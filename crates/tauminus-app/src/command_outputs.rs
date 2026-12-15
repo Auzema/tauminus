@@ -1277,6 +1277,10 @@ impl Capture {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one pane's scan, each read on its own"
+)]
 struct ArchiverState {
     scanner: MarkScanner,
     counter: CommandCounter,
@@ -1493,6 +1497,7 @@ impl OutputTap for Archiver {
     /// output. O(bytes.len()); never waits on the writer. Bytes that may
     /// begin a mark wait for the batch that decides them, so a mark split
     /// between batches is never kept as output.
+    #[expect(clippy::too_many_lines, reason = "one pass over a batch, in order")]
     fn output(&self, bytes: &[u8]) {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
@@ -1845,16 +1850,16 @@ impl Writer {
             }
         }
         let mut removed = self.delete_doomed(shared);
-        let mut spared: HashSet<OutputId> = lock(&shared.open).clone();
-        spared.extend(self.files.keys().cloned());
-        spared.extend(lock(&shared.late).iter().map(|job| job.id.clone()));
-        spared.extend(lock(&shared.doomed).iter().map(|(id, _)| id.clone()));
+        let mut in_use: HashSet<OutputId> = lock(&shared.open).clone();
+        in_use.extend(self.files.keys().cloned());
+        in_use.extend(lock(&shared.late).iter().map(|job| job.id.clone()));
+        in_use.extend(lock(&shared.doomed).iter().map(|(id, _)| id.clone()));
         let ids: Vec<OutputId> = self
             .store
             .list()?
             .into_iter()
             .map(|f| f.id)
-            .filter(|id| !spared.contains(id))
+            .filter(|id| !in_use.contains(id))
             .collect();
         removed += self.store.delete(&ids)?;
         Ok(removed)

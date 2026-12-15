@@ -91,7 +91,7 @@ impl MoshSessions {
             .await
             .map_err(MoshOpenError::Client)?;
         Ok(self.sessions.attach(
-            slot,
+            slot.with_size(size),
             stream,
             sink,
             SessionMeta {

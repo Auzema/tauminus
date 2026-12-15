@@ -1426,7 +1426,7 @@ fn up_to_the_cap_every_byte_is_kept_however_small_the_batches() {
     assert!(len as u64 <= MAX_OUTPUT_FILE, "{len}");
     let (kept, cut, rest) = split_at_cut(&records);
     assert_eq!(cut, None);
-    assert!(rest.is_empty());
+    assert_eq!(rest, Vec::<u8>::new());
     assert_eq!(kept.len(), total);
     assert!(kept.iter().enumerate().all(|(n, b)| *b == byte(n)));
 }

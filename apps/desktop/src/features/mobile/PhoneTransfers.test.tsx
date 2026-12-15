@@ -21,6 +21,74 @@ function latch() {
   return { wait, release };
 }
 
+it("reads the phone's transfer on return without restarting it or leaving the browser", async () => {
+  // A suspended webview need not deliver any interval ticks before it becomes visible.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const files = fakeFiles();
+  const hosts = fakeHosts();
+  const host = (await hosts.saveHost({ label: "Build", address: "build.test" })).hosts[0]!.id;
+  const sessions = { ...fakeSessions };
+  const sessionOpen = vi.spyOn(sessions, "open");
+  const shell = new Workbench({
+    sessions,
+    hosts,
+    vault: fakeVault(),
+    files,
+    userAgent: "test",
+    storage: undefined,
+    root: document.documentElement,
+    clipboard: undefined,
+  });
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  const show = (state: DocumentVisibilityState) => {
+    visibility.mockReturnValue(state);
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  try {
+    await shell.hosts.load();
+    const open = vi.spyOn(files, "open");
+    const upload = vi.spyOn(files, "upload");
+    const resume = vi.spyOn(files, "resume");
+    const retry = vi.spyOn(files, "retry");
+    const read = vi.spyOn(files, "transfers");
+    const { id } = await files.open(host, async () => ({ kind: "cancel" }));
+    const job = await files.upload(id, "/home/me/notes.txt", "/home/ops", false);
+    const phone = await render(<PhoneTransfers shell={shell} host={host} />);
+    await expect.element(phone.getByRole("button", { name: "Pause notes.txt" })).toBeVisible();
+    read.mockClear();
+    show("hidden");
+    await files.pause(job);
+    expect(read).not.toHaveBeenCalled();
+    show("visible");
+    expect(read).toHaveBeenCalledTimes(1);
+    await expect.element(phone.getByRole("button", { name: "Resume notes.txt" })).toBeVisible();
+
+    await phone.getByRole("button", { name: "New transfer" }).click();
+    const back = phone.getByRole("button", { name: "Back to transfers" });
+    await expect.element(back).toHaveFocus();
+    await expect.element(phone.getByRole("row").filter({ hasText: "notes.txt" })).toBeVisible();
+    read.mockClear();
+    show("hidden");
+    show("visible");
+    expect(read).toHaveBeenCalledTimes(1);
+    await expect.element(back).toHaveFocus();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(resume).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+    expect(sessionOpen).not.toHaveBeenCalled();
+    await phone.unmount();
+    read.mockClear();
+    show("hidden");
+    show("visible");
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    visibility.mockRestore();
+    shell.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it("shows the recorded original on the standalone phone transfer queue while offline", async () => {
   const files = fakeFiles();
   const opens = vi.spyOn(files, "open");

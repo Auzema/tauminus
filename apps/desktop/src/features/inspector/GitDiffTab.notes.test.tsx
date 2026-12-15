@@ -270,6 +270,85 @@ function createHarness(options?: {
   };
 }
 
+async function movedAgent(files?: FilesClient) {
+  const movedPane = 71;
+  const harness = createHarness({
+    ...(files && { files }),
+    bracketedTmuxPane: movedPane,
+  });
+  const { shell, hosts, projects, agents, writesBySession, git } = harness;
+  const saved = await hosts.saveHost({ label: "dev", address: "reconnect.test" });
+  const host = saved.hosts.find((item) => item.label === "dev")!;
+  await shell.hosts.load();
+  const add = async (name: string) => {
+    const folder = { host: host.id, path: "/srv/" + name };
+    projects.setFolder(folder);
+    return (await projects.add({ ...folder, name, origin: "manual" })).added;
+  };
+  const source = await add("source");
+  const destination = await add("destination");
+  await shell.projects.load();
+  const instance = fakeRuntimeControls.instance(host.id);
+  const agent = { hostId: host.id, instance, runtimeId: "$5" };
+  const key = { instance, runtimeId: "$6" };
+  agents.restore(agent, "codex", movedPane);
+  agents.report(agent, { projectId: source.id, activity: "idle", source: "hook" });
+  // After a tmux pane move, its row keeps the source session key and pane id.
+  fakeRuntimeControls.setSessions(host.id, [
+    {
+      id: agent.runtimeId,
+      name: "source",
+      witness: 11,
+      windows: [{ index: 0, name: "shell", panes: 1, pane: 80 }],
+    },
+    {
+      id: key.runtimeId,
+      name: "destination",
+      witness: 12,
+      windows: [
+        { index: 0, name: "agent", panes: 1, pane: movedPane },
+        { index: 1, name: "shell", panes: 1, pane: 81 },
+      ],
+    },
+  ]);
+  shell.workspace.newTab(
+    { host: host.id, project: destination.id, kind: "terminal" },
+    {
+      kind: "runtime",
+      hostId: host.id,
+      label: host.label,
+      key,
+      witness: 12,
+      project: destination.id,
+    },
+    { folder: destination.path },
+  );
+  const view = await render(<Root shell={shell} />);
+  const tab = shell.workspace.activeTab!;
+  const terminal = shell.workspace.terminal(tab.focused)!;
+  await expect.poll(() => terminal.tmuxPane).toBe(movedPane);
+  await expect.poll(() => terminal.agentPasteProblem(false)).toBeUndefined();
+  agents.bindSession(terminal.sessionId!, agent);
+  const siblingId = paneIds(shell.workspace.activeTab!.root).find((id) => id !== tab.focused)!;
+  const sibling = shell.workspace.terminal(siblingId)!;
+  return {
+    view,
+    shell,
+    tab,
+    terminal,
+    sibling,
+    siblingId,
+    source,
+    destination,
+    agent,
+    agents,
+    host,
+    writesBySession,
+    git,
+    diffNotes: harness.diffNotes,
+  };
+}
+
 function completedUpload(destination: string): TransferView {
   return {
     id: 42,
@@ -1644,6 +1723,49 @@ describe("GitDiffTab diff line notes", () => {
     }
   });
 
+  it("uploads from the phone to the agent's project after its tmux pane moves into another project's tab", async () => {
+    const original = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(390, 844);
+    try {
+      const remote = "/tmp/agent-upload/moved pane.png";
+      const row = completedUpload(remote);
+      const files = fakeFiles();
+      const pick = vi.fn<NonNullable<FilesClient["uploadForAgent"]>>(async () => [row.id, remote]);
+      files.uploadForAgent = pick;
+      files.transfers = async () => [row];
+      const { view, shell, tab, terminal, source, host, writesBySession } = await movedAgent(files);
+      const choosePane = async (number: number) => {
+        await view.getByRole("button", { name: "Show 1 tab" }).click();
+        await view
+          .getByRole("dialog", { name: "Tabs in destination" })
+          .getByRole("button", { name: new RegExp("^Pane " + number + ",") })
+          .click();
+      };
+      await choosePane(2);
+      const sibling = shell.workspace.terminal(shell.workspace.activeTab!.focused)!;
+      await expect.poll(() => sibling.tmuxPane).toBe(81);
+      await choosePane(1);
+      expect(shell.workspace.activeTab?.focused).toBe(tab.focused);
+      await view.getByRole("button", { name: "Expand input" }).click();
+      await expect.element(view.getByRole("textbox", { name: "source on dev" })).toBeVisible();
+      await view.getByRole("button", { name: "Upload file or image" }).click();
+      const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
+      await expect.element(dialog.getByText(source.name, { exact: true })).toBeVisible();
+      await dialog.getByRole("button", { name: "Choose file" }).click();
+      await expect.element(dialog.getByText(remote)).toBeVisible();
+      expect(pick.mock.calls).toEqual([[source.id, host.id]]);
+      const receiver = terminal.sessionId!;
+      expect(writesBySession.get(receiver)).toEqual([]);
+      await dialog.getByRole("button", { name: "Paste path" }).click();
+      await expect
+        .poll(() => writesBySession.get(receiver))
+        .toEqual(["\u001b[200~" + remote + "\u001b[201~"]);
+      expect(writesBySession.get(sibling.sessionId!)).toEqual([]);
+    } finally {
+      await page.viewport(original.width, original.height);
+    }
+  });
+
   it.each([
     "reattach in tab",
     "reopen from Agents",
@@ -2011,6 +2133,102 @@ describe("GitDiffTab diff line notes", () => {
       }
     },
   );
+
+  it("uploads from the desktop tab menu to the moved agent's project and focused pane", async () => {
+    const remote = "/tmp/agent-upload/desktop image.png";
+    const row = completedUpload(remote);
+    const files = fakeFiles();
+    const pick = vi.fn<NonNullable<FilesClient["uploadForAgent"]>>(async () => [row.id, remote]);
+    files.uploadForAgent = pick;
+    files.transfers = async () => [row];
+    const { view, shell, tab, terminal, sibling, siblingId, source, host, writesBySession } =
+      await movedAgent(files);
+    await expect.poll(() => sibling.tmuxPane).toBe(81);
+    const menu = view.getByRole("tablist").getByRole("button", {
+      name: "More actions for " + shell.tabNames.nameOf(tab.id),
+    });
+    const upload = view.getByRole("menuitem", { name: "Upload File for Agent" });
+    shell.workspace.focusPane(siblingId);
+    await menu.click();
+    expect(upload.elements()).toHaveLength(0);
+    await userEvent.keyboard("{Escape}");
+    shell.workspace.focusPane(tab.focused);
+    await menu.click();
+    await upload.click();
+    const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
+    await expect.element(dialog.getByText(source.name, { exact: true })).toBeVisible();
+    shell.workspace.focusPane(siblingId);
+    await dialog.getByRole("button", { name: "Choose file" }).click();
+    await expect.element(dialog.getByText(remote)).toBeVisible();
+    expect(pick.mock.calls).toEqual([[source.id, host.id]]);
+    expect(writesBySession.get(terminal.sessionId!)).toEqual([]);
+    await dialog.getByRole("button", { name: "Paste path" }).click();
+    await expect
+      .poll(() => writesBySession.get(terminal.sessionId!))
+      .toEqual(["\u001b[200~" + remote + "\u001b[201~"]);
+    expect(writesBySession.get(sibling.sessionId!)).toEqual([]);
+  });
+
+  it("keeps the picker closed if the selected agent changes project with the same live session", async () => {
+    const files = fakeFiles();
+    const pick = vi.fn<NonNullable<FilesClient["uploadForAgent"]>>(async () => null);
+    files.uploadForAgent = pick;
+    const { view, shell, tab, terminal, agent, agents, destination, writesBySession } =
+      await movedAgent(files);
+    const receiver = terminal.sessionId!;
+    await view
+      .getByRole("tablist")
+      .getByRole("button", {
+        name: "More actions for " + shell.tabNames.nameOf(tab.id),
+      })
+      .click();
+    await view.getByRole("menuitem", { name: "Upload File for Agent" }).click();
+    const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
+    await expect.element(dialog).toBeVisible();
+    agents.report(agent, { projectId: destination.id });
+    await expect
+      .poll(() =>
+        shell.diffNotes
+          .targets(destination.id)
+          .some(
+            (candidate) => candidate.paneId === tab.focused && candidate.sessionId === receiver,
+          ),
+      )
+      .toBe(true);
+    await dialog.getByRole("button", { name: "Choose file" }).click();
+    await expect
+      .element(dialog.getByRole("alert"))
+      .toHaveTextContent("The selected host, project or agent changed.");
+    expect(pick).not.toHaveBeenCalled();
+    expect(writesBySession.get(receiver)).toEqual([]);
+  });
+
+  it("sends the source project's desktop diff note to its moved agent pane", async () => {
+    const { view, shell, terminal, sibling, source, host, writesBySession, git, diffNotes } =
+      await movedAgent();
+    await expect.poll(() => sibling.tmuxPane).toBe(81);
+    mockPatch(git, SAMPLE_HUNKS);
+    const inspector = new InspectorStore({ ...tauriInspector, context: async () => "test" }, git);
+    await view.rerender(<Root shell={shell} inspector={inspector} />);
+    shell.workspace.openDiff(source, "src/auth.ts");
+    await view.getByRole("button", { name: "Add note on line 10" }).click();
+    await view.getByRole("textbox", { name: "Note" }).fill("Check the token.");
+    await view.getByRole("button", { name: "Save note" }).click();
+    await view.getByRole("button", { name: "Send notes" }).click();
+    const dialog = view.getByRole("dialog", { name: "Send 1 note" });
+    const target = dialog.getByTestId("send-notes-target");
+    await expect.element(target.getByText(source.name, { exact: true })).toBeVisible();
+    await expect.element(target.getByText(host.label, { exact: true })).toBeVisible();
+    expect(writesBySession.get(terminal.sessionId!)).toEqual([]);
+    await dialog.getByRole("button", { name: "Send notes" }).click();
+    await expect
+      .poll(() => writesBySession.get(terminal.sessionId!))
+      .toEqual([
+        "\u001b[200~src/auth.ts:L10\n>   if (!token) return false;\nCheck the token.\u001b[201~",
+      ]);
+    expect(writesBySession.get(sibling.sessionId!)).toEqual([]);
+    expect(await diffNotes.list(source.id)).toHaveLength(0);
+  });
 
   it("copies the completed upload location when the selected agent refuses Paste path", async () => {
     const remote = "/tmp/tauminus-agent-copy/flight_plan.txt";

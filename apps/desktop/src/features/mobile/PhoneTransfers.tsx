@@ -50,6 +50,13 @@ function Queue({ client, shell, host }: { client: FilesClient; shell: Workbench;
     previousBrowse.current = browse;
   }, [browse]);
   useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.visibilityState === "visible") void queue.refreshQueue();
+    };
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => document.removeEventListener("visibilitychange", refreshOnReturn);
+  }, [queue]);
+  useEffect(() => {
     if (browse) return undefined;
     const stop = queue.watchQueue(expanded);
     return () => {
