@@ -115,6 +115,21 @@ fn includes_expand_relative_to_dot_ssh_with_globs_in_order() {
 }
 
 #[test]
+fn a_tilde_then_a_backslash_is_the_home_folder_only_on_windows() {
+    let home = Dir::new();
+    let config = home.write(".ssh/config", "Include ~\\extra\n");
+    home.write("extra", "Host from-home\n");
+    if cfg!(windows) {
+        // OpenSSH for Windows reads `~\x` as `~/x`.
+        assert_eq!(aliases(&read(&config, &home.0)), ["from-home"]);
+    } else {
+        // Elsewhere `\` is part of a file name, in `~/.ssh`.
+        home.write(".ssh/~\\extra", "Host from-dot-ssh\n");
+        assert_eq!(aliases(&read(&config, &home.0)), ["from-dot-ssh"]);
+    }
+}
+
+#[test]
 fn aliases_skip_patterns_and_negations_and_repeats() {
     let lines = vec![
         Item::Line(line("host", &["web", "web-*", "!bastion", "db?", "*"])),
