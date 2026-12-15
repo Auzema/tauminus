@@ -13,13 +13,16 @@ import {
   History,
   KeyMark,
   Locked,
+  ScrollMark,
   Search,
   TerminalMark,
   Trash,
 } from "@/design/icons.tsx";
 import "@/features/snippets/term-tools.css";
+import { sizeText } from "@/features/command-output/records.ts";
 import {
   type ExitFilterSpec,
+  type FullOutputSpec,
   type HistoryClient,
   type HistoryHitSpec,
   SessionCommandError,
@@ -51,6 +54,8 @@ interface HistoryPanelProps {
   onCopy: (text: string) => void;
   /** Opens the vault, then searches again. */
   onUnlock: (retry: () => void) => void;
+  /** Shows a command's full output, when it was kept. */
+  onOpenOutput?: (output: FullOutputSpec, command: string) => void;
   now?: () => number;
 }
 
@@ -70,6 +75,7 @@ export function HistoryPanel({
   onInsert,
   onCopy,
   onUnlock,
+  onOpenOutput,
   now = Date.now,
 }: HistoryPanelProps) {
   const searchRef = useRef<HTMLInputElement>(null);
@@ -310,6 +316,7 @@ export function HistoryPanel({
           onInsert={onInsert}
           onCopy={onCopy}
           onUnlock={() => onUnlock(retry)}
+          onOpenOutput={onOpenOutput}
         />
       </div>
     </section>
@@ -323,6 +330,7 @@ function Body({
   onInsert,
   onCopy,
   onUnlock,
+  onOpenOutput,
 }: {
   results: Results;
   client: HistoryClient;
@@ -330,6 +338,7 @@ function Body({
   onInsert: (command: string) => void;
   onCopy: (text: string) => void;
   onUnlock: () => void;
+  onOpenOutput: ((output: FullOutputSpec, command: string) => void) | undefined;
 }) {
   switch (results.kind) {
     case "loading":
@@ -371,6 +380,7 @@ function Body({
               now={now}
               onInsert={onInsert}
               onCopy={onCopy}
+              onOpenOutput={onOpenOutput}
             />
           ))}
         </ul>
@@ -386,13 +396,16 @@ function Hit({
   now,
   onInsert,
   onCopy,
+  onOpenOutput,
 }: {
   hit: HistoryHitSpec;
   client: HistoryClient;
   now: () => number;
   onInsert: (command: string) => void;
   onCopy: (text: string) => void;
+  onOpenOutput: ((output: FullOutputSpec, command: string) => void) | undefined;
 }) {
+  const full = hit.fullOutput;
   const [output, setOutput] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
   return (
@@ -434,6 +447,19 @@ function Hit({
         >
           {output === undefined ? "Show output" : "Hide output"}
         </Button>
+        {full && onOpenOutput && (
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<ScrollMark />}
+            disabled={!full.kept}
+            reason="Full output no longer kept"
+            data-tip={full.kept ? sizeText(full.bytes ?? 0) : undefined}
+            onClick={() => onOpenOutput(full, hit.command)}
+          >
+            Full output
+          </Button>
+        )}
       </div>
       {error && (
         <p role="alert" className="tm-tt-error basis-full">

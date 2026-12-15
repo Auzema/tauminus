@@ -50,6 +50,7 @@ fn entries_are_cut_to_their_limits_without_breaking_characters() {
         command: format!("  echo {}  ", "é".repeat(MAX_COMMAND)),
         output: format!("ok\u{1b}[31m\r\n{}", "x".repeat(MAX_OUTPUT)),
         exit: Some(0),
+        full_output: None,
     }
     .bounded();
     assert!(entry.command.len() <= MAX_COMMAND);
@@ -74,6 +75,7 @@ fn a_command_keeps_no_newline_that_would_run_it() {
         command: "echo a\nrm -rf ~\tx".into(),
         output: "a\nb".into(),
         exit: None,
+        full_output: None,
     }
     .bounded();
     assert_eq!(entry.command, "echo a rm -rf ~ x");

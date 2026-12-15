@@ -1,0 +1,38 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* A command's full output: the command as the title, one quiet line of
+   facts, and the terminal at the width it ran at, scrolling both ways. */
+
+.tm-ov-title {
+  display: block;
+  overflow: hidden;
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-sm);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-ov-meta {
+  margin: var(--tm-space-2) 0;
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+}
+/* The terminal scrolls its own lines; a width wider than the dialog scrolls here. */
+.tm-ov-screen {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--tm-space-2);
+  border: 1px solid var(--tm-line);
+  border-radius: var(--tm-radius);
+  /* The terminal's own background, so the padding is the same shade. */
+  background: var(--terminal-background);
+}
+.tm-ov-nomatch {
+  color: var(--tm-dim);
+  font-size: var(--tm-fs-xs);
+  white-space: nowrap;
+}
+.tm-ov-screen[hidden] {
+  display: none;
+}

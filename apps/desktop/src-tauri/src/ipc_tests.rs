@@ -20,6 +20,7 @@ mod agent_tokens;
 mod broadcast;
 #[cfg(target_os = "linux")]
 mod clipboard;
+mod command_outputs;
 mod diff_note_delivery;
 #[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
@@ -452,7 +453,7 @@ fn history_ipc_hides_a_token_in_search_output_and_recent_commands() {
         }}),
     )
     .unwrap();
-    assert_eq!(stored, "stored");
+    assert_eq!(stored, json!({"recorded": "stored", "fullOutput": null}));
     let hits = call(
         &app,
         "history_search",
@@ -2747,7 +2748,7 @@ fn held_until_reviewed(b: &App<tauri::test::MockRuntime>, host: &str) {
         json!({"entry": {"host": host, "label": "db", "command": "ls"}}),
     )
     .unwrap();
-    assert_eq!(recorded, json!("dropped"));
+    assert_eq!(recorded, json!({"recorded": "dropped", "fullOutput": null}));
 }
 
 /// Check environment on a saved host waiting for review: refused before a

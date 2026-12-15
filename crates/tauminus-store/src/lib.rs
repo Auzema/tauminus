@@ -15,6 +15,7 @@
 //! it, from the version check through the rename, so two windows or two
 //! processes cannot both pass the check and each replace the file.
 
+mod command_outputs;
 mod format;
 pub mod guard_records;
 pub mod history;
@@ -37,6 +38,7 @@ pub mod vault;
 mod vault_backend;
 mod workspaces;
 
+pub use command_outputs::FileOutputStore;
 pub use format::{LeftoverOwner, TmuxLeftover};
 // `TmuxReport` is defined below, beside the host store.
 pub use history_backend::FileHistoryBackend;

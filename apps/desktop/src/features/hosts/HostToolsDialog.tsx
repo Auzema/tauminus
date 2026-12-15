@@ -13,7 +13,14 @@ import { TunnelsPage } from "@/features/forwards/TunnelsPage.tsx";
 import { AgentTokenCopy } from "@/features/vault/AgentTokenCopy.tsx";
 import { KeysPage } from "@/features/vault/KeysPage.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
-import type { AnswerSpec, HostLinkClient, HostView, LinkView, PromptKind } from "@/ipc/index.ts";
+import type {
+  AnswerSpec,
+  FullOutputSpec,
+  HostLinkClient,
+  HostView,
+  LinkView,
+  PromptKind,
+} from "@/ipc/index.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Select, type SelectOption } from "@/design/Select.tsx";
 import {
@@ -936,6 +943,12 @@ export function HostToolsDialog({
                           )
                         }
                         onCopy={(text) => shell.terminalTools.copyText(text)}
+                        {...(shell.terminalTools.outputsClient
+                          ? {
+                              onOpenOutput: (output: FullOutputSpec, command: string) =>
+                                shell.terminalTools.openOutput(output, command),
+                            }
+                          : {})}
                         onInsert={(text) => {
                           onClose();
                           shell.terminalTools.putHistoryOnInput(

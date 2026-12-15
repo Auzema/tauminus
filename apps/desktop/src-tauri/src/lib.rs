@@ -10,6 +10,7 @@ mod agents;
 mod bench_echo;
 mod clipboard;
 mod cloud;
+mod command_outputs;
 mod commands;
 mod config_import;
 mod device_view;
@@ -373,13 +374,17 @@ macro_rules! registered_commands {
             agent_tokens::agent_token_review,
             agent_tokens::agent_token_copy,
             agent_tokens::agent_token_cancel,
-            history::history_record,
+            history::history_record::<tauri::Wry>,
             history::history_recent_commands,
             history::history_search,
             history::history_output,
             history::history_clear,
             history::history_clear_session,
             history::history_storage,
+            command_outputs::command_output_watch::<tauri::Wry>,
+            command_outputs::command_output_read,
+            command_outputs::command_outputs_usage,
+            command_outputs::command_outputs_clear,
             sync::sync_status,
             sync::sync_listen,
             sync::sync_create,
@@ -1249,6 +1254,14 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
     manage_recents(app);
     let vault = open_vault(app, &config_dir);
     manage_history(app, &vault, &config_dir);
+    // Before any pane opens: each session gets its outputs tap at attach.
+    command_outputs::manage(
+        app,
+        &local_data_dir,
+        &vault,
+        &sessions,
+        &app.state::<Arc<tauminus_app::history::History>>(),
+    );
     app.manage(Arc::new(tauminus_app::recording::Recordings::new(
         Arc::new(tauminus_store::FileRecordingStore::new(
             config_dir.join("recordings"),

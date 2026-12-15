@@ -1,6 +1,7 @@
 # ADR 0019: Session recording and replay
 
-- Status: accepted
+- Status: accepted, amended 2026-12-13 (the recordings key seals full command
+  output too)
 - Date: 2026-10-23
 
 ## Context
@@ -110,3 +111,13 @@ one before it saved.
 - An hour of very heavy output (hundreds of MB) takes the worker tens of
   seconds to index the first time; seeks before the index reaches the
   target replay further and are slower until then.
+
+## Amendment: the recordings key seals full command output too
+
+Amended 2026-12-13 for [ADR 0048](0048-full-command-output.md). Each
+command's full output is a sealed stream of its own kind, `command-output`,
+under the same recordings key pair, so it is kept while the vault is locked
+and read only with it open. Pane output read back from such a file gets the
+same guards as a recording's. The key pair is still made the first time it is
+needed with the vault open; until then a pane keeps no full output and says
+so.

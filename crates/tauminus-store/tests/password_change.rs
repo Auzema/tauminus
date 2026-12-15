@@ -59,6 +59,7 @@ fn entry(command: &str) -> HistoryEntry {
         command: command.into(),
         output: String::new(),
         exit: Some(0),
+        full_output: None,
     }
 }
 

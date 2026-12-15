@@ -18,6 +18,9 @@ import type { FiredBatch, TriggerSource } from "@/features/terminal/trigger-watc
 import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { HighlightSource } from "@/features/terminal/highlighter.ts";
 import {
+  type CommandOutputsClient,
+  type FullOutputSpec,
+  type GridSize,
   type HistoryClient,
   type ProjectView,
   type SessionSpec,
@@ -49,6 +52,47 @@ export class TerminalTools {
     this.#app = app;
     this.#clipboard = options.clipboard;
     this.historyClient = options.history;
+    this.outputsClient = options.commandOutputs;
+  }
+
+  /** Commands' full output, kept with their history entries (ADR 0048). */
+  readonly outputsClient: CommandOutputsClient | undefined;
+
+  /** Asks the backend to keep a pane's commands' full output; it decides. */
+  watchOutputs(session: number, size: GridSize): void {
+    this.outputsClient
+      ?.watch(session, size)
+      .catch((error: unknown) => console.warn("full output watch failed", error));
+  }
+
+  /** Shows a command's full output over the window. */
+  openOutput(output: FullOutputSpec, title: string): void {
+    this.#app.setState({ ...this.#state, outputViewer: { output, title } });
+  }
+
+  /**
+   * Opens the vault over the window, then the output again: the vault's
+   * dialog may sit under the viewer, so the viewer goes first.
+   */
+  unlockForOutput(): void {
+    const shown = this.#state.outputViewer;
+    if (!shown) return;
+    this.closeOutput();
+    this.#app.hostActions.unlockVaultThen(() => this.openOutput(shown.output, shown.title));
+  }
+
+  closeOutput(): void {
+    // The viewer gives focus back to what opened it.
+    this.#app.setState({ ...this.#state, outputViewer: undefined });
+  }
+
+  /** The focused pane's chosen or last command whose full output was kept. */
+  openLastOutput(): boolean {
+    const controller = this.#app.activeController();
+    const block = controller?.outputTarget;
+    if (!controller || !block) return false;
+    controller.openBlockOutput(block.id);
+    return true;
   }
 
   readonly #sends = new SendLimiter();
@@ -567,11 +611,15 @@ export class TerminalTools {
     return key;
   }
 
-  /** Records against the pane that ran the command, even when another project has focus. */
+  /**
+   * Records against the pane that ran the command, even when another
+   * project has focus; answers with the command's full output when the
+   * backend kept it.
+   */
   recorderFor(
     paneId: PaneId,
     spec: SessionSpec | undefined,
-  ): ((entry: RecordedCommand) => void) | undefined {
+  ): ((entry: RecordedCommand) => Promise<FullOutputSpec | null>) | undefined {
     const host = savedHostId(spec);
     if (!this.#mayRecordHistory(host)) return undefined;
     const label =
@@ -586,24 +634,30 @@ export class TerminalTools {
       this.#app.workspace.getSharedSnapshot().tabs.find((tab) => paneIds(tab.root).includes(paneId))
         ?.project ?? null;
     const sessionKey = this.historySession(paneId);
-    return (entry) => {
+    // The session that runs the command now; its full output is claimed there.
+    const terminal = this.#app.workspace.terminal(paneId)?.sessionId ?? null;
+    return (entry) =>
       sessionKey
-        .then((session) =>
-          !this.#mayRecordHistory(host)
-            ? undefined
-            : this.historyClient?.record({
-                host: host ?? null,
-                project,
-                session,
-                label,
-                command: entry.command,
-                output: entry.output,
-                exit: entry.exit,
-                started: Math.floor(entry.startedMs / 1000),
-              }),
-        )
-        .catch((error: unknown) => console.warn("history record failed", error));
-    };
+        .then(async (session) => {
+          if (!this.#mayRecordHistory(host)) return null;
+          const result = await this.historyClient?.record({
+            host: host ?? null,
+            project,
+            session,
+            label,
+            command: entry.command,
+            output: entry.output,
+            exit: entry.exit,
+            started: Math.floor(entry.startedMs / 1000),
+            terminal: entry.mark ? terminal : null,
+            mark: entry.mark ?? null,
+          });
+          return result?.fullOutput ?? null;
+        })
+        .catch((error: unknown) => {
+          console.warn("history record failed", error);
+          return null;
+        });
   }
 
   /** Puts `text` on the system clipboard. */

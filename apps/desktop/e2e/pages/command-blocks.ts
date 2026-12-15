@@ -23,6 +23,11 @@ export class CommandBlocksPage {
     return this.pane.getByRole("toolbar", { name: /^Command/u });
   }
 
+  /** The block's Open output, offered when the command's full output was kept. */
+  get openOutput(): Locator {
+    return this.block.getByRole("button", { name: "Open output" });
+  }
+
   /** Moves the pointer over the last terminal row that shows `text`. */
   async hoverText(text: string): Promise<void> {
     const rows = await this.pane.locator(".xterm-rows > div").allTextContents();

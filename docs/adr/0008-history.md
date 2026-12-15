@@ -1,6 +1,7 @@
 # ADR 0008: Command history in SQLCipher, sealed while the vault is locked
 
 - Status: accepted, amended 2026-12-11 (the prod guard is deferred to #814)
+  and 2026-12-13 (an entry may name its full output)
 - Date: 2026-10-22
 
 ## Context
@@ -204,3 +205,16 @@ Amended 2026-12-11 for issue #815. With the prod guard deferred to
 refused before it reaches the shell, so the rule that a refused command is
 never recorded has nothing to act on until then. The view still reads the
 command from the screen at Enter.
+
+## Amendment: an entry may name its full output
+
+Amended 2026-12-13 for [ADR 0048](0048-full-command-output.md). The 64 KiB
+excerpt stays what is searched. An entry may also name the command's whole
+output, kept in a sealed file of its own: `history.db` schema version 3 adds
+`full_output` (the file's id), `full_bytes` and `full_cut`, with a partial
+index on `full_output`, and a pending entry carries the same fields, absent
+from entries written before. A name that is not an id is read as none.
+Forgetting commands deletes the outputs they name, read by the statement
+that deletes the rows (`DELETE … RETURNING`); each prune then hands the
+names still in the database to the outputs, which delete files no command
+names once they are an hour old.
