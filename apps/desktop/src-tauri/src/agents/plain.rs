@@ -344,7 +344,7 @@ pub(super) struct Foreground {
     pub(super) key: tauminus_domain::SessionKey,
     pub(super) token: tauminus_domain::agent_launch::LaunchToken,
     pub(super) conversation: Option<tauminus_domain::AgentRef>,
-    pub(super) launch_mode: Option<tauminus_domain::agent_launch::AgentMode>,
+    pub(super) launch_mode: Option<AgentMode>,
     pub(super) size: TerminalSize,
     pub(super) prepared: Option<Arc<super::chat::Prepared>>,
     pub(super) from_chat: Option<tauminus_domain::SessionKey>,
