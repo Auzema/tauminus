@@ -4159,6 +4159,8 @@ export type SessionExit = {
 	 *  again may find the shell, or its tmux session, still there.
 	 */
 	lost: boolean,
+	/**  Total bytes sent on this session's output channel before exit. */
+	outputBytes: number,
 };
 
 /**

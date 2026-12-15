@@ -247,6 +247,16 @@ describe("opening a saved host", () => {
     expect(commands.sessionClose).not.toHaveBeenCalled();
   });
 
+  it("passes the full output byte count through the exit channel", async () => {
+    const onExit = vi.fn<SessionEvents["onExit"]>();
+    commands.hostOpenBegin.mockResolvedValueOnce(ok(12));
+    await tauriSessions.open(SAVED, SIZE, { onOutput: () => {}, onExit });
+    const exit = commands.hostConnect.mock.calls[0]?.[7];
+    const outputBytes = 2 ** 32 + 7;
+    exit?.onmessage({ exitCode: null, lost: true, outputBytes });
+    expect(onExit).toHaveBeenCalledExactlyOnceWith(null, true, outputBytes);
+  });
+
   it("uses the normal saved-host ticket for an explicit plain shell", async () => {
     commands.hostOpenBegin.mockResolvedValueOnce(ok(19));
     commands.hostConnect.mockResolvedValueOnce(ok(51));

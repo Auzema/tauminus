@@ -37,16 +37,16 @@ fn report_shell(app: &App<MockRuntime>, folder: &Path) -> (u64, Receiver<Vec<u8>
         ..LocalShell::default()
     };
     let (tx, rx) = mpsc::channel();
-    let sink = ChannelSink {
-        output: Channel::new(move |message| {
+    let sink = ChannelSink::new(
+        Channel::new(move |message| {
             let InvokeResponseBody::Raw(bytes) = message else {
                 panic!("expected raw pane output");
             };
             let _ = tx.send(bytes);
             Ok(())
         }),
-        exit: Channel::new(|_| Ok(())),
-    };
+        Channel::new(|_| Ok(())),
+    );
     let shells = app.state::<LocalShells>().inner().clone();
     let open = tauri::async_runtime::spawn_blocking(move || {
         shells.open(&shell, TerminalSize::new(80, 24).unwrap(), sink)

@@ -103,7 +103,7 @@ describe("the Terminal group", () => {
     }
   });
 
-  it("writes a font size at once, and refuses a number outside 10 to 20", async () => {
+  it("writes a font size once the edit is done, and refuses a number outside 10 to 20", async () => {
     const client = fakeSettings();
     const screen = await open({ client });
     const size = screen.getByRole("textbox", { name: "Font size" });
@@ -116,6 +116,7 @@ describe("the Terminal group", () => {
       ["19", 19],
     ] as const) {
       await size.fill(text);
+      await userEvent.keyboard("{Enter}");
       await expect.poll(() => value(client, "terminal.size"), { message: text }).toBe(stored);
     }
     await size.fill("21");
@@ -495,6 +496,7 @@ describe("keyboard", () => {
     size.element().focus();
     await expect.element(size).toHaveFocus();
     await userEvent.fill(size, "16");
+    await userEvent.keyboard("{Enter}");
     await expect.poll(() => value(client, "terminal.size")).toBe(16);
   });
 });

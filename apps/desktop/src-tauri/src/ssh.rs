@@ -617,10 +617,7 @@ pub(crate) async fn host_connect<R: tauri::Runtime>(
                         .shell = Some(shell);
                 }
                 let prompter = prompter(&broker, on_prompt);
-                let sink = ChannelSink {
-                    output: on_output,
-                    exit: on_exit,
-                };
+                let sink = ChannelSink::new(on_output, on_exit);
                 let session = ssh
                     .open_saved(
                         dial,

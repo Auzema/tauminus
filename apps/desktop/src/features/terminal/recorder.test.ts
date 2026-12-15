@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Marker, Screen, ScreenLine } from "./screen-line.ts";
 import { CommandRecorder, type RecordedCommand } from "./recorder.ts";
@@ -100,7 +100,12 @@ class FakeScreen {
   }
 
   mark(): Marker {
-    const marker = { line: this.cursorRow ?? this.rows.length - 1, dispose: () => {} };
+    const marker = {
+      line: this.cursorRow ?? this.rows.length - 1,
+      dispose() {
+        this.line = -1;
+      },
+    };
     this.markers.push(marker);
     return marker;
   }
@@ -353,6 +358,698 @@ describe("CommandRecorder", () => {
       { command: "make test", output: "ok\nFAILED 1", exit: 2, startedMs: 1_000 },
     ]);
   });
+
+  it("ends a wrapped last line at D even if a prompt replaces its last row before exit", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("check");
+    recorder.input("\r");
+    screen.print("\n");
+    recorder.shellMark("C");
+    screen.print("first\nlast result!");
+    screen.wrap(6);
+    // An old cell beyond the cursor is outside the command's output.
+    screen.cursorX -= 1;
+    recorder.shellMark("D");
+    screen.redraw("next prompt$ ");
+    expect(recorded).toHaveLength(0);
+    recorder.flush("exit");
+    expect(recorded).toMatchObject([
+      { command: "check", output: "first\nlast result", exit: null },
+    ]);
+  });
+
+  it("keeps the secret cut on a marked last row at exit", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\n");
+    recorder.shellMark("C");
+    screen.print("Password: ");
+    type("synthetic-answer");
+    recorder.input("\r");
+    recorder.shellMark("D;1");
+    recorder.flush("exit");
+    expect(recorded).toMatchObject([{ command: "login", output: "Password: •••", exit: 1 }]);
+  });
+
+  it("leaves an unsubmitted answer out of a marked last row at exit", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\n");
+    recorder.shellMark("C");
+    screen.print("ready\nPassword: ");
+    type("unfinished-answer");
+    recorder.shellMark("D;1");
+    recorder.flush("exit");
+    expect(recorded).toMatchObject([{ command: "login", output: "ready", exit: 1 }]);
+  });
+
+  it.each([
+    { newline: false, after: "", finish: "prompt" },
+    { newline: true, after: "later output\n", finish: "prompt" },
+    { newline: true, after: "later output\n", finish: "exit" },
+    { newline: true, after: "later output\n", finish: "dispose" },
+    { newline: false, after: "\n", finish: "cancel" },
+  ] as const)("ends at D before $finish (newline $newline)", ({ newline, after, finish }) => {
+    const { screen, recorder, recorded, type } = setup();
+    type("check");
+    recorder.input("\r");
+    screen.print("\n");
+    recorder.shellMark("C");
+    screen.print("first\nlast" + (newline ? "\n" : ""));
+    recorder.shellMark("D;3");
+    screen.print(after);
+    expect(recorded).toHaveLength(0);
+    if (finish === "prompt") recorder.shellMark("A");
+    else if (finish === "cancel") {
+      screen.print(PROMPT);
+      type("cancelled");
+      recorder.input("\u0003");
+      recorder.shellMark("D;130");
+    } else recorder.flush(finish);
+    expect(recorded).toMatchObject([{ command: "check", output: "first\nlast", exit: 3 }]);
+  });
+
+  it.each([true, false])("cuts a wrapped interrupted answer (marks %s)", (marks) => {
+    const { screen, recorder, recorded, type } = setup();
+    if (marks) recorder.shellMark("B");
+    type("login");
+    recorder.input("\r");
+    screen.print("\n");
+    if (marks) recorder.shellMark("C");
+    screen.print("ready\nAPI key: ");
+    type("synthetic-answer");
+    screen.wrap(12);
+    recorder.input("\u0003");
+    screen.print("^C");
+    if (marks) recorder.shellMark("D;130");
+    else screen.print("\n");
+    recorder.flush("exit");
+    expect(recorded).toMatchObject([
+      { command: "login", output: "ready\nAPI key: •••", exit: marks ? 130 : null },
+    ]);
+  });
+
+  it("keeps the first completion and drops all rows of a pending answer", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\n");
+    recorder.shellMark("C");
+    screen.print("ready\nAPI key: ");
+    type("synthetic-answer");
+    screen.print("\n");
+    recorder.shellMark("D;1");
+    screen.print("later output\n");
+    recorder.shellMark("D;0");
+    recorder.shellMark("A");
+    expect(recorded).toMatchObject([{ command: "login", output: "ready", exit: 1 }]);
+  });
+
+  it.each(["exit", "discard", "dispose"] as const)(
+    "bounds the live markers across repeated interrupts and releases them on %s",
+    (finish) => {
+      const { screen, recorder, recorded, type } = setup();
+      recorder.shellMark("B");
+      type("login");
+      recorder.input("\r");
+      screen.print("\n");
+      recorder.shellMark("C");
+      screen.print("ready\nAPI key: ");
+      const live = () => screen.markers.filter((marker) => marker.line >= 0).length;
+      const initial = live();
+      for (let i = 0; i < 2000; i += 1) {
+        recorder.input("x");
+        recorder.input("\u0003");
+      }
+      expect(live()).toBeLessThanOrEqual(initial + 1);
+      screen.print("\nlate echo");
+      recorder.shellMark("D;130");
+      if (finish === "exit") recorder.flush("exit");
+      else recorder[finish]();
+      expect(live()).toBe(0);
+      expect(recorded.map((entry) => entry.output)).toEqual(
+        finish === "exit" ? ["ready\nAPI key: •••"] : [],
+      );
+    },
+  );
+
+  it.each([true, false])("includes safe output without a newline or D on exit (C %s)", (marked) => {
+    const { screen, recorder, recorded, type } = setup();
+    type("exec printf last");
+    recorder.input("\r");
+    screen.print("\n");
+    if (marked) recorder.shellMark("C");
+    screen.print("first\nlast");
+    recorder.flush("exit");
+    expect(recorded).toMatchObject([
+      { command: "exec printf last", output: "first\nlast", exit: null },
+    ]);
+  });
+
+  it.each([false, true])(
+    "limits rows and markers across many answers (scrollback trim %s)",
+    (trim) => {
+      const { screen, recorder, recorded, type } = setup();
+      recorder.shellMark("B");
+      type("questions");
+      recorder.input("\r");
+      screen.print("\n");
+      recorder.shellMark("C");
+      for (let n = 0; n < 2002; n += 1) {
+        screen.print("Next? ");
+        type("y");
+        recorder.input("\r");
+        screen.print("\n");
+        if (trim && screen.rows.length > 10) screen.trim(1);
+      }
+      expect(screen.markers.filter((marker) => marker.line >= 0).length).toBeLessThanOrEqual(3);
+      recorder.shellMark("D;0");
+      recorder.flush("exit");
+      expect(screen.markers.filter((marker) => marker.line >= 0)).toHaveLength(0);
+      expect(recorded[0]?.output.split("\n")).toEqual(Array<string>(2000).fill("Next? •••"));
+    },
+  );
+
+  it("never appends a mask beyond the output character limit", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    const limit = 68 * 1024;
+    screen.rows.push({ text: "x".repeat(limit), wrapped: false });
+    screen.print("\nAPI key: ");
+    recorder.input("482601\r");
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe("x".repeat(limit));
+  });
+
+  it.each(["482601", "482601^C", "again: 482601", "again: abcd", "y"])(
+    "checks every previous answer before recording %s",
+    (copy) => {
+      const { screen, recorder, recorded, type } = setup();
+      type("login");
+      recorder.input("\r");
+      screen.print("\nAPI key: ");
+      for (const [answer, next] of [
+        ["482601", "Code: "],
+        ["abcd", "Continue? "],
+        ["y", "denied\n"],
+      ] as const) {
+        type(answer);
+        recorder.input("\r");
+        screen.print("\n" + next);
+      }
+      screen.print(copy);
+      recorder.shellMark("D;1");
+      recorder.flush("exit");
+      expect(recorded[0]?.output).toBe("API key: •••\nCode: •••\nContinue? •••\ndenied");
+    },
+  );
+
+  it("does not freeze a clipped earlier echo as the next prompt", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\nAPI key: ");
+    type("482601");
+    recorder.input("\r");
+    screen.print("\nContinue? ");
+    type("y");
+    recorder.input("\r");
+    screen.print("\n482601");
+    screen.cursorX -= 1;
+    recorder.input("x\r");
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe("API key: •••\nContinue? •••");
+  });
+
+  it("checks a short echo at the cursor even when stale cells follow it", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("check");
+    recorder.input("\r");
+    screen.print("\nContinue? ");
+    type("no");
+    recorder.input("\r");
+    screen.print("\nnothing");
+    screen.cursorX = 2;
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe("Continue? •••");
+  });
+
+  it.each([
+    { overwrite: "done", cursor: 4, result: "done" },
+    { overwrite: "482601", cursor: 5, result: "Input1: •••" },
+  ])(
+    "checks the entire overwrite before keeping $result after an interrupt",
+    ({ overwrite, cursor, result }) => {
+      const { screen, recorder, recorded, type } = setup();
+      type("login");
+      recorder.input("\r");
+      screen.print("\nAPI key: ");
+      type("482601");
+      recorder.input("\r");
+      screen.print("\nInput1: ");
+      type("abcd");
+      recorder.input("\u0003");
+      screen.cursorX = 0;
+      screen.print(overwrite);
+      // The last digit coincides with a prompt cell just beyond the cursor.
+      screen.cursorX = cursor;
+      recorder.shellMark("D;1");
+      recorder.flush("exit");
+      expect(recorded[0]?.output).toBe("API key: •••\n" + result);
+    },
+  );
+
+  it("keeps the result between a wrapped hidden login and the next question", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\n[sudo] password for alice: ");
+    screen.wrap(12);
+    recorder.input("482601\r");
+    screen.print("\naccepted\nAPI key: ");
+    type("abcd");
+    recorder.input("\r");
+    screen.print("\ndenied\n482601");
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe(
+      "[sudo] password for alice: •••\naccepted\nAPI key: •••\ndenied",
+    );
+  });
+
+  it.each([
+    { text: ".....100%", done: false, newline: false },
+    { text: ".....99%", done: false, newline: false },
+    { text: ".....100%", done: true, newline: false },
+    { text: ".....100%", done: false, newline: true },
+    { text: "%", done: true, newline: false },
+  ])(
+    "uses the logical line at a percent prompt ($text, D $done, LF $newline)",
+    ({ text, done, newline }) => {
+      const { screen, recorder, recorded, type } = setup("% ");
+      type("check");
+      recorder.input("\r");
+      screen.print("\n");
+      recorder.shellMark("C");
+      screen.print(text);
+      screen.wrap(8);
+      if (newline) screen.print("\n");
+      if (done) recorder.shellMark("D;0");
+      recorder.flush("exit");
+      expect(recorded[0]?.output).toBe(text);
+    },
+  );
+
+  it.each(["% ", "%", "dev% ", "dev%"])(
+    "excludes the actual shell prompt %j on an unmarked exit",
+    (prompt) => {
+      const { screen, recorder, recorded, type } = setup(prompt);
+      type("check");
+      recorder.input("\r");
+      screen.print("\n");
+      recorder.shellMark("C");
+      screen.print("ready\n" + prompt);
+      recorder.flush("exit");
+      expect(recorded[0]?.output).toBe("ready");
+    },
+  );
+
+  it.each(["482601", "denied"])("checks a wrapped copy beyond the cursor row for %s", (tail) => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\nAPI key: ");
+    type("482601");
+    recorder.input("\r");
+    screen.print("\n..." + tail);
+    screen.wrap(6);
+    screen.cursorRow = screen.rows.length - 2;
+    screen.cursorX = 6;
+    recorder.shellMark("D;0");
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe("API key: •••" + (tail === "denied" ? "\n...den" : ""));
+  });
+
+  it("stops safely at the distinct answer limit without evicting an earlier answer", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("questions");
+    recorder.input("\r");
+    for (let i = 0; i < 100; i += 1) {
+      screen.print("\nCode: ");
+      type("value-" + i);
+      recorder.input("\r");
+    }
+    screen.print("\nvalue-0");
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe(Array<string>(9).fill("Code: •••").join("\n"));
+    expect(screen.markers.filter((marker) => marker.line >= 0)).toHaveLength(0);
+  });
+
+  it("does not treat an edited or erased answer as an empty Enter", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\nAPI key: ");
+    recorder.input("482601");
+    recorder.input("\u0015");
+    recorder.input("\r");
+    screen.print("\n482601");
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe("API key: •••");
+  });
+
+  it.each(["no", "no^C", "again: no"])("still cuts a repeated short answer %s", (copy) => {
+    const { screen, recorder, recorded, type } = setup();
+    type("check");
+    recorder.input("\r");
+    screen.print("\nContinue? ");
+    type("no");
+    recorder.input("\r");
+    screen.print("\nnothing to do\nfinished\n" + copy);
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe("Continue? •••\nnothing to do\nfinished");
+  });
+
+  it.each(["1", "1^C", "again: 1"])("still cuts a standalone numeric answer %s", (copy) => {
+    const { screen, recorder, recorded, type } = setup();
+    type("check");
+    recorder.input("\r");
+    screen.print("\nChoose: ");
+    type("1");
+    recorder.input("\r");
+    screen.print("\nupdated 12 files\nfinished\n" + copy);
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe("Choose: •••\nupdated 12 files\nfinished");
+  });
+
+  it.each(["48260", "4826", "again: 48260", "482601", "482601^C"])(
+    "protects a delayed copy of a hidden answer (%s) after a result",
+    (copy) => {
+      const { screen, recorder, recorded, type } = setup();
+      type("sudo id");
+      recorder.input("\r");
+      screen.print("\n[sudo] password for alice: ");
+      recorder.input("482601\r");
+      screen.print("\nuid=0(root)\n" + copy);
+      recorder.flush("exit");
+      expect(recorded[0]?.output).toBe("[sudo] password for alice: •••\nuid=0(root)");
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a hidden login's result when the next unmarked command starts (wrapped %s)",
+    (wrapped) => {
+      const { screen, recorder, recorded, type, run } = setup();
+      const result = "uid=0(root) gid=0(root)";
+      type("sudo id");
+      recorder.input("\r");
+      screen.print("\n[sudo] password for alice: ");
+      recorder.input("482601\r");
+      screen.print("\n" + result);
+      // Rows of 10 split the result inside words, never at its space.
+      if (wrapped) screen.wrap(10);
+      screen.print("\n" + PROMPT);
+      type("pwd");
+      run("/work");
+      recorder.flush("exit");
+      expect(recorded).toMatchObject([
+        { command: "sudo id", output: "[sudo] password for alice: •••\n" + result },
+        { command: "pwd", output: "/work" },
+      ]);
+    },
+  );
+
+  it.each([
+    { echo: "482601", wrap: undefined },
+    { echo: "again: 482601", wrap: undefined },
+    { echo: "....482601", wrap: 7 },
+    { echo: "uid=0(root) 482601", wrap: 15 },
+  ])(
+    "does not resume at the next unmarked prompt after a delayed hidden echo $echo (wrap $wrap)",
+    ({ echo, wrap }) => {
+      const { screen, recorder, recorded, type, run } = setup();
+      type("sudo id");
+      recorder.input("\r");
+      screen.print("\n[sudo] password for alice: ");
+      recorder.input("482601\r");
+      screen.print("\nuid=0(root)\n" + echo);
+      // The copy spans the wrap: no single row holds the whole answer.
+      if (wrap) screen.wrap(wrap);
+      screen.print("\n" + PROMPT);
+      type("pwd");
+      run("/work");
+      expect(recorded).toMatchObject([
+        { command: "sudo id", output: "[sudo] password for alice: •••" },
+      ]);
+    },
+  );
+
+  it("never restarts at row zero if the command and output markers disappear", () => {
+    const { screen, recorder, recorded, type } = setup();
+    screen.print("private\nprivate heading\n" + PROMPT);
+    type("check");
+    recorder.input("\r");
+    screen.print("\n");
+    recorder.shellMark("C");
+    for (const marker of screen.markers) marker.dispose();
+    screen.redraw("denied");
+    recorder.flush("exit");
+    expect(recorded[0]?.output).toBe("");
+  });
+
+  it.each(["\r", "\u0003", ""])(
+    "excludes an answer redrawn above its original prompt before exit after %j",
+    (end) => {
+      const { screen, recorder, recorded, type } = setup();
+      type("login");
+      recorder.input("\r");
+      screen.print("\nready\nAPI key: ");
+      recorder.input("482601");
+      if (end) recorder.input(end);
+      screen.rows[1]!.text = "482601";
+      screen.print("\n");
+      recorder.flush("exit");
+      expect(recorded).toMatchObject([
+        { command: "login", output: end ? "ready\nAPI key: •••" : "ready" },
+      ]);
+    },
+  );
+
+  it("does not carry an unfinished answer into the next unmarked prompt", () => {
+    const { screen, recorder, recorded, type, run } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\nready\nAPI key: ");
+    type("synthetic-answer");
+    recorder.shellMark("D;1");
+    screen.print("\n" + PROMPT);
+    type("pwd");
+    run("/work");
+    recorder.flush("exit");
+    expect(recorded).toMatchObject([
+      { command: "login", output: "ready", exit: 1 },
+      { command: "pwd", output: "/work", exit: null },
+    ]);
+  });
+
+  it.each([true, false])(
+    "keeps a moved answer out even after another input (early echo %s)",
+    (early) => {
+      const { screen, recorder, recorded, type } = setup();
+      type("login");
+      recorder.input("\r");
+      screen.print("\nready\nAPI key: ");
+      recorder.shellMark("C");
+      recorder.input("482601");
+      if (early) screen.print("482601");
+      recorder.input("\r");
+      screen.redraw("API key: ");
+      screen.print("\n482601");
+      recorder.input("x");
+      recorder.input("\u0003");
+      recorder.shellMark("D;130");
+      recorder.flush("exit");
+      expect(recorded).toMatchObject([{ command: "login", output: "API key: •••", exit: 130 }]);
+    },
+  );
+
+  it.each(["API key: ", "[sudo] password for alice: "])(
+    "does not assume that %s disabled echo when the answer appears on a later row",
+    (prompt) => {
+      const { screen, recorder, recorded, type } = setup();
+      type("login");
+      recorder.input("\r");
+      screen.print("\n" + prompt);
+      recorder.input("482601\r");
+      screen.print("\n482601");
+      recorder.flush("exit");
+      expect(recorded).toMatchObject([{ command: "login", output: prompt + "•••" }]);
+    },
+  );
+
+  it.each(["******", "status", "482", "", "482601"])(
+    "does not accept %j in place of the expected echo before a moved answer",
+    (prefix) => {
+      const { screen, recorder, recorded, type } = setup();
+      type("login");
+      recorder.input("\r");
+      screen.print("\nAPI key: ");
+      recorder.input("482601\r");
+      screen.print(prefix + "\n482601");
+      recorder.shellMark("D;1");
+      recorder.flush("exit");
+      expect(recorded).toMatchObject([{ command: "login", output: "API key: •••" }]);
+    },
+  );
+
+  it.each(["482601", "482601^C", "again: 482601"])(
+    "does not resume across a delayed password echo %s followed by another question",
+    (echo) => {
+      const { screen, recorder, recorded, type } = setup();
+      type("login");
+      recorder.input("\r");
+      screen.print("\n[sudo] password for alice: ");
+      recorder.input("482601\r");
+      screen.print("\n" + echo + "\nAPI key: ");
+      type("y");
+      recorder.input("\r");
+      recorder.shellMark("D;1");
+      recorder.flush("exit");
+      expect(recorded.map((entry) => entry.output)).toEqual(["[sudo] password for alice: •••"]);
+    },
+  );
+
+  it.each([
+    { reason: "exit", tail: "progress 100%", expected: "first\nprogress 100%" },
+    { reason: "exit", tail: "Password: ", expected: "first" },
+    { reason: "exit", tail: ">>> ", expected: "first" },
+    { reason: "disconnect", tail: "partial", expected: "first" },
+    { reason: "dispose", tail: "partial", expected: "first" },
+  ] as const)("ends at the safe boundary on $reason with $tail", ({ reason, tail, expected }) => {
+    const { screen, recorder, recorded, type } = setup();
+    type("check");
+    recorder.input("\r");
+    screen.print("\nfirst\n" + tail);
+    recorder.flush(reason);
+    expect(recorded).toMatchObject([{ command: "check", output: expected }]);
+  });
+
+  it("forgets a frozen excerpt when recording is disabled before the next prompt", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("private");
+    recorder.input("\r");
+    screen.print("\nprivate output");
+    recorder.shellMark("D;1");
+    recorder.discard();
+    recorder.shellMark("A");
+    screen.print("\n" + PROMPT);
+    type("public");
+    recorder.input("\r");
+    screen.print("\nvisible");
+    recorder.shellMark("D;0");
+    recorder.flush("exit");
+    expect(recorded).toMatchObject([{ command: "public", output: "visible", exit: 0 }]);
+  });
+
+  it("does not read an excerpt for a command that history declined", () => {
+    const screen = new FakeScreen();
+    const getLine = vi.fn<Screen["getLine"]>((row) => screen.screen().getLine(row));
+    const recorder = new CommandRecorder({
+      screen: () => ({ ...screen.screen(), getLine }),
+      mark: () => screen.mark(),
+      beginRecord: () => undefined,
+      now: () => 0,
+    });
+    screen.print(PROMPT);
+    recorder.input("private\r");
+    screen.print("\n");
+    recorder.shellMark("C");
+    screen.print("private output");
+    const markers = screen.markers.length;
+    getLine.mockClear();
+    recorder.shellMark("D;0");
+    recorder.shellMark("A");
+    recorder.flush("exit");
+    expect(getLine).not.toHaveBeenCalled();
+    expect(screen.markers).toHaveLength(markers);
+  });
+
+  it("keeps the cut when a secret prompt resembles a shell and echo follows Ctrl+C", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\nAPI key> ");
+    recorder.input("synthetic-answer");
+    recorder.input("\u0003");
+    screen.print("synthetic-answer^C");
+    recorder.shellMark("D;130");
+    recorder.flush("exit");
+    expect(recorded).toMatchObject([{ command: "login", output: "API key> •••", exit: 130 }]);
+  });
+
+  it("clips a cut to D when the program rewinds over its prompt", () => {
+    const { screen, recorder, recorded, type } = setup();
+    type("login");
+    recorder.input("\r");
+    screen.print("\nPassword: ");
+    type("synthetic-answer");
+    recorder.input("\u0003");
+    screen.cursorX = 0;
+    screen.print("done");
+    recorder.shellMark("D;1");
+    recorder.shellMark("A");
+    expect(recorded).toMatchObject([{ command: "login", output: "done", exit: 1 }]);
+  });
+
+  it.each([
+    { mark: "D;0", reason: "dispose", last: "possible prompt$ " },
+    { mark: undefined, reason: "exit", last: "user@box:/tmp$ " },
+  ] as const)("still excludes the cursor line on $reason with $mark", ({ mark, reason, last }) => {
+    const { screen, recorder, recorded, type } = setup();
+    type("check");
+    recorder.input("\r");
+    screen.print("\n");
+    recorder.shellMark("C");
+    screen.print("first\n" + last);
+    if (mark) recorder.shellMark(mark);
+    recorder.flush(reason);
+    expect(recorded).toMatchObject([{ command: "check", output: "first" }]);
+  });
+
+  it.each([
+    { marks: false, prompt: PROMPT, last: "progress 100% ", output: "first\nprogress 100%" },
+    { marks: false, prompt: PROMPT, last: "user@box:/tmp$ ", output: "first" },
+    { marks: false, prompt: PROMPT, last: "total: 5 $ ", output: "first\ntotal: 5 $" },
+    { marks: false, prompt: "dev% ", last: "progress 100% ", output: "first\nprogress 100%" },
+    { marks: false, prompt: "% ", last: "progress 100% ", output: "first\nprogress 100%" },
+    { marks: false, prompt: "dev% ", last: "device 100% ", output: "first\ndevice 100%" },
+    { marks: false, prompt: "dev% ", last: "dev/tmp% ", output: "first\ndev/tmp%" },
+    { marks: false, prompt: "alice@mac ~ % ", last: "alice@mac /tmp % ", output: "first" },
+    {
+      marks: false,
+      prompt: "alice@mac ~ % ",
+      last: "alice@mac 100% ",
+      output: "first\nalice@mac 100%",
+    },
+    { marks: false, prompt: "~ % ", last: "/tmp % ", output: "first\n/tmp %" },
+    { marks: true, prompt: PROMPT, last: "progress 100% ", output: "first\nprogress 100%" },
+    { marks: true, prompt: PROMPT, last: "total: 5 $ ", output: "first\ntotal: 5 $" },
+  ])(
+    "checks the known prompt $prompt before dropping $last on exit (marks $marks)",
+    ({ marks, prompt, last, output }) => {
+      const { screen, recorder, recorded, type } = setup(prompt);
+      if (marks) recorder.shellMark("B");
+      type("check");
+      recorder.input("\r");
+      screen.print("\n");
+      if (marks) recorder.shellMark("C");
+      screen.print("first\n" + last);
+      recorder.flush("exit");
+      expect(recorded).toMatchObject([{ command: "check", output }]);
+    },
+  );
 
   it("an empty Enter ends the output of the command before it", () => {
     const { recorder, recorded, type, run } = setup();

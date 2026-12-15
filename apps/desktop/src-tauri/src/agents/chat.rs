@@ -1062,9 +1062,6 @@ pub(crate) async fn agent_chat_resume_raw(
         &sessions,
         stream,
         SessionMeta::local(),
-        crate::ipc::ChannelSink {
-            output: on_output,
-            exit: on_exit,
-        },
+        crate::ipc::ChannelSink::new(on_output, on_exit),
     )
 }

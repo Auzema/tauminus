@@ -284,6 +284,7 @@ describe("Terminal settings in the dialog", () => {
     const terminal = terminals(app)[0]?.controller;
     app.settings.open({ group: "terminal" });
     await page.getByRole("textbox", { name: "Font size" }).fill("18");
+    await userEvent.keyboard("{Enter}");
     await vi.waitFor(() => expect(terminal?.terminal.options.fontSize).toBe(18));
   });
 

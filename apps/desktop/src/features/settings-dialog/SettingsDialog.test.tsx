@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -77,6 +78,59 @@ function rowButton(label: string, text: string): HTMLElement {
 
 function dialogs(): number {
   return document.querySelectorAll('[role="dialog"]').length;
+}
+
+/** A dialog that goes away when closed, over a store that logs the id of each write. */
+async function closable(group?: "history" | "files") {
+  const client = fakeSettings();
+  const writes: string[] = [];
+  const watched = {
+    ...client,
+    set: (id: string, next: Parameters<typeof client.set>[1]) => {
+      writes.push(id);
+      return client.set(id, next);
+    },
+  };
+  function Closing() {
+    const [open, setOpen] = useState(true);
+    return open ? (
+      <SettingsDialog client={watched} hosts={HOSTS} group={group} onClose={() => setOpen(false)} />
+    ) : null;
+  }
+  const screen = await render(<Closing />);
+  return { client, writes, screen };
+}
+
+/** Dismisses the dialog with Escape or with a press on the scrim. */
+async function dismiss(how: "Escape" | "a press outside") {
+  if (how === "Escape") {
+    await userEvent.keyboard("{Escape}");
+    return;
+  }
+  const scrim = document.body.querySelector<HTMLElement>(".tm-scrim");
+  if (!scrim) throw new Error("no scrim");
+  // The dialog can cover the whole test frame: press the scrim directly.
+  scrim.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+}
+
+/** Stages a change that waits for Apply, so the dialog asks before it closes. */
+async function stagePending(screen: Awaited<ReturnType<typeof render>>) {
+  await screen.getByRole("button", { name: "Workspace & navigation" }).click();
+  await screen.getByRole("button", { name: "On launch" }).click();
+  await screen.getByRole("option", { name: "New local terminal" }).click();
+  await expect.element(screen.getByText("Not applied yet")).toBeVisible();
+}
+
+/** Runs `body` as on a webview whose elements have no checkVisibility, as WebKitGTK 2.40. */
+async function withoutCheckVisibility(body: () => Promise<void>) {
+  const own = Object.getOwnPropertyDescriptor(Element.prototype, "checkVisibility");
+  Reflect.deleteProperty(Element.prototype, "checkVisibility");
+  try {
+    expect("checkVisibility" in document.body).toBe(false);
+    await body();
+  } finally {
+    if (own) Object.defineProperty(Element.prototype, "checkVisibility", own);
+  }
 }
 
 describe("SettingsDialog structure", () => {
@@ -338,6 +392,248 @@ describe("when a change takes effect", () => {
     await expect.element(screen.getByText("Not saved. the file is read only")).toBeVisible();
     expect(document.documentElement.classList.contains("dark")).toBe(false);
   });
+
+  it("saves an instant number once the edit is done, never a half-typed one", async () => {
+    const client = fakeSettings();
+    const writes: [string, unknown][] = [];
+    const watched = {
+      ...client,
+      set: (id: string, next: Parameters<typeof client.set>[1]) => {
+        writes.push([id, next]);
+        return client.set(id, next);
+      },
+    };
+    const screen = await render(
+      <SettingsDialog client={watched} hosts={HOSTS} group="history" onClose={() => undefined} />,
+    );
+    const field = screen.getByRole("textbox", { name: "Retention" });
+    await expect.element(field).toHaveValue("365");
+    await userEvent.click(field);
+    // 365 to 30 passes through 36 and 3; each would prune the history at once.
+    await userEvent.keyboard("{End}{Backspace}{Backspace}0");
+    await expect.element(field).toHaveValue("30");
+    expect(writes).toEqual([]);
+    await userEvent.keyboard("{Tab}");
+    await expect.poll(() => value(client, "history.retentionDays")).toBe(30);
+    expect(writes).toEqual([["history.retentionDays", 30]]);
+    // Enter finishes an edit too, and keeps the field focused.
+    await userEvent.click(field);
+    await userEvent.keyboard("{End}{Backspace}{Backspace}90{Enter}");
+    await expect.poll(() => value(client, "history.retentionDays")).toBe(90);
+    await expect.element(field).toHaveFocus();
+    // A value left invalid or unchanged writes nothing.
+    await userEvent.keyboard("{End}{Backspace}{Backspace}x{Tab}");
+    await expect.element(field).toHaveValue("90");
+    await userEvent.click(field);
+    await userEvent.keyboard("{End}{Backspace}0{Tab}");
+    expect(writes).toEqual([
+      ["history.retentionDays", 30],
+      ["history.retentionDays", 90],
+    ]);
+  });
+
+  it("writes on an ordinary Enter, not on the Enter that confirms an input method candidate", async () => {
+    const client = fakeSettings();
+    const writes: [string, unknown][] = [];
+    const watched = {
+      ...client,
+      set: (id: string, next: Parameters<typeof client.set>[1]) => {
+        writes.push([id, next]);
+        return client.set(id, next);
+      },
+    };
+    const screen = await render(
+      <SettingsDialog client={watched} hosts={HOSTS} group="history" onClose={() => undefined} />,
+    );
+    const field = screen.getByRole("textbox", { name: "Retention" });
+    await expect.element(field).toHaveValue("365");
+    await userEvent.click(field);
+    // 365 on the way to 30 stops at 3.
+    await userEvent.keyboard("{End}{Backspace}{Backspace}");
+    await expect.element(field).toHaveValue("3");
+    // An input method can confirm a candidate with either signal on the Enter.
+    const input = field.element();
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }),
+      );
+    }
+    await expect.element(field).toHaveValue("3");
+    expect(writes).toEqual([]);
+    expect(await value(client, "history.retentionDays")).toBe(365);
+    await userEvent.keyboard("0{Enter}");
+    await expect.poll(() => value(client, "history.retentionDays")).toBe(30);
+    expect(writes).toEqual([["history.retentionDays", 30]]);
+  });
+
+  const halfTyped = [
+    {
+      group: "history",
+      groupLabel: "History & recordings",
+      label: "Retention",
+      id: "history.retentionDays",
+      // 365 on the way to 30.
+      keys: "{Backspace}{Backspace}",
+      shows: "3",
+      stored: 365,
+    },
+    {
+      group: "files",
+      groupLabel: "Files & transfers",
+      label: "Queue history",
+      id: "files.historyKeep",
+      // 200 on the way to 50.
+      keys: "{Backspace}{Backspace}{Backspace}5",
+      shows: "5",
+      stored: 200,
+    },
+  ] as const;
+
+  for (const edit of halfTyped) {
+    for (const how of ["Escape", "a press outside"] as const) {
+      it(`drops a half-typed ${edit.label} when ${how} closes the dialog`, async () => {
+        const { client, writes, screen } = await closable(edit.group);
+        const field = screen.getByRole("textbox", { name: edit.label });
+        await expect.element(field).toHaveValue(String(edit.stored));
+        await userEvent.click(field);
+        await userEvent.keyboard(`{End}${edit.keys}`);
+        await expect.element(field).toHaveValue(edit.shows);
+        await dismiss(how);
+        await expect
+          .element(screen.getByRole("dialog", { name: "Settings" }))
+          .not.toBeInTheDocument();
+        expect(writes).toEqual([]);
+        expect(await value(client, edit.id)).toBe(edit.stored);
+      });
+
+      it(`writes no half-typed ${edit.label} when ${how} asks to discard first`, async () => {
+        const { client, writes, screen } = await closable();
+        await stagePending(screen);
+        await screen.getByRole("button", { name: edit.groupLabel }).click();
+        const field = screen.getByRole("textbox", { name: edit.label });
+        await userEvent.click(field);
+        await userEvent.keyboard(`{End}${edit.keys}`);
+        await expect.element(field).toHaveValue(edit.shows);
+        // The question takes focus from the field, which hides: that is no finished edit.
+        await dismiss(how);
+        await expect.element(screen.getByText("Discard unsaved input?")).toBeVisible();
+        expect(writes).toEqual([]);
+        // Keep editing returns to the edit as it was, still not written.
+        await screen.getByRole("button", { name: "Keep editing" }).click();
+        await expect.element(field).toHaveValue(edit.shows);
+        await expect.element(field).toHaveFocus();
+        expect(writes).toEqual([]);
+        await dismiss(how);
+        await screen.getByRole("button", { name: "Discard", exact: true }).last().click();
+        await expect
+          .element(screen.getByRole("dialog", { name: "Settings" }))
+          .not.toBeInTheDocument();
+        expect(writes).toEqual([]);
+        expect(await value(client, edit.id)).toBe(edit.stored);
+      });
+    }
+
+    it(`writes no half-typed ${edit.label} when Escape goes back on a phone`, async () => {
+      try {
+        await page.viewport(390, 844);
+        const { client, writes, screen } = await closable(edit.group);
+        const field = screen.getByRole("textbox", { name: edit.label });
+        await userEvent.click(field);
+        await userEvent.keyboard(`{End}${edit.keys}`);
+        await expect.element(field).toHaveValue(edit.shows);
+        // Back hides the group and moves focus to its button in the list.
+        await userEvent.keyboard("{Escape}");
+        await expect.element(screen.getByRole("button", { name: edit.groupLabel })).toHaveFocus();
+        expect(writes).toEqual([]);
+        await userEvent.keyboard("{Escape}");
+        await expect
+          .element(screen.getByRole("dialog", { name: "Settings" }))
+          .not.toBeInTheDocument();
+        expect(writes).toEqual([]);
+        expect(await value(client, edit.id)).toBe(edit.stored);
+      } finally {
+        await page.viewport(1280, 900);
+      }
+    });
+
+    it(`writes no half-typed ${edit.label} when Close is clicked`, async () => {
+      const { client, writes, screen } = await closable(edit.group);
+      const field = screen.getByRole("textbox", { name: edit.label });
+      await userEvent.click(field);
+      await userEvent.keyboard(`{End}${edit.keys}`);
+      await expect.element(field).toHaveValue(edit.shows);
+      // A real press: the button must not take focus from the field before the click.
+      await screen.getByRole("button", { name: "Close", exact: true }).click();
+      await expect
+        .element(screen.getByRole("dialog", { name: "Settings" }))
+        .not.toBeInTheDocument();
+      expect(writes).toEqual([]);
+      expect(await value(client, edit.id)).toBe(edit.stored);
+    });
+
+    it(`writes no half-typed ${edit.label} when Close asks to discard first`, async () => {
+      const { client, writes, screen } = await closable();
+      await stagePending(screen);
+      await screen.getByRole("button", { name: edit.groupLabel }).click();
+      const field = screen.getByRole("textbox", { name: edit.label });
+      await userEvent.click(field);
+      await userEvent.keyboard(`{End}${edit.keys}`);
+      await expect.element(field).toHaveValue(edit.shows);
+      await screen.getByRole("button", { name: "Close", exact: true }).click();
+      await expect.element(screen.getByText("Discard unsaved input?")).toBeVisible();
+      expect(writes).toEqual([]);
+      await screen.getByRole("button", { name: "Discard", exact: true }).last().click();
+      await expect
+        .element(screen.getByRole("dialog", { name: "Settings" }))
+        .not.toBeInTheDocument();
+      expect(writes).toEqual([]);
+      expect(await value(client, edit.id)).toBe(edit.stored);
+    });
+
+    it(`writes no half-typed ${edit.label} when Back is clicked on a phone`, async () => {
+      try {
+        await page.viewport(390, 844);
+        const { client, writes, screen } = await closable(edit.group);
+        const field = screen.getByRole("textbox", { name: edit.label });
+        await userEvent.click(field);
+        await userEvent.keyboard(`{End}${edit.keys}`);
+        await expect.element(field).toHaveValue(edit.shows);
+        await screen.getByRole("button", { name: "Back", exact: true }).click();
+        await expect.element(screen.getByRole("button", { name: edit.groupLabel })).toHaveFocus();
+        expect(writes).toEqual([]);
+        // A phone hides Close; Back on the group list closes the dialog.
+        await screen.getByRole("button", { name: "Back", exact: true }).click();
+        await expect
+          .element(screen.getByRole("dialog", { name: "Settings" }))
+          .not.toBeInTheDocument();
+        expect(writes).toEqual([]);
+        expect(await value(client, edit.id)).toBe(edit.stored);
+      } finally {
+        await page.viewport(1280, 900);
+      }
+    });
+
+    it(`writes ${edit.label} once on Tab after Keep editing, without checkVisibility`, async () => {
+      await withoutCheckVisibility(async () => {
+        const { client, writes, screen } = await closable();
+        await stagePending(screen);
+        await screen.getByRole("button", { name: edit.groupLabel }).click();
+        const field = screen.getByRole("textbox", { name: edit.label });
+        await userEvent.click(field);
+        await userEvent.keyboard(`{End}${edit.keys}`);
+        await expect.element(field).toHaveValue(edit.shows);
+        // The question hides the field and takes focus: no write, and no error.
+        await userEvent.keyboard("{Escape}");
+        await expect.element(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+        expect(writes).toEqual([]);
+        await screen.getByRole("button", { name: "Keep editing" }).click();
+        await expect.element(field).toHaveFocus();
+        await userEvent.keyboard("0{Tab}");
+        await expect.poll(() => value(client, edit.id)).toBe(Number(`${edit.shows}0`));
+        expect(writes).toEqual([edit.id]);
+      });
+    });
+  }
 
   it("shows an unavailable choice with its reason and does not pick it", async () => {
     const client = fakeSettings();

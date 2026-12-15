@@ -170,8 +170,16 @@ bootstrap_ok() {
 # pointed elsewhere between the check and a root hook that resolves a helper. The check is part of
 # `bootstrap_ok`, so the facts read and the guard of every writing step make it.
 pathalias_ok() {
-  [ -n "$P_readlink" ] || return 0
   _p=$1
+  # `realpath` shows only the destination. Without `readlink` we can verify a fixed directory
+  # only if neither it nor any of its parents is a link.
+  if [ -z "$P_readlink" ]; then
+    while [ "$_p" != "$T" ]; do
+      [ ! -L "$_p" ] || return 1
+      _p=${_p%/*}
+    done
+    return 0
+  fi
   _h=0
   while [ -L "$_p" ]; do
     _h=$((_h + 1))
@@ -345,8 +353,8 @@ done
 /// The exit status of a writing step that found a tmux no package manager owns.
 pub(super) const MANAGED_OUTSIDE_EXIT: i32 = 97;
 
-/// The exit status of a writing step whose guard found the host's system directories or the
-/// programs of the approved command different from what the plan approved.
+/// The exit status of a writing step whose guard could not verify the system directories
+/// or programs against the approved plan.
 pub(super) const PATH_CHANGED_EXIT: i32 = 98;
 
 /// The guard's check that the host is what the approved command was built from. The words of the
@@ -422,7 +430,7 @@ esac
 "#
     );
     format!(
-        "{head}\n{BOOTSTRAP_SH}if ! bootstrap_ok; then {refused}; fi\n{GUARD_SH}if ! approved_ok \"$@\"; then echo tauminus-path-changed; exit {PATH_CHANGED_EXIT}; fi\n{CLASSIFY_SH}\n{operation}\n{}{update_guard}{tail}",
+        "{head}\n{BOOTSTRAP_SH}{GUARD_SH}if ! bootstrap_ok || ! approved_ok \"$@\"; then echo tauminus-path-changed; exit {PATH_CHANGED_EXIT}; fi\n{CLASSIFY_SH}\n{operation}\n{}{update_guard}{tail}",
         tmux_loop(&each, &refused),
         head = super::commands::STEP_HEAD,
         operation = r#"updating=''; saw_target=''
@@ -3492,7 +3500,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         let b = Sandbox::new("bootstrap-ok");
         place(&b, "/usr/bin/apt-get", 0o755, 0o755);
         assert!(read_of(&b).bootstrap_ok);
-        // The guard refuses a step on such a host too, as for a copy no package owns.
+        // The guard cannot verify the programs of the approved step either.
         let b = Sandbox::new("bootstrap-guard");
         std::fs::set_permissions(
             b.dir.join("bt/bin/find"),
@@ -3501,7 +3509,7 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         .unwrap();
         b.stub("ran", "echo ran");
         let (_, rc) = guarded_run(&b, "ran");
-        assert_eq!(rc, MANAGED_OUTSIDE_EXIT);
+        assert_eq!(rc, PATH_CHANGED_EXIT);
     }
 
     #[cfg(unix)]
@@ -5572,7 +5580,7 @@ query"#;
         );
         mode(&box_, "usr/sbin", 0o775);
         let (text, code) = guarded_run_with(&box_, "ran", None, Some(&approved));
-        assert_eq!(code, MANAGED_OUTSIDE_EXIT, "{text}");
+        assert_eq!(code, PATH_CHANGED_EXIT, "{text}");
         assert!(!text.contains("ran\n"), "{text}");
     }
 
@@ -5749,6 +5757,37 @@ query"#;
             );
         }
         mode(&locked, "hidden", 0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn realpath_alone_cannot_verify_a_privileged_path_link_in_a_writable_directory() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let host = Sandbox::fixed("realpath-alias");
+        let tools = host.dir.join("usr/bin");
+        std::fs::remove_file(tools.join("readlink")).unwrap();
+        std::fs::copy(system_tool("realpath"), tools.join("realpath")).unwrap();
+        host.stub("ran", "echo ran");
+        let direct = read_of(&host);
+        assert_eq!(direct.priv_path.as_deref(), Some("/usr/bin"));
+
+        // The final directory and approved PATH stay the same. Only the route to it changes.
+        let open = host.dir.join("w");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        symlink(&tools, open.join("x")).unwrap();
+        symlink(open.join("x"), host.dir.join("bin")).unwrap();
+        let facts = read_of(&host);
+        assert!(!facts.bootstrap_ok);
+        assert_eq!(facts.priv_path, None);
+        let refusal = decide(&facts, InstallRuntime::Tmux, false).unwrap_err();
+        assert_eq!(refusal, Refusal::UntrustedProgram);
+        assert!(refusal.message().contains("could not verify"));
+        assert!(refusal.message().contains("system directories"));
+        let (text, code) = guarded_run_with(&host, "ran", None, direct.priv_path.as_deref());
+        assert_eq!(code, PATH_CHANGED_EXIT, "{text}");
+        assert!(text.contains("tauminus-path-changed"), "{text}");
+        assert!(!text.contains("ran\n"), "{text}");
     }
 
     /// The facts read and every guard resolve paths with the one resolver (`readlink -f`, else

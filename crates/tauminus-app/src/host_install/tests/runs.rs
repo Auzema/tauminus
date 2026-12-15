@@ -447,6 +447,10 @@ async fn system_directories_that_changed_during_the_index_refresh_stop_the_write
     );
     assert!(!status.ready);
     let shown = status.outcome.unwrap().message;
+    assert!(
+        shown.contains("could not verify the system directories"),
+        "{shown}"
+    );
     assert!(shown.contains("Build the plan again"), "{shown}");
 }
 
