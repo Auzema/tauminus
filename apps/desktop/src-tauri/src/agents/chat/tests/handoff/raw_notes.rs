@@ -604,6 +604,12 @@ impl Handoff<'_> {
                 long_line = format!("{}\x15\x15", self.wide_draft());
                 (long_line.as_str(), "")
             }
+            "idle-ctrl-u-utf8-retyped" => {
+                // The typed letter fits the row the first deletion leaves,
+                // whichever width the accented glyph takes.
+                long_line = format!("x{}é\x15y\x15", "界".repeat(57));
+                (long_line.as_str(), "")
+            }
             "idle-ctrl-u-paste" => {
                 // Replay the writes expected by the controller backpressure test.
                 let manual = "\x1b[200~ratch\x1b[201~";
@@ -716,6 +722,7 @@ impl Handoff<'_> {
                     | "idle-ctrl-u-utf8-mixed"
                     | "idle-ctrl-u-utf8-ambiguous"
                     | "idle-ctrl-u-utf8-accents"
+                    | "idle-ctrl-u-utf8-retyped"
             ) {
                 self.acknowledge(session, "ordinary after line deletion");
                 let after_control = fs::read_to_string(&stops).unwrap();
@@ -767,6 +774,7 @@ impl Handoff<'_> {
                 | "idle-ctrl-u-utf8-mixed"
                 | "idle-ctrl-u-utf8-ambiguous"
                 | "idle-ctrl-u-utf8-accents"
+                | "idle-ctrl-u-utf8-retyped"
         ) {
             self.acknowledge(session, "ordinary after line deletion");
             let after_control = fs::read_to_string(&stops).unwrap();

@@ -100,23 +100,30 @@ fn glyph_cells(glyph: &str) -> Option<(usize, usize)> {
     }
 }
 
-// The rows a line takes when every glyph has its widest measure. Narrower
-// glyphs never need more rows: greedy wrapping starts each row no earlier.
-fn widest_rows(line: &str, width: usize) -> Option<usize> {
-    let mut rows = 0;
-    let mut used = width;
-    for glyph in line.graphemes(true) {
-        let (_, most) = glyph_cells(glyph)?;
-        if most > width {
-            return None;
-        }
-        if used + most > width {
-            rows += 1;
-            used = 0;
-        }
-        used += most;
+// A place in a wrapped line: the row and the cells used on it. Greedy
+// wrapping keeps tuple order. Narrower glyphs and shorter prefixes never end
+// later, so a place computed with the widest glyphs bounds the real one.
+type Place = (usize, usize);
+
+fn advance((rows, used): Place, cells: usize, width: usize) -> Place {
+    if used + cells > width {
+        (rows + 1, cells)
+    } else {
+        (rows, used + cells)
     }
-    Some(rows)
+}
+
+// The end of a line whose Ctrl+U row start depends on glyph widths. The cursor
+// is at the end of the last line. Its real text is some of the kept text
+// before `typed`, in order, followed by the exact text typed since.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Tail {
+    width: usize,
+    // Bounds on the place after the real line and after all but its last
+    // glyph. Row 0 at full width is an empty line.
+    end: Place,
+    before_last: Place,
+    typed: usize,
 }
 
 // Scan at most DRAFT_WINDOW bytes. Include the glyph under the cursor: a wide
@@ -171,10 +178,7 @@ pub(super) struct RawDraft {
     cursor_state: CursorState,
     left_edge: Option<ClippedPrefix>,
     right_nonblank: Option<bool>,
-    // The cursor is at the end of the last line, whose text is a prefix of
-    // the kept one and takes at most this many rows. Set when a Ctrl+U row
-    // start depends on glyph widths.
-    tail_rows: Option<usize>,
+    tail: Option<Tail>,
     size: TerminalSize,
     submissions: u64,
     application_cursor: bool,
@@ -216,34 +220,82 @@ impl RawDraft {
             line_columns: None,
         });
         self.right_nonblank = Some(nonblank);
-        self.tail_rows = None;
+        self.tail = None;
         self.application_cursor = false;
     }
 
-    // Only row deletions and Enter keep the row bound. Other edits fall back
-    // to a lost position, nonblank if the kept line has text.
+    // Typing at the end, Backspace over typed text, row deletions, Ctrl+E and
+    // Enter keep the bound. Other edits fall back to a lost position,
+    // nonblank if the kept line has text.
     fn drop_tail(&mut self) {
-        if self.tail_rows.take().is_some() {
+        if self.tail.take().is_some() {
             self.lose_position(self.nonblank());
         }
     }
 
     // Ctrl+U at the end of the line deletes its last row, whatever the glyph
-    // widths are. Once no row can remain, the line is known to be empty.
-    fn delete_tail_row(&mut self, rows: usize) {
-        if rows > 1 {
-            self.tail_rows = Some(rows - 1);
+    // widths are. What remains is shorter than the line, and it ends at most
+    // on the row before. Once no row can remain, the line is known empty.
+    fn delete_tail_row(&mut self, tail: Tail) {
+        let end = tail
+            .before_last
+            .min((tail.end.0.saturating_sub(1), tail.width));
+        if end.0 > 0 {
+            self.tail = Some(Tail {
+                end,
+                before_last: end,
+                typed: self.symbols.len(),
+                ..tail
+            });
             return;
         }
         let start = self.symbols.rfind('\n').map_or(0, |at| at + 1);
         self.symbols.truncate(start);
         self.cursor = start;
-        self.tail_rows = None;
+        self.tail = None;
     }
 
-    // The most rows the cursor's line can take, when the cursor is at its end
-    // and both of its edges are known.
-    fn widest_line_rows(&self) -> Option<usize> {
+    // Typing after the bound moves it by the widest measure of the glyph.
+    // Representatives that can be measured never join an earlier cluster.
+    fn type_at_tail(&mut self, symbol: char) -> bool {
+        let Some(tail) = self.tail else {
+            return false;
+        };
+        let mut buffer = [0; 4];
+        if let Some((_, most)) = glyph_cells(symbol.encode_utf8(&mut buffer))
+            && symbol != '\n'
+            && most <= tail.width
+            && self.symbols.len() + symbol.len_utf8() <= DRAFT_WINDOW
+        {
+            self.symbols.push(symbol);
+            self.cursor = self.symbols.len();
+            self.tail = Some(Tail {
+                before_last: tail.end,
+                end: advance(tail.end, most, tail.width),
+                ..tail
+            });
+            return true;
+        }
+        false
+    }
+
+    // Backspace over typed text removes the real line's last glyph.
+    fn erase_typed(&mut self) -> bool {
+        let Some(tail) = self.tail.filter(|tail| tail.typed < self.symbols.len()) else {
+            return false;
+        };
+        self.symbols.pop();
+        self.cursor = self.symbols.len();
+        self.tail = Some(Tail {
+            end: tail.before_last,
+            ..tail
+        });
+        true
+    }
+
+    // Where the cursor's line ends with every glyph at its widest, when the
+    // cursor is at that end and both of its edges are known.
+    fn widest_tail(&self) -> Option<Tail> {
         if self.cursor != self.symbols.len() || self.right_nonblank.is_some() {
             return None;
         }
@@ -258,7 +310,22 @@ impl RawDraft {
             }
             None => return None,
         };
-        widest_rows(&self.symbols[start..], self.row_width()?).filter(|&rows| rows > 0)
+        let width = self.row_width()?;
+        let mut tail = Tail {
+            width,
+            end: (0, width),
+            before_last: (0, width),
+            typed: self.symbols.len(),
+        };
+        for glyph in self.symbols[start..].graphemes(true) {
+            let (_, most) = glyph_cells(glyph)?;
+            if most > width {
+                return None;
+            }
+            tail.before_last = tail.end;
+            tail.end = advance(tail.end, most, width);
+        }
+        (tail.end.0 > 0).then_some(tail)
     }
 
     fn row_width(&self) -> Option<usize> {
@@ -276,9 +343,12 @@ impl RawDraft {
     }
 
     fn insert(&mut self, ch: char) {
+        let symbol = edit_symbol(ch);
+        if self.type_at_tail(symbol) {
+            return;
+        }
         self.drop_tail();
         self.discard_unresolved_home();
-        let symbol = edit_symbol(ch);
         if self.symbols.len() + symbol.len_utf8() > DRAFT_WINDOW {
             // Drop distant whole graphemes on either side. Leave room for new
             // input without losing the edit immediately next to the cursor.
@@ -325,6 +395,9 @@ impl RawDraft {
     }
 
     fn left(&mut self, erase: bool) {
+        if erase && self.erase_typed() {
+            return;
+        }
         self.drop_tail();
         self.discard_unresolved_home();
         if let Some((at, _)) = self.symbols[..self.cursor]
@@ -405,9 +478,9 @@ impl RawDraft {
                     CursorState::LineAnchor
                 };
             } else if byte == 0x15
-                && let Some(rows) = self.widest_line_rows()
+                && let Some(tail) = self.widest_tail()
             {
-                self.delete_tail_row(rows);
+                self.delete_tail_row(tail);
             } else {
                 self.lose_position(self.nonblank());
             }
@@ -538,27 +611,44 @@ impl vte::Perform for RawDraft {
             return;
         }
         self.application_cursor = false;
-        if let Some(rows) = self.tail_rows {
+        if let Some(tail) = self.tail {
             match byte {
                 0x15 => {
-                    self.delete_tail_row(rows);
+                    self.delete_tail_row(tail);
+                    return;
+                }
+                b'\r' if tail.typed < self.symbols.len() && self.symbols.ends_with('\\') => {
+                    // A typed backslash ends the real line and continues the
+                    // draft. Keep the earlier text only as a flag before the
+                    // new line, whose start is then known.
+                    self.symbols.pop();
+                    let nonblank = self.nonblank();
+                    self.symbols.clear();
+                    self.cursor = 0;
+                    self.left_edge = Some(ClippedPrefix {
+                        nonblank,
+                        line_columns: Some(0),
+                    });
+                    self.tail = None;
                     return;
                 }
                 b'\r' => {
-                    // The real line may be shorter than the kept one, so a
-                    // trailing backslash proves nothing. Any text submits.
+                    // Without a typed last glyph, the real line may be shorter
+                    // than the kept one, so a kept backslash proves nothing.
+                    // Any text submits.
                     if self.nonblank() {
                         self.submissions += 1;
                         self.symbols.clear();
                         self.cursor = 0;
                         self.left_edge = None;
                         self.right_nonblank = None;
-                        self.tail_rows = None;
+                        self.tail = None;
                     }
                     return;
                 }
                 // The cursor is already at the line end.
                 0x05 => return,
+                0x08 if self.erase_typed() => return,
                 _ => self.drop_tail(),
             }
         }
@@ -712,7 +802,14 @@ mod tests {
             (format!("x{}é", "界".repeat(57)), "\x15\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15\x15\r", 0),
             (format!("x{}é", "界".repeat(57)), "\x15\x15\x15\r", 0),
-            (format!("x{}é", "界".repeat(57)), "\x15y\x15\r", 1),
+            // Typing after the first deletion still fits the bounded row.
+            (format!("x{}é", "界".repeat(57)), "\x15y\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15y\r", 1),
+            (format!("x{}é", "界".repeat(57)), "\x15yz\x7f\x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15yz\x15\r", 1),
+            (format!("x{}é", "界".repeat(57)), "\x15 \x15\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15\\\r", 0),
+            (format!("x{}é", "界".repeat(57)), "\x15\\\x7f\r", 1),
             (format!("x{}é", "界".repeat(57)), "\x15\x05\x15\r", 0),
             (format!("x{}é", "界".repeat(57)), "\x15\x1b[D\x15\r", 1),
             (format!("prior\n{}", "界".repeat(59)), "\x15\x15\r", 1),
@@ -802,7 +899,7 @@ mod tests {
                 );
                 if deletions == rows && !prior {
                     assert!(draft.symbols.is_empty());
-                    assert_eq!(draft.tail_rows, None);
+                    assert_eq!(draft.tail, None);
                 }
                 assert_eq!(draft.keys(&mut parser, b"ordinary\r"), 1);
             }
