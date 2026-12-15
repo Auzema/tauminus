@@ -9,12 +9,16 @@ export interface TaskPortChecker {
   verify(port: number): Promise<boolean>;
 }
 
-/** Node's listen error and Go's net.Listen error both name the failed bind endpoint. */
-function diagnosticPort(line: string): number | undefined {
+/**
+ * Node's listen error and Go's net.Listen error both name the failed bind endpoint.
+ * With no host, Node listens on `::` and prints `:::PORT`; Go prints `:PORT`, or
+ * `[::]:PORT` when given that address.
+ */
+export function diagnosticPort(line: string): number | undefined {
   const node =
-    /^Error: listen EADDRINUSE: address already in use (?:127\.0\.0\.1|0\.0\.0\.0):([1-9]\d{0,4})$/u;
+    /^Error: listen EADDRINUSE: address already in use (?:127\.0\.0\.1|0\.0\.0\.0|::):([1-9]\d{0,4})$/u;
   const go =
-    /^listen tcp (?:127\.0\.0\.1|0\.0\.0\.0):([1-9]\d{0,4}): bind: address already in use$/u;
+    /^listen tcp (?:127\.0\.0\.1|0\.0\.0\.0|\[::\])?:([1-9]\d{0,4}): bind: address already in use$/u;
   const digits = node.exec(line)?.[1] ?? go.exec(line)?.[1];
   const port = Number(digits);
   return port <= 65535 ? port : undefined;
