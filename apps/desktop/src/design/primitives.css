@@ -162,20 +162,19 @@
     background: var(--tm-primary);
     filter: brightness(0.93);
   }
-  /* Danger: a filled red button, never only a red outline and red text. */
+  /* Danger, as the reference: red text on a red line; the hover fills it faintly. */
   .tm-btn-danger {
-    border-color: var(--tm-danger);
-    background: var(--tm-danger);
-    color: var(--tm-on-danger);
+    border-color: var(--tm-danger-line);
+    background: transparent;
+    color: var(--tm-red);
   }
-  /* Darker, never lighter, on hover: white text keeps its contrast. */
   .tm-btn-danger:hover:not(:disabled, [aria-disabled="true"]) {
-    background: var(--tm-danger);
-    filter: brightness(0.92);
+    border-color: var(--tm-red);
+    background: var(--tm-danger-bg);
   }
   .tm-btn-danger:active:not(:disabled, [aria-disabled="true"]) {
-    background: var(--tm-danger);
-    filter: brightness(0.85);
+    border-color: var(--tm-red);
+    background: var(--tm-danger-bg);
   }
   .tm-btn-ghost {
     border-color: transparent;
@@ -235,6 +234,16 @@
   }
   .tm-icon-btn[aria-pressed="true"] {
     background: var(--tm-select);
+    color: var(--tm-text);
+  }
+  /* A button inside a row that already shows its hover adds no second fill,
+     as the reference: the icon steps up to the text colour instead. */
+  :is([data-row-actions] .tm-icon-btn, .tm-icon-btn[data-row-action]):is(
+    :hover:not([aria-disabled="true"]),
+    :active:not([aria-disabled="true"]),
+    [aria-expanded="true"]
+  ) {
+    background: transparent;
     color: var(--tm-text);
   }
   .tm-icon-btn-danger:hover:not([aria-disabled="true"]) {

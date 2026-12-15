@@ -99,14 +99,69 @@
   font-weight: 700;
 }
 .tm-phone-terminal {
+  container: phone-terminal / size;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
 .tm-phone-pane-slot {
-  min-height: 0;
+  /* Two terminal rows and their insets, even if the main view must scroll. */
+  --tm-phone-pane-min: 56px;
+  min-height: var(--tm-phone-pane-min);
   flex: 1;
+}
+.tm-phone-input {
+  flex: none;
+}
+
+/* Measure the space left after the window bar, status actions and keyboard.
+   Keep Dismiss outside the scrolling row of optional actions. */
+@container phone-terminal (height < 360px) {
+  /* When the hint no longer fits above the pane, scroll from the prompt end. */
+  .tm-phone-pane-slot:not([hidden]):has(.tm-first-launch-hint) {
+    display: flex;
+    flex-direction: column-reverse;
+    overflow-y: auto;
+  }
+  .tm-phone-pane-slot > :has(> .tm-first-launch-hint) {
+    min-height: calc(var(--tm-phone-pane-min) + var(--tm-touch-target) + 2px);
+  }
+  .tm-first-launch-hint {
+    flex-wrap: nowrap;
+    margin-top: 0;
+    padding: 0 4px;
+    gap: 4px;
+  }
+  .tm-first-launch-hint > div {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tm-first-launch-hint .tm-btn {
+    flex: none;
+    padding-inline: 6px;
+  }
+}
+
+/* Share a row before the keys and command would crowd out the prompt. */
+@container phone-terminal (height < 240px) {
+  .tm-phone-input {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .tm-phone-input > .tm-phone-keys,
+  .tm-phone-input > .tm-phone-command {
+    padding-block: 0;
+  }
+}
+@media (height < 360px) {
+  .tm-phone-terminal-head {
+    height: var(--tm-touch-target);
+  }
 }
 .tm-phone-input-locked {
   width: 100%;
@@ -216,6 +271,11 @@
 }
 .tm-phone-keys.smart button {
   padding-inline: 10px;
+}
+.tm-phone-keys.smart .tm-phone-key-scroll {
+  /* Leave the focus outline inside the scrolling edge, including the last answer. */
+  padding-inline: 2px;
+  scroll-padding-inline: 2px;
 }
 .tm-phone-keys.smart .tm-phone-key-scroll button {
   display: flex;

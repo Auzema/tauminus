@@ -76,7 +76,7 @@ function hostPathRef(shell: Workbench, hostId: string | null, path: string): str
 function copyEntries(shell: Workbench, tab: Tab, onBack: () => void): MenuEntry[] {
   const terminal = shell.workspace.terminal(tab.focused);
   const project = shell.projects.getSnapshot().projects.find((p) => p.id === tab.project);
-  const cwd = terminal?.getComposer().folder ?? tab.folder ?? project?.path ?? "";
+  const cwd = terminal?.folder ?? tab.folder ?? project?.path ?? "";
   const ref = hostPathRef(shell, tab.host, cwd);
   const spec = terminal?.spec;
   const session = spec?.kind === "runtime" ? spec.label : undefined;
@@ -338,9 +338,12 @@ export function PaneRenameDialog({
   onSave: (name: string) => void;
   onClose: () => void;
 }) {
+  // The shell may change its title while the dialog is open. Editing and
+  // returning to the opening title must leave the pane following the shell.
+  const [opened] = useState(initial);
   const [value, setValue] = useState(initial);
   const save = () => {
-    onSave(value);
+    if (value.trim() !== opened.trim()) onSave(value);
     onClose();
   };
   return (

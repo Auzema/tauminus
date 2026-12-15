@@ -22,7 +22,7 @@ import type { SessionSpec } from "@/ipc/index.ts";
 import { IconButton } from "@/design/Button.tsx";
 import { AgentPaneView } from "@/app/AgentPaneView.tsx";
 import { cx } from "@/design/cx.ts";
-import { Close, Maximize, Restore } from "@/design/icons.tsx";
+import { BroadcastIcon, Close, Maximize, Restore } from "@/design/icons.tsx";
 import { type PaneAttention, mostUrgent } from "@/features/terminal/activity.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { TerminalView } from "@/features/terminal/TerminalView.tsx";
@@ -62,8 +62,6 @@ interface PaneTreeProps {
   onSpace?: ((space: { width: number; height: number }) => void) | undefined;
   /** The folder of a pane's own project, which the paste question names. */
   projectOf?: ((paneId: PaneId) => string | undefined) | undefined;
-  /** The Git branch of a pane's project, for its command input. */
-  branchOf?: ((paneId: PaneId) => string | undefined) | undefined;
 }
 
 /** What a separator says it moves, by the direction of its split. */
@@ -93,7 +91,6 @@ export function PaneTree({
   shell,
   onSpace,
   projectOf,
-  branchOf,
 }: PaneTreeProps) {
   const split = tab.root.kind === "split";
   const filling = maximized && split ? tab.focused : undefined;
@@ -127,7 +124,6 @@ export function PaneTree({
         onReview={onReview}
         onFixRuntime={onFixRuntime}
         projectOf={projectOf}
-        branchOf={branchOf}
       />
       {filling !== undefined && (
         <HiddenMark
@@ -206,6 +202,7 @@ function HiddenMark({
     <button
       type="button"
       data-hidden-mark={most}
+      data-block-obstacle
       data-tip="Restore panes"
       className={badge}
       onClick={onRestore}
@@ -213,7 +210,7 @@ function HiddenMark({
       {label}
     </button>
   ) : (
-    <output data-hidden-mark={most} className={badge}>
+    <output data-hidden-mark={most} data-block-obstacle className={badge}>
       {label}
     </output>
   );
@@ -238,7 +235,6 @@ function Node({
   onReview,
   onFixRuntime,
   projectOf,
-  branchOf,
 }: NodeProps) {
   if (node.kind === "pane") {
     return (
@@ -258,7 +254,6 @@ function Node({
         onReview={onReview}
         onFixRuntime={onFixRuntime}
         projectOf={projectOf}
-        branchOf={branchOf}
       />
     );
   }
@@ -286,7 +281,6 @@ function Node({
       onReview={onReview}
       onFixRuntime={onFixRuntime}
       projectOf={projectOf}
-      branchOf={branchOf}
       hidden={hidden}
       onLayoutChanged={onLayoutChanged}
     />
@@ -314,7 +308,6 @@ function SplitGroup({
   onReview,
   onFixRuntime,
   projectOf,
-  branchOf,
   hidden,
   onLayoutChanged,
 }: NodeProps & {
@@ -369,7 +362,6 @@ function SplitGroup({
               onReview={onReview}
               onFixRuntime={onFixRuntime}
               projectOf={projectOf}
-              branchOf={branchOf}
             />
           </Panel>
         </ChildPanel>
@@ -464,7 +456,6 @@ function TerminalPane({
   onReview,
   onFixRuntime,
   projectOf,
-  branchOf,
 }: {
   workspace: Workspace<TerminalController, SessionSpec>;
   paneId: PaneId;
@@ -482,7 +473,6 @@ function TerminalPane({
   onReview: ((retry: () => void, host: string | undefined) => void) | undefined;
   onFixRuntime: ((host: string | undefined) => void) | undefined;
   projectOf: ((paneId: PaneId) => string | undefined) | undefined;
-  branchOf?: ((paneId: PaneId) => string | undefined) | undefined;
 }) {
   const controller = workspace.terminal(paneId);
   const paneName = useSyncExternalStore(workspace.subscribe, () => workspace.paneName(paneId));
@@ -534,6 +524,7 @@ function TerminalPane({
         fills ? "absolute inset-0 z-10" : "relative h-full",
         hidden && "invisible",
         split && !focused && !fills && "pane-dim",
+        broadcasting && "[container:pane_/size]",
         // Outline the pane whose sharing options are being previewed.
         sharePreview &&
           "after:pointer-events-none after:absolute after:inset-0 after:z-[3] after:rounded-[inherit] after:border after:border-[var(--tm-share)]",
@@ -547,21 +538,40 @@ function TerminalPane({
       {broadcasting && (
         <span
           data-testid="broadcast-badge"
-          className="pointer-events-none absolute top-2 right-3 z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold text-black"
+          data-block-obstacle
+          className={cx(
+            "pointer-events-none absolute z-10 rounded-full bg-warn px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-black",
+            !fills && "broadcast-live",
+            // Leave the controls' row clear. In a narrow split the badge
+            // fits below REC instead of beside it.
+            split && (onMaximize || onClosePane)
+              ? cx(
+                  sharePreview ? "top-16 pointer-coarse:top-20" : "top-9 pointer-coarse:top-13",
+                  "right-16 @max-[12rem]/pane:right-1 @max-[12rem]/pane:mt-6",
+                )
+              : "top-2 right-3",
+          )}
         >
           {/* The panes it types to are hidden, so it types to none. */}
-          {fills ? "Broadcast paused" : "Broadcast"}
+          {fills ? (
+            "Broadcast paused"
+          ) : (
+            <>
+              <span className="@max-[11.5rem]/pane:sr-only">Broadcast</span>
+              <BroadcastIcon className="hidden @max-[11.5rem]/pane:block" />
+            </>
+          )}
         </span>
       )}
       <AgentPaneView paneId={paneId} controller={controller}>
         <TerminalView
           controller={controller}
+          localWindows={shell?.localOs === "Windows"}
           className="min-h-0 flex-1"
           {...(onUnlockVault ? { onUnlockVault } : {})}
           {...(onReview ? { onReview } : {})}
           {...(onFixRuntime ? { onFixRuntime } : {})}
           project={projectOf?.(paneId)}
-          branch={branchOf?.(paneId)}
           tab={tabName ?? (title || controller.defaultTitle || "Terminal")}
           onZoom={
             shell
@@ -609,6 +619,7 @@ function PaneControls({
   return (
     <div
       data-pane-controls
+      data-block-obstacle
       className={cx(
         sharePreview ? "top-8" : "top-1.5",
         "absolute right-1.5 z-20 flex gap-0.5 rounded-[var(--tm-radius-sm)] bg-terminal",

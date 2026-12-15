@@ -3242,7 +3242,9 @@ async fn listening_ports_use_one_fixed_command_on_a_live_windows_lease() {
     assert_eq!(r.connector.logins.load(Ordering::SeqCst), 0);
     r.hosts.preflight_lease(&r.web).await.unwrap();
     let windows = r.hosts.install_lease(&r.web).await.unwrap();
-    let request = crate::listeners::request(OsFamily::Windows);
+    let request = crate::listeners::request(&r.web, OsFamily::Windows);
+    let local_scan = crate::listeners::request(&HostRef::Local, OsFamily::Windows);
+    assert!(windows.run(&r.web, local_scan).await.is_err());
     let wire = request.argv.join(" ");
     r.conn
         .reply_with("powershell.exe", Reply::Out("n127.0.0.1:8080", 0));
@@ -3752,6 +3754,105 @@ async fn remote_file_pin_hashes_at_most_one_byte_over_the_limit() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// BSD `head` (macOS, FreeBSD) refuses a count of 0: a file pin and empty
+/// atomic input both run with one.
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_scripts_run_with_a_head_that_refuses_a_zero_count() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    use tokio::io::AsyncWriteExt as _;
+    let root = std::env::temp_dir().join(format!("tauminus-bsd-head-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let tools = root.join("tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let real = ["/usr/bin/head", "/bin/head"]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).exists())
+        .unwrap();
+    let head = tools.join("head");
+    std::fs::write(
+        &head,
+        format!(
+            "#!/bin/sh\nprevious=\nfor word do\n  case $previous$word in -c0|-n0) echo 'head: illegal byte count -- 0' >&2; exit 1;; esac\n  previous=$word\ndone\nexec {real} \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&head, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let search = std::env::join_paths([tools, "/usr/bin".into(), "/bin".into()]).unwrap();
+    let refused = tokio::process::Command::new(&head)
+        .args(["-c", "0"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(!refused.status.success(), "the stand-in refuses -c 0");
+
+    let pinned = root.join("pinned");
+    std::fs::write(&pinned, "data\n").unwrap();
+    let meta = std::fs::metadata(&pinned).unwrap();
+    let mut request = ExecRequest::new(vec!["printf".into(), "%s".into(), "started".into()]);
+    request.pins.push(PathPin::FileSnapshot {
+        path: pinned.to_string_lossy().into_owned(),
+        id: DirIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        },
+        sha256: crate::ports::sha256_hex(b"data\n"),
+    });
+    let out = tokio::process::Command::new("sh")
+        .args(["-c", &remote_command(&request).unwrap()])
+        .env("PATH", &search)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.stdout, b"started", "file pin: {out:?}");
+
+    let mut request = ExecRequest::new(vec!["wc".into(), "-c".into()]).with_stdin(Vec::new());
+    request.atomic_stdin = true;
+    let mut child = tokio::process::Command::new("sh")
+        .args(["-c", &remote_command(&request).unwrap()])
+        .env("PATH", &search)
+        .env("TMPDIR", &root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut pipe = child.stdin.take().unwrap();
+    pipe.write_all(b"1").await.unwrap(); // the SSH sender's complete-input marker
+    drop(pipe);
+    let out = child.wait_with_output().await.unwrap();
+    assert!(out.status.success(), "empty input: {out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+
+    // A reviewed index transaction with no records to unstage splits its
+    // input without asking for zero bytes either.
+    let mut request = ExecRequest::new(
+        ["git", "update-index", "-z", "--index-info"]
+            .map(str::to_owned)
+            .to_vec(),
+    )
+    .with_stdin(Vec::new());
+    request.atomic_stdin = true;
+    request.git_index_transaction = Some(crate::ports::GitIndexTransaction {
+        reviewed_index: None,
+        git_dir: ".git".into(),
+        common_dir: ".git".into(),
+        symbolic_ref: Some("refs/heads/main".into()),
+        selection: Some(crate::ports::GitIndexSelection {
+            before: "0".repeat(40),
+            after: None,
+            stage_paths: b"selected\0".to_vec(),
+            stage_removals: false,
+        }),
+    });
+    let command = remote_command(&request).unwrap();
+    assert!(command.contains(r#": >"$ti/unstage""#), "{command}");
+    assert!(!command.contains("head -c 0"), "{command}");
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(unix)]
 async fn test_git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
     let out = tokio::process::Command::new("git")
@@ -3841,11 +3942,19 @@ struct SavedGitFixture {
     scope: crate::ProjectScope,
 }
 
+/// The temporary directory with no link on its path. The host's checks see
+/// physical paths (`pwd -P`, Git's own) and refuse one that crosses a link,
+/// and macOS's temporary directory is below the `/var` link.
+#[cfg(unix)]
+fn canonical_temp_dir() -> std::path::PathBuf {
+    std::env::temp_dir().canonicalize().unwrap()
+}
+
 #[cfg(unix)]
 impl SavedGitFixture {
     async fn new(tag: &str) -> Self {
         let base =
-            std::env::temp_dir().join(format!("tauminus-saved-git-{tag}-{}", std::process::id()));
+            canonical_temp_dir().join(format!("tauminus-saved-git-{tag}-{}", std::process::id()));
         let root = base.join("checkout");
         let home = base.join("home");
         std::fs::create_dir_all(&root).unwrap();
@@ -7553,8 +7662,10 @@ async fn extended_install_command_forwards_the_account_path_as_literal_data() {
 }
 
 /// Admits every agent, under a decision that never changes.
+#[cfg(unix)]
 struct AdmitAll(watch::Sender<u64>, Arc<Mutex<()>>);
 
+#[cfg(unix)]
 impl crate::ports::AgentAdmission for AdmitAll {
     fn admit<'a>(
         &'a self,

@@ -1,6 +1,6 @@
 # ADR 0017: Reconnecting, and tmux
 
-- Status: accepted, amended 2026-11-30 (timings from spec 4.6, persistent-session reconnect from spec 10), amended 2026-12-01 (a backend link per host), amended 2026-12-01 (named-session shortcut removed by ADR 0044)
+- Status: accepted, amended 2026-11-30 (timings from spec 4.6, persistent-session reconnect from spec 10), amended 2026-12-01 (a backend link per host), amended 2026-12-01 (named-session shortcut removed by ADR 0044), amended 2026-12-14 (the prod guard is deferred to #814)
 - Date: 2026-10-23
 
 ## Context
@@ -219,3 +219,9 @@ keeps the work" described a host or group setting that ran
 the rule on startup snippets for a host that joins tmux are removed. A session
 is attached by a verified key and created only on an explicit open. The rules on
 login-shell `PATH` and on session names written by Tauminus carry over.
+
+## Amendment: the prod guard is deferred to #814
+
+Amended 2026-12-14. Issue #815 (PR #818) took the prod guard out of the
+first release, and [#814](https://github.com/KKloudTarus/tauminus/issues/814) brings it back. No guard question
+exists to withdraw in release 0.1.0; the other reconnect rules stand.

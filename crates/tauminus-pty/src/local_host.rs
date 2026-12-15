@@ -635,20 +635,7 @@ async fn run_local(
         () = &mut cancellation => return Err(ExecError::Cancelled),
         () = std::future::ready(()) => (),
     }
-    let transaction = request
-        .git_index_transaction
-        .as_ref()
-        .map(|metadata| IndexTransaction::begin(metadata, &request.pins, &request.dispatch_pins))
-        .transpose()?;
-    if let Some(transaction) = &transaction {
-        let index = transaction.temporary_index();
-        let index = index
-            .to_str()
-            .ok_or_else(|| ExecError::Spawn("invalid temporary Git index path".into()))?;
-        request
-            .env
-            .push(("GIT_INDEX_FILE".into(), index.to_owned()));
-    }
+    let transaction = prepare_index_transaction(&mut request)?;
     let selection = request
         .git_index_transaction
         .as_mut()
@@ -736,6 +723,23 @@ async fn run_local(
     .await;
     drop(snapshot);
     output
+}
+
+fn prepare_index_transaction(
+    request: &mut ExecRequest,
+) -> Result<Option<IndexTransaction>, ExecError> {
+    let Some(metadata) = &request.git_index_transaction else {
+        return Ok(None);
+    };
+    let transaction = IndexTransaction::begin(metadata, &request.pins, &request.dispatch_pins)?;
+    let index = transaction.temporary_index();
+    let index = index
+        .to_str()
+        .ok_or_else(|| ExecError::Spawn("invalid temporary Git index path".into()))?;
+    request
+        .env
+        .push(("GIT_INDEX_FILE".into(), index.to_owned()));
+    Ok(Some(transaction))
 }
 
 async fn prepare_git_snapshot(
@@ -1667,12 +1671,17 @@ fn resolve_links(path: &Path, links: &Links) -> Result<PathBuf, Unsafe> {
     if links.walk {
         return walk_links(path, links.share);
     }
-    std::fs::canonicalize(path).map_err(|e| {
+    let refused = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::NotFound {
             return Unsafe::Missing;
         }
         native_refusal(&e).unwrap_or_else(|| Unsafe::Unreadable(e.to_string()))
-    })
+    };
+    // The kernel's own lookup first, as a shell opening the path makes it:
+    // macOS's realpath(3) reads `file/..` as text and accepts a path the
+    // kernel refuses with ENOTDIR.
+    std::fs::metadata(path).map_err(refused)?;
+    std::fs::canonicalize(path).map_err(refused)
 }
 
 /// The refusals of a Unix path lookup that `std` gives no kind to.
@@ -1878,10 +1887,11 @@ fn private_dir(tag: &str) -> PathBuf {
             .finish();
         let dir = std::env::temp_dir().join(format!("tauminus-{tag}-{salt:016x}"));
         // `create` fails when the name exists, even as a link: nothing planted is reused.
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        builder.mode(0o700);
-        if builder.create(&dir).is_ok() {
+        let created = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        #[cfg(not(unix))]
+        let created = std::fs::create_dir(&dir);
+        if created.is_ok() {
             return dir;
         }
     }
@@ -2421,7 +2431,9 @@ mod tests {
         for name in ["with space", "it's", "back\\slash", "line\nbreak", "-rf"] {
             std::fs::create_dir(dir.join(name)).unwrap();
         }
-        std::fs::create_dir(dir.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
+        let made = crate::made_non_utf8(std::fs::create_dir(
+            dir.join(std::ffi::OsStr::from_bytes(b"bad\xff")),
+        ));
         std::fs::write(dir.join("file"), "x").unwrap();
         std::os::unix::fs::symlink(dir.join("-rf"), dir.join("to-dir")).unwrap();
         std::os::unix::fs::symlink(dir.join("file"), dir.join("to-file")).unwrap();
@@ -2437,18 +2449,18 @@ mod tests {
             .map(|f| (f.name.as_str(), f.exact_name, f.link))
             .collect();
         names.sort_unstable();
-        assert_eq!(
-            names,
-            [
-                ("-rf", true, false),
-                ("back\\slash", true, false),
-                ("bad\u{fffd}", false, false),
-                ("it's", true, false),
-                ("line\nbreak", true, false),
-                ("to-dir", true, true),
-                ("with space", true, false),
-            ]
-        );
+        let mut expected = vec![
+            ("-rf", true, false),
+            ("back\\slash", true, false),
+            ("it's", true, false),
+            ("line\nbreak", true, false),
+            ("to-dir", true, true),
+            ("with space", true, false),
+        ];
+        if made {
+            expected.insert(2, ("bad\u{fffd}", false, false));
+        }
+        assert_eq!(names, expected);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3125,6 +3137,28 @@ mod cancellation_tests {
             ] {
                 repo.git(args).await;
             }
+            // The machine's filter drivers, such as the one git-lfs puts in
+            // CI's system config, are off here as in a repository that
+            // turns them off: an active one changes what Git changes check.
+            let machine = Command::new("git")
+                .arg("-C")
+                .arg(&repo.0)
+                .args(["config", "--name-only", "--get-regexp", r"^filter\."])
+                .output()
+                .await
+                .unwrap();
+            let names = String::from_utf8(machine.stdout).unwrap();
+            let drivers = names
+                .lines()
+                .filter_map(|key| key.strip_prefix("filter.")?.rsplit_once('.'))
+                .map(|(driver, _)| driver.to_owned())
+                .collect::<std::collections::BTreeSet<_>>();
+            for driver in drivers {
+                for (key, value) in [("clean", ""), ("process", ""), ("required", "false")] {
+                    let key = format!("filter.{driver}.{key}");
+                    repo.git(&["config", &key, value]).await;
+                }
+            }
             repo
         }
 
@@ -3364,7 +3398,7 @@ mod cancellation_tests {
                     .to_string()
                     .contains("branch, HEAD or upstream changed"),
                 "{error}"
-            )
+            );
         };
         refused(first.push(&id, &scope).await.unwrap_err());
         branch.oid = Some(commit.oid);
@@ -4509,7 +4543,10 @@ mod cancellation_tests {
                 format!("[filter \"missing\"]\n required = {required}\n"),
             )
             .unwrap();
-            std::fs::File::open(&file)
+            // Windows sets a time only through a handle that may write attributes.
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
                 .unwrap()
                 .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
                 .unwrap();
@@ -4566,7 +4603,10 @@ mod cancellation_tests {
         repo.git(&["add", "norm.txt"]).await;
         repo.git(&["commit", "-qm", "base"]).await;
         assert_eq!(repo.git(&["show", "HEAD:norm.txt"]).await, b"before\n");
-        std::fs::File::open(&file)
+        // Windows sets a time only through a handle that may write attributes.
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
             .unwrap()
             .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
             .unwrap();
@@ -5148,6 +5188,68 @@ exec git "$@"
             );
             assert!(matches!(head, Err(GitError::Unavailable(_))), "{head:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn changes_reads_ignore_user_config_and_preserve_the_index() {
+        use tauminus_app::GitChanges;
+        use tauminus_domain::{
+            ProjectId,
+            git_status::{DiffContent, DiffLineKind, DiffScope, GitFileState, RefreshTrigger},
+        };
+
+        let repo = GitTestRepo::new("changes-modified-file").await;
+        let file = repo.0.join("README.md");
+        std::fs::write(&file, "before\n").unwrap();
+        repo.git(&["add", "README.md"]).await;
+        repo.git(&["commit", "-qm", "base"]).await;
+        std::fs::write(&file, "after\n").unwrap();
+        let index = repo.0.join(".git/index");
+        let original_index = std::fs::read(&index).unwrap();
+
+        // This order file would make the diff fail if it inherited the user's config.
+        let home = repo.0.join(".git");
+        std::fs::write(
+            home.join(".gitconfig"),
+            "[diff]\n orderFile = missing-order-file\n",
+        )
+        .unwrap();
+        let mut host = ObserveGit::new("", || {});
+        host.home = Some(home);
+        let git = GitChanges::new(Arc::new(host));
+        let id = ProjectId::home();
+        let scope = repo.scope();
+        let status = git
+            .status_with_counts(&id, &scope, RefreshTrigger::Manual, true)
+            .await
+            .unwrap();
+        let [entry] = &status.status.entries[..] else {
+            panic!("expected one modified file: {:?}", status.status.entries);
+        };
+        assert_eq!(entry.path, "README.md");
+        assert_eq!(entry.state, GitFileState::Modified);
+        assert!(!entry.staged);
+
+        let diff = git
+            .diff(&id, &scope, &entry.path, DiffScope::Unstaged)
+            .await
+            .unwrap();
+        let DiffContent::Patch { hunks, .. } = diff.content else {
+            panic!("expected a patch for README.md");
+        };
+        let lines: Vec<_> = hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .map(|line| (line.kind, line.text.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (DiffLineKind::Deletion, "before"),
+                (DiffLineKind::Addition, "after")
+            ]
+        );
+        assert_eq!(std::fs::read(index).unwrap(), original_index);
     }
 
     #[tokio::test]
@@ -6021,7 +6123,7 @@ exec git "$@"
             config: PathPin::FileSnapshot {
                 path: config_path.into(),
                 id: baseline.id,
-                sha256: tauminus_app::ports::sha256_hex(&baseline.bytes),
+                sha256: sha256_hex(&baseline.bytes),
             },
             worktree_config: PathPin::Absent {
                 path: git_dir.join("config.worktree").to_str().unwrap().into(),
@@ -7935,6 +8037,44 @@ exec git "$@"
         }
     }
 
+    /// Git for Windows installs with `core.autocrlf=true`, which makes every
+    /// diff of an LF file in the working tree warn that Git would convert it.
+    #[tokio::test]
+    async fn local_git_counts_survive_a_line_ending_conversion_warning() {
+        use tauminus_domain::git_status::RefreshTrigger;
+        let repo = GitTestRepo::new("counts-autocrlf").await;
+        repo.git(&["config", "core.autocrlf", "true"]).await;
+        std::fs::write(repo.0.join("tracked.txt"), "one\n").unwrap();
+        // Only here: a global `core.safecrlf=true` would refuse this add, and in
+        // the repository's own config it would hide what the counts must handle.
+        repo.git(&["-c", "core.safecrlf=false", "add", "tracked.txt"])
+            .await;
+        repo.git(&["commit", "-qm", "baseline"]).await;
+        std::fs::write(repo.0.join("tracked.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(repo.0.join("new.txt"), "alpha\nbeta\n").unwrap();
+        let git = tauminus_app::GitChanges::new(Arc::new(LocalHost::new()));
+        let snapshot = git
+            .status_with_counts(
+                &tauminus_domain::ProjectId::home(),
+                &repo.scope(),
+                RefreshTrigger::Manual,
+                true,
+            )
+            .await
+            .unwrap();
+        let counts = |path: &str| {
+            snapshot
+                .status
+                .entries
+                .iter()
+                .find(|entry| entry.path == path)
+                .and_then(|entry| entry.stats)
+                .map(|stats| (stats.additions, stats.deletions))
+        };
+        assert_eq!(counts("tracked.txt"), Some((1, 0)));
+        assert_eq!(counts("new.txt"), Some((2, 0)));
+    }
+
     #[tokio::test]
     async fn local_git_counts_follow_status_rename_policy() {
         use tauminus_domain::git_status::{GitFileState, RefreshTrigger};
@@ -8033,7 +8173,9 @@ exec git "$@"
 
     #[tokio::test]
     async fn local_git_retains_bounded_status_and_large_tracked_patch_stats() {
-        use tauminus_domain::git_status::{DiffContent, DiffScope, RefreshTrigger};
+        use tauminus_domain::git_status::{
+            DiffContent, DiffScope, MAX_STATUS_BYTES, RefreshTrigger,
+        };
 
         let repo = GitTestRepo::new("read-caps").await;
         let git = tauminus_app::GitChanges::new(Arc::new(LocalHost::new()));
@@ -8059,12 +8201,17 @@ exec git "$@"
         };
         assert_eq!((stats.additions, stats.deletions), (80_000, 1));
 
+        // Enough long untracked paths to pass the status cap, each kept
+        // well inside macOS's 1024-byte path limit with the repository's
+        // own folder in front of it.
         let mut deep = repo.0.clone();
-        for _ in 0..16 {
+        for _ in 0..8 {
             deep.push("directory".repeat(11));
         }
         std::fs::create_dir_all(&deep).unwrap();
-        for file in 0..5400 {
+        let entry = deep.strip_prefix(&repo.0).unwrap().as_os_str().len() + "/file-00000".len();
+        let files = MAX_STATUS_BYTES / entry + 1000;
+        for file in 0..files {
             std::fs::write(deep.join(format!("file-{file:05}")), []).unwrap();
         }
         let snapshot = git
@@ -8072,7 +8219,7 @@ exec git "$@"
             .await
             .unwrap();
         assert!(snapshot.status.truncated);
-        assert!(snapshot.status.entries.len() < 5400);
+        assert!(snapshot.status.entries.len() < files);
         assert!(
             snapshot
                 .status

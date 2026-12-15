@@ -90,8 +90,12 @@ test("M4 demo follows the project session across detach, relaunch, and a tmux re
   const proposal = ui.hostTree.getByRole("treeitem", {
     name: /tmux session build, .*proposed for demo/u,
   });
+  const attachFromProposal = async () => {
+    await proposal.hover();
+    await proposal.getByRole("button", { name: "Attach tmux session build" }).click();
+  };
   await expect(proposal).toHaveAttribute("aria-level", "3");
-  await proposal.getByRole("button", { name: "Attach tmux session build" }).click();
+  await attachFromProposal();
   const build = ui.tabs.filter({ has: page.getByRole("img", { name: "tmux session on dev-box" }) });
   await expect(build).toHaveCount(1);
   await expect(page.getByText("window 0: editor")).toBeVisible();
@@ -110,7 +114,7 @@ test("M4 demo follows the project session across detach, relaunch, and a tmux re
   await ui.closeTabDialog.getByRole("button", { name: "Detach", exact: true }).click();
   await expect(build).toHaveCount(0);
   await ui.hostAction(host, "Rescan sessions");
-  await proposal.getByRole("button", { name: "Attach tmux session build" }).click();
+  await attachFromProposal();
   await expect(page.getByText("window 0: editor")).toBeVisible();
   await expect.poll(() => savedSessions(page)).toMatchObject([key]);
 
@@ -138,7 +142,7 @@ test("M4 demo follows the project session across detach, relaunch, and a tmux re
   await expect(build).toHaveCount(1);
   const oldTab = await build.getAttribute("data-tab-id");
   if (!oldTab) throw new Error("Changed tab has no ID");
-  await proposal.getByRole("button", { name: "Attach tmux session build" }).click();
+  await attachFromProposal();
   await expect(build).toHaveCount(2);
   await expect(page.getByText("window 0: editor")).toBeVisible();
   await expect(build.and(page.locator('[aria-selected="true"]'))).not.toHaveAttribute(

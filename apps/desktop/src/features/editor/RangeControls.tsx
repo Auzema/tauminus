@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { countText } from "@/design/count.ts";
 import { Select } from "@/design/Select.tsx";
 import type { EditorStore } from "./editor-store.ts";
 
@@ -128,7 +129,7 @@ export function RangeControls({
           </button>
         )}
       </form>
-      {searched && <output>{hits.length} matches</output>}
+      {searched && <output>{countText(hits.length, "match", "matches")}</output>}
       {hits.length > 0 && (
         <Select
           aria-label="Search matches"

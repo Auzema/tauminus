@@ -13,6 +13,7 @@ fn native_helper_pin(os: &str) -> Option<(String, String)> {
     let platform = match (os, arch.as_str()) {
         ("linux", "x86_64" | "aarch64") => "unknown-linux-musl",
         ("macos", "x86_64" | "aarch64") => "apple-darwin",
+        ("windows", "x86_64") => "pc-windows.exe",
         _ => return None,
     };
     let name = format!("tauminus-guard-{arch}-{platform}");

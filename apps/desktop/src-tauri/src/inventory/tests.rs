@@ -442,10 +442,9 @@ fn assigning_a_cached_session_and_removing_its_mapping_replaces_its_placement_wi
         assign(json!("home")).unwrap_err()["code"],
         "invalid_argument"
     );
-    assert!(
-        tauri::async_runtime::block_on(db.mappings())
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        tauri::async_runtime::block_on(db.mappings()).unwrap(),
+        Vec::<(String, String)>::new()
     );
 
     assert_eq!(
@@ -458,10 +457,9 @@ fn assigning_a_cached_session_and_removing_its_mapping_replaces_its_placement_wi
         json!({"kind":"project", "projectId":"target", "confirmed":true})
     );
     assign(serde_json::Value::Null).unwrap();
-    assert!(
-        tauri::async_runtime::block_on(db.mappings())
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        tauri::async_runtime::block_on(db.mappings()).unwrap(),
+        Vec::<(String, String)>::new()
     );
     assert_eq!(read()["sessions"][0]["placement"]["kind"], "unassigned");
 

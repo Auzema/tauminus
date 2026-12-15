@@ -16,6 +16,7 @@ fn releasing_azure_admission_unlocks_even_while_a_descriptor_copy_exists() {
     Book::open(dir.path()).unwrap();
 }
 
+#[cfg(unix)]
 fn ask() -> AzureAsk {
     AzureAsk {
         scope: ipc::AzureScope {

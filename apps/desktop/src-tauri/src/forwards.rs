@@ -291,6 +291,10 @@ impl From<&ServiceState> for ServiceSpec {
 /// A rule that ran or failed since the app started.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the view shows about one rule, not a state machine"
+)]
 pub(crate) struct ForwardState {
     pub(crate) host: String,
     pub(crate) rule: String,

@@ -4,7 +4,7 @@
 use super::{SecretFlowCanaries, app_with_config, call, save_password_identity};
 use serde_json::json;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tauminus_pty::transfer_recovery::LocalJournal;
 use tauri::Manager as _;
 
@@ -12,12 +12,22 @@ const REMOTE: &str = "407ad04012f2f657cb0c8e677c447a9badbdf13c6b6b32a89036cc7b44
 const DESTINATION: &str = "/srv/report";
 const ASIDE: &str = "/srv/report.tauminus-old-0000000000000001";
 
+/// Where a local replacement kept `name`'s original, in native separators:
+/// the journal records the absolute path, and Windows writes it with `\`.
+fn kept_original(config: &Path, tag: &str, name: &str) -> PathBuf {
+    config
+        .join(format!(".tauminus-replace-{tag}"))
+        .join("original")
+        .join(name)
+}
+
 fn remote(dir: &Path, original: &str, phase: &str) {
     let hex = |s: &str| {
-        s.as_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
+        s.as_bytes().iter().fold(String::new(), |mut text, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
     };
     fs::write(
         dir.join(REMOTE),
@@ -46,7 +56,7 @@ fn offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes() {
     let (app, scratch) = app_with_config("transfer-recovery-generations", |config| {
         let state = config.join("transfers");
         fs::create_dir_all(&state).unwrap();
-        let original = config.join(".tauminus-replace-abc/original/report");
+        let original = kept_original(config, "abc", "report");
         fs::create_dir_all(original.parent().unwrap()).unwrap();
         let destination = config.join("report");
         LocalJournal::begin(&state, &destination, &original).unwrap();
@@ -58,7 +68,7 @@ fn offline_recovery_reports_the_startup_generation_and_preserves_newer_bytes() {
     save_password_identity(&app, MASTER, PASSWORD);
     let config = scratch.0.join("config");
     let state = config.join("transfers");
-    let original = config.join(".tauminus-replace-abc/original/report");
+    let original = kept_original(&config, "abc", "report");
     let destination = config.join("report");
     let read = || call(&app, "transfer_recovery", json!({})).unwrap();
     assert!(read().as_array().unwrap().contains(&json!({
@@ -95,7 +105,7 @@ fn a_manual_recovery_hides_the_missing_original_while_leaving_the_occupied_desti
     let (app, scratch) = app_with_config("transfer-recovery-manual-restore", |config| {
         let state = config.join("transfers");
         for (name, tag) in [("first", "one"), ("second", "two"), ("third", "three")] {
-            let original = config.join(format!(".tauminus-replace-{tag}/original/{name}"));
+            let original = kept_original(config, tag, name);
             fs::create_dir_all(original.parent().unwrap()).unwrap();
             LocalJournal::begin(&state, &config.join(name), &original).unwrap();
             fs::write(&original, format!("{name} original")).unwrap();
@@ -110,8 +120,8 @@ fn a_manual_recovery_hides_the_missing_original_while_leaving_the_occupied_desti
     let initial = read();
     let rows = initial.as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    let first = config.join(".tauminus-replace-one/original/first");
-    let second = config.join(".tauminus-replace-two/original/second");
+    let first = kept_original(&config, "one", "first");
+    let second = kept_original(&config, "two", "second");
     let row = |original: &Path| {
         rows.iter()
             .find(|r| r["original"] == json!(original))

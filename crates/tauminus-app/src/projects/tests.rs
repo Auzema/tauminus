@@ -1683,3 +1683,31 @@ async fn a_new_path_may_keep_the_project_s_own_folder_but_not_take_another() {
         Err(PathRefusal::Projects(e)) if matches!(*e, ProjectsError::HostGone(_))
     ));
 }
+
+#[tokio::test]
+async fn the_folder_dialog_starts_only_at_a_folder_the_guarded_check_reads() {
+    let r = rig().await;
+    // A readable folder, even one that is a project already (Change path).
+    add(&r, &HostRef::Local, "/srv/api").await.unwrap();
+    assert_eq!(
+        r.projects
+            .local_start("/srv/api")
+            .await
+            .map(|p| p.as_str().to_owned()),
+        Some("/srv/api".to_owned())
+    );
+    // Missing, unreadable, relative or not a path at all: the dialog chooses.
+    assert_eq!(r.projects.local_start("/srv/gone").await, None);
+    r.folders.set(
+        &HostRef::Local,
+        "/srv/locked",
+        Err(FolderProblem::Unreadable("permission denied".into())),
+    );
+    assert_eq!(r.projects.local_start("/srv/locked").await, None);
+    assert_eq!(r.projects.local_start("relative/dir").await, None);
+    // A share is refused before the host is asked anything.
+    r.folders.windows.lock().unwrap().push(HostRef::Local);
+    let asked = r.folders.probes.load(Ordering::Relaxed);
+    assert_eq!(r.projects.local_start(r"\\server\share\code").await, None);
+    assert_eq!(r.folders.probes.load(Ordering::Relaxed), asked);
+}

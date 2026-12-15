@@ -84,9 +84,7 @@ test("a pattern that cannot be one says why before it is saved", async ({ page }
   await expect(dialog(page).getByRole("alert")).toContainText("not valid");
   await dialog(page).getByRole("button", { name: "Save" }).click();
   await expect(dialog(page).getByRole("alert").first()).toBeVisible();
-  await expect(dialog(page).getByRole("list", { name: "Highlight sets" })).not.toContainText(
-    "Broken",
-  );
+  await expect(dialog(page).getByRole("listitem").filter({ hasText: "Broken" })).toHaveCount(0);
 });
 
 async function checkRemoteOnly(page: Page) {
@@ -157,7 +155,7 @@ test("unsaved rules survive Settings navigation and Keep editing", async ({ page
   await expect(name).toHaveValue("Draft set");
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await settings.getByRole("button", { name: "Keep editing" }).click();
-  await settings.getByRole("button", { name: "Appearance", exact: true }).click();
+  await settings.getByRole("button", { name: "Appearance & preferences", exact: true }).click();
   await settings.getByRole("button", { name: "Notifications", exact: true }).click();
   await settings.getByRole("button", { name: "Settings scope" }).click();
   await page.getByRole("option", { name: "Host: prompt", exact: true }).click();

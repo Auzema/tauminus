@@ -24,6 +24,8 @@ import { fakeLayout } from "@/ipc/fake-layout.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeTriggers } from "@/ipc/fake-triggers.ts";
+import { fakeFiles } from "@/ipc/fake-files.ts";
+import type { FilesClient } from "@/ipc/files.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type {
   ForwardSpec,
@@ -1493,7 +1495,7 @@ describe("Host tools group form", () => {
   });
 });
 
-async function helperTools(settings: { user?: string } = {}) {
+async function helperTools(settings: { user?: string } = {}, files?: FilesClient) {
   const client = fakeHosts();
   await client.saveHost({ label: "prod-web", address: "10.0.0.5", tags: ["prod"], settings });
   const guard = new FakeGuard();
@@ -1503,6 +1505,7 @@ async function helperTools(settings: { user?: string } = {}) {
     hostLinks: fakeHostLinks,
     vault: fakeVault(),
     guard: () => Promise.resolve(guard),
+    ...(files ? { files } : {}),
     userAgent: "test",
     storage: undefined,
     root: document.documentElement,
@@ -1515,13 +1518,26 @@ async function helperTools(settings: { user?: string } = {}) {
   return { app, guard, shown };
 }
 
+describe("Host tools on This computer", () => {
+  it("offers Browse files, which opens SFTP", async () => {
+    const { app } = await helperTools({}, fakeFiles());
+    await render(<HostToolsDialog shell={app} initialHost={null} onClose={() => {}} />);
+    const browse = page.getByRole("button", { name: "Browse files", exact: true });
+    await expect.element(browse).toBeEnabled();
+    await browse.click();
+    await expect
+      .element(page.getByRole("button", { name: "SFTP", exact: true }))
+      .toHaveAttribute("aria-current", "page");
+  });
+});
+
 describe("Host tools guard helper", () => {
   it("offers the supervised helper an update and records the confirmed versioned destination", async () => {
     const { app, guard, shown } = await helperTools();
-    guard.setHost(shown.id, { older: "0.0.2" });
+    guard.setHost(shown.id, { older: "0.0.5" });
     await render(<HostToolsDialog shell={app} initialHost={shown.id} onClose={() => {}} />);
     const part = page.getByRole("region", { name: "Guard helper" });
-    await expect.element(part).toMatchTextContent("the host has 0.0.2");
+    await expect.element(part).toMatchTextContent("the host has 0.0.5");
     await part.getByRole("button", { name: "Update helper" }).click();
     const dialog = page.getByRole("dialog", { name: "Update guard helper on prod-web" });
     await expect.element(dialog).toMatchTextContent(HELPER_PATH);

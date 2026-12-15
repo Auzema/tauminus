@@ -4,28 +4,19 @@
 import { useEffect, useState } from "react";
 import { AgentIcon } from "@/design/BrandMark.tsx";
 import { AgentMark, Refresh } from "@/design/icons.tsx";
-import { IconButton } from "@/design/index.ts";
+import { Button } from "@/design/index.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 
 import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
 
-import { Chip, Item, Pill, SectionHead, type Tone } from "./parts.tsx";
-
-type Source = Awaited<ReturnType<AgentsClient["capabilities"]>>[number]["status"];
+type Capability = Awaited<ReturnType<AgentsClient["capabilities"]>>[number];
+type Source = Capability["status"];
 
 const SOURCE_LABEL: Record<Source, string> = {
-  hook: "Hook events",
-  osc7501: "OSC 7501",
-  screen: "Terminal screen",
-  process: "Process presence",
-};
-
-/** The better the source, the warmer the pill: events are exact, presence only says it runs. */
-const SOURCE_TONE: Record<Source, Tone> = {
-  hook: "ok",
-  osc7501: "info",
-  screen: "warn",
-  process: "off",
+  hook: "hook events",
+  osc7501: "OSC 7501 marks",
+  screen: "the terminal screen",
+  process: "process presence",
 };
 
 const agentNames: Record<string, string> = {
@@ -74,106 +65,103 @@ export function AgentInventory({
     };
   }, [agents, family]);
   const probes = inventory?.probes.filter((p) => Object.hasOwn(agentNames, p.group)) ?? [];
-  const missingNames = probes
-    .filter((p) => p.status === "notFound")
-    .map((p) => agentNames[p.group]);
-  const shown = probes.filter((p) => p.status !== "notFound");
+  const sourceOf = (name: string) => capabilities.find((row) => row.name === name);
+  // An agent with no inventory line (a custom command, or any agent before a
+  // check or when the host is offline): its status source is known without
+  // one, so it is listed on its own.
+  const probed = new Set(probes.map((probe) => agentNames[probe.group]));
+  const unprobed = capabilities.filter((row) => !probed.has(row.name));
+  // As the reference: every agent on its own line, found or not, with where it runs
+  // from and where its status comes from.
   return (
-    <section aria-label="Agent CLIs">
-      <SectionHead
-        title="Agent CLIs"
-        tip="What the last check found. Rescan checks again; it reads only, nothing is installed."
-      >
-        <IconButton
+    <section aria-label="Agent CLIs" className="tm-set-block">
+      <div className="tm-set-subhead">
+        <h3 className="tm-set-gh">Agent CLIs</h3>
+        <Button
           size="sm"
-          label="Rescan"
           icon={<Refresh />}
           disabled={busy || !online}
           {...(!online ? { reason: "The host is offline" } : {})}
           onClick={rescan}
-        />
-      </SectionHead>
+        >
+          Rescan
+        </Button>
+      </div>
       {!busy && error && (
         <p role="alert" className="tm-set-error">
           {error}
         </p>
       )}
       {!busy && !error && !probes.length && (
-        <p className="tm-set-hint">Agent CLIs have not been checked yet.</p>
+        <p className="tm-set-desc">Not checked yet. Rescan only reads; nothing is installed.</p>
       )}
-      {probes.length > 0 && (
-        <ul className="tm-set-items">
-          {shown.flatMap((probe) =>
-            probe.data.length
-              ? probe.data.map((item) => (
-                  <Item
-                    key={`${probe.group}${item.path}`}
-                    icon={<AgentIcon agent={agentNames[probe.group]} fallback={<AgentMark />} />}
-                    name={agentNames[probe.group]}
-                    chips={
-                      item.version ? (
-                        <Chip>{item.version.replace(/^[A-Za-z-]+\s+/u, "")}</Chip>
-                      ) : undefined
-                    }
-                    sub={item.path}
-                    tip={item.path}
-                    status={<Pill tone="ok">Installed</Pill>}
-                  />
-                ))
-              : [
-                  <Item
-                    key={probe.group}
-                    icon={<AgentIcon agent={agentNames[probe.group]} fallback={<AgentMark />} />}
-                    name={agentNames[probe.group]}
-                    status={
-                      <Pill
-                        tone={probe.status === "failed" ? "bad" : "off"}
-                        tip={probe.reason ?? undefined}
-                      >
-                        {probe.status === "failed" ? "Check failed" : "Not checked"}
-                      </Pill>
-                    }
-                  />,
-                ],
-          )}
-          {missingNames.length > 0 && (
-            <li className="tm-set-fold">
-              {missingNames.length === 1
-                ? `${missingNames[0]}: Not installed`
-                : `${missingNames.length} not installed (${missingNames.join(", ")})`}
+      {capabilityError && (
+        <p role="alert" className="tm-set-error">
+          Could not read agent status sources.
+        </p>
+      )}
+      {(probes.length > 0 || unprobed.length > 0) && (
+        <ul className="tm-set-agents">
+          {probes.map((probe) => {
+            const name = agentNames[probe.group] ?? probe.group;
+            const item = probe.data[0];
+            const source = sourceOf(name);
+            const state =
+              probe.status === "notFound"
+                ? { text: "Not installed", tone: "off" }
+                : probe.status === "failed"
+                  ? { text: "Check failed", tone: "bad" }
+                  : item
+                    ? { text: "Found", tone: "ok" }
+                    : { text: "Not checked", tone: "off" };
+            return (
+              <li key={probe.group}>
+                <div>
+                  <span className="tm-set-agent-name">
+                    <AgentIcon agent={name} fallback={<AgentMark />} />
+                    <strong>{name}</strong>
+                    {item?.version ? (
+                      <span className="tm-set-desc">
+                        {item.version.replace(/^[A-Za-z-]+\s+/u, "")}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span data-tone={state.tone} data-tip={probe.reason ?? undefined}>
+                    {state.text}
+                  </span>
+                </div>
+                {item?.path ? (
+                  <code className="tm-set-trunc" data-tip={item.path}>
+                    {item.path}
+                  </code>
+                ) : null}
+                {source ? <SourceLine source={source} /> : null}
+              </li>
+            );
+          })}
+          {unprobed.map((row) => (
+            <li key={row.id}>
+              <div>
+                <span className="tm-set-agent-name">
+                  <AgentIcon agent={row.name} fallback={<AgentMark />} />
+                  <strong>{row.name}</strong>
+                </span>
+              </div>
+              <SourceLine source={row} />
             </li>
-          )}
+          ))}
         </ul>
       )}
-      {agents && (
-        <section aria-label="Status sources">
-          <SectionHead
-            title="Status sources"
-            tip="Where each agent's state (working, needs input, done) comes from. Hover a source for the details."
-          />
-          {capabilityError && (
-            <p role="alert" className="tm-set-error">
-              Could not read agent status sources.
-            </p>
-          )}
-          {capabilities.length > 0 && (
-            <ul className="tm-set-items">
-              {capabilities.map((row) => (
-                <Item
-                  key={row.id}
-                  icon={<AgentIcon agent={row.name} fallback={<AgentMark />} />}
-                  name={row.name}
-                  status={
-                    <Pill tone={SOURCE_TONE[row.status]} tip={row.statusNote ?? undefined}>
-                      {SOURCE_LABEL[row.status]}
-                    </Pill>
-                  }
-                />
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
     </section>
+  );
+}
+
+/** Where an agent's status comes from, known with or without a check; the
+ * reason stays in the tooltip. */
+function SourceLine({ source }: { source: Capability }) {
+  return (
+    <p className="tm-set-desc" data-tip={source.statusNote ?? undefined}>
+      Status from {SOURCE_LABEL[source.status]}
+    </p>
   );
 }

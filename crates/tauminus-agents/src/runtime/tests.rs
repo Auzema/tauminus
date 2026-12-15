@@ -1838,7 +1838,10 @@ async fn old_watcher_cleanup_during_a_restored_start_preserves_its_lost_reply_fo
     };
     let (lost, ()) = tokio::join!(starting, retire);
     assert!(lost.is_err());
-    assert!(sessions.rows().is_empty());
+    assert_eq!(
+        sessions.rows(),
+        Vec::<tauminus_app::agents::AgentRow>::new()
+    );
     let new = sessions.watch_link(id, restored_status);
     *tmux.hold_starts.lock().unwrap() = false;
     *tmux.lose_reply.lock().unwrap() = false;

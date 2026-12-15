@@ -122,6 +122,13 @@ export function Root({
     shell.serialPicker.getSnapshot,
   );
   const [phoneTab, setPhoneTab] = useState<PhoneTab>("Terminal");
+  const showWorkspace = () => {
+    shell.tabs.closeTabLauncher(false);
+    setPhoneTab("Terminal");
+    shell.windowLayout.setNavSheet(false);
+    shell.savedWorkspaces.closeStart(false);
+    shell.focusActivePane();
+  };
   const phone = useSyncExternalStore(watchPhoneLayout, phoneLayout);
   const inspectorRequest = useSyncExternalStore(
     shell.inspectorRequests.subscribe,
@@ -279,9 +286,8 @@ export function Root({
     return undefined;
   }, [projectId, editor, phone]);
   const openPath = fileDoc?.path;
-  // A file opened is the preview tab, unless it is kept already; edited or
-  // saved, it is kept.
-  const keepIt = fileDoc !== undefined && (fileDoc.dirty || fileDoc.savedAt !== undefined);
+  const keepIt =
+    fileDoc !== undefined && (fileDoc.keepTab || fileDoc.dirty || fileDoc.savedAt !== undefined);
   useEffect(() => {
     if (projectId && openPath !== undefined)
       shell.tabs.fileTab(projectId, openPath, keepIt ? "keep" : "preview");
@@ -408,9 +414,6 @@ export function Root({
   // hold panes of other projects. O(P) per pane that renders.
   const projectOf = (pane: PaneId) =>
     active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
-  // The focused pane's project branch, for every pane in that project.
-  const branchOf = (pane: PaneId) =>
-    statusProject && projectOf(pane) === statusProject.path ? statusBranch : undefined;
   const retained = useSyncExternalStore(workspace.subscribe, workspace.getRetainedTerminals);
   const shutdownImpact = computeQuitImpact({
     tabs,
@@ -586,7 +589,14 @@ export function Root({
         }
         banner={<>{shell.migration && <MigrationBanner store={shell.migration} />}</>}
         cover={startOpen ? <Start shell={shell} /> : undefined}
-        sidebar={<HostSidebar shell={shell} inspector={inspector} editor={editor} />}
+        sidebar={
+          <HostSidebar
+            shell={shell}
+            inspector={inspector}
+            editor={editor}
+            onShowWorkspace={showWorkspace}
+          />
+        }
         rail={<Rail shell={shell} />}
       >
         {/* The work area never scrolls sideways; only the tab strip does. */}
@@ -611,8 +621,13 @@ export function Root({
           <FirstLaunchHint shell={shell} />
           <AutoInputReport store={shell.terminalInput.automaticInput} />
           {project && <MissingSpaceBanner shell={shell} project={project} />}
-          {/* One 8 px gutter with the tab strip: the first tab starts where the pane card does. */}
-          <div data-work-area className="relative min-h-0 min-w-0 flex-1 overflow-hidden px-2 pb-2">
+          {/* One 8 px gutter with the tab strip: the first tab starts where the pane card does.
+              The card reaches the status bar, as the Inspector's tree does; on a phone it
+              keeps the gutter above the input row. */}
+          <div
+            data-work-area
+            className={`relative min-h-0 min-w-0 flex-1 overflow-hidden px-2${phone ? " pb-2" : ""}`}
+          >
             {/* Under an open file the sessions keep running, out of reach of focus. */}
             <div className="contents" inert={editing && !suspended}>
               {tabs
@@ -735,7 +750,6 @@ export function Root({
                             })}
                         onSpace={shell.tabs.setWorkArea}
                         projectOf={projectOf}
-                        branchOf={branchOf}
                         onUnlockVault={(retry) => shell.hostActions.unlockVaultThen(retry)}
                         onFixRuntime={(host) => shell.hostActions.openHostSettings(host ?? null)}
                         {...(shell.sync
@@ -791,6 +805,7 @@ export function Root({
           controller={shell.settings.controller}
           client={shell.settings.client}
           hosts={settingsHosts}
+          identities={vault.identities}
           historyShell={shell}
           preflight={shell.preflight}
           agents={shell.agents}
@@ -831,6 +846,7 @@ export function Root({
           initialSnippet={hostTools.snippet}
           tunnelProject={hostTools.tunnelProject}
           onClose={() => shell.hostActions.closeHostTools()}
+          onShowWorkspace={showWorkspace}
         />
       )}
       <DeleteHostQuestion shell={shell} />
@@ -936,13 +952,19 @@ function HostSidebar({
   shell,
   inspector,
   editor,
+  onShowWorkspace,
 }: {
   shell: Workbench;
   inspector: InspectorStore | undefined;
   editor: EditorStore | undefined;
+  onShowWorkspace: () => void;
 }) {
   const { dismiss, phone } = useFrame();
   const vault = useSyncExternalStore(shell.vault.subscribe, shell.vault.getSnapshot);
+  const showAgentsRegion = useSyncExternalStore(
+    shell.settings.subscribeApp,
+    () => shell.settings.agentsRegion,
+  );
   const reason = shell.commands.unavailableReason("app.settings");
   const keymap = useKeymap(shell);
   const settingsChord = keymap.chords("app.settings")[0];
@@ -1017,6 +1039,7 @@ function HostSidebar({
         dismiss();
       }}
       onDone={dismiss}
+      onHostOpened={onShowWorkspace}
       onOpenVault={() => shell.hostActions.openVault()}
       {...(shell.sync ? { onOpenSync: () => shell.settings.open({ group: "security" }) } : {})}
       {...(shell.files ? { onFiles: (host: HostView) => shell.hostActions.openFiles(host) } : {})}
@@ -1056,7 +1079,7 @@ function HostSidebar({
         </>
       }
       onRegionOpenChange={setHostsOpen}
-      {...(agents && !phone
+      {...(agents && !phone && showAgentsRegion
         ? {
             below,
             hostsFlex: collapsed ? "1 1 0%" : `${100 - share} 1 0%`,

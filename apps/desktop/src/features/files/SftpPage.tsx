@@ -3,6 +3,7 @@
 
 import { createPortal } from "react-dom";
 import { Button } from "@/design/Button.tsx";
+import { countText } from "@/design/count.ts";
 import { ArrowLeft, ArrowRight, Info } from "@/design/icons.tsx";
 import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import { useEffect, useEffectEvent, useMemo, useState, useSyncExternalStore } from "react";
@@ -594,7 +595,7 @@ export function SftpPage({
           .map((group) => (
             <div key={group.ids[0]} className="sftp-group">
               <span className="sftp-group-text" title={group.path}>
-                {group.ids.length} items → {group.path}
+                {countText(group.ids.length, "item")} → {group.path}
               </span>
               {group.roots.length > 0 &&
                 group.ids.some((id) =>

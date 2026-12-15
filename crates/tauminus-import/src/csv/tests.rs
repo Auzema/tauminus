@@ -244,7 +244,7 @@ fn short_credential_words_respect_case_boundaries() {
         "ssh_pWd",
         "P.W.D.",
     ] {
-        assert!(super::sensitive(header), "{header}");
+        assert!(sensitive(header), "{header}");
     }
     for header in [
         "SpindleName",
@@ -255,7 +255,7 @@ fn short_credential_words_respect_case_boundaries() {
         "BackupWDir",
         "CredentialUsername",
     ] {
-        assert!(!super::sensitive(header), "{header}");
+        assert!(!sensitive(header), "{header}");
     }
 }
 

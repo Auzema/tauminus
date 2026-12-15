@@ -536,6 +536,20 @@ impl Projects {
         }
     }
 
+    /// Where the system's folder dialog may open on This computer: `path`
+    /// when it parses, names no network share and the host reads it as a
+    /// folder, checked the same guarded way as a project folder, so nothing
+    /// here makes the system contact a share. `None` lets the dialog choose.
+    pub async fn local_start(&self, path: &str) -> Option<HostPath> {
+        let family = self.folders.family(&HostRef::Local).await.ok()?;
+        let path = HostPath::parse(family, path).ok()?;
+        if path.is_network() {
+            return None;
+        }
+        self.folders.probe(&HostRef::Local, &path).await.ok()?;
+        Some(path)
+    }
+
     /// Checks a typed folder for a new project of `host`: valid for the
     /// host, not a project yet, and a folder the host lists. Nothing is
     /// saved. Local refusals come before the round trip to the host.

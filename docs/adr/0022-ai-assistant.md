@@ -113,3 +113,8 @@ record of what was built.
 Spec 9 covers coding agents, which run in the user's own terminal and are not
 this assistant. The rule that a command an agent proposes passes the prod guard
 now applies to agent tool calls ([ADR 0038](0038-agents-on-guarded-hosts.md)).
+
+Amended 2026-12-14: v0.1.0 ships without the prod guard (PR #818). Agent tool
+calls are not checked on any host, and the check returns with
+[#814](https://github.com/KKloudTarus/tauminus/issues/814). See the
+[ADR 0038 amendment](0038-agents-on-guarded-hosts.md).

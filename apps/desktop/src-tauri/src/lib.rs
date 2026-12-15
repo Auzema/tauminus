@@ -54,6 +54,7 @@ mod telnet;
 mod triggers;
 mod update;
 mod vault;
+mod windows_shells;
 mod workspaces;
 mod zmodem;
 
@@ -64,7 +65,10 @@ use tauminus_app::{
     HostBook, LocalShells, SessionConfig, SessionManager, SnippetBook, SshSessions, TriggerBook,
 };
 use tauminus_domain::{HostPath, OsFamily};
-use tauminus_pty::{LocalHost, LocalProjectFs, NativePtyLauncher, NativeShellFinder};
+use tauminus_pty::{
+    IntegratedPtyLauncher, LocalHost, LocalProjectFs, NativePtyLauncher, NativeShellFinder,
+    ShellIntegration,
+};
 use tauminus_ssh::{AgentSource, HostKeyStore, OpenSshConfig, RusshConnector, SshHostFs};
 use tauminus_store::vault::VaultFile;
 use tauminus_store::{
@@ -81,7 +85,7 @@ use tracing_subscriber::{
 macro_rules! registered_commands {
     ($registry:ident) => {
         $registry![
-            commands::session_open,
+            commands::session_open::<tauri::Wry>,
             commands::local_shells,
             device_view::device_view_list,
             device_view::device_view_capture,
@@ -188,6 +192,7 @@ macro_rules! registered_commands {
             projects::project_forge,
             projects::forge_avatar,
             projects::project_browse,
+            projects::project_choose_local_folder::<tauri::Wry>,
             projects::project_check_path,
             projects::project_connect,
             agents::agent_capabilities,
@@ -570,6 +575,12 @@ fn manage_settings<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::pat
     ));
     let registry = tauminus_domain::settings::Registry::builtin();
     let device = store.clone();
+    let inventories = store.as_ref().ok().map(|state| {
+        Arc::new(tauminus_store::preflight::StateInventory::new(Arc::clone(
+            state,
+        ))) as Arc<dyn tauminus_app::preflight::InventoryStore>
+    });
+    app.manage(preflight::InventoryCache(inventories));
     app.manage(settings::StateDb { store, notice });
     let opened = tauri::async_runtime::block_on(async {
         match device {
@@ -921,13 +932,12 @@ fn manage_host_discovery<R: tauri::Runtime>(
 ) {
     let state_db = app.state::<settings::StateDb>();
     let state_store = state_db.store.as_ref().ok();
-    let preflight = state_store.map(|state| {
+    let cache = app.state::<preflight::InventoryCache>();
+    let preflight = cache.0.as_ref().map(|inventory| {
         (
             Arc::new(tauminus_app::preflight::Preflight::new(
                 Arc::clone(access) as Arc<dyn tauminus_app::ports::HostExec>,
-                Arc::new(tauminus_store::preflight::StateInventory::new(Arc::clone(
-                    state,
-                ))),
+                Arc::clone(inventory),
                 Arc::clone(saved) as Arc<dyn tauminus_app::preflight::HostBindings>,
             )),
             Arc::clone(access) as Arc<dyn tauminus_app::ports::HostFolders>,
@@ -1062,10 +1072,12 @@ fn manage_agents<R: tauri::Runtime>(
         || Arc::new(agents::NoHelperKnown) as Arc<dyn tauminus_app::ports::HelperLocator>,
         |saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::HelperLocator>,
     );
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let helper: Arc<dyn tauminus_app::ports::HelperLocator> = Arc::new(agents::AgentHelpers {
         saved: helper,
         resources: app.path().resource_dir().ok(),
+        #[cfg(windows)]
+        native_image: std::sync::OnceLock::new(),
     });
     let sources = agents::Sources {
         process: saved.map(|saved| Arc::clone(saved) as Arc<dyn tauminus_app::ports::ProcessCheck>),
@@ -1159,6 +1171,21 @@ fn manage_clipboard_gate<R: tauri::Runtime>(app: &tauri::App<R>, sessions: Arc<S
     )));
 }
 
+/// The cloud services, and the expiry of the machines they launched.
+fn manage_cloud<R: tauri::Runtime>(app: &tauri::App<R>, config_dir: &std::path::Path) {
+    app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
+    app.manage(cloud::managed::Managed::configured(
+        config_dir.join("managed-worktree-machines"),
+    ));
+    app.manage(cloud::azure::Azure::new(
+        config_dir,
+        tauminus_cloud::Clis::new(),
+    ));
+    let machines = cloud::machines::Machines::new(config_dir, tauminus_cloud::Clis::new());
+    machines.start_expiry();
+    app.manage(machines);
+}
+
 /// Builds every adapter and use case and hands them to Tauri as state. The
 /// app and the IPC tests share it, so a command never asks for state the
 /// app does not manage.
@@ -1177,26 +1204,24 @@ pub(crate) fn install<R: tauri::Runtime>(app: &tauri::App<R>, paths: Paths) {
         .set_transfer_host(Arc::clone(&transfers) as Arc<dyn tauminus_app::ports::TransferHost>);
     app.manage(transfers);
     app.manage(zmodem::Choosing::default());
-    app.manage(cloud::Cloud::new(tauminus_cloud::Clis::new()));
-    app.manage(cloud::managed::Managed::configured(
-        config_dir.join("managed-worktree-machines"),
-    ));
-    app.manage(cloud::azure::Azure::new(
-        &config_dir,
-        tauminus_cloud::Clis::new(),
-    ));
-    let machines = cloud::machines::Machines::new(&config_dir, tauminus_cloud::Clis::new());
-    machines.start_expiry();
-    app.manage(machines);
+    manage_cloud(app, &config_dir);
     app.manage(zmodem::ReceiveRoot(
         downloads
             .or_else(|| home.as_ref().map(|home| home.join("Downloads")))
             .unwrap_or_else(|| config_dir.join("received"))
             .join("Tauminus"),
     ));
+    app.manage(windows_shells::WindowsShells::new(Arc::new(
+        NativeShellFinder,
+    )));
     app.manage(
-        LocalShells::new(Arc::new(NativePtyLauncher), Arc::clone(&sessions))
-            .with_finder(Arc::new(NativeShellFinder)),
+        LocalShells::new(
+            Arc::new(IntegratedPtyLauncher::new(ShellIntegration::new(
+                local_data_dir.join("shell-integration"),
+            ))),
+            Arc::clone(&sessions),
+        )
+        .with_finder(Arc::new(NativeShellFinder)),
     );
     app.manage(Arc::new(ssh::PromptBroker::default()));
     app.manage(clipboard::Clipboard::default());
@@ -1435,7 +1460,6 @@ fn manage_sync<R: tauri::Runtime>(
     };
     let state = sync::SyncState::new(service);
     sync::schedule(&state);
-    app.manage(lifecycle::LifecycleState::default());
     app.manage(state);
     saved
 }
@@ -1499,7 +1523,9 @@ fn init_logging() {
 pub fn run() -> anyhow::Result<()> {
     init_logging();
 
-    let app = ipc_bounds::configure(tauri::Builder::default());
+    // First, as the plugin asks: a second launch hands over to this process and
+    // exits before it opens state.db, which only one process may hold.
+    let app = ipc_bounds::configure(lifecycle::single_instance(tauri::Builder::default()));
     #[cfg(feature = "bench-terminal-trace")]
     let app = bench_echo::configure(app);
     #[cfg(all(target_os = "linux", feature = "bench-session-load"))]
@@ -1515,6 +1541,15 @@ pub fn run() -> anyhow::Result<()> {
         .setup(|app| {
             ipc_bounds::attach(app.handle());
             let paths = resolve_paths(app)?;
+            // Before anything in the data folder is opened: another desktop
+            // session of this account can run a Tauminus the single-instance
+            // plugin cannot reach.
+            if !lifecycle::take_data_folder(app.handle(), &paths.config_dir) {
+                return Ok(());
+            }
+            // Only now: a page is what reaches the app's state, so a launch
+            // refused above has none.
+            lifecycle::open_main_window(app)?;
             let update_staging = paths.local_data_dir.join("updates");
             let updates = app.state::<update::Updates>();
             updates.set_staging_dir(update_staging.clone());
@@ -1529,7 +1564,6 @@ pub fn run() -> anyhow::Result<()> {
                 .set_show(Box::new(move |title, body, sound| {
                     notices::activity::native(&notifier, &title, &body, sound)
                         .show()
-                        .map(|_| ())
                         .map_err(|e| e.to_string())
                 }));
             if let Some(window) = app.get_webview_window("main") {

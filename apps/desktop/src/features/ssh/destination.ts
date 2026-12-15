@@ -15,8 +15,54 @@ export function isUserName(text: string): boolean {
   return USER.test(text) && !text.startsWith("-");
 }
 
-const HOST_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const IPV6 = /^[0-9A-Fa-f:.]+$/;
+
+/**
+ * As the backend's `HostName::parse` takes a new name: an IPv6 literal, or
+ * labels of letters, digits, `-` and `_` joined by dots. O(n).
+ */
+export function isHostName(host: string): boolean {
+  if (host === "" || host.length > 253) return false;
+  if (host.includes(":")) return isIpv6(host);
+  if (!/^[\w.-]+$/.test(host)) return false;
+  return host
+    .replace(/\.+$/, "")
+    .split(".")
+    .every((label) => label !== "" && label.length <= 63 && !/^-|-$/.test(label));
+}
+
+const HEX_GROUP = /^[\dA-Fa-f]{1,4}$/;
+const OCTET = /^(0|[1-9]\d{0,2})$/;
+
+/** An IPv4 address as the standard library reads one: four octets, no leading zero. */
+function isIpv4(text: string): boolean {
+  const octets = text.split(".");
+  return octets.length === 4 && octets.every((o) => OCTET.test(o) && Number(o) <= 255);
+}
+
+/** An IP address as Rust's `IpAddr::from_str` reads one, with no brackets or zone. O(n). */
+export function isIpAddress(text: string): boolean {
+  return text.includes(":") ? isIpv6(text) : isIpv4(text);
+}
+
+/**
+ * An IPv6 literal as the standard library reads one: eight groups, or
+ * fewer around a single `::`, the last two maybe an IPv4 address. No zone
+ * (`%eth0`): `%` starts a `ProxyCommand` token. O(n).
+ */
+function isIpv6(text: string): boolean {
+  let groups = text;
+  const v4 = /^(.*:)([^:]*\.[^:]*)$/.exec(text);
+  if (v4) {
+    if (!isIpv4(v4[2] ?? "")) return false;
+    groups = `${v4[1] ?? ""}0:0`;
+  }
+  const halves = groups.split("::");
+  if (halves.length > 2) return false;
+  const all = halves.flatMap((half) => (half === "" ? [] : half.split(":")));
+  if (!all.every((group) => HEX_GROUP.test(group))) return false;
+  return halves.length === 2 ? all.length <= 7 : all.length === 8;
+}
 
 /**
  * Parses an `ssh` destination: `host`, `user@host`, `user@host:port`,
@@ -57,7 +103,7 @@ export function parseDestination(input: string, defaultPort = 22): Parsed<Endpoi
       const colon = rest.indexOf(":");
       host = colon >= 0 ? rest.slice(0, colon) : rest;
       portText = colon >= 0 ? rest.slice(colon + 1) : undefined;
-      if (!validHostName(host)) return fail(`"${host}" is not a valid host name`);
+      if (!isHostName(host)) return fail(`"${host}" is not a valid host name`);
     }
   }
 
@@ -86,14 +132,6 @@ export function formatEndpoint({ user, host, port }: EndpointSpec): string {
   const shownHost = host.includes(":") ? `[${host}]` : host;
   const base = user ? `${user}@${shownHost}` : shownHost;
   return port === 22 ? base : `${base}:${port}`;
-}
-
-function validHostName(host: string): boolean {
-  return (
-    host.length > 0 &&
-    host.length <= 253 &&
-    host.split(".").every((label) => HOST_LABEL.test(label))
-  );
 }
 
 function parsePort(text: string): number | undefined {

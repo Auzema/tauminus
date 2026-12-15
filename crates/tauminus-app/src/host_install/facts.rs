@@ -91,13 +91,19 @@ tl() {
 # `resolve PATH` sets `RES` to the canonical path of PATH, with no link left in it: `readlink -f`, and
 # `realpath` when there is no `readlink -f`. It is the one resolver of the facts read and of every
 # guard (the privileged `PATH`, the tools, the manager), so a host with only `realpath` answers the
-# same at the plan and at each write. It fails when neither answers. Only one newline, the one the
-# tool adds, is taken off the end.
+# same at the plan and at each write. It fails when neither answers. `readlink` is asked for no
+# newline at all (`-n`): a BSD one adds its newline only when the path does not already end in one,
+# so taking one off could take the name's own. `realpath` always adds exactly one, which is taken
+# off. The answer counts only when it is the very file that was asked about (`-ef`).
 resolve() {
-  _rv=$(tl readlink -f -- "$1" 2>/dev/null && printf x) ||
+  if _rv=$(tl readlink -n -f -- "$1" 2>/dev/null && printf x); then
+    _rv=${_rv%x}
+  else
     _rv=$(tl realpath -- "$1" 2>/dev/null && printf x) || return 1
-  _rv=${_rv%x}
-  case "$_rv" in *"$NL") _rv=${_rv%"$NL"};; esac
+    _rv=${_rv%x}
+    case "$_rv" in *"$NL") _rv=${_rv%"$NL"};; *) return 1;; esac
+  fi
+  [ "$_rv" -ef "$1" ] || return 1
   RES=$_rv
 }
 # `closed` and `lsclosed` succeed when `$1` is `$U`'s and closed to a group and to anyone: the first
@@ -171,9 +177,10 @@ pathalias_ok() {
     _h=$((_h + 1))
     [ "$_h" -le 8 ] || return 1
     case "${_p%/*}" in "$T"|"") ;; *) chain "${_p%/*}" || return 1;; esac
-    _t=$(tl readlink -- "$_p" 2>/dev/null && printf x) || return 1
+    # The target exactly as the link holds it: no newline asked for, none taken off (see
+    # `resolve`).
+    _t=$(tl readlink -n -- "$_p" 2>/dev/null && printf x) || return 1
     _t=${_t%x}
-    case "$_t" in *"$NL") _t=${_t%"$NL"};; esac
     case "$_t" in ""|*[[:cntrl:]]*) return 1;; esac
     case "$_t" in "$T"/*) _p=$_t;; /*) _p=$T$_t;; *) _p=${_p%/*}/$_t;; esac
   done
@@ -2019,6 +2026,17 @@ mod tests {
         );
     }
 
+    /// The machine's own copy of `tool`, from the read's fixed directories: where a system keeps it
+    /// differs (macOS has `realpath` in `/bin`, and `md5sum` and `sha256sum` in `/sbin`).
+    #[cfg(unix)]
+    fn system_tool(tool: &str) -> std::path::PathBuf {
+        ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            .iter()
+            .map(|d| std::path::Path::new(d).join(tool))
+            .find(|p| p.exists())
+            .unwrap_or_else(|| panic!("{tool} is missing on this machine"))
+    }
+
     /// Runs the real scripts against stub programs, with only the stubs and a few plain tools
     /// on `PATH`. Nothing here reads or changes the machine's own package database.
     #[cfg(unix)]
@@ -2034,7 +2052,10 @@ mod tests {
         fn new(name: &str) -> Self {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let dir = std::env::temp_dir().join(format!(
+            // The read resolves each directory and keeps it only under the root prefix, so the
+            // sandbox is under the canonical temporary directory: macOS's is below the `/var`
+            // link.
+            let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
                 "tauminus-facts-{}-{unique}-{name}",
                 std::process::id()
             ));
@@ -2044,7 +2065,6 @@ mod tests {
             std::fs::create_dir_all(dir.join("home")).unwrap();
             for tool in [
                 "id",
-                "uname",
                 "grep",
                 "awk",
                 "cut",
@@ -2059,15 +2079,14 @@ mod tests {
                 "rm",
                 "env",
             ] {
-                let found = ["/usr/bin", "/bin"]
-                    .iter()
-                    .map(|d| std::path::Path::new(d).join(tool))
-                    .find(|p| p.exists())
-                    .unwrap_or_else(|| panic!("{tool} is missing on this machine"));
                 // A copy, not a link: the read takes a tool only as a real file in a fixed place.
-                std::fs::copy(found, dir.join("bt/bin").join(tool)).unwrap();
+                std::fs::copy(system_tool(tool), dir.join("bt/bin").join(tool)).unwrap();
             }
-            Self { dir, fixed: false }
+            let box_ = Self { dir, fixed: false };
+            // The hosts the tests model are Linux whatever machine runs them: the read takes the
+            // system from `uname -s`, and a test of another system stubs its own.
+            box_.stub("uname", "echo Linux");
+            box_
         }
 
         /// A sandbox whose tools are in the fixed system directories of the script, as on a host:
@@ -2114,6 +2133,11 @@ mod tests {
             self.run_with(script, &[])
         }
 
+        /// Where the pid of the script a run started is.
+        fn pid_file(&self) -> std::path::PathBuf {
+            self.dir.join("script.pid")
+        }
+
         #[expect(
             clippy::disallowed_methods,
             reason = "a test runs a fixed script once, with no async runtime to block"
@@ -2129,8 +2153,13 @@ mod tests {
             if !self.fixed {
                 script = script.replacen(BOOT_DIRS, "BD='/bt/bin'", 1);
             }
+            // A wrapper writes its pid where a `ps` stub reads it (`pid_file`) and puts the
+            // script in its place, which keeps that pid: a stub lists the check that runs it
+            // without asking the system about processes.
             let out = std::process::Command::new("/bin/sh")
                 .arg("-c")
+                .arg(r#"printf '%s\n' "$$" > "$0"; exec /bin/sh -c "$@""#)
+                .arg(self.pid_file())
                 .arg(script)
                 .args(args)
                 .env_clear()
@@ -3056,10 +3085,15 @@ mod tests {
     #[test]
     fn a_privileged_step_runs_no_command_of_its_own_as_root() {
         // `md5sum` stands for a file only root can read: it refuses unless `sudo` ran it.
-        let real = ["/usr/bin/md5sum", "/bin/md5sum"]
-            .into_iter()
-            .find(|p| std::path::Path::new(p).exists())
-            .unwrap();
+        let real = [
+            "/usr/bin/md5sum",
+            "/bin/md5sum",
+            "/usr/sbin/md5sum",
+            "/sbin/md5sum",
+        ]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap();
         let build = |name: &str, root_only: bool| {
             let b = Sandbox::new(name);
             b.stub("ran", "echo ran");
@@ -3573,17 +3607,22 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         vec!["tauminus", "tok", programs, first, second]
     }
 
+    #[cfg(unix)]
     const STEP: &str = "0123456789abcdef0123456789abcdef";
 
-    /// What a `ps` stub starts with: the pid of the check that runs it. The stub walks up through
-    /// the parents that run the same shell as itself (the shells the check's `$(...)` and function
-    /// call put in between) and stops at the last one: the check. Its parent is the test.
-    const ME_DEF: &str = r#"A="$*"; ME=$PPID; n=0; while [ "$n" -lt 8 ]; do { read -r s < /proc/$ME/stat; } 2>/dev/null; s=${s##*) }; set -- $s; up=${2:-}; [ -n "$up" ] && [ /proc/$up/exe -ef /proc/$$/exe ] || break; ME=$up; n=$((n+1)); done; "#;
+    /// What a `ps` stub starts with: its words in `A`, and in `ME` the pid of the check that runs
+    /// it, which the sandbox wrote down when it started the check. The shells the check's `$(...)`
+    /// and function call put in between are not the check, and no system has to say which
+    /// process is whose parent (macOS has no `/proc`).
+    #[cfg(unix)]
+    fn me_def(box_: &Sandbox) -> String {
+        format!(r#"A="$*"; read -r ME < '{}'; "#, box_.pid_file().display())
+    }
 
     /// A `ps` for the token check. The headerless `pid ppid args` listing is `procs` (one row per
-    /// element, each `pid ppid args`) and, when `own` is set, the row of the process that runs the
-    /// stub's parent: the check itself. The owner listing is `owners`. `cut` cuts every command line
-    /// at that many bytes, as a `BusyBox` `ps` does at 2048.
+    /// element, each `pid ppid args`) and, when `own` is set, the row of the check that runs the
+    /// stub. The owner listing is `owners`. `cut` cuts every command line at that many bytes, as a
+    /// `BusyBox` `ps` does at 2048.
     #[cfg(unix)]
     fn ps_procs(box_: &Sandbox, owners: &str, procs: &[&str], own: bool, cut: Option<usize>) {
         let mut rows = String::new();
@@ -3595,10 +3634,11 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         }
         let cut = cut.map_or_else(String::new, |n| format!(" | cut -c1-{n}"));
         let owners = owners.replace('\n', "\\n");
+        let me = me_def(box_);
         box_.stub(
             "ps",
             &format!(
-                "{ME_DEF}case \"$A\" in *args=*) {{ {rows} }}{cut};; *user=*) printf '{owners}\\n';; *) exit 1;; esac"
+                "{me}case \"$A\" in *args=*) {{ {rows} }}{cut};; *user=*) printf '{owners}\\n';; *) exit 1;; esac"
             ),
         );
     }
@@ -3748,12 +3788,13 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         // above the check holds the slot.
         let line = format!("20 1 sh -c LOADER tauminus-step-{STEP} words");
         let b = Sandbox::new("above");
-        // The stub's parent is the check, pid P; the row of the process above it is `20` with the
-        // check as its child: the parent chain is declared with the check's row naming 20.
+        let me = me_def(&b);
+        // The check is pid ME; the row of the process above it is `20` with the check as its
+        // child: the parent chain is declared with the check's row naming 20.
         b.stub(
             "ps",
             &format!(
-                "{ME_DEF}case \"$A\" in *args=*) printf '%s\\n' '1 0 /sbin/init' '{line}'; printf '%s\\n' \"$ME 20 sh -c LOADER tauminus tok\";; *user=*) printf 'root 1 init\\n';; *) exit 1;; esac"
+                "{me}case \"$A\" in *args=*) printf '%s\\n' '1 0 /sbin/init' '{line}'; printf '%s\\n' \"$ME 20 sh -c LOADER tauminus tok\";; *user=*) printf 'root 1 init\\n';; *) exit 1;; esac"
             ),
         );
         assert_eq!(
@@ -3762,10 +3803,11 @@ case "$query" in --available) echo '{available}';; --upgrades) echo '{upgrades}'
         );
         // The check's own row, with the whole token on it, is left out by pid too.
         let b = Sandbox::new("own");
+        let me = me_def(&b);
         b.stub(
             "ps",
             &format!(
-                "{ME_DEF}case \"$A\" in *args=*) printf '%s\\n' '1 0 /sbin/init'; printf '%s\\n' \"$ME 1 sh -c LOADER tauminus-step-{STEP}\";; *user=*) printf 'root 1 init\\n';; *) exit 1;; esac"
+                "{me}case \"$A\" in *args=*) printf '%s\\n' '1 0 /sbin/init'; printf '%s\\n' \"$ME 1 sh -c LOADER tauminus-step-{STEP}\";; *user=*) printf 'root 1 init\\n';; *) exit 1;; esac"
             ),
         );
         assert_eq!(
@@ -5729,7 +5771,7 @@ query"#;
                 std::fs::remove_file(tools.join("readlink")).unwrap();
             }
             if realpath {
-                std::fs::copy("/usr/bin/realpath", tools.join("realpath")).unwrap();
+                std::fs::copy(system_tool("realpath"), tools.join("realpath")).unwrap();
             }
             let facts = read_of(&box_);
             assert!(facts.bootstrap_ok, "{name}");
@@ -5879,11 +5921,23 @@ query"#;
         let box_ = Sandbox::new("realpath-only");
         place(&box_, "/usr/bin/apt-get", 0o755, 0o755);
         std::fs::remove_file(box_.dir.join("bt/bin/readlink")).unwrap();
-        box_.stub("realpath", "exec /bin/readlink -f \"$@\"");
+        box_.stub(
+            "realpath",
+            &format!("exec '{}' -f \"$@\"", system_tool("readlink").display()),
+        );
         assert_eq!(
             read_of(&box_).managers,
             vec![(PackageManager::Apt, "/usr/bin/apt-get".to_owned())]
         );
+        // A `realpath` adds one newline, which is taken off: one that adds none is not read, as
+        // the last character of its answer could be the name's own.
+        box_.stub(
+            "realpath",
+            &format!("exec '{}' -n -f \"$@\"", system_tool("readlink").display()),
+        );
+        let facts = read_of(&box_);
+        assert_eq!(facts.managers, Vec::new());
+        assert!(!facts.bootstrap_ok);
     }
 
     #[cfg(unix)]
@@ -5937,20 +5991,41 @@ query"#;
         assert_eq!(facts.untrusted, Vec::new());
     }
 
+    /// A `readlink` that prints as a BSD one does: with `-n` no newline, else a newline after the
+    /// answer only when the answer does not already end in one. It is the host's own `readlink`
+    /// asked for no newline.
+    #[cfg(unix)]
+    fn bsd_readlink(box_: &Sandbox) {
+        box_.stub(
+            "readlink",
+            &format!(
+                "n=''; for a in \"$@\"; do [ \"$a\" = -n ] && n=1; done\nout=$('{}' -n \"$@\" && printf x) || exit 1\nout=${{out%x}}\nnl='\n'\ncase \"$n:$out\" in 1:*|*\"$nl\") printf '%s' \"$out\";; *) printf '%s\\n' \"$out\";; esac",
+                system_tool("readlink").display()
+            ),
+        );
+    }
+
     /// A link in /sbin to a file whose NAME has a control character in it, beside a clean sibling.
     /// A substitution that drops trailing newlines would read the first as the sibling and check
-    /// and run the wrong file.
+    /// and run the wrong file. So would a BSD `readlink`, which prints a name that ends in a newline
+    /// with no newline after it, so that taking one off takes the name's own.
     #[cfg(unix)]
     #[test]
     fn a_target_whose_name_holds_a_control_character_is_refused_and_its_sibling_never_used() {
-        for odd in [
+        for (odd, bsd) in [
             "apk-real\n",
             "apk\nreal",
             "apk\treal",
             "apk\u{1b}[31mreal",
             "apk-real\u{7f}",
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|odd| [(odd, false), (odd, true)])
+        {
             let box_ = Sandbox::new("odd-target");
+            if bsd {
+                bsd_readlink(&box_);
+            }
             // The clean sibling the stripped name would be taken for, and the odd target.
             place(&box_, "/usr/sbin/apk-real", 0o755, 0o755);
             let target = box_.dir.join("usr/sbin").join(odd);
@@ -5962,12 +6037,16 @@ query"#;
             std::fs::create_dir_all(box_.dir.join("sbin")).unwrap();
             std::os::unix::fs::symlink(&target, box_.dir.join("sbin/apk")).unwrap();
             let facts = read_of(&box_);
-            assert_eq!(facts.managers, Vec::new(), "{odd:?}");
-            assert_eq!(facts.untrusted, vec![PackageManager::Apk], "{odd:?}");
+            assert_eq!(facts.managers, Vec::new(), "{odd:?} bsd {bsd}");
+            assert_eq!(
+                facts.untrusted,
+                vec![PackageManager::Apk],
+                "{odd:?} bsd {bsd}"
+            );
             assert_eq!(
                 decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
                 Refusal::UntrustedProgram,
-                "{odd:?}"
+                "{odd:?} bsd {bsd}"
             );
         }
         // A normal name still plans.
@@ -5983,6 +6062,38 @@ query"#;
             read_of(&box_).managers,
             vec![(PackageManager::Apk, "/usr/sbin/apk-real".to_owned())]
         );
+    }
+
+    /// `/bin` is a link to a link whose name ends in a newline, which passes through a directory
+    /// others can write; beside it, the name without the newline is a closed link to the same
+    /// directory. A hop read as that sibling would skip the writable directory and still end at
+    /// the same place: the host is refused whichever `readlink` it has.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_hop_whose_target_ends_in_a_newline_is_refused_whichever_readlink_the_host_has() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        for bsd in [false, true] {
+            let box_ = Sandbox::fixed("hop-newline");
+            if bsd {
+                bsd_readlink(&box_);
+            }
+            place(&box_, "/usr/bin/apt-get", 0o755, 0o755);
+            let writable = box_.dir.join("w");
+            std::fs::create_dir_all(&writable).unwrap();
+            std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o777)).unwrap();
+            symlink(box_.dir.join("usr/bin"), box_.dir.join("w/x")).unwrap();
+            symlink(box_.dir.join("usr/bin"), box_.dir.join("a")).unwrap();
+            symlink(box_.dir.join("w/x"), box_.dir.join("a\n")).unwrap();
+            symlink(box_.dir.join("a\n"), box_.dir.join("bin")).unwrap();
+            let facts = read_of(&box_);
+            assert!(!facts.bootstrap_ok, "bsd {bsd}");
+            assert_eq!(facts.priv_path, None, "bsd {bsd}");
+            assert_eq!(
+                decide(&facts, InstallRuntime::Tmux, false).unwrap_err(),
+                Refusal::UntrustedProgram,
+                "bsd {bsd}"
+            );
+        }
     }
 
     /// No script captures a path the resolver prints through a bare substitution, which drops the

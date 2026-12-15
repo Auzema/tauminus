@@ -41,7 +41,7 @@ test("M7 saves README, includes it, sends its line note to the chosen agent, and
   const options = settings(page);
   await options.openFromAppMenu();
   await options.group("Agents & sessions");
-  await options.choose("Default runtime", "Plain PTY");
+  await options.choose("Default runtime", "Plain terminal");
   await options.group("Terminal");
   await options.dialog.getByRole("button", { name: "Settings scope" }).click();
   await page.getByRole("option", { name: /dev-box/ }).click();

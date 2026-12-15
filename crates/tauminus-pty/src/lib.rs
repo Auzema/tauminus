@@ -23,6 +23,7 @@
 #[cfg(unix)]
 mod bundled_helper;
 mod foreground;
+mod integration;
 mod local_fs;
 #[cfg(unix)]
 pub use bundled_helper::verified_bundled_helper;
@@ -58,6 +59,7 @@ const INPUT_QUEUE: usize = 64;
 /// still in the PTY before reporting the exit.
 const EXIT_DRAIN: Duration = Duration::from_millis(200);
 
+pub use integration::ShellIntegration;
 pub use local_fs::{
     LocalCopyStage, LocalProjectFs, TransferDirectory, create_download_stage,
     local_replacement_supported, move_local_exclusive, publish_download_replacement,
@@ -81,7 +83,7 @@ impl PtyLauncher for NativePtyLauncher {
         shell: &LocalShell,
         size: TerminalSize,
     ) -> Result<TerminalStream, LaunchError> {
-        Self::launch_native(shell, size, |_| Ok(()))
+        spawn(command_for(shell), shell, size, |_| Ok(()))
     }
 }
 
@@ -98,123 +100,8 @@ impl NativePtyLauncher {
         size: TerminalSize,
         check: impl FnOnce(Option<u32>) -> io::Result<()>,
     ) -> Result<TerminalStream, LaunchError> {
-        Self::launch_native(shell, size, |child| check(child.process_id()))
-    }
-
-    fn launch_native(
-        shell: &LocalShell,
-        size: TerminalSize,
-        before_writer: impl FnOnce(&dyn portable_pty::Child) -> io::Result<()>,
-    ) -> Result<TerminalStream, LaunchError> {
-        let command = command_for(shell);
-        #[cfg(windows)]
-        check_cmd_working_directory(&command)?;
-        let program = command.get_argv().first().map_or_else(
-            || "default shell".to_owned(),
-            |p| p.to_string_lossy().into_owned(),
-        );
-        let launch_error = |source: io::Error| LaunchError::Spawn {
-            program: program.clone(),
-            source,
-        };
-
-        let pty_error = |error| launch_error(io::Error::other(error));
-        let pair = native_pty_system()
-            .openpty(pty_size(size))
-            .map_err(pty_error)?;
-        let reader = pair.master.try_clone_reader().map_err(pty_error)?;
-        let readiness = PtyReadiness::new(&*pair.master);
-        let writer = pair.master.take_writer().map_err(pty_error)?;
-        let master = Arc::new(Mutex::new(pair.master));
-        let guard = Arc::new(process::ProcessGuard::default());
-        let (reaped, child_reaped) = tokio::sync::watch::channel(false);
-        let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
-        let (input_tx, input_rx) = mpsc::channel(INPUT_QUEUE);
-        let (reader_done_tx, reader_done_rx) = std_mpsc::channel::<()>();
-        let reader_events = events_tx.clone();
-        let to_waiter = start_waiter(Arc::clone(&guard), reaped, reader_done_rx, events_tx)
-            .map_err(launch_error)?;
-
-        let child = pair.slave.spawn_command(command).map_err(|error| {
-            // The OS rejects a vanished cwd at spawn. Distinguish it from
-            // an unavailable executable so the pane can offer a new folder.
-            if let Some(path) = &shell.cwd
-                && let Err(source) = std::fs::read_dir(path)
-            {
-                return LaunchError::FolderUnavailable {
-                    path: path.clone(),
-                    source,
-                };
-            }
-            pty_error(error)
-        })?;
-        // The child holds its own copy of the slave side. Closing ours lets the
-        // reader see EOF when the child exits.
-        drop(pair.slave);
-
-        #[cfg(unix)]
-        let shell_pid = child.process_id().and_then(|id| i32::try_from(id).ok());
-        #[cfg(windows)]
-        let shell_pid = child.process_id();
-        let start_io = || -> io::Result<()> {
-            let read_ready = readiness.clone();
-            before_writer(child.as_ref())?;
-            let writer_master = Arc::clone(&master);
-            thread::Builder::new()
-                .name("pty-writer".into())
-                .spawn(move || write_loop(&writer_master, writer, input_rx, &readiness))?;
-            // Start the reader last so a thread-start failure always drops its output pipe clone.
-            thread::Builder::new()
-                .name("pty-reader".into())
-                .spawn(move || read_loop(reader, &reader_events, reader_done_tx, &read_ready))?;
-            Ok(())
-        };
-        let killer = Mutex::new(child.clone_killer());
-        let started = match start_io() {
-            Err(error) => Err((error, child)),
-            Ok(()) => to_waiter.send(child).map_err(|unsent| {
-                (
-                    io::Error::other("The PTY waiter stopped before taking the child."),
-                    unsent.0,
-                )
-            }),
-        };
-        if let Err((source, mut child)) = started {
-            drop(input_tx);
-            drop(events_rx);
-            // The launcher still owns the unreaped child. No waiter can release its PID here.
-            #[cfg(unix)]
-            process::signal_groups(
-                master
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .process_group_leader(),
-                shell_pid,
-                process::Ending::Kill,
-            );
-            return Err(match process::stop_starting_child(child.as_mut()) {
-                Ok(()) => launch_error(source),
-                Err(cleanup) => {
-                    // The waiter retains ownership of a child whose exit the OS could not confirm.
-                    let _ = to_waiter.send(child);
-                    LaunchError::Io(io::Error::other(format!(
-                        "Failed to start {program}: {source}. Could not confirm child exit: {cleanup}"
-                    )))
-                }
-            });
-        }
-        Ok(TerminalStream {
-            input: input_tx,
-            events: events_rx,
-            terminator: Box::new(PtyTerminator {
-                guard,
-                child_reaped,
-                killer,
-                #[cfg(any(unix, windows))]
-                shell_pid,
-                #[cfg(unix)]
-                master,
-            }),
+        spawn(command_for(shell), shell, size, |child| {
+            check(child.process_id())
         })
     }
 }
@@ -237,6 +124,164 @@ fn start_waiter(
             }
         })?;
     Ok(send)
+}
+
+/// Launches local shells as [`NativePtyLauncher`] does, and sets a shell
+/// that asks for it up with [`ShellIntegration`]. A shell the integration
+/// cannot set up starts as asked.
+#[derive(Debug, Clone)]
+pub struct IntegratedPtyLauncher {
+    integration: Arc<ShellIntegration>,
+}
+
+impl IntegratedPtyLauncher {
+    #[must_use]
+    pub fn new(integration: ShellIntegration) -> Self {
+        Self {
+            integration: Arc::new(integration),
+        }
+    }
+}
+
+impl PtyLauncher for IntegratedPtyLauncher {
+    fn launch(
+        &self,
+        shell: &LocalShell,
+        size: TerminalSize,
+    ) -> Result<TerminalStream, LaunchError> {
+        let integrated = shell
+            .integration
+            .then(|| self.integration.apply(shell))
+            .flatten();
+        spawn(
+            command_for(integrated.as_ref().unwrap_or(shell)),
+            shell,
+            size,
+            |_| Ok(()),
+        )
+    }
+}
+
+/// Starts `command`, which runs `shell`, on a new PTY. `before_writer` runs
+/// once the child has started, before the I/O threads; a test uses it to fail
+/// that step.
+fn spawn(
+    command: CommandBuilder,
+    shell: &LocalShell,
+    size: TerminalSize,
+    before_writer: impl FnOnce(&dyn portable_pty::Child) -> io::Result<()>,
+) -> Result<TerminalStream, LaunchError> {
+    #[cfg(windows)]
+    check_cmd_working_directory(&command)?;
+    #[cfg(windows)]
+    let_programs_take_ctrl_c();
+    let program = command.get_argv().first().map_or_else(
+        || "default shell".to_owned(),
+        |p| p.to_string_lossy().into_owned(),
+    );
+    let launch_error = |source: io::Error| LaunchError::Spawn {
+        program: program.clone(),
+        source,
+    };
+
+    let pty_error = |error| launch_error(io::Error::other(error));
+    let pair = native_pty_system()
+        .openpty(pty_size(size))
+        .map_err(pty_error)?;
+    let reader = pair.master.try_clone_reader().map_err(pty_error)?;
+    let readiness = PtyReadiness::new(&*pair.master);
+    let writer = pair.master.take_writer().map_err(pty_error)?;
+    let master = Arc::new(Mutex::new(pair.master));
+    let guard = Arc::new(process::ProcessGuard::default());
+    let (reaped, child_reaped) = tokio::sync::watch::channel(false);
+    let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
+    let (input_tx, input_rx) = mpsc::channel(INPUT_QUEUE);
+    let (reader_done_tx, reader_done_rx) = std_mpsc::channel::<()>();
+    let reader_events = events_tx.clone();
+    let to_waiter = start_waiter(Arc::clone(&guard), reaped, reader_done_rx, events_tx)
+        .map_err(launch_error)?;
+
+    let child = pair.slave.spawn_command(command).map_err(|error| {
+        // The OS rejects a vanished cwd at spawn. Distinguish it from
+        // an unavailable executable so the pane can offer a new folder.
+        if let Some(path) = &shell.cwd
+            && let Err(source) = std::fs::read_dir(path)
+        {
+            return LaunchError::FolderUnavailable {
+                path: path.clone(),
+                source,
+            };
+        }
+        pty_error(error)
+    })?;
+    // The child holds its own copy of the slave side. Closing ours lets the
+    // reader see EOF when the child exits.
+    drop(pair.slave);
+
+    #[cfg(unix)]
+    let shell_pid = child.process_id().and_then(|id| i32::try_from(id).ok());
+    #[cfg(windows)]
+    let shell_pid = child.process_id();
+    let start_io = || -> io::Result<()> {
+        let read_ready = readiness.clone();
+        before_writer(child.as_ref())?;
+        let writer_master = Arc::clone(&master);
+        thread::Builder::new()
+            .name("pty-writer".into())
+            .spawn(move || write_loop(&writer_master, writer, input_rx, &readiness))?;
+        // Start the reader last so a thread-start failure always drops its output pipe clone.
+        thread::Builder::new()
+            .name("pty-reader".into())
+            .spawn(move || read_loop(reader, &reader_events, reader_done_tx, &read_ready))?;
+        Ok(())
+    };
+    let killer = Mutex::new(child.clone_killer());
+    let started = match start_io() {
+        Err(error) => Err((error, child)),
+        Ok(()) => to_waiter.send(child).map_err(|unsent| {
+            (
+                io::Error::other("The PTY waiter stopped before taking the child."),
+                unsent.0,
+            )
+        }),
+    };
+    if let Err((source, mut child)) = started {
+        drop(input_tx);
+        drop(events_rx);
+        // The launcher still owns the unreaped child. No waiter can release its PID here.
+        #[cfg(unix)]
+        process::signal_groups(
+            master
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .process_group_leader(),
+            shell_pid,
+            process::Ending::Kill,
+        );
+        return Err(match process::stop_starting_child(child.as_mut()) {
+            Ok(()) => launch_error(source),
+            Err(cleanup) => {
+                // The waiter retains ownership of a child whose exit the OS could not confirm.
+                let _ = to_waiter.send(child);
+                LaunchError::Io(io::Error::other(format!(
+                    "Failed to start {program}: {source}. Could not confirm child exit: {cleanup}"
+                )))
+            }
+        });
+    }
+    Ok(TerminalStream {
+        input: input_tx,
+        events: events_rx,
+        terminator: Box::new(PtyTerminator {
+            guard,
+            child_reaped,
+            killer,
+            #[cfg(any(unix, windows))]
+            shell_pid,
+            #[cfg(unix)]
+            master,
+        }),
+    })
 }
 
 /// Ends the shell the way closing a terminal window does.
@@ -386,6 +431,11 @@ fn command_for(shell: &LocalShell) -> CommandBuilder {
     };
     if let Some(cwd) = &shell.cwd {
         command.cwd(cwd);
+        // MSYS2's and Cygwin's /etc/profile change to HOME unless told the
+        // shell starts where it was asked; Git for Windows' stays anyway.
+        if cfg!(windows) && shell.program.as_deref().is_some_and(is_posix_port) {
+            command.env("CHERE_INVOKING", "1");
+        }
     }
     remove_launcher_environment(&mut command);
     command.env("TERM", "xterm-256color");
@@ -396,7 +446,40 @@ fn command_for(shell: &LocalShell) -> CommandBuilder {
     command
 }
 
-/// Even when CreateProcessW accepts a UNC cwd, cmd.exe silently changes to
+/// A Windows build of a POSIX shell (Git Bash, MSYS2, Cygwin), by its file
+/// name.
+fn is_posix_port(program: &str) -> bool {
+    let name = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    matches!(name.as_str(), "bash.exe" | "zsh.exe" | "fish.exe")
+}
+
+/// A process inherits whether its parent ignores Ctrl+C. The app's own
+/// parent may ignore it (a launcher started with `CREATE_NEW_PROCESS_GROUP`
+/// does), and every shell and program in a terminal would then ignore the
+/// Ctrl+C its `ConPTY` raises. The app handles no console Ctrl+C of its own,
+/// so it stops ignoring it before each shell starts; the call is idempotent.
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "SetConsoleCtrlHandler has no safe binding in the dependency tree"
+)]
+fn let_programs_take_ctrl_c() {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // SAFETY: a null handler with FALSE only clears this process's
+    // ignore-Ctrl+C flag; no callback is registered.
+    if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+        warn!(
+            error = %io::Error::last_os_error(),
+            "programs in a terminal may ignore Ctrl+C"
+        );
+    }
+}
+
+/// Even when `CreateProcessW` accepts a UNC cwd, cmd.exe silently changes to
 /// the Windows directory. Other shells, including PowerShell, can retain it.
 #[cfg(windows)]
 fn check_cmd_working_directory(command: &CommandBuilder) -> Result<(), LaunchError> {
@@ -621,6 +704,10 @@ impl PtyReadiness {
     }
 
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only the pty-reader and pty-writer threads wait here, never an async worker"
+    )]
     fn wait(&self, writing: bool) -> io::Result<()> {
         if writing && self.immediate {
             // A synchronous PIPE_NOWAIT write returns zero when its buffer is full.
@@ -700,3 +787,15 @@ fn write_input(
 
 #[cfg(test)]
 mod tests;
+
+/// Whether a test fixture whose name is not UTF-8 was made. APFS and HFS+
+/// refuse such a name with `EILSEQ`, so no local file on macOS has one and
+/// the test checks the rest without it. Any other failure fails the test.
+#[cfg(all(test, unix))]
+fn made_non_utf8(result: io::Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) if error.raw_os_error() == Some(nix::libc::EILSEQ) => false,
+        Err(error) => panic!("{error}"),
+    }
+}

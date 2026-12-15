@@ -65,6 +65,7 @@ import {
   authMethod,
   emptyForm,
   failureOf,
+  formEdited,
   identitiesFor,
   importedCommand,
   limitsOf,
@@ -83,6 +84,8 @@ import {
   withChoice,
   withIdentity,
   withIdentityUser,
+  withOwnPort,
+  withOwnUser,
 } from "./add-host.ts";
 import { leftMessage } from "./add-host-environment.ts";
 import { type AddedHost, useEnvironmentSteps } from "./AddHostEnvironment.tsx";
@@ -134,6 +137,8 @@ interface AddHostDialogProps {
   onVerified?: () => void;
   /** Return to the picker with the new saved host selected. */
   onSaved?: (id: string) => void;
+  /** Reveal the new terminal after the wizard closes. */
+  onOpened?: () => void;
   inHostTools?: boolean;
   phone?: boolean;
   /** The mode a new host's dialog opens in; Create connection when absent. */
@@ -150,6 +155,7 @@ export function AddHostDialog({
   mode: opening = "create",
   onClose,
   onSaved,
+  onOpened,
   inHostTools = false,
   phone = false,
 }: AddHostDialogProps) {
@@ -219,7 +225,10 @@ export function AddHostDialog({
       setFailure(undefined);
       setStep("connection");
     },
-    onDone: () => (added && onSaved ? onSaved(added.id) : onClose()),
+    onDone: () => {
+      onClose();
+      onOpened?.();
+    },
   });
   const [advanced, setAdvanced] = useState(
     () => form.jump !== "" || form.options !== "" || importedCommand(host) !== undefined,
@@ -311,7 +320,7 @@ export function AddHostDialog({
   };
 
   const ask =
-    (mine: number): PromptHandler =>
+    (mine: number, from: "connection" | "ready"): PromptHandler =>
     (prompt, withdrawn) =>
       new Promise<AnswerSpec>((resolve) => {
         if (mine !== attempt.current) {
@@ -325,7 +334,7 @@ export function AddHostDialog({
         };
         open.current = respond;
         withdrawn?.addEventListener("abort", () => respond(CANCEL), { once: true });
-        if (prompt.kind === "unknownHostKey") {
+        if (from === "connection" && prompt.kind === "unknownHostKey") {
           setBusy(undefined);
           setVerify({ kind: "new", prompt, answer: respond });
           setStep("verify");
@@ -372,7 +381,7 @@ export function AddHostDialog({
     if (continuing && id !== undefined && mine === attempt.current) {
       setSavedId(id);
       setVerify(undefined);
-      setAdded({ id, label: name, target: checkAs });
+      setAdded({ id, label: name, target: checkAs, onPrompt: ask(mine, "ready") });
       return;
     }
     if (mine === attempt.current) {
@@ -409,7 +418,7 @@ export function AddHostDialog({
     sending(replace !== null);
     try {
       const result = await shell.hosts
-        .test(hostInput, limitsOf(form), replace, ask(mine))
+        .test(hostInput, limitsOf(form), replace, ask(mine, "connection"))
         .finally(() => sending(false));
       if (mine !== attempt.current) return;
       if (result.kind === "hostKeyChanged") {
@@ -589,7 +598,7 @@ export function AddHostDialog({
     );
   }
 
-  const dirty = !added && edited(form, initial);
+  const dirty = !added && formEdited(form, initial);
   const savingImport = sshConfig.saving || fileOrCloud.saving;
   // The modes are offered on Connection, before anything was tried, and
   // never for a saved host (spec 4.4: the switch shows on step 1 only).
@@ -1089,7 +1098,10 @@ function ConnectionStep({
                 {...(inherits?.port == null && login && { placeholder: String(login.port) })}
                 value={form.port}
                 onBlur={touch("port")}
-                onChange={(e) => set({ port: e.target.value })}
+                onChange={(e) => {
+                  const port = e.target.value;
+                  setForm((f) => withOwnPort(f, port));
+                }}
               />
             )}
           </Field>
@@ -1110,7 +1122,10 @@ function ConnectionStep({
                 {...(inherits && inherits.user == null && login && { placeholder: login.user })}
                 value={form.user}
                 onBlur={touch("user")}
-                onChange={(e) => set({ user: e.target.value })}
+                onChange={(e) => {
+                  const user = e.target.value;
+                  setForm((f) => withOwnUser(f, user));
+                }}
               />
             )}
           </Field>
@@ -1348,12 +1363,6 @@ function signsHint(signs: SignsAs | undefined): string | undefined {
   const who = signs.inherited ? `${signs.name}, which this host inherits,` : signs.name;
   if (signs.locked) return `${who} is in the locked vault: a user it names signs in instead`;
   return signs.user === undefined ? undefined : `${who} signs in as ${signs.user}`;
-}
-
-/** Whether any field of the Connection form differs from how it opened. */
-function edited(form: HostForm, initial: HostForm) {
-  const was = new Map(Object.entries(initial));
-  return Object.entries(form).some(([field, value]) => was.get(field) !== value);
 }
 
 function Fieldset({

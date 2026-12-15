@@ -23,7 +23,14 @@ import { SessionCommandError } from "@/ipc/sessions.ts";
 
 // The editor chunk's shape; its code arrives with `import()` below.
 import type * as Chunk from "./codemirror.ts";
-import { type Indent, type Language, PLAIN, detectIndent, languageOf } from "./languages.ts";
+import {
+  type Indent,
+  type Language,
+  PLAIN,
+  detectIndent,
+  effectiveIndent,
+  languageOf,
+} from "./languages.ts";
 import { AUTO_SAVE_DELAY_MS, autoSave, saveAsNameError } from "./save-state.ts";
 import { linkScroll, sourceScroll } from "./scroll-sync.ts";
 
@@ -46,6 +53,8 @@ export interface OpenRequest {
   readonly download?: () => Promise<void>;
   readonly openInTerminal?: () => void | Promise<void>;
   readonly path: string;
+  /** A tree gesture opened this tab. Its first click previews and its second click keeps. */
+  readonly keepTab?: boolean;
 }
 
 type DocBody =
@@ -62,7 +71,7 @@ type DocBody =
       readonly encodingProvisional?: boolean;
       readonly displayedFrom?: number;
       readonly displayedTo?: number;
-      readonly indent: Indent;
+      readonly detectedIndent: Indent;
       /** Absent for a large file shown in part, whose bytes are not decoded by the backend. */
       readonly encoding?: string;
       readonly bom: boolean;
@@ -83,6 +92,7 @@ export interface EditorDoc {
   readonly projectName: string;
   readonly host: string;
   readonly path: string;
+  readonly keepTab: boolean;
   readonly language: Language;
   readonly body: DocBody;
   /** The text differs from what was opened or last saved. */
@@ -139,10 +149,14 @@ export interface EditorSnapshot {
    * Unsaved text is about to go: the document's project, and the path that
    * would open in its place, or none when the editor would close.
    */
-  readonly asking?: { readonly projectId: string; readonly next?: string } | undefined;
+  readonly asking?:
+    | { readonly projectId: string; readonly next?: string; readonly fromPreviewClick?: boolean }
+    | undefined;
   readonly navigators: ReadonlyMap<string, Navigator>;
   /** Whether long lines soft wrap: the setting, or Alt+Z since it last changed. */
   readonly wrap: boolean;
+  /** Spaces per indent level. When unset, each file uses its detected indent. */
+  readonly indentWidth: number | undefined;
   /** How each file kind with a preview shows: its source, both side by side, or the preview. */
   readonly views: Readonly<Record<PreviewKind, DocumentView>>;
 }
@@ -422,13 +436,15 @@ export class EditorStore {
     this.#load = load;
     this.#autoSave = options.autoSave ?? (() => false);
     this.#display = options.display ?? (() => ({ wrap: false, indent: undefined }));
-    this.#lastSetting = this.#display().wrap;
+    const { wrap, indent } = this.#display();
+    this.#lastSetting = wrap;
     this.#lastWrap = this.#lastSetting;
     this.#storage = options.storage;
     this.#snapshot = {
       docs: new Map(),
       navigators: new Map(),
       wrap: this.#lastWrap,
+      indentWidth: indent,
       views: storedViews(this.#storage),
     };
     this.#hostManual = options.hostManual ?? (() => undefined);
@@ -466,15 +482,29 @@ export class EditorStore {
    * its wait without another edit.
    */
   #refresh(): void {
-    const setting = this.#display().wrap;
+    const { wrap: setting, indent } = this.#display();
     if (setting !== this.#lastSetting) {
       // A changed setting is the newer choice: it replaces Alt+Z's.
       this.#lastSetting = setting;
       this.#wrapOverride = undefined;
     }
     this.#applyWrap();
+    this.#applyIndent(indent);
     if (this.#withPolicy(this.#snapshot.docs) !== this.#snapshot.docs) this.#set({});
     for (const projectId of this.#snapshot.docs.keys()) this.#waitIfDue(projectId);
+  }
+
+  #applyIndent(width: number | undefined): void {
+    if (width === this.#snapshot.indentWidth) return;
+    this.#set({ indentWidth: width });
+    if (this.#states.size === 0) return;
+    void this.#editor?.then((cm) => {
+      if (width !== this.#snapshot.indentWidth) return;
+      for (const [projectId, { body }] of this.#snapshot.docs) {
+        if (body.kind === "text")
+          this.#apply(projectId, cm.indentEffect(effectiveIndent(body.detectedIndent, width)));
+      }
+    });
   }
 
   /** The wrap every document should have now. */
@@ -604,6 +634,7 @@ export class EditorStore {
     this.#waiting.delete(request.projectId);
     this.#focus.add(request.projectId);
     if (current?.path === request.path) {
+      if (request.keepTab && !current.keepTab) this.#doc(request.projectId, { keepTab: true });
       this.#views.get(request.projectId)?.focus();
       return;
     }
@@ -619,7 +650,13 @@ export class EditorStore {
     }
     if (current?.dirty) {
       this.#next.set(request.projectId, request);
-      this.#set({ asking: { projectId: request.projectId, next: request.path } });
+      this.#set({
+        asking: {
+          projectId: request.projectId,
+          next: request.path,
+          fromPreviewClick: request.keepTab === false,
+        },
+      });
       return;
     }
     this.#replace(request);
@@ -635,6 +672,7 @@ export class EditorStore {
       projectName: request.projectName,
       host: request.host,
       path,
+      keepTab: request.keepTab ?? false,
       language: languageOf(path),
       body: { kind: "loading" },
       ...(savedAt !== undefined && { savedAt }),
@@ -703,7 +741,7 @@ export class EditorStore {
           rangeVersion: version,
           displayedFrom: range.from,
           displayedTo: range.to,
-          indent: this.#indent(text, language.id),
+          detectedIndent: detectIndent(text, language.id),
           bom: file.bom !== "none",
           mixed: false,
         };
@@ -715,7 +753,7 @@ export class EditorStore {
         body = {
           kind: "text",
           ...(readOnly ? { readOnly } : {}),
-          indent: this.#indent(text, language.id),
+          detectedIndent: detectIndent(text, language.id),
           encoding: file.encoding,
           bom: file.bom,
           lineEnding: file.lineEnding,
@@ -726,7 +764,7 @@ export class EditorStore {
         text,
         label: `Edit ${path}`,
         readOnly: body.readOnly !== undefined,
-        indent: body.indent,
+        indent: effectiveIndent(body.detectedIndent, this.#snapshot.indentWidth),
         wrap: this.#wrapNow(),
         toggleWrap: this.toggleWrap,
         save: () => {
@@ -798,9 +836,9 @@ export class EditorStore {
     preview?: HTMLElement,
     focusOnAttach = false,
   ): () => void {
-    const state = this.#states.get(projectId);
+    const generation = this.#snapshot.docs.get(projectId)?.generation;
     const editor = this.#editor;
-    if (!state || !editor) return () => {};
+    if (generation === undefined || !editor) return () => {};
     let view: EditorView | undefined;
     let detached = false;
     let previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -815,14 +853,20 @@ export class EditorStore {
       }, 120);
     };
     void editor.then((cm) => {
-      if (detached || this.#states.get(projectId) !== state) return;
+      const state = this.#states.get(projectId);
+      if (detached || !state || this.#snapshot.docs.get(projectId)?.generation !== generation)
+        return;
       view = cm.mountView(parent, state, (shown, transactions) => {
         this.#states.set(projectId, shown.state);
         if (transactions.some((tr) => tr.docChanged)) {
           this.#changed(projectId, cm, shown.state);
           updatePreview();
         }
-        if (transactions.some((tr) => tr.docChanged || tr.selection))
+        if (
+          transactions.some(
+            (tr) => tr.docChanged || tr.selection || tr.startState.tabSize !== tr.state.tabSize,
+          )
+        )
           caret(cm.caretOf(shown.state));
       });
       this.#views.set(projectId, view);
@@ -940,11 +984,6 @@ export class EditorStore {
     );
   }
 
-  #indent(text: string, language: Language["id"]): Indent {
-    const width = this.#display().indent;
-    return width === undefined ? detectIndent(text, language) : { tabs: false, width };
-  }
-
   #displayWindow(
     doc: EditorDoc,
     window: RangeWindow,
@@ -967,7 +1006,7 @@ export class EditorStore {
       text,
       label: "Edit " + doc.path,
       readOnly: true,
-      indent: doc.body.indent,
+      indent: effectiveIndent(doc.body.detectedIndent, this.#snapshot.indentWidth),
       wrap: this.#wrapNow(),
       toggleWrap: this.toggleWrap,
       save: () => {},
@@ -1263,8 +1302,11 @@ export class EditorStore {
       if (!current()) return;
       this.#reloads.delete(projectId);
       this.#stopComparing(projectId);
+      const detectedIndent = detectIndent(text, languageOf(doc.path).id);
       const state = this.#replaceText(projectId, cm.replaceAll, text);
       if (state) this.#saved.set(projectId, state.doc);
+      if (this.#snapshot.indentWidth === undefined)
+        this.#apply(projectId, cm.indentEffect(detectedIndent));
       this.#baselines.set(projectId, baselineOf(file.entry, file.sha256));
       this.#cancel(projectId);
       this.#doc(
@@ -1272,6 +1314,7 @@ export class EditorStore {
         {
           body: {
             ...body,
+            detectedIndent,
             encoding: file.encoding,
             bom: file.bom,
             lineEnding: file.lineEnding,
@@ -1591,6 +1634,11 @@ export class EditorStore {
     }
     this.#remove(projectId);
     return "closed";
+  }
+
+  keepPendingTab(projectId: string): void {
+    const next = this.#next.get(projectId);
+    if (next?.keepTab === false) this.#next.set(projectId, { ...next, keepTab: true });
   }
 
   #drop(projectId: string): void {

@@ -2645,14 +2645,89 @@ async fn status_counts_reject_a_changed_host_scope_during_optional_reads() {
 }
 
 #[tokio::test]
+async fn status_counts_accept_only_complete_worktree_conversion_warnings() {
+    let path = "-it's [new]";
+    let tracked = format!("1 .M N... 100644 100644 100644 {OLD_HEAD} {OLD_HEAD} {path}\0");
+    let untracked = format!("? {path}\0");
+    let counts = format!("2\t0\t{path}\0");
+    let lf = format!(
+        "warning: in the working copy of '{path}', LF will be replaced by CRLF the next time Git touches it\n"
+    );
+    let crlf = lf.replace("LF will be replaced by CRLF", "CRLF will be replaced by LF");
+    // A full stderr buffer can end on a complete line and still omit an error.
+    let capped = lf.replace(path, &"a".repeat(MAX_STATUS_BYTES - lf.len() + path.len()));
+    let many = lf.repeat(MAX_STDERR_BYTES / lf.len() + 1);
+    for record in [tracked, untracked] {
+        for (stderr, code, truncated, stopped_at_cap, counted) in [
+            (lf.clone(), 0, false, false, true),
+            (many.clone(), 0, false, false, true),
+            (
+                format!("{crlf}{lf}").replace('\n', "\r\n"),
+                0,
+                false,
+                false,
+                true,
+            ),
+            (
+                format!("{lf}error: could not read file\n"),
+                0,
+                false,
+                false,
+                false,
+            ),
+            (format!("warning: unknown\n{lf}"), 0, false, false, false),
+            (lf.trim_end().to_owned(), 0, false, false, false),
+            (lf.replace("will be", "might be"), 0, false, false, false),
+            (lf.replace(path, ""), 0, false, false, false),
+            (
+                format!(
+                    "{lf}warning: exhaustive rename detection was skipped due to too many files.\n"
+                ),
+                0,
+                false,
+                false,
+                record.starts_with('1'),
+            ),
+            (capped.clone(), 0, false, false, false),
+            (lf.clone(), 1, false, false, false),
+            (lf.clone(), 0, true, false, false),
+            (lf.clone(), 0, false, true, false),
+        ] {
+            let mut diff = output(code, counts.as_bytes(), stderr.as_bytes());
+            diff.truncated = truncated;
+            diff.stopped_at_cap = stopped_at_cap;
+            let (exec, git, id, scope) = setup([("status", ok(record.as_bytes())), ("diff", diff)]);
+            let snapshot = git
+                .status_with_counts(&id, &scope, RefreshTrigger::Manual, true)
+                .await
+                .unwrap();
+            if counted {
+                let calls = exec.calls.lock().unwrap();
+                let diff = calls.iter().find(|req| command(req).1 == "diff").unwrap();
+                assert!(diff.max_stderr >= stderr.len());
+            }
+            assert_eq!(
+                snapshot.status.entries[0]
+                    .stats
+                    .map(|s| (s.additions, s.deletions)),
+                counted.then_some((2, 0)),
+                "{record:?}, {stderr:?}, code={code}, truncated={truncated}, stopped_at_cap={stopped_at_cap}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn status_counts_accept_only_complete_rename_limit_diagnostics() {
     let warning = "warning: exhaustive rename detection was skipped due to too many files.";
     let hint = "warning: you may want to set your diff.renameLimit variable to at least 2 and retry the command.";
+    let conversion = "warning: in the working copy of 'notes.txt', LF will be replaced by CRLF the next time Git touches it";
     let record = format!("1 M. N... 100644 100644 100644 {OLD_HEAD} {OLD_HEAD} notes.txt\0");
     for (diagnostics, code, truncated, known) in [
         (format!("{warning}\n"), 0, false, true),
         (format!("{warning}\n{hint}\n"), 0, false, true),
         (format!("{warning}\r\n{hint}\r\n"), 0, false, true),
+        (format!("{conversion}\n{warning}\n{hint}\n"), 0, false, true),
         (format!("{hint}\n"), 0, false, false),
         (
             format!("{warning}\nwarning: something else\n"),

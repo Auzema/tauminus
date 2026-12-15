@@ -108,18 +108,17 @@ async fn project_shell_starts_in_its_saved_folder() {
     assert_eq!(code, Some(0), "{output}");
     assert!(output.lines().any(|line| line == folder), "{output}");
 
+    // A missing folder is refused at connect, before the interactive shell runs.
     let missing = client.scratch.path("missing project");
     target.session.folder = Some(HostPath::parse_stored(missing.to_str().unwrap()).unwrap());
-    let mut stream = client
+    let result = client
         .connector
         .connect(&target, SIZE(), prompter(&ScriptedPrompter::new(vec![])))
         .await
-        .unwrap();
-    let (output, code) = collect(&mut stream).await;
-    assert_eq!(code, Some(1), "{output}");
+        .map(|_| ());
     assert!(
-        output.contains("Could not open the project folder"),
-        "{output}"
+        matches!(result, Err(ConnectError::FolderUnavailable(_))),
+        "{result:?}"
     );
 }
 
@@ -2163,9 +2162,12 @@ impl PrivateTmux {
             inner.push(' ');
             inner.push_str(arg);
         }
+        // The terminal `script` gives is named here: a test run may have no
+        // TERM, as in a CI step, and tmux attaches to no unknown terminal.
         std::process::Command::new("script")
             .args(["-qec", &inner, "/dev/null"])
             .env_remove("TMUX")
+            .env("TERM", "xterm-256color")
             .env("TMUX_TMPDIR", &self.sockets)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
@@ -2737,11 +2739,11 @@ async fn phase_hostile_folder(rig: &AttachRig) {
         .unwrap();
     let listing = String::from_utf8(output.stdout).unwrap();
     assert!(
-        // tmux writes a `$` of the path as `\$` when it lists it.
-        listing.contains(&format!(
-            "shared {}",
-            hostile.display().to_string().replace('$', "\\$")
-        )),
+        // tmux 3.4 writes a `$` of the path as `\$` when it lists it; 3.2,
+        // 3.3 and 3.5 write it as it is. The path has no backslash.
+        listing
+            .replace("\\$", "$")
+            .contains(&format!("shared {}", hostile.display())),
         "{listing}"
     );
     let with_semicolon = rig.create("semi", "/tmp/a;").await;
@@ -3095,6 +3097,10 @@ async fn sftp_snapshot_metadata_tells_missing_from_present_without_following_lin
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one interrupted staged upload, then its finish on a new connection"
+)]
 async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is_interrupted() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use tauminus_app::ports::{TransferProgress, Upload};
@@ -3208,7 +3214,7 @@ async fn a_staged_directory_finishes_on_a_new_connection_after_a_child_upload_is
 
 #[tokio::test]
 async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_times() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
     let Some(sshd_bin) = sshd_binary() else {
         return;
     };
@@ -3244,7 +3250,6 @@ async fn an_sftp_only_account_copies_read_only_and_writable_folders_with_final_t
         .await
         .unwrap();
     let sftp = connection.open_sftp().await.unwrap();
-    use std::os::unix::fs::MetadataExt as _;
     for (mode, landing) in [
         (0o555, &home),
         (0o755, &home),

@@ -5,6 +5,7 @@ import { type FormEvent, type ReactNode, useEffect, useState, useSyncExternalSto
 
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
+import { countText } from "@/design/count.ts";
 import { SyncMark } from "@/design/icons.tsx";
 import { Card, Pill } from "@/features/settings-dialog/parts.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -98,11 +99,8 @@ export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSett
       )}
       {!setup ? (
         <p className="opacity-70">Reading the sync settings…</p>
-      ) : setup.kind === "locked" ? (
-        <p className="tm-set-hint">
-          {noVault ? "Create the vault to set up sync." : "Unlock the vault to set up or run sync."}
-        </p>
-      ) : setup.kind === "off" ? (
+      ) : // Locked: the card's status says what is missing, and its button opens the vault.
+      setup.kind === "locked" ? null : setup.kind === "off" ? (
         <fieldset disabled={saving}>
           <SetUp store={store} />
         </fieldset>
@@ -650,7 +648,7 @@ function Reviews({
           {review.startup !== "" && (
             <>
               <p className="text-xs opacity-70">
-                Typed into each new shell ({review.startup.split("\r").length - 1} lines):
+                {`Typed into each new shell (${countText(review.startup.split("\r").length - 1, "line")}):`}
               </p>
               <pre className="mb-2 max-h-40 overflow-auto rounded bg-surface-1 p-2 font-mono text-xs whitespace-pre-wrap">
                 {visible(review.startup)}

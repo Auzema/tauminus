@@ -12,8 +12,8 @@ its WebGL glyph atlas. Light is the default, `.dark` and `.light` force a
 theme, and with neither class the system preference decides. The dark theme
 is a neutral grey scale with no hue: the window is darkest, then the rail
 (header, sidebar, tab strip, Inspector, status bar), then panes and popovers.
-The work area sits on the window color, and each pane is a rounded card inside
-an 8 px margin.
+The work area sits on the window color, and each pane is a rounded card with an
+8 px margin at its sides and above it; on the desktop it reaches the status bar.
 
 | Token | Use |
 |---|---|
@@ -71,7 +71,7 @@ and `--tm-ease`, so `transition-*` utilities follow `data-motion` too. A
 component uses a color through `var(--tm-*)`; a named color, a hex or a color
 function in a declaration, a custom property or a gradient fails the guard.
 
-Four tests guard this file. `src/app/theme-contrast.test.ts` checks the WCAG
+The design checks cover tokens, bundled assets and browser behaviour. `src/app/theme-contrast.test.ts` checks the WCAG
 contrast of every text token, status color, syntax color and ANSI color, and
 that the two copies of each theme match. `src/design/design-rules.test.ts`
 fails when another stylesheet writes a color or when a stylesheet or
@@ -112,7 +112,7 @@ the theme. A system, CLI or forge without a mark keeps its generic icon.
 
 | Primitive | Behaviour |
 |---|---|
-| `Dialog` | Sizes `sm` 440, `md` 540, `lg` 900, `palette` 600. Focus goes to `data-autofocus` (or a child that took it with `autoFocus`), then the first field, then the primary button. Tab wraps and closing returns focus to the opener, or to the main landmark when the opener is gone. With `dirty`, Escape and Close ask Keep editing or Discard inside the same dialog, and so does a press on the scrim, which exists only above 640 px of width and 560 px of height (below that the dialog is full screen). Further presses outside leave the question open. With `destructive`, focus lands on Cancel and Enter is ignored for 300 ms after the dialog opens. A `description` is linked with `aria-describedby`. Under 640 px of width or 560 px of height it is full screen. Only the innermost layer takes Tab and Escape, also when focus fell to the page body, and an input method that is composing keeps its keys. While a layer is open, global shortcuts do not run (`layerOpen()` in `design/focus.ts`). |
+| `Dialog` | Sizes `sm` 440, `md` 540, `lg` 900, `palette` 600. Focus goes to `data-autofocus` (or a child that took it with `autoFocus`), then the first field, then the primary button. Tab wraps and closing returns focus to the opener, or to the main landmark when the opener is gone. With `dirty`, Escape and Close ask Keep editing or Discard inside the same dialog, and so does a press on the visible scrim. Further presses outside leave the question open. With `destructive`, focus lands on Cancel and Enter is ignored for 300 ms after the dialog opens. A `description` is linked with `aria-describedby`. Only the innermost layer takes Tab and Escape, also when focus fell to the page body, and an input method that is composing keeps its keys. While a layer is open, global shortcuts do not run (`layerOpen()` in `design/focus.ts`). |
 | `Sheet` | Edge panel over a scrim with the same focus rules. Not a dialog: a `Dialog` goes full screen on a small window. |
 | `Select` | App-drawn listbox. Up and Down wrap, Home and End jump, Enter and Space pick, Escape closes without a change, letters type ahead, disabled options are skipped. |
 | `Menu`, `useMenu` | Right-click opens at the pointer; Shift+F10, the Menu key and a button open under the row. Arrows wrap. An unavailable item stays, shows its reason next to its hint, and the same button toggles the menu. A menu with no available item takes focus itself so Escape still closes it. A heading starts a named group up to the next heading or separator, and a `head` above the items describes the menu. With `focusDisabled` the arrows, Home and End stop on unavailable items too, starting on the first item, so each reason is read (24-R4). |
@@ -134,14 +134,6 @@ clamp the box 8 px inside the window (`design/position.ts`).
 - Search and filter fields and chips are a tinted fill (`--tm-fill`) with no
   outline; focus darkens their edge. Form fields in dialogs keep their
   outline.
-- Command input: a strip of one fixed height under a shell pane's terminal,
-  so the grid does not resize per command. Chips are 22 px, 12 px text,
-  `--tm-fill`, transparent border, no fill change on hover. The field is the
-  terminal's mono 13 px / 1.6 with no border. Shell colours: keywords
-  `--tm-syn-kw`, commands `--tm-green`, strings `--tm-syn-str`, variables
-  `--tm-amber`, numbers `--tm-syn-num`, comments `--tm-syn-com` italic,
-  operators and flags `--tm-text2`. Extra lines grow upward over the
-  terminal on its background.
 - Command block hover: a radius-8 tint of text at 3% over the block's rows;
   a 22 px `--tm-elev` bar on the block's first row, right-aligned, 12 px
   `--tm-dim` text, failed exit in `--tm-red`, 22 px icon buttons. Only its
@@ -176,17 +168,17 @@ clamp the box 8 px inside the window (`design/position.ts`).
   at most 54 px; a longer name ends in an ellipsis, and the button's name
   and tooltip keep it whole.
 
-- The phone layout applies when the window is under 760 px wide, or under
-  500 px high on a coarse pointer (a phone in landscape). The stylesheet still
-  switches at 640 px today; the phone layout issue (plan id `M10-02`) moves it
-  to this rule.
-- At a viewport width of 640 px or less, or a height of 560 px or less,
-  `primitives.css` makes `Dialog` full screen with the Close button at the top.
-  Use `Sheet` for an edge panel.
+- `app/phone-layout.ts` and the `phone.css` import in `app/styles.css` use
+  the same rule. The phone frame applies below 760 px wide, or below 500 px
+  high when the primary pointer is coarse.
+- `Dialog` uses its own container. Below 640 px wide or 560 px high it fills
+  the container and shows Back in the header. At 640 × 560 px it still shows
+  Close. Use `Sheet` for an edge panel.
 - On a coarse pointer, buttons, icon buttons, and fields grow to 40 px.
 - Hover-only actions also show on `pointer-coarse`, since touch has no hover.
-- No `backdrop-filter` and no `filter`. On Linux the webview often composites
-  in software, and every such effect costs a repaint over the terminal.
+- Avoid filters over the terminal. On Linux the webview often composites in
+  software. Keep brightness changes local to the control being pressed or
+  hovered.
 - A busy state may show a spinner: a mark of 16 px or less that rotates with
   `transform` only, on a control outside the terminal surface, and only while
   the work runs. It never sits over or inside a terminal pane. Under reduced

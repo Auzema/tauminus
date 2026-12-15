@@ -122,14 +122,18 @@ export function HighlightSettings({
   );
 
   return (
-    <section aria-label="Highlights and triggers" className="tm-set-rows">
-      <h3>Highlights and triggers</h3>
+    <section aria-label="Highlights and triggers" className="tm-hl">
       {hostId === undefined ? (
         <>
-          <div>
+          {/* As the reference's action rows: what it is in one line, its button at the right. */}
+          <div className="tm-hl-head">
+            <div>
+              <h3 className="tm-set-label">Highlights and triggers</h3>
+              <p className="tm-set-desc">Colour or act on what a pattern matches in a terminal.</p>
+            </div>
             <button
               type="button"
-              className={BUTTON}
+              className="tm-btn tm-btn-secondary"
               onClick={() => leaveEditor(() => setDraft(draftFor()))}
             >
               New set
@@ -153,26 +157,22 @@ export function HighlightSettings({
               onCancel={() => leaveEditor(() => setDraft(undefined))}
             />
           )}
-          {state.loaded && state.sets.length === 0 && !draft && (
-            <p className="opacity-70">
-              No highlight sets yet. A set colours what its patterns match in a terminal; attach it
-              to hosts and groups in their settings, or apply it to every session here.
-            </p>
+          {state.sets.length > 0 && (
+            <ul aria-label="Highlight sets" className="tm-hl-sets">
+              {state.sets.map((set) => (
+                <SetRow
+                  key={set.id}
+                  id={set.id}
+                  name={set.name}
+                  rules={set.rules.length}
+                  isDefault={set.rank !== null && set.rank !== undefined}
+                  onEdit={edit}
+                  onDelete={remove}
+                  onDefault={setDefault}
+                />
+              ))}
+            </ul>
           )}
-          <ul aria-label="Highlight sets" className="flex flex-col gap-1">
-            {state.sets.map((set) => (
-              <SetRow
-                key={set.id}
-                id={set.id}
-                name={set.name}
-                rules={set.rules.length}
-                isDefault={set.rank !== null && set.rank !== undefined}
-                onEdit={edit}
-                onDelete={remove}
-                onDefault={setDefault}
-              />
-            ))}
-          </ul>
         </>
       ) : host && state.loaded ? (
         <fieldset disabled={saving}>
@@ -212,12 +212,12 @@ const SetRow = memo(function SetRow({
   onDefault: (id: string, on: boolean) => void;
 }) {
   return (
-    <li className="flex items-center gap-2">
+    <li>
       <span className="min-w-0 flex-1 truncate">{name}</span>
-      <span className="text-xs opacity-60">
+      <span className="tm-set-desc">
         {rules} {rules === 1 ? "rule" : "rules"}
       </span>
-      <label className="flex items-center gap-1 text-xs">
+      <label className="tm-hl-every">
         <input
           type="checkbox"
           checked={isDefault}

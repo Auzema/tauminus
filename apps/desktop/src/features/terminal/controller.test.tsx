@@ -26,6 +26,7 @@ import type { ZmodemClient, ZmodemView } from "@/ipc/zmodem.ts";
 // them a pane takes its size from the terminal inside it.
 import "@/app/styles.css";
 
+import { observedAt } from "@/features/hosts/host-status.ts";
 import { loadKeymap } from "@/features/keymap/editing.ts";
 
 import { ACK_THRESHOLD_BYTES } from "./ack-batcher.ts";
@@ -1319,6 +1320,22 @@ describe("TerminalController with TerminalView", () => {
     expect(before).toBeLessThanOrEqual(300);
   });
 
+  it("leaves as much room right of the text as left of it, its scrollbar in the right gutter", async () => {
+    const { sessions, controller } = setup();
+    const screen = await render(
+      <div style={{ display: "flex", width: 600, height: 300 }}>
+        <TerminalView controller={controller} className="flex-1" />
+      </div>,
+    );
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    // xterm keeps its scrollbar's width right of the last column; the host adds
+    // no padding there, so the text has about as much room on either side.
+    const host = getComputedStyle(screen.getByTestId("terminal-host").element());
+    expect(host.paddingLeft).toBe("12px");
+    expect(host.paddingRight).toBe("0px");
+  });
+
   it("answers a cursor query that arrives before the session finishes opening", async () => {
     // Windows' ConPTY asks for the cursor position at startup and holds the
     // shell until the answer comes; it can come before `open` resolves.
@@ -2046,7 +2063,7 @@ async function marked() {
     await new Promise<void>((resolve) => controller.terminal.write("", resolve));
   };
   await show("\u001b]133;A\u0007$ \u001b]133;B\u0007");
-  // The first marked prompt gives the command input its strip once.
+  // The new pane still fits its grid; a resize would close a completion list.
   await settledSize(controller);
   return { sessions, controller, show };
 }
@@ -2078,7 +2095,7 @@ describe("TerminalController completing the command being typed", () => {
         `\x1b]133;A;cl=m;aid=17\x07\x1b]7;file://${remote ? "canonical.db.example" : "workstation-9"}/work/src\x1b\\\x1b]133;P;k=i\x07$ \x1b]133;B\x07cat ./no`,
       );
       expect(list).not.toHaveBeenCalled();
-      // The first marked prompt gives the command input its strip once.
+      // The new pane still fits its grid; a resize would drop the request.
       await settledSize(controller);
       expect(await controller.complete()).toBe(true);
       expect(list.mock.calls).toEqual([["project-a", "src"]]);
@@ -2880,6 +2897,74 @@ describe("a cached runtime pane on a host link", () => {
     await view.getByTestId("terminal-host").click();
     return { links, sessions, controller, view };
   }
+
+  it("says when the screen was cached as Host tools does", async () => {
+    const { controller, view } = await cachedPane();
+    const { status } = controller;
+    if (status.kind !== "cached") throw new Error("The pane is not cached");
+    const bar = view.getByTestId("cached-terminal");
+    await expect.element(bar).toBeVisible();
+    expect(bar.element().textContent).toContain(
+      `Cached at ${observedAt(status.since, Date.now())}. Input is locked`,
+    );
+  });
+
+  /** A pane cached at 22:56 on 2026-12-13, its link reconnecting, on a frozen clock. */
+  async function cachedLateAtNight() {
+    const links = linked();
+    const { sessions, controller } = setup({ spec: VERIFIED, hostLinks: links.hostLinks });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 13, 22, 56));
+    sessions.events.onExit(null, true);
+    const bar = view.getByTestId("cached-terminal");
+    await vi.waitFor(() =>
+      expect(bar.element().textContent).toContain("Cached at 22:56. Input is locked"),
+    );
+    // A link update keeps the pane cached, and its bar mounted.
+    links.publish(
+      linkStatus({
+        kind: "reconnecting",
+        attempt: 1,
+        retryAtMs: Date.now() + 1000,
+        reason: "The SSH link stopped answering",
+        class: "timeout",
+      }),
+    );
+    expect(controller.status.kind).toBe("cached");
+    return { bar, mounted: bar.element() };
+  }
+
+  it("dates the Cached bar once a pane cached overnight passes midnight", async () => {
+    try {
+      const { bar, mounted } = await cachedLateAtNight();
+      await vi.advanceTimersByTimeAsync(65 * 60_000);
+      await vi.waitFor(() =>
+        expect(bar.element().textContent).toContain("Cached at 2026-12-13 22:56. Input is locked"),
+      );
+      // The same bar, not a new mount.
+      expect(bar.element()).toBe(mounted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dates the Cached bar when the window comes back on a later day", async () => {
+    try {
+      const { bar, mounted } = await cachedLateAtNight();
+      // Asleep through midnight: the clock jumps while the timers wait.
+      vi.setSystemTime(new Date(2026, 11, 14, 8, 5));
+      globalThis.dispatchEvent(new Event("focus"));
+      await vi.waitFor(() =>
+        expect(bar.element().textContent).toContain("Cached at 2026-12-13 22:56. Input is locked"),
+      );
+      expect(bar.element()).toBe(mounted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps the Cached bar and the lock through a greeting, and opens on the first screen's mark", async () => {
     const { links, sessions, controller, view } = await cachedPane();
@@ -3906,9 +3991,10 @@ describe("files the host sends", () => {
     const { sessions, controller, screen, client, send } = await receiving();
     send({ kind: "offered", session: 1, offer: 1, wants: "receive", protocol: "zmodem" });
     send({ kind: "started", session: 1, folder: "/d" });
-    send({ kind: "file", session: 1, name: "big.bin", size: 4096 });
-    send({ kind: "progress", session: 1, bytes: 1024, size: 4096 });
-    await expect.poll(() => banner(screen)).toContain("big.bin · 1.0 KB of 4.0 KB");
+    send({ kind: "file", session: 1, name: "big.bin", size: 1_048_575 });
+    send({ kind: "progress", session: 1, bytes: 1000, size: 1_048_575 });
+    // Sizes read as the file panes show them, in powers of 1000.
+    await expect.poll(() => banner(screen)).toContain("big.bin · 1.0 kB of 1.0 MB");
     controller.focus();
     await userEvent.keyboard("ls");
     controller.terminal.input("\u0003");

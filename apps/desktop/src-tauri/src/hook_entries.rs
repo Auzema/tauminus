@@ -39,7 +39,7 @@ impl From<Receipt> for HookEntryView {
         }
     }
 }
-fn error(e: EntryError) -> CommandError {
+fn error(e: &EntryError) -> CommandError {
     CommandError::new(
         match e {
             EntryError::Unknown => ErrorCode::NotFound,
@@ -59,7 +59,7 @@ pub(crate) async fn agent_hook_entries(
     Ok(hooks
         .ready()?
         .list(&host(host_id)?)
-        .map_err(error)?
+        .map_err(|e| error(&e))?
         .into_iter()
         .map(Into::into)
         .collect())
@@ -73,16 +73,16 @@ pub(crate) async fn agent_hook_remove(
     confirmed: bool,
 ) -> Result<(), CommandError> {
     if !confirmed {
-        return Err(error(EntryError::NoConsent));
+        return Err(error(&EntryError::NoConsent));
     }
     let host = host(host_id)?;
     let entries = hooks.ready()?;
     let row = entries
         .list(&host)
-        .map_err(error)?
+        .map_err(|e| error(&e))?
         .into_iter()
         .find(|r| r.id == id)
-        .ok_or_else(|| error(EntryError::Unknown))?;
+        .ok_or_else(|| error(&EntryError::Unknown))?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -97,5 +97,5 @@ pub(crate) async fn agent_hook_remove(
     entries
         .remove(&host, &id, Some(&consent))
         .await
-        .map_err(error)
+        .map_err(|e| error(&e))
 }

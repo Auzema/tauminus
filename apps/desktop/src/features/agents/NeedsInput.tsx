@@ -16,7 +16,7 @@ import { agentKeyId, type FilesClient, type TransferView } from "@/ipc/index.ts"
 import type { Tab } from "@/features/workspace/workspace.ts";
 import { useTabActivity, TAB_ACTIVITY_LABEL } from "@/features/workspace/tab-activity.ts";
 import { reportedInputLabel } from "./agents-store.ts";
-import { labelsOf, useOpenRow } from "./AgentsRegion.tsx";
+import { agentSessionName, labelsOf, useOpenRow } from "./AgentsRegion.tsx";
 import {
   cliName,
   inputRows,
@@ -107,6 +107,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
   const projects = useSyncExternalStore(shell.projects.subscribe, shell.projects.getSnapshot);
   const names = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getSnapshot);
+  const plainNames = useSyncExternalStore(shell.tabNames.subscribe, shell.tabNames.getAgentNames);
   const inventory = useSyncExternalStore(shell.inventory?.subscribe ?? noSubscribe, () =>
     shell.inventory?.getSnapshot(),
   );
@@ -120,8 +121,7 @@ function NeedsInputPopover({ shell, opener }: { shell: Workbench; opener: HTMLEl
   const running = (snapshot?.rows ?? []).filter((row) => !row.cancelling && isInProgress(row));
   const describe = (row: ListedAgent) => {
     const listed = labels.session(row);
-    const plain = shell.agentActivity.plainAgentPane(row.key);
-    const session = listed?.name ?? (plain && names.get(plain.tab.id)) ?? row.key.runtimeId;
+    const session = agentSessionName(shell, row, listed, plainNames);
     const host = labels.host(row.key.hostId);
     const project = labels.project(row, listed);
     return { row, session, place: project ? `${project} on ${host}` : host };

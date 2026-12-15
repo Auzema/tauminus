@@ -116,10 +116,6 @@ pub(crate) fn service(db: &StateDb) -> Result<DiffNotes, CommandError> {
         .map_err(|why| CommandError::new(ErrorCode::StoreFailed, why.clone()))
 }
 
-fn state_error(error: StateError) -> CommandError {
-    state_error_ref(&error)
-}
-
 pub(crate) fn state_error_ref(error: &StateError) -> CommandError {
     let code = match error {
         StateError::Invalid { .. } => ErrorCode::InvalidArgument,
@@ -142,7 +138,10 @@ pub(crate) async fn git_diff_notes_list(
     project_id: String,
 ) -> Result<Vec<DiffNoteView>, CommandError> {
     validate_project_id(&project_id)?;
-    let notes = service(&db)?.list(project_id).await.map_err(state_error)?;
+    let notes = service(&db)?
+        .list(project_id)
+        .await
+        .map_err(|error| state_error_ref(&error))?;
     Ok(notes.into_iter().map(Into::into).collect())
 }
 
@@ -185,7 +184,7 @@ pub(crate) async fn git_diff_notes_delete(
     service(&db)?
         .delete(project_id, id)
         .await
-        .map_err(state_error)
+        .map_err(|error| state_error_ref(&error))
 }
 
 #[tauri::command]
@@ -198,7 +197,7 @@ pub(crate) async fn git_diff_notes_prepare_send(
     let prepared = service(&db)?
         .prepare_send(&project_id)
         .await
-        .map_err(state_error)?;
+        .map_err(|error| state_error_ref(&error))?;
     Ok(prepared.map(|prepared| PreparedDiffNotesView {
         payload: prepared.payload,
         notes: prepared
@@ -243,7 +242,7 @@ pub(crate) async fn git_diff_notes_consume(
     let count = service(&db)?
         .consume_sent(&project_id, versions)
         .await
-        .map_err(state_error)?;
+        .map_err(|error| state_error_ref(&error))?;
     u32::try_from(count)
         .map_err(|error| CommandError::new(ErrorCode::StoreFailed, error.to_string()))
 }

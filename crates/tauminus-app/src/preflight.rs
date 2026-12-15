@@ -226,14 +226,20 @@ impl Preflight {
         probe_inventory(host, family, checked_ms, exec, &mut inventory).await;
         // A failed shell check keeps the preference and last known data. A successful
         // check that proves it absent clears the preference for the next terminal.
-        if let Some(shells) = inventory.probe("shells")
+        if let Some(chosen) = inventory.default_shell.as_deref()
+            && let Some(shells) = inventory.probe("shells")
             && matches!(shells.status, CheckStatus::Found | CheckStatus::NotFound)
-            && inventory
-                .default_shell
-                .as_ref()
-                .is_some_and(|path| !shells.data.iter().any(|s| &s.path == path))
         {
-            inventory.default_shell = None;
+            inventory.default_shell = shells
+                .data
+                .iter()
+                .find(|shell| match family {
+                    OsFamily::Windows => {
+                        shell.path.split(['/', '\\']).eq(chosen.split(['/', '\\']))
+                    }
+                    OsFamily::Posix => shell.path == chosen,
+                })
+                .map(|shell| shell.path.clone());
         }
         self.still_current(host, inventory.host_binding.as_deref())
             .await?;
@@ -301,30 +307,37 @@ impl Preflight {
     pub async fn set_default_shell(
         &self,
         host: &HostRef,
-        path: &str,
+        path: Option<&str>,
         checked_ms: i64,
     ) -> Result<HostInventory, StateError> {
-        if !tauminus_domain::preflight::can_host_terminal(path) {
+        if path.is_none() && host != &HostRef::Local {
+            return Err(StateError::Invalid {
+                what: "default shell",
+                why: "only This computer can return to its system default",
+            });
+        }
+        if path.is_some_and(|path| !tauminus_domain::preflight::can_host_terminal(path)) {
             return Err(StateError::Invalid {
                 what: "default shell",
                 why: "this program exits at once and cannot host a terminal",
             });
         }
         let _guard = self.writer.lock().await;
-        let mut inventory = Self::repairable(self.store.get(host).await)?;
+        let mut inventory = self.store.get(host).await?;
         self.still_current(host, inventory.host_binding.as_deref())
             .await?;
-        if inventory
-            .probe("shells")
-            .is_none_or(|p| p.status != CheckStatus::Found)
-            || inventory.shell(path).is_none()
+        if let Some(path) = path
+            && (inventory
+                .probe("shells")
+                .is_none_or(|p| p.status != CheckStatus::Found)
+                || inventory.shell(path).is_none())
         {
             return Err(StateError::Invalid {
                 what: "default shell",
                 why: "not a valid discovered shell",
             });
         }
-        inventory.default_shell = Some(path.to_owned());
+        inventory.default_shell = path.map(str::to_owned);
         self.store.put(host, &inventory, checked_ms).await?;
         Ok(inventory)
     }
@@ -521,11 +534,8 @@ fn record_of(group: &str, fields: &[&str], version: &str) -> Result<Discovery, R
         "os" => outcome::release(version),
         _ => outcome::version(&name, version),
     };
-    let args = if group == "shells"
-        && !path.to_ascii_lowercase().ends_with(".exe")
-        && !scripts::NO_LOGIN_FLAG.contains(&name.as_str())
-    {
-        vec!["-l".to_owned()]
+    let args = if group == "shells" {
+        tauminus_domain::preflight::shell_launch_args(&name, &path)
     } else {
         Vec::new()
     };

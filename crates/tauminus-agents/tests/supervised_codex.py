@@ -223,7 +223,7 @@ def main():
                                             cwd=work, text=True, timeout=90)
         control = [executable] + (["--no-daemon"] if "--no-daemon" in help_text else [])
         if managed:
-            assert version == "0.174.0"
+            assert version in {"0.174.0", "0.175.0"}
             fixture = Path(__file__).with_name("supervised_codex_requirements.toml")
             installed = Path("/etc/codex/requirements.toml")
             assert tomllib.loads(installed.read_text()) == tomllib.loads(fixture.read_text())
@@ -248,6 +248,7 @@ def main():
         if provider is not None:
             print(f"Codex {version}: checking a human denial", flush=True)
             tui(root, env, work, plan, consent=provider)
+            assert not (work / "tauminus-consent-marker").exists()
         file = tomllib.loads(settings.read_text(encoding="utf-8"))
         assert (file["approval_policy"], file["approvals_reviewer"], file["sandbox_mode"]) == (
             "never", "guardian_subagent", "danger-full-access")

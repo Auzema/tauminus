@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Tauminus contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Screen rules for Claude Code, written against Claude Code 2.1.334 at
-# 200 x 50. The screens they were checked on are in
-# tests/fixtures/claude-code. Patterns run in multi-line mode.
+# Screen rules recorded on Claude Code 2.1.334 in tmux at 200 x 50 and
+# the 2.1.345 and 2.1.346 Windows ConPTY trust dialogs at 14 to 100 columns. See
+# tests/fixtures/claude-code for the captures. Patterns run in multi-line mode.
 
 format = 1
 agent = "claude-code"
-version = 1
+version = 6
 
 # The tool permission dialog: the question, the numbered choices, the footer.
 # A live dialog is the last thing on screen; the same text quoted in the
@@ -22,13 +22,32 @@ priority = 30
 activity = "needs-input"
 kind = "permission"
 
-# The folder trust dialog at start.
+# A narrow pane can scroll the question off the top. The security guide,
+# selected choice, other choice and final footer remain visible and wrap.
 [[rule]]
 name = "folder-trust"
 region = "rows"
 rows = 16
-pattern = 'Is this a project you created or one you trust\?.*(?:\n.*){1,12}\n *Enter to confirm · Esc to cancel'
+pattern = '^ *Security\s+guide\n *(?:[>❯] +No,\s+exit\n +Yes,|No,\s+exit\n +[>❯] +Yes,)\s+I\s+trust\s+this\s+folder\n *[Ee]nter\s+to\s+confirm\s+·\s+[Ee]sc\s+to\s+cancel\z'
 unless = ['^─{20,}\n❯', '\? for shortcuts']
+priority = 30
+activity = "needs-input"
+kind = "permission"
+
+# Linked worktrees show the main repository's scope between the guide and
+# the choices. Compact screens truncate the notice and wrap the controls
+# midword. Check the guide and scope heading, then exactly one selection.
+[[rule]]
+name = "repository-trust"
+region = "rows"
+rows = 24
+pattern = '^ *Security\s+guide\n +(This folder|Trust) .*(\n.*)+\n *[>❯ ] No,\s+(exit|continue\s+without\s+these\s+per\s*m\s*issi\s*ons)\n *[>❯ ] Yes,\s+I\s+trust\s+this\s+folder(\s+and\s+its\s+repository)?\n *(?i:enter\s+to\s+confirm\s+·\s+esc\s+to\s+cancel)\z'
+unless = [
+  '^ *No,[^>❯]*\n +Yes,',
+  '^ *[>❯] +No,[^>❯]*\n +[>❯] +Yes,',
+  '^─{20,}\n[❯>]',
+  '\? for shortcuts',
+]
 priority = 30
 activity = "needs-input"
 kind = "permission"
@@ -43,12 +62,30 @@ priority = 20
 activity = "working"
 
 # The input box between its two rules, with no dialog over it. The prompt
-# sign is followed by a no-break space.
+# sign is followed by a no-break space; Windows ConPTY renders it as >.
 [[rule]]
 name = "prompt"
 region = "rows"
 rows = 8
-pattern = '^─{20,}\n❯(?:[ \x{a0}].*)?\n─{20,}$'
+pattern = '^─{20,}\n[❯>](?:[ \x{a0}].*)?\n─{20,}$'
+unless = ['esc to interrupt']
+priority = 10
+activity = "idle"
+
+# Short borders also occur in ordinary output. The compact composer has
+# a mode indicator below its input box, then optional login and effort rows.
+# Claude truncates the effort label and its hint when they reach the pane edge.
+[[rule]]
+name = "compact-prompt"
+region = "rows"
+rows = 6
+pattern = """^─{2,19}
+[❯>]([ \u00a0].*)?
+─{2,19}
+ +(⏵⏵ (auto|accept|don't)|⏸ (manual|plan))( .*)?(
+ +Not log((g|ge|ged|ged i?)?…|ged in(…| .*)?))?(
+ +(○ low|◐ mediu[m…]|● high|◉ xhigh|◈ max)\
+  ( ?…| ·( ?…| /(effort|(e(f(fo?)?)?)?…))?)?)?\\z"""
 unless = ['esc to interrupt']
 priority = 10
 activity = "idle"

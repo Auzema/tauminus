@@ -129,7 +129,7 @@ test("a narrow desktop window gives the Appearance switch a 44 px hit target", a
   await phoneTab(page, "More").click();
   await page.getByRole("main", { name: "More" }).getByRole("button", { name: "Settings" }).click();
   const settings = dialogs(page).named("Settings");
-  await settings.getByRole("button", { name: "Appearance", exact: true }).click();
+  await settings.getByRole("button", { name: "Appearance & preferences", exact: true }).click();
   const avatars = settings.getByRole("switch", { name: "Show repository avatars" });
   await expect(avatars).toBeChecked();
   await avatars.scrollIntoViewIfNeeded();

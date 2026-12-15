@@ -126,13 +126,14 @@ async fn save(path: &Path, host: &HostId) {
             tab: tab_id.clone(),
         });
         doc.tabs.push(SavedTab {
+            window_ratios: BTreeMap::new(),
             id: tab_id,
             title: record.session.name,
             host: key.host,
             project: id,
             kind: TabKind::Terminal,
             folder: None,
-            tree: PaneTree::Pane(PaneLaunch::Session {
+            tree: PaneTree::pane(PaneLaunch::Session {
                 host: host.to_string(),
                 instance: key.instance.to_string(),
                 runtime_id: key.runtime_id.to_string(),
@@ -182,14 +183,18 @@ async fn verify_restart(path: &Path, host: &HostId) {
             project: id.into(),
             tab: tab.id.clone()
         }));
-        let PaneTree::Pane(PaneLaunch::Session {
-            host: stored_host,
-            instance,
-            runtime_id,
-            witness,
-            detached: true,
+        let PaneTree::Pane {
+            launch:
+                PaneLaunch::Session {
+                    host: stored_host,
+                    instance,
+                    runtime_id,
+                    witness,
+                    detached: true,
+                    ..
+                },
             ..
-        }) = &tab.tree
+        } = &tab.tree
         else {
             panic!("{name} did not reopen as a detached persistent session");
         };

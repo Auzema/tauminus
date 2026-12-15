@@ -376,18 +376,24 @@ impl HelperLocator for NoHelperKnown {
 
 /// Saved hosts use their verified install. The local PTY runs the native
 /// release resource in place, with its digest pinned into this desktop build.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) struct AgentHelpers {
     pub(crate) saved: Arc<dyn HelperLocator>,
     pub(crate) resources: Option<std::path::PathBuf>,
+    #[cfg(windows)]
+    pub(crate) native_image: std::sync::OnceLock<tauminus_guard::windows_image::PinnedImage>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl HelperLocator for AgentHelpers {
     fn path<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Option<String>> {
+        #[cfg(windows)]
+        return self.saved.path(host);
+        #[cfg(unix)]
         if host != &HostRef::Local {
             return self.saved.path(host);
         }
+        #[cfg(unix)]
         Box::pin(async move {
             const NATIVE_HELPER: Option<(&str, &str)> =
                 include!(concat!(env!("OUT_DIR"), "/native-helper.rs"));
@@ -406,8 +412,15 @@ impl HelperLocator for AgentHelpers {
         if host != &HostRef::Local {
             return self.saved.locate(host);
         }
-        Box::pin(async move {
+        #[cfg(unix)]
+        return Box::pin(async move {
             self.path(host)
+                .await
+                .map_or(Located::Inconclusive, Located::Verified)
+        });
+        #[cfg(windows)]
+        Box::pin(async move {
+            self.windows_helper()
                 .await
                 .map_or(Located::Inconclusive, Located::Verified)
         })
@@ -417,6 +430,55 @@ impl HelperLocator for AgentHelpers {
         if host != &HostRef::Local {
             self.saved.forget(host);
         }
+    }
+}
+
+#[cfg(windows)]
+impl AgentHelpers {
+    async fn windows_helper(&self) -> Option<String> {
+        use std::process::Stdio;
+        if self.native_image.get().is_none() {
+            const PIN: Option<(&str, &str)> =
+                include!(concat!(env!("OUT_DIR"), "/native-helper.rs"));
+            let (name, digest) = PIN?;
+            let path = self
+                .resources
+                .as_ref()?
+                .join(crate::guard::BUNDLE_DIR)
+                .join(name);
+            // Tauri may return a verbatim drive path. Verify and later launch
+            // the same ordinary drive spelling accepted by the host-path planner.
+            let text = path.to_str()?;
+            let path = std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
+            let image = tokio::task::spawn_blocking(move || {
+                tauminus_guard::windows_image::PinnedImage::verify(&path, digest, 32 << 20)
+            })
+            .await
+            .ok()?
+            .ok()?;
+            let mut version = tokio::process::Command::new(image.path());
+            version
+                .arg("version")
+                .env_clear()
+                .current_dir(image.path().parent()?)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            let result = tokio::time::timeout(std::time::Duration::from_secs(5), version.output())
+                .await
+                .ok()?
+                .ok()?;
+            let expected = format!(
+                "tauminus-guard {} protocol {}\n",
+                tauminus_domain::agent_journal::HELPER_VERSION,
+                tauminus_domain::agent_journal::HELPER_PROTOCOL
+            );
+            if !result.status.success() || result.stdout != expected.as_bytes() {
+                return None;
+            }
+            let _ = self.native_image.set(image);
+        }
+        self.native_image.get()?.path().to_str().map(str::to_owned)
     }
 }
 
@@ -1538,7 +1600,7 @@ pub(crate) enum AgentListEventView {
         rows: Vec<AgentRowView>,
     },
     Row {
-        row: AgentRowView,
+        row: Box<AgentRowView>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attention: Option<AgentAttentionView>,
     },
@@ -1556,7 +1618,7 @@ impl AgentListEventView {
             },
             ListEvent::Change(AgentChange::Row(row, attention)) => Self::Row {
                 attention: attention.map(Into::into),
-                row: view(&row),
+                row: Box::new(view(&row)),
             },
             ListEvent::Change(AgentChange::Removed(key)) => Self::Removed { key: (&key).into() },
         }
@@ -1933,9 +1995,24 @@ async fn dispatch_run_request<R: tauri::Runtime>(
         RunOperation::CreateWorktree { .. } => {
             let result = projects
                 .create_received_worktree(&agents.sessions, received)
-                .await
-                .map_err(|e| (RunOutcome::from(&e), crate::projects::worktree_error(e)))?;
-            Ok(NativeRunResult::Worktree(result.into()))
+                .await;
+            // A checkout can be registered even if its setup did not finish.
+            // Delivery to the desktop never changes the caller's outcome.
+            if matches!(
+                &result,
+                Ok(_)
+                    | Err(tauminus_app::TaskWorktreeError::CreatedSetup { .. }
+                        | tauminus_app::TaskWorktreeError::CheckoutIncomplete { .. })
+            ) {
+                app.state::<crate::lifecycle::LifecycleState>().send(
+                    crate::lifecycle::LifecycleEvent::TaskWorktreesChanged {
+                        project_id: grant.project_id.as_str().to_owned(),
+                    },
+                );
+            }
+            result
+                .map(|tree| NativeRunResult::Worktree(tree.into()))
+                .map_err(|e| (RunOutcome::from(&e), crate::projects::worktree_error(e)))
         }
     }
 }
@@ -2292,6 +2369,10 @@ pub(crate) async fn agent_write_input(
 #[tauri::command]
 #[specta::specta]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri injects command state")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the IPC binding keeps the fallible shape of the other agent send commands"
+)]
 pub(crate) fn agent_gate_user_send(
     agents: State<'_, AgentsState>,
     session: SessionHandle,

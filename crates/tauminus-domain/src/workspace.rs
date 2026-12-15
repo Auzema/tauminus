@@ -4,8 +4,9 @@
 //! A workspace as a device saves it (ADR 0042): tabs, the pane tree of each
 //! tab, and what each pane was launched with.
 //!
-//! A pane stores launch data only: a shell and its folder, a saved host's id
-//! and the transport to it, a persistent session by its key, or a serial port. It never stores output, and it
+//! A pane stores its explicit name and launch data: a shell and its folder,
+//! a saved host's id and transport, a persistent session by its key, or a
+//! serial port. It never stores terminal output or a shell-supplied title, and it
 //! never stores an endpoint, a jump host or a proxy command: a connection is
 //! read from `hosts.json` when the pane opens, so nothing read back from
 //! storage decides where a session goes. A pane that cannot be launched again
@@ -17,7 +18,7 @@
 //! again is the view's repair when it builds a layout (ADR 0003); here a size
 //! that cannot be used is replaced by an equal share.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -166,11 +167,21 @@ pub enum PaneLaunch {
 /// A tab's layout: one pane, or a split of two or more trees.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaneTree {
-    Pane(PaneLaunch),
+    Pane {
+        launch: PaneLaunch,
+        /// The name entered through Rename Pane. Unnamed panes follow the shell title.
+        name: Option<String>,
+    },
     Split {
         direction: Direction,
+        /// Child on the path to the focused pane. Earlier layouts default to the first.
+        focused_child: u8,
         /// One share per child. Only their ratio counts.
         sizes: Vec<f64>,
+        /// Named snapshots carry each device class's overrides with the
+        /// split. An empty override uses the shared shares above.
+        desktop_sizes: Vec<f64>,
+        phone_sizes: Vec<f64>,
         children: Vec<PaneTree>,
     },
 }
@@ -205,6 +216,17 @@ impl TabKind {
     }
 }
 
+/// Named layout shares for a matching control-mode projection. Keys contain
+/// the window set digest, indexed arrangement, device class and split index.
+/// The arrangement contains only directions and pane ranks, never window IDs.
+pub type WindowRatios = BTreeMap<String, Vec<f64>>;
+
+fn valid_ratios(sizes: &[f64]) -> bool {
+    (2..=MAX_PANES_PER_TAB).contains(&sizes.len())
+        && sizes.iter().all(|s| *s > 0.0 && *s <= 100.0)
+        && (sizes.iter().sum::<f64>() - 100.0).abs() < 0.001
+}
+
 /// A tab as saved. It belongs to one host and one project, and has a kind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedTab {
@@ -217,6 +239,7 @@ pub struct SavedTab {
     pub kind: TabKind,
     pub folder: Option<String>,
     pub tree: PaneTree,
+    pub window_ratios: WindowRatios,
 }
 
 impl SavedTab {
@@ -390,6 +413,12 @@ impl PaneLaunch {
 }
 
 impl PaneTree {
+    /// A pane whose title comes from its terminal.
+    #[must_use]
+    pub fn pane(launch: PaneLaunch) -> Self {
+        Self::Pane { launch, name: None }
+    }
+
     /// Checks a tree read back from storage or sent by the view, and replaces
     /// sizes that cannot be used with equal shares. Depth is checked first,
     /// so a deep chain costs no more than [`MAX_SPLIT_DEPTH`] levels of
@@ -428,13 +457,19 @@ impl PaneTree {
 
     fn repair(self) -> Result<Self, WorkspaceError> {
         match self {
-            Self::Pane(launch) => {
+            Self::Pane { launch, name } => {
                 launch.check()?;
-                Ok(Self::Pane(launch))
+                if let Some(name) = &name {
+                    bytes("pane name", name, MAX_LABEL_BYTES)?;
+                }
+                Ok(Self::Pane { launch, name })
             }
             Self::Split {
                 direction,
+                focused_child,
                 sizes,
+                mut desktop_sizes,
+                mut phone_sizes,
                 children,
             } => {
                 if children.is_empty() {
@@ -450,13 +485,26 @@ impl PaneTree {
                 } else {
                     vec![1.0; children.len()]
                 };
+                for ratios in [&mut desktop_sizes, &mut phone_sizes] {
+                    if ratios.len() != children.len() || !valid_ratios(ratios) {
+                        ratios.clear();
+                    }
+                }
+                let focused_child = if usize::from(focused_child) < children.len() {
+                    focused_child
+                } else {
+                    0
+                };
                 let children = children
                     .into_iter()
                     .map(Self::repair)
                     .collect::<Result<Vec<_>, _>>()?;
                 Ok(Self::Split {
                     direction,
+                    focused_child,
                     sizes,
+                    desktop_sizes,
+                    phone_sizes,
                     children,
                 })
             }
@@ -467,7 +515,7 @@ impl PaneTree {
     #[must_use]
     pub fn panes(&self) -> usize {
         match self {
-            Self::Pane(_) => 1,
+            Self::Pane { .. } => 1,
             Self::Split { children, .. } => children.iter().map(Self::panes).sum(),
         }
     }
@@ -481,7 +529,7 @@ impl PaneTree {
 
     fn collect<'a>(&'a self, out: &mut Vec<&'a PaneLaunch>) {
         match self {
-            Self::Pane(launch) => out.push(launch),
+            Self::Pane { launch, .. } => out.push(launch),
             Self::Split { children, .. } => {
                 for child in children {
                     child.collect(out);
@@ -516,8 +564,19 @@ impl WorkspaceDoc {
             // Document and preview tabs have no terminal, including at the terminal limit.
             if !matches!(
                 (&tab.kind, &tree),
-                (TabKind::Diff, PaneTree::Pane(PaneLaunch::Diff { .. }))
-                    | (TabKind::Preview, PaneTree::Pane(PaneLaunch::Preview { .. }))
+                (
+                    TabKind::Diff,
+                    PaneTree::Pane {
+                        launch: PaneLaunch::Diff { .. },
+                        ..
+                    }
+                ) | (
+                    TabKind::Preview,
+                    PaneTree::Pane {
+                        launch: PaneLaunch::Preview { .. },
+                        ..
+                    }
+                )
             ) {
                 panes += tree.panes();
             }
@@ -527,7 +586,32 @@ impl WorkspaceDoc {
                     max: max_panes,
                 });
             }
-            tabs.push(SavedTab { tree, ..tab });
+            let mut window_ratios = tab.window_ratios;
+            if window_ratios.len() > 2 * (MAX_PANES_PER_TAB - 1) {
+                window_ratios.clear();
+            }
+            window_ratios.retain(|key, sizes| {
+                let mut fields = key.split(':');
+                fields.next().is_some_and(|digest| {
+                    digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+                }) && fields.next().is_some_and(|shape| {
+                    (2..=256).contains(&shape.len())
+                        && shape
+                            .bytes()
+                            .all(|c| b"0123456789[],\"rowclumn".contains(&c))
+                }) && matches!(fields.next(), Some("desktop" | "phone"))
+                    && fields
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .is_some_and(|i| i < MAX_PANES_PER_TAB - 1)
+                    && fields.next().is_none()
+                    && valid_ratios(sizes)
+            });
+            tabs.push(SavedTab {
+                tree,
+                window_ratios,
+                ..tab
+            });
         }
         if let Some(active) = &self.active_tab {
             id("active tab id", active)?;

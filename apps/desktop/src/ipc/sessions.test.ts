@@ -12,6 +12,7 @@ import type {
   TopologyView,
   commands as wireCommands,
 } from "./bindings.ts";
+import { isCommandError } from "./command-error.ts";
 import type { RuntimeEvents, SessionEvents, SessionSpec } from "./sessions.ts";
 
 const replies = vi.hoisted(() => [] as [number, AnswerSpec][]);
@@ -69,7 +70,7 @@ vi.mock("./bindings.ts", () => ({
   },
 }));
 
-const { calibrateBenchmarkEcho, promptChannel, tauriRuntime, tauriSessions } =
+const { calibrateBenchmarkEcho, promptChannel, SessionCommandError, tauriRuntime, tauriSessions } =
   await import("./sessions.ts");
 
 it("brackets the native echo sample and leaves a failed calibration unknown", async () => {
@@ -184,6 +185,28 @@ it("opens a foreground agent on its own PTY and returns its agent key", async ()
   expect(commands.runtimeCreate).not.toHaveBeenCalled();
 });
 
+it("preserves a supervised Codex refusal as a typed session command error", async () => {
+  const error: CommandError = { code: "unsupported_codex_approval", message: "Cannot start Codex" };
+  expect(isCommandError(error)).toBe(true);
+  commands.agentOpenPlain.mockResolvedValueOnce({ status: "error", error });
+  const { opened } = savedOpen({
+    kind: "plain-agent",
+    hostId: null,
+    hostLabel: "This computer",
+    label: "Codex",
+    takeRequest: () => ({
+      hostId: null,
+      projectId: null,
+      folder: null,
+      cli: "codex",
+      args: [],
+      executable: null,
+    }),
+  });
+  await expect(opened).rejects.toBeInstanceOf(SessionCommandError);
+  await expect(opened).rejects.toMatchObject(error);
+});
+
 describe("opening a saved host", () => {
   afterEach(() => vi.clearAllMocks());
 
@@ -242,6 +265,7 @@ describe("opening a saved host", () => {
       settings: { identity: "reader" },
       group: null,
       target: null,
+      sshPort: 22,
       problem: null,
       notes: "",
       favourite: false,

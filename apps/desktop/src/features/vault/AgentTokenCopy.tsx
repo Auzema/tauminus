@@ -11,12 +11,12 @@ import { SessionCommandError } from "@/ipc/sessions.ts";
 import type { AgentTokenReviewView, IdentityView } from "@/ipc/vault.ts";
 
 /** The agent CLIs that read a copied token from a file Tauminus can create. */
-export const TOKEN_AGENTS: readonly SelectOption[] = [
+const TOKEN_AGENTS: readonly SelectOption[] = [
   { value: "codex", label: "Codex" },
   { value: "gemini-cli", label: "Gemini CLI" },
 ];
 
-export interface AgentTokenClient {
+interface AgentTokenClient {
   reviewAgentToken(
     host: string | null,
     agent: string,

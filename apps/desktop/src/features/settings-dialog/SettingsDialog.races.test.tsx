@@ -405,7 +405,9 @@ describe("a host that is not saved", () => {
     const screen = await render(
       <SettingsDialog client={client} hosts={HOSTS} host="h1" onClose={() => undefined} />,
     );
-    await expect.element(screen.getByText("Host scope: dev-box", { exact: false })).toBeVisible();
+    await expect
+      .element(screen.getByText("Host scope for dev-box.", { exact: false }))
+      .toBeVisible();
     await screen.rerender(
       <SettingsDialog client={client} hosts={[]} host="h1" onClose={() => undefined} />,
     );

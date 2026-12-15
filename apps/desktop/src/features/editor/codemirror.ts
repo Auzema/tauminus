@@ -56,6 +56,18 @@ import { editorTheme, highlightStyle } from "./theme.ts";
 /** Holds a document's language, which arrives after the document opens. */
 const language = new Compartment();
 const wrapping = new Compartment();
+const indentation = new Compartment();
+
+function indentExtensions(indent: Indent): Extension {
+  return [
+    indentUnit.of(indent.tabs ? "\t" : " ".repeat(indent.width)),
+    EditorState.tabSize.of(indent.width),
+  ];
+}
+
+export function indentEffect(indent: Indent): StateEffect<unknown> {
+  return indentation.reconfigure(indentExtensions(indent));
+}
 
 export function wrapEffect(on: boolean): StateEffect<unknown> {
   return wrapping.reconfigure(on ? EditorView.lineWrapping : []);
@@ -186,8 +198,7 @@ export function createDocument(setup: DocumentSetup): EditorState {
       syntaxHighlighting(highlightStyle),
       editorTheme,
       wrapping.of(setup.wrap === false ? [] : EditorView.lineWrapping),
-      indentUnit.of(setup.indent.tabs ? "\t" : " ".repeat(setup.indent.width)),
-      EditorState.tabSize.of(setup.indent.width),
+      indentation.of(indentExtensions(setup.indent)),
       EditorState.readOnly.of(setup.readOnly),
       label.of(labelOf(setup.label, setup.readOnly)),
       language.of(plainIndent),

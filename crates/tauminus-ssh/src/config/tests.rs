@@ -115,6 +115,21 @@ fn includes_expand_relative_to_dot_ssh_with_globs_in_order() {
 }
 
 #[test]
+fn a_tilde_then_a_backslash_is_the_home_folder_only_on_windows() {
+    let home = Dir::new();
+    let config = home.write(".ssh/config", "Include ~\\extra\n");
+    home.write("extra", "Host from-home\n");
+    if cfg!(windows) {
+        // OpenSSH for Windows reads `~\x` as `~/x`.
+        assert_eq!(aliases(&read(&config, &home.0)), ["from-home"]);
+    } else {
+        // Elsewhere `\` is part of a file name, in `~/.ssh`.
+        home.write(".ssh/~\\extra", "Host from-dot-ssh\n");
+        assert_eq!(aliases(&read(&config, &home.0)), ["from-dot-ssh"]);
+    }
+}
+
+#[test]
 fn aliases_skip_patterns_and_negations_and_repeats() {
     let lines = vec![
         Item::Line(line("host", &["web", "web-*", "!bastion", "db?", "*"])),
@@ -707,11 +722,15 @@ fn a_match_block_setting_forwarding_is_reported_not_guessed() {
 
 #[cfg(windows)]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+)]
 fn windows_probe_fixture() {
     let Some(dir) = std::env::var_os("TAUMINUS_TEST_SSH_G_TREE") else {
         return;
     };
-    let dir = std::path::PathBuf::from(dir);
+    let dir = PathBuf::from(dir);
     if std::env::var_os("TAUMINUS_TEST_SSH_G_DESCENDANT").is_some() {
         std::fs::write(dir.join("running"), b"yes").unwrap();
         std::thread::sleep(Duration::from_secs(2));

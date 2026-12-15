@@ -34,7 +34,7 @@ it("repairs an invalid selection, switches operators, and clears the saved endpo
   });
   const screen = await open();
   const field = screen.getByRole("textbox", { name: "Managed VM service endpoint" });
-  const save = screen.getByRole("button", { name: "Save endpoint" });
+  const save = screen.getByRole("button", { name: "Save", exact: true });
   await expect.element(screen.getByText(/configured endpoint could not be read/)).toBeVisible();
   await field.fill("bad-url");
   await save.click();
@@ -53,13 +53,14 @@ it("repairs an invalid selection, switches operators, and clears the saved endpo
   const persisted = reopened.getByRole("textbox", { name: "Managed VM service endpoint" });
   await expect.element(persisted).toHaveValue(second);
   await persisted.fill("");
-  const help =
-    "Enter the base URL of your hosted or self-hosted operator. Clear this field and save to " +
-    "prevent new managed VM launches. At startup, Tauminus can still contact previously used " +
-    "operators to check for outstanding leases.";
+  // One line, as every setting row, and who is still contacted on a line of its own.
+  const help = "Operator URL for managed VMs. Empty stops new launches.";
   await expect.element(reopened.getByText(help, { exact: true })).toBeVisible();
+  await expect
+    .element(reopened.getByText(/still asked about open leases at startup/u))
+    .toBeVisible();
   await expect.element(persisted).toHaveAccessibleDescription(help);
-  await reopened.getByRole("button", { name: "Save endpoint" }).click();
+  await reopened.getByRole("button", { name: "Save", exact: true }).click();
   await expect.element(reopened.getByText("Managed VM endpoint cleared.")).toBeVisible();
   expect(writes).toEqual([first, second, null]);
 });

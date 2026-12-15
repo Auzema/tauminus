@@ -70,6 +70,7 @@ export class PlayerController {
   /** A seek is writing its snapshot: playback waits. */
   #seeking = false;
   #disposed = false;
+  #chunks: Uint8Array[] = [];
   #frame: number | undefined;
 
   constructor(
@@ -118,7 +119,9 @@ export class PlayerController {
 
   /** Reads the recording and its saved checkpoints into a fresh worker. */
   async load(): Promise<void> {
+    if (this.#disposed) return;
     this.#engine?.dispose();
+    this.#chunks = [];
     const engine = this.#makeEngine();
     this.#engine = engine;
     this.#set({ status: { kind: "loading" } });
@@ -130,12 +133,16 @@ export class PlayerController {
         console.warn("could not keep the recording's checkpoints", error);
       });
     };
-    const chunks: Uint8Array[] = [];
     try {
       const [saved, complete] = await Promise.all([
         this.#client.checkpoints(this.#recording.id).catch(() => null),
-        this.#client.read(this.#recording.id, (bytes) => chunks.push(bytes)),
+        this.#client.read(this.#recording.id, (bytes) => {
+          if (this.#engine === engine) this.#chunks.push(bytes);
+        }),
       ]);
+      if (this.#engine !== engine) return;
+      const chunks = this.#chunks;
+      this.#chunks = [];
       const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
       let at = 0;
       for (const chunk of chunks) {
@@ -152,6 +159,7 @@ export class PlayerController {
       this.#openTerminal();
     } catch (failure) {
       if (this.#engine !== engine || this.#disposed) return;
+      this.#chunks = [];
       if (failure instanceof SessionCommandError && failure.code === "vault_locked") {
         this.#set({ status: { kind: "locked" } });
       } else {
@@ -343,6 +351,7 @@ export class PlayerController {
 
   dispose(): void {
     this.#disposed = true;
+    this.#chunks = [];
     this.pause();
     this.#engine?.dispose();
     this.#engine = undefined;

@@ -118,7 +118,7 @@ impl Unavailable {
         match self {
             Self::NoLink => "The host is not connected.".to_owned(),
             Self::WindowsHost => {
-                "The guard helper has no Windows build."
+                "The Windows helper supports supervised Codex on this computer only."
                     .to_owned()
             }
             Self::UnsupportedTarget => {

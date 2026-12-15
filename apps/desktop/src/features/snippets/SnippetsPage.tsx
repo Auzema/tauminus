@@ -245,7 +245,7 @@ export function SnippetsPage({
           <TerminalMark />
           <span>
             Run and Paste use {singleTarget.label}
-            {singleTarget.project && <> in {singleTarget.project}</>} (pane {singleTarget.pane}).
+            {singleTarget.project && <> in {singleTarget.project}</>}.
           </span>
         </p>
       )}

@@ -77,6 +77,10 @@ fn open_project(app: &App<MockRuntime>, dir: &Path) -> Value {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one project followed from worktree creation to removal"
+)]
 fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     let (app, scratch) = super::app("project-task-worktree");
     let root = scratch.0.join("notes");
@@ -100,7 +104,10 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
     std::fs::write(path.join("keep.txt"), b"user file").unwrap();
     assert!(create("release-notes").is_err());
     assert_eq!(std::fs::read(path.join("keep.txt")).unwrap(), b"user file");
-    assert!(run_test_git(&root, &["branch", "--list", "task/release-notes"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["branch", "--list", "task/release-notes"]),
+        Vec::<u8>::new()
+    );
     assert_eq!(list(), json!([]));
     std::fs::rename(&path, scratch.0.join("preserved")).unwrap();
     let tree = create("release-notes").unwrap();
@@ -167,7 +174,10 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
             .contains("Reopen Task worktrees")
     );
     for folder in [&root, &replacement] {
-        assert!(run_test_git(folder, &["branch", "--list", "task/review"]).is_empty());
+        assert_eq!(
+            run_test_git(folder, &["branch", "--list", "task/review"]),
+            Vec::<u8>::new()
+        );
     }
     assert!(!scratch.0.join("notes-task-review").exists());
     assert!(!scratch.0.join("archive-task-review").exists());
@@ -189,7 +199,10 @@ fn project_task_worktree_creates_a_branch_and_checkout_from_the_project() {
         scratch.0.join("archive-task-review")
     );
     assert_eq!(list(), json!([created]));
-    assert!(run_test_git(&root, &["branch", "--list", "task/review"]).is_empty());
+    assert_eq!(
+        run_test_git(&root, &["branch", "--list", "task/review"]),
+        Vec::<u8>::new()
+    );
 }
 
 #[test]
@@ -331,7 +344,7 @@ fn import_split(app: &App<MockRuntime>) -> (String, Value) {
     assert_eq!(
         tab["tree"],
         json!({
-            "kind": "split", "direction": "row", "sizes": [40.0, 60.0], "children": [
+            "kind": "split", "direction": "row", "focusedChild": 0, "sizes": [40.0, 60.0], "children": [
                 {"kind": "pane", "launch": {"kind": "local", "folder": null}},
                 {"kind": "pane", "launch": {"kind": "unavailable", "reason": "connectionNotSaved",
                     "label": CONNECTION_NOT_SAVED, "conversation": null}}
@@ -387,10 +400,15 @@ fn workbench_restores_only_public_project_and_workspace_state() {
     workspace["activeTab"] = shell["id"].clone();
     workspace["selections"] = json!([{"projectId": project["id"], "tabId": shell["id"]}]);
     workspace["tabs"].as_array_mut().unwrap().push(shell);
+    let mut named_workspace = workspace.clone();
+    named_workspace["tabs"][0]["tree"]["desktopSizes"] = json!([37.0, 63.0]);
+    named_workspace["tabs"][0]["tree"]["phoneSizes"] = json!([72.0, 28.0]);
+    let window_ratio = format!(r#"{}:[0,["row",0,1,2]]:desktop:0"#, "a".repeat(64));
+    named_workspace["tabs"][0]["windowRatios"] = json!({window_ratio: [20.0,30.0,50.0]});
     let saved = call(
         &app,
         "workspace_named_save",
-        json!({"name": "Workbench", "workspace": workspace}),
+        json!({"name": "Workbench", "workspace": named_workspace}),
     )
     .unwrap();
     assert_eq!(saved, Value::Null);
@@ -401,6 +419,14 @@ fn workbench_restores_only_public_project_and_workspace_state() {
     let named = call(&app, "workspace_named_list", json!({})).unwrap();
     assert_eq!(named.as_array().unwrap().len(), 1);
     assert_eq!(named[0]["name"], "Workbench");
+    let reopened = call(&app, "workspace_named_load", json!({"id": named[0]["id"]})).unwrap();
+    let split = &reopened["workspace"]["tabs"][0];
+    assert_ne!(split["id"], workspace["tabs"][0]["id"]);
+    assert_eq!(split["tree"], named_workspace["tabs"][0]["tree"]);
+    assert_eq!(
+        split["windowRatios"],
+        named_workspace["tabs"][0]["windowRatios"]
+    );
     let deleted = call(&app, "workspace_named_load", json!({"id": snapshot})).unwrap_err();
     assert_eq!(deleted["code"], "not_found");
 

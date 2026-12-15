@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { GitDiffScopeSpec } from "@/ipc/git.ts";
-import { PaneRatios } from "./pane-ratios.ts";
+import { type NamedSplits, PaneRatios, type WindowKey } from "./pane-ratios.ts";
 import type { LayoutClass, LayoutClient } from "@/ipc/layout.ts";
+import type { SavedTabSpec } from "@/ipc/workspaces.ts";
 
 import {
   type Direction,
@@ -191,6 +192,7 @@ function withName(tab: Tab, name: string): Tab {
 
 /** What a new tab starts with besides its placement. */
 interface TabOptions {
+  readonly focusedPaneIndex?: number;
   readonly previewRule?: string;
   readonly folder?: string;
   readonly diff?: Tab["diff"];
@@ -328,6 +330,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     failed: (message: string) => void,
     device: LayoutClass = "desktop",
   ): void {
+    this.#ratios?.cancelRestores();
     this.#ratios = new PaneRatios(client, () => this.#update(this.#snapshot), failed);
     this.#ratios.select(device);
   }
@@ -341,6 +344,44 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   async drainPaneRatios(): Promise<void> {
     await this.#ratios?.drain();
+  }
+
+  async captureNamedRatios(
+    splits: NamedSplits,
+    copies: readonly SavedTabSpec[],
+    windowKey: WindowKey,
+  ): Promise<void> {
+    await this.#ratios?.captureNamed(this.#snapshot.tabs, splits, copies, windowKey, (id) =>
+      this.#openingRuntime(id),
+    );
+  }
+
+  #openingRuntime(id: PaneId): boolean {
+    return (
+      kindOf(this.specOf(id))?.kind === "runtime" &&
+      this.terminal(id)?.getStatus().kind === "starting"
+    );
+  }
+
+  async restoreWindowRatios(paneId: PaneId, windowKey: WindowKey): Promise<void> {
+    const tab = this.#tabOf(paneId);
+    if (tab)
+      await this.#ratios?.attached(
+        tab,
+        paneId,
+        windowKey,
+        (id) => this.#openingRuntime(id),
+        () => (this.#disposed ? undefined : this.#byId.get(tab.id)),
+        () => this.#id("split"),
+        (root, focused) => {
+          const current = this.#byId.get(tab.id);
+          if (current) this.#replaceTab({ ...current, root, focused });
+        },
+      );
+  }
+
+  restoreNamedRatios(tabs: readonly SavedTabSpec[]): void {
+    this.#ratios?.restoreNamed(tabs);
   }
 
   getSharedSnapshot = (): WorkspaceSnapshot => this.#snapshot;
@@ -486,26 +527,35 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (count > MAX_PANES_PER_TAB) return TAB_FULL;
     const fresh = new Map<PaneId, S | undefined>();
     const retained = new Set<PaneId>();
+    const names = new Map<PaneId, string>();
     const root = fromTemplate(
       template,
-      (spec) => {
-        const id = reuse?.(spec);
+      (spec, name) => {
+        let id = reuse?.(spec);
         if (id && this.#background.has(id) && !retained.has(id)) {
           retained.add(id);
-          return id;
+        } else {
+          id = this.#id("pane");
+          fresh.set(id, spec);
         }
-        const created = this.#id("pane");
-        fresh.set(created, spec);
-        return created;
+        const given = tabName(name ?? "");
+        if (given) names.set(id, given);
+        return id;
       },
       () => this.#id("split"),
     );
-    const [first] = root ? paneIds(root) : [];
-    if (!root || !first) return EMPTY;
+    const panes = root ? paneIds(root) : [];
+    const focused = panes[options?.focusedPaneIndex ?? 0] ?? panes[0];
+    if (!root || !focused) return EMPTY;
     if (this.paneCount + fresh.size > MAX_PANES) return ALL_FULL;
     for (const [id, spec] of fresh) this.#newPane(spec, id);
-    for (const id of retained) this.#resumePane(id);
-    this.#add(placement, root, first, options);
+    // A reused serial controller can have a different name in each layout.
+    for (const id of retained) {
+      this.#paneNames.delete(id);
+      this.#resumePane(id);
+    }
+    for (const [id, name] of names) this.#paneNames.set(id, name);
+    this.#add(placement, root, focused, options);
     return OPENED;
   }
 
@@ -708,7 +758,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     if (this.paneCount >= MAX_PANES) return ALL_FULL;
     const paneId = this.#newPane(spec);
     const root = splitPane(tab.root, target, direction, paneId, this.#id("split"));
-    this.#replaceTab({ ...tab, root });
+    this.#replaceTab({ ...tab, root }, target);
     return { ok: true, pane: paneId };
   }
 
@@ -784,6 +834,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   focusPane(paneId: PaneId, { focusTerminal = true }: { focusTerminal?: boolean } = {}): void {
     const tab = this.#tabOf(paneId);
     if (!tab) return;
+    this.#ratios?.noteFocus(tab.id, paneId);
     if (tab.focused !== paneId || this.#snapshot.activeTabId !== tab.id) {
       this.#update({
         tabs: this.#snapshot.tabs.map((t) => (t.id === tab.id ? { ...t, focused: paneId } : t)),
@@ -1001,6 +1052,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const entry = this.#background.get(id);
     if (!entry) return;
     this.#background.delete(id);
+    this.#paneNames.delete(id);
     this.#refreshRetained();
     entry.unsubscribe();
     entry.terminal.dispose();
@@ -1008,6 +1060,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
 
   dispose(): void {
     this.#disposed = true;
+    this.#ratios?.cancelRestores();
     for (const id of this.#background.keys()) this.#releaseBackground(id);
     // Deleting the current entry while iterating a Map is safe in JavaScript.
     for (const paneId of this.#terminals.keys()) {
@@ -1023,8 +1076,13 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
   }
 
   #watchPane(paneId: PaneId, terminal: T, spec: S | undefined): void {
+    let opening = kindOf(spec)?.kind === "runtime";
     const unsubscribe = terminal.subscribe(() => {
       const status = terminal.getStatus();
+      if (opening && status.kind !== "starting") {
+        opening = false;
+        this.#ratios?.settled(paneId);
+      }
       if (status.kind === "exited" && status.code === 0 && !terminal.keepAfterExit) {
         // Close after the current notification finishes.
         queueMicrotask(() => this.closePane(paneId));
@@ -1093,6 +1151,7 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     const entry = this.#terminals.get(paneId);
     if (!entry) return;
     this.#terminals.delete(paneId);
+    this.#paneNames.delete(paneId);
     entry.unsubscribe();
     entry.terminal.dispose();
   }
@@ -1101,19 +1160,23 @@ export class Workspace<T extends PaneTerminal = PaneTerminal, S = undefined> {
     return this.#snapshot.tabs.find((tab) => paneIds(tab.root).includes(paneId));
   }
 
-  #replaceTab(next: Tab): void {
-    this.#update({
-      ...this.#snapshot,
-      tabs: this.#snapshot.tabs.map((tab) => (tab.id === next.id ? next : tab)),
-    });
+  #replaceTab(next: Tab, expandedPane?: PaneId): void {
+    this.#update(
+      {
+        ...this.#snapshot,
+        tabs: this.#snapshot.tabs.map((tab) => (tab.id === next.id ? next : tab)),
+      },
+      expandedPane,
+    );
   }
 
-  #update(snapshot: WorkspaceSnapshot): void {
+  #update(snapshot: WorkspaceSnapshot, expandedPane?: PaneId): void {
     if (!this.#disposed && this.#ratios && this.#snapshot.tabs !== snapshot.tabs) {
       for (const previous of this.#snapshot.tabs) {
         this.#ratios.reconcile(
           previous,
           snapshot.tabs.find((tab) => tab.id === previous.id),
+          expandedPane,
         );
       }
     }

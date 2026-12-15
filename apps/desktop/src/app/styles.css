@@ -372,6 +372,20 @@
   .tm-flyout-row.is-selected {
     background: var(--tm-select);
   }
+  /* A row with a More action fills as one, name and action alike, as the
+     reference: the row itself and its buttons stay transparent. */
+  .tm-flyout-item {
+    border-radius: var(--tm-radius-sm);
+  }
+  .tm-flyout-item:hover {
+    background: var(--tm-hover);
+  }
+  .tm-flyout-item:has(> .tm-flyout-row.is-selected) {
+    background: var(--tm-select);
+  }
+  .tm-flyout-item > .tm-flyout-row:is(:hover, .is-selected) {
+    background: transparent;
+  }
   .tm-flyout-row:focus-visible {
     outline: var(--tm-focus-ring);
     outline-offset: -1px;
@@ -509,45 +523,39 @@
   }
 }
 
-/*
- * Split panes: one rounded container per tab, square panes joined by 1 px
- * lines. A pane without focus shows its terminal at 62%; the focused pane
- * has no frame.
- */
+/* Dim the terminal in an unfocused pane. */
 .terminal-host {
   transition: opacity var(--tm-dur) var(--tm-ease);
 }
 .pane-dim .terminal-host {
   opacity: 0.62;
 }
-.pane-sep {
-  position: relative;
-  z-index: 5;
-  flex-shrink: 0;
-  background: var(--tm-line);
-  outline: none;
-  transition: background-color var(--tm-dur) var(--tm-ease);
+
+/* The percentage minimum of a nested split can leave less than one
+   terminal row below the controls. Keep the live marker on their left. */
+@container pane (height < 7rem) {
+  .broadcast-live {
+    inset: 0.25rem auto auto 0.25rem;
+    margin: 0;
+  }
 }
-.pane-sep[aria-orientation="vertical"] {
-  width: 1px;
-  cursor: col-resize;
+
+/* Even when the two touch targets fill the row, their top inset stays
+   clear. Center the live stripe there, away from the rounded corners. */
+@container pane ((height < 7rem) and (width < 9rem)) or (height < 1.75rem) {
+  .broadcast-live {
+    inset: 1px 20% auto;
+    margin: 0;
+    padding: 0;
+    height: 3px;
+    overflow: hidden;
+  }
+
+  .broadcast-live svg {
+    display: none;
+  }
 }
-.pane-sep[aria-orientation="horizontal"] {
-  height: 1px;
-  cursor: row-resize;
-}
-/* The line is 1 px; the pointer finds it 3 px either side. */
-.pane-sep::before {
-  content: "";
-  position: absolute;
-  inset: -3px;
-}
-.pane-sep:is([data-separator="hover"], [data-separator="active"], [data-separator="focus"]) {
-  background: var(--tm-accent);
-}
-.pane-sep[data-separator="disabled"] {
-  pointer-events: none;
-}
+
 .pane-size {
   opacity: 0;
   transition: opacity var(--tm-dur) var(--tm-ease);
@@ -557,7 +565,6 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .terminal-host,
-  .pane-sep,
   .pane-size {
     transition: none;
   }

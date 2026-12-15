@@ -1,6 +1,8 @@
-# Feature parity
+# Open technical risks
 
-This file holds the open technical risks. What each feature does is in
+This file lists the technical risks that are still open. The file keeps its
+old name, `feature-parity.md`, so links to it keep working. What each feature
+does is in
 [spec.md](spec.md). What ships when is in [roadmap.md](roadmap.md) and
 [plan/epic.md](plan/epic.md). Why each choice was made is in [adr/](adr/).
 
@@ -12,9 +14,11 @@ This file holds the open technical risks. What each feature does is in
    keystroke echo goes out alone. Measured on WebKitGTK, WKWebView and WebView2
    in [benchmarks.md](benchmarks.md); the budgets there are regression gates
    (plan rule E6).
-2. **`ssh_config` fidelity.** `ssh2-config` lacks `Match` and tokens. `ssh -G`
-   covers machines with OpenSSH installed. Without it a built-in resolver
-   covers the imported keywords, checked against `ssh -G` on 33 configs.
+2. **`ssh_config` fidelity.** Import resolves each alias with `ssh -G`, which
+   applies OpenSSH's own rules, `Match` blocks included. On a machine without
+   OpenSSH, a built-in resolver covers the imported keywords but skips `Match`
+   blocks. Its tests check it against `ssh -G` on a corpus of configs
+   (`crates/tauminus-ssh/src/config/tests.rs`).
 3. **Hardware-backed auth.** FIDO2 signing ships ([ADR 0027](adr/0027-fido2-direct.md)),
    with real-key runs still owed ([testing/fido2.md](testing/fido2.md)). PKCS#11
    and GSSAPI each need a custom `Signer` or authenticator, tested on three
@@ -24,9 +28,11 @@ This file holds the open technical risks. What each feature does is in
    [roadmap.md](roadmap.md#open-from-v05).
 5. **Mobile and Mosh.** iOS suspends sockets in the background. Rust Mosh
    clients are pre-alpha. Windows has no upstream `mosh-client`.
-6. **`portable-pty` maintenance.** Last release 0.9.0 on 2025-02-11. The crate
-   is pinned at 0.9.0 in `Cargo.toml` and used only by `tauminus-pty`
-   (`deny.toml` bans it elsewhere). Be ready to vendor it.
+6. **`portable-pty` maintenance.** Last release 0.9.0 on 2025-02-11. The
+   workspace vendors 0.9.0 with a patch in `vendor/portable-pty`, through
+   `[patch.crates-io]` in `Cargo.toml`. Only `tauminus-pty` uses it
+   (`deny.toml` bans it elsewhere). Upstream fixes now have to be carried over
+   by hand.
 7. **Agent CLI formats.** Hook and notify payloads of each supported agent CLI
    belong to those tools and can change between
    versions. Agent status reads only what each tool writes

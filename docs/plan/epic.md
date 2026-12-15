@@ -8,6 +8,17 @@ Conventions:
 - "UI reference" is the repository `nghiadaulau/remote-workbench` at commit `9760bbc`, live at https://remote-workbench.pages.dev. Paths such as `src/tau/parts.tsx:269-321` are in that repository. Tauminus copies its look and behaviour and none of its code.
 - Issue ids such as `M3-06` are plan ids. [issues.md](issues.md) maps each one to its GitHub issue.
 
+## Release v0.1.0 scope
+
+Added 2026-12-14. [Tauminus 0.1.0](https://github.com/KKloudTarus/tauminus/releases/tag/v0.1.0) shipped on 2026-12-13 as the first release of the rebuild. This plan keeps its history below; these notes say where the release differs from it.
+
+- Version numbers: the plan and its documents use the earlier `v0.6` to `v1.0` labels (for example `docs/security-review-v0.6.md`). The rebuild shipped as 0.1.0.
+- Milestones: M1 to M10 are complete. In M11, #230 (final cleanup) and #231 (three-platform demo and budget report) stay open.
+- The prod guard is out of the release ([#815](https://github.com/KKloudTarus/tauminus/issues/815), PR #818) and comes back with [#814](https://github.com/KKloudTarus/tauminus/issues/814). A host tagged `prod` keeps the tag as a visual cue only.
+- Shipped although section 6 deferred it: task worktrees from New tab and the palette, the `tauminus` command with workers under a grant checked against the parent session, the review loop with line notes and drafts from the local diff, merge and push as reviewed actions, agent-run replay with tool calls on the timeline, and agent token copy to a host (1-R8, 12-R7, 16-R5, 26-R4 to 26-R9, 27-R9; [#689](https://github.com/KKloudTarus/tauminus/issues/689)). Also PDF preview (14.3-R5), recording import and notes (16-R4, PR #743), and cloud VMs through the user's own cloud CLI or a managed service (PR #766, which closed #694).
+- Open release-scope trackers: [#689](https://github.com/KKloudTarus/tauminus/issues/689) keeps 26-R1 to 26-R3, with fan-out and the compare view in [#851](https://github.com/KKloudTarus/tauminus/issues/851). [#692](https://github.com/KKloudTarus/tauminus/issues/692) keeps the Hub, team vaults, the admin log, export and backup.
+- Post-release issues: [#807](https://github.com/KKloudTarus/tauminus/issues/807) worker limits, [#808](https://github.com/KKloudTarus/tauminus/issues/808) automations, [#809](https://github.com/KKloudTarus/tauminus/issues/809) GitHub and Linear workflows, [#810](https://github.com/KKloudTarus/tauminus/issues/810) relay, phone apps, several devices and live terminal sharing, [#811](https://github.com/KKloudTarus/tauminus/issues/811) chat view, Design Mode and the emulator view, [#814](https://github.com/KKloudTarus/tauminus/issues/814) the prod guard. [issues.md](issues.md#release-and-follow-ups) lists them with their scope.
+
 ---
 
 ## 1. EPIC
@@ -44,12 +55,14 @@ Each item below is deferred to a later epic (section 5) or stated as satisfied w
 - Hub, team vaults, live sharing, admin log, automations, export, vault backup, private key export (19, 29, 20-R4, 18.2-R7, 18.1-R2 private part).
 - Cloud machines and the hosted offering (30, 31).
 
+2026-12-14: release 0.1.0 shipped several items of this list: worktrees, the `tauminus` command, agent-run replay and merge and push from the first item, PDF preview, recording import and notes, and cloud VMs. Section 6 names the current owner of each part still deferred.
+
 ### 1.5 Definition of done
 
 The EPIC closes when every line below holds on Linux, macOS and Windows in CI.
 
 1. All 140 issues are closed. Each milestone's demo test (`M1-13`, `M2-17`, `M3-13`, `M4-12`, `M5-14`, `M6-11`, `M7-13`, `M8-12`, `M9-13`, `M10-10`, `M11-11`) passes.
-2. Coverage: every in-scope requirement ID in section 6 maps to at least one closed issue. The deferred list (#233) is unchanged or re-approved by the owner.
+2. Coverage: every in-scope requirement ID in section 6 maps to at least one closed issue. The deferred list (#233) is unchanged or re-approved by the owner. #233 closed on 2026-12-09; section 6 names the current owner issues.
 3. Deletion: every path in the deletion map (section 3.11) is gone or reshaped as stated. `M11-10` proves it with a scripted search that returns 0 hits for the removed symbols.
 4. Terminal budgets (`docs/benchmarks.md`): dropped frames under 5% in the flood scenarios, input latency under 50 ms at p99, webview RSS stable within 50 MB after a run.
 5. Editor budgets (ADR 0041): a 50 000 line file opens under 200 ms after its bytes arrive, a key renders under 16 ms, a terminal pane beside it keeps 60 fps.
@@ -59,7 +72,7 @@ The EPIC closes when every line below holds on Linux, macOS and Windows in CI.
 9. Reconnect test passes: the network is cut for 30 s, the agent keeps running in tmux, the session reattaches with the same key, journal events arrive in order.
 10. Screens: `e2e/screens.spec.ts` captures the listed screens at 1440 x 900 and 390 x 844, light and dark, and `theme-contrast.test.ts` passes on the new tokens (text tokens at 4.5:1).
 11. Webview storage holds no key under `tauminus.*`. The generated bindings hold no `ai_*`, `sftp_edit`, `edit_done`, `edits_status` or `ssh_open` command.
-12. `docs/security-review-v0.6.md` is merged with no open finding rated high. `cargo deny`, REUSE, typos and the workflow checks pass. Every new dependency has its purpose, licence and maintenance status in its pull request.
+12. `docs/security-review-v0.6.md` (named for the earlier v0.6 label; the rebuild shipped as 0.1.0) is merged with no open finding rated high. `cargo deny`, REUSE, typos and the workflow checks pass. Every new dependency has its purpose, licence and maintenance status in its pull request.
 
 ### 1.6 Cross-cutting acceptance rules
 
@@ -113,19 +126,19 @@ Issue #815 takes the prod guard out of the first release, and #814 brings it bac
 - G3 Every path that types into a pane goes through `TerminalController.type`.
 - G4 The guard never logs a line it checks. A refused command is never recorded in history. Deferred to #814.
 - G5 On a guarded host agents run supervised only. Every shell command of a tool call is checked. The helper fails closed. A policy change invalidates a held approval. Deferred to #814.
-- G6 Triggered runs are supervised and never target a guarded host. This EPIC ships no triggered run.
+- G6 Triggered runs are supervised and never target a guarded host. This EPIC ships no triggered run. Automations are deferred to #808.
 - G7 Auto save is off on guarded and production hosts. Deferred to #814.
 - G8 A cloud tag never sets `prod`. A host waiting for sync review keeps the guard on without allow patterns; this part is deferred to #814.
 - G9 Admin-enforced guard rules apply to agents too. This EPIC ships no admin tier. Moved to #814 with 19-R12.
 
 Agents and input
 
-- A1 No agent gains rights by itself. Tauminus starts an agent only from New tab.
+- A1 No agent gains rights by itself. Orchestration runs only on the user's action. A worker never gets more rights than its parent. Automations are deferred to #808.
 - A2 No automatic input goes into a session in Needs input without a confirmation for that session. Status is re-checked at the point of sending. Unknown or cached targets are skipped and reported.
-- A3 Full access is granted only in a native dialog that names the host. The mode is per device and never synced.
+- A3 Full access applies to This computer only. Saved hosts run agents supervised (ADR 0038 amendment). Full access is granted only in a native dialog that names the host. The mode is per device and never synced.
 - A4 Agent sessions get no agent forwarding, no password fill and no vault secret in the environment.
 - A5 Every tool call, approval and denial is a sealed event, written while the vault is locked. Deferred to #814 with 27-R10.
-- A6 Applies to the chat view epic.
+- A6 Applies to the chat view epic, deferred to #811.
 - A7 Broadcast input at an authentication prompt stays local. Destinations at such a prompt are skipped and reported.
 
 Secrets and trust boundaries
@@ -189,7 +202,7 @@ Each row gives the conflict or gap, the resolution, and the issue that carries i
 |---|---|---|---|
 | D1 | Spec 7.4 puts host rows and project rows at the same indent and calls a project a card. The owner settled a flat host list with This computer first, no group headings, an indented tree and drag reorder (`docs/ui-rules.md:28-31`). | The owner's decision wins. Spec 7.4 is amended: projects and tabs indent under faint guides, hosts reorder by drag and Alt+Up or Alt+Down, This computer stays first. Groups stay in the data model as the carrier of inherited settings and are edited in Host tools. | `M1-01`, `M2-05`, `M2-06`, `M3-09` |
 | D2 | Review 1: where Host settings sits in the launcher. | The row sits in the launcher's "Preview & settings" group and opens Settings on the Terminal group in Host scope (`src/tau/tree-menu.tsx:76`). | `M1-01`, `M2-11`, `M3-11` |
-| D3 | Review 2: worktree entry in New tab. | Out of this EPIC. The launcher has three groups and no worktree row. | section 5 |
+| D3 | Review 2: worktree entry in New tab. | Out of this EPIC. The launcher has three groups and no worktree row. 2026-12-14: task worktrees shipped in release 0.1.0 from New tab and the palette (#689). | section 5 |
 | D4 | Review 4: Serial as a host protocol. | ADR 0016 stays. A serial port opens from the palette into a tab of the Home project on This computer. Spec 4.2-R6 is amended. | `M1-01`, `M9-12` |
 | D5 | Review 5: no rule says how a host becomes Disabled. | Disabled is a user action. The host menu has Disable host and Enable host. A disabled host makes no connection and no retry. Its tabs stay as cached. | `M1-01`, `M3-10` |
 | D6 | UI: Windows defaults bind save to Ctrl+S, split to Ctrl+\ and settings to Ctrl+, against ADR 0040. | Save is Ctrl+S only while the editor has focus, so the shell never loses it. Split right is Ctrl+Shift+D and split down Ctrl+Shift+E, as `keymap.ts` has today. Ctrl+\ is never bound. Settings stays Ctrl+, since no terminal encoding carries that key, and ADR 0040 records it. | `M2-01`, `M9-08` |
@@ -209,7 +222,7 @@ Each row gives the conflict or gap, the resolution, and the issue that carries i
 | D20 | UI: typed confirmation matches one regex. | The domain lexer and `Policy` decide. See D31. | `M6-03` |
 | D21 | UI: a file opened on the phone shows under the title Changes. | The editor screen is titled with the file name and goes back to Files. | `M10-08` |
 | D22 | UI: phone layout applies under 760 px wide, or under 500 px high on a coarse pointer. `docs/design.md` says 640 px. | The reference rule is adopted. Dialogs still go full screen under 640 px container width or 560 px height. | `M10-01`, `M10-02` |
-| D23 | Review 33, UI: Share session dialog needs a relay. | Deferred. The tab menu row and the phone row show disabled with the reason "Sharing needs a relay, which this build does not have". | `M2-09`, `M10-08` |
+| D23 | Review 33, UI: Share session dialog needs a relay. | Deferred. The tab menu row and the phone row show disabled with the reason "Sharing needs a relay, which this build does not have". 2026-12-14: release 0.1.0 ships **Share Session Preview…** in the tab menu. It opens the share dialog, and the share lives in the window only (spec 23). The phone row stays disabled with that reason. Live sharing waits for the relay of #810. | `M2-09`, `M10-08` |
 | D24 | UI: Start row reads "Resume session". | The label is Restore session (3-R10). | `M2-15` |
 | D25 | UI: the language setting has no translations behind it. | Deferred. English only. No setting ships. | section 6 |
 | D26 | UI: "Reveal in File Explorer" is always disabled. | It works on This computer through the backend. On a remote host it stays visible with its reason. | `M7-03` |
@@ -222,11 +235,11 @@ Each row gives the conflict or gap, the resolution, and the issue that carries i
 
 | # | Conflict or gap | Resolution | Carried by |
 |---|---|---|---|
-| D31 | Review 19: no document defines "large impact" for the typed host name. | A command has high impact when the host carries the `prod` tag and the verdict holds at least one finding, an unread part or an opaque part. The user types the host name. On a guarded host without the tag the confirm dialog with Cancel focused stays. ADR 0006 is amended. | `M6-01`, `M6-02`, `M6-03` |
-| D32 | Review 38: no design says how the guard helper reaches the desktop backend before a daemon exists. | ADR 0045. The desktop opens one exec channel per guarded host and runs the helper in broker mode. The broker listens on a unix socket in the user's runtime directory, mode 0600, and speaks to the desktop over the channel's stdio. Hook calls connect to the socket. The broker dies with the channel, so a call made while the desktop is away finds no socket and is denied. Details in 3.6. | `M6-01`, `M6-04`, `M6-05` |
+| D31 | Review 19: no document defines "large impact" for the typed host name. | A command has high impact when the host carries the `prod` tag and the verdict holds at least one finding, an unread part or an opaque part. The user types the host name. On a guarded host without the tag the confirm dialog with Cancel focused stays. ADR 0006 is amended. 2026-12-14: deferred to #814 with the prod guard (#815). | `M6-01`, `M6-02`, `M6-03` |
+| D32 | Review 38: no design says how the guard helper reaches the desktop backend before a daemon exists. | ADR 0045. The desktop opens one exec channel per guarded host and runs the helper in broker mode. The broker listens on a unix socket in the user's runtime directory, mode 0600, and speaks to the desktop over the channel's stdio. Hook calls connect to the socket. The broker dies with the channel, so a call made while the desktop is away finds no socket and is denied. Details in 3.6. 2026-12-14: the broker is deferred to #814 (#815); the helper still ships for the status hook, the journal and supervised Codex. | `M6-01`, `M6-04`, `M6-05` |
 | D33 | Review 39: helper packaging and update path. | ADR 0045. A static binary per target ships inside the app bundle. It is uploaded over SFTP to a versioned path after the user's yes. No download runs on the host. An older helper is replaced only on the user's action. | `M6-01`, `M6-05` |
-| D34 | Review 18: the pane guard asks on a failed check, the agent guard denies. | Both rules stay and are tested apart. | `M6-02` |
-| D35 | Review 30: the agent mode on an unguarded host before the chat view epic is unstated. | Both modes ship here. Supervised is the default on every host. Full access needs the native dialog. | `M6-08` |
+| D34 | Review 18: the pane guard asks on a failed check, the agent guard denies. | Both rules stay and are tested apart. 2026-12-14: both guards are deferred to #814 (#815). | `M6-02` |
+| D35 | Review 30: the agent mode on an unguarded host before the chat view epic is unstated. | Both modes ship here. Supervised is the default on every host. Full access needs the native dialog. 2026-12-14: as shipped, full access applies to This computer only and saved hosts run supervised (PR #489, ADR 0038 amendment). | `M6-08` |
 | D36 | Review 8, 9, 10: tmux tab close, window structure, attach-only reconnect against ADR 0024. | ADR 0044 supersedes the conflicting parts of ADR 0024. Closing asks Detach or End. Reconnect attaches by verified key and never runs `new-session -A`. Two attach paths exist, see 3.5. The per-host settings `tmux` and `tmux_tabs` are deleted. | `M4-01`, `M4-04`, `M4-08`, `M4-09` |
 | D37 | Review 11: no ADR says where workspaces and layout live; ADR 0013 opens a local shell for a deleted host. | ADR 0042. Workspaces, tabs, layout and session records live in `state.db` on the device. Projects live in `projects.json`. A tab whose host or folder is gone stays in place with an error. | `M1-02`, `M1-09`, `M2-02`, `M4-09`, `M4-11` |
 | D38 | Review 16: ADR 0030 has no amendment for projects and settings. | ADR 0030 is amended: projects and shared settings sync as two new document kinds. Device layout, seen marks, agent modes and session records never sync. | `M9-01`, `M9-07` |
@@ -236,7 +249,7 @@ Each row gives the conflict or gap, the resolution, and the issue that carries i
 | D42 | Review 21: ligatures in Settings against `docs/design.md`. | The setting ships, default off. `docs/design.md` is corrected. | `M1-07`, `M3-11` |
 | D43 | Review 25: ProxyCommand in the Add host form. | ADR 0005 stays. Advanced shows an imported ProxyCommand read-only. | `M3-06` |
 | D44 | Review 13, 14, 15, 17: autocomplete paths, one offered identity, cloud region choice, one-level snippet folders. | The ADR limits stay in this EPIC. Each is stated in its issue. | `M9-03`, `M9-01` |
-| D45 | Review 39: ADRs owed. | Written in this EPIC: 0042 state store and settings scopes, 0043 installs on hosts, 0044 runtimes and the Herdr adapter, 0045 guard helper, 0046 preview view. Owed by later epics: daemon, relay and pairing, mobile composition root, forge integrations, automations, cloud machines, chat sanitising. | `M1-02`, `M3-01`, `M4-01`, `M6-01`, `M8-01` |
+| D45 | Review 39: ADRs owed. | Written in this EPIC: 0042 state store and settings scopes, 0043 installs on hosts, 0044 runtimes and the Herdr adapter, 0045 guard helper, 0046 preview view. Owed by later epics: daemon, relay and pairing, mobile composition root, forge integrations, automations, cloud machines, chat sanitising. 2026-12-14: none of the owed ADRs exists yet. PR #766 shipped cloud VMs under ADR 0032 and ADR 0039, and a cloud machines ADR is still owed. The others move with their post-release issues: daemon, relay, pairing and the mobile composition root with #810, forge integrations with #809, automations with #808, chat sanitising with #811. | `M1-02`, `M3-01`, `M4-01`, `M6-01`, `M8-01` |
 | D46 | ADR 0017 says the pane reconnects, not the backend. Host status on three axes and cached Agents rows need a host-level owner. | ADR 0017 gets a third amendment. A backend use case owns one link per host with the heartbeat and the retry ladder. Panes reattach when the link reports Connected and a fresh state. An automatic reconnect uses only credentials that need no prompt. | `M3-01`, `M3-02`, `M3-03` |
 | D47 | ADR 0037 keeps one journal file per session. Ten exec channels per SSH connection is the common server limit. | One journal per host. Each line carries the session key and a sequence number. One exec channel per host tails it. ADR 0037 is amended after the spike. | `M5-01`, `M5-04` |
 | D48 | An alternative was weighed: a silent hook yields to a lower source after a timeout. | Rejected. It breaks H3. A hook keeps precedence until evidence ends it. A newer report from a lower source shows in Explain status as a disagreement. | `M5-02`, `M5-11` |
@@ -252,7 +265,7 @@ Each row gives the conflict or gap, the resolution, and the issue that carries i
 | D53 | Review 26: the shipped sidebar hides; `docs/design.md` and `docs/architecture.md` describe it. | Replaced by the tree and the rail. Both documents are rewritten. | `M1-03`, `M1-07`, `M2-13` |
 | D54 | Review 27: section 18 has no version. | Surfaces ship here (`M9-02`, `M9-07`). Private key export, backup and restore, lock by policy move to the teams epic. | section 6 |
 | D55 | Review 28: import field mapping and history by project. | SSH config import shows a preview with already-added marks. History gains project and session. Other import previews stay as they are. | `M3-08`, `M9-04` |
-| D56 | Review 29: twelve v0.6 items without a scope checkbox. | Each has an issue: delete host `M3-10`; Add host steps `M3-06`, `M3-07`; runtime install `M3-05`; Unassigned and Assign session `M4-06`, `M4-07`; Session info `M4-08`, `M5-11`; clipboard `M3-12`; tray and Quit `M4-10`; activity and mute `M5-10`, `M5-12`; Settings search and apply timing `M2-16`; diagnostics `M9-06`; named workspaces `M4-11`; Reset layout `M2-14`; capability matrix `M5-03`; upload for an agent `M7-12`. Agent token copy is deferred (27-R9). | listed |
+| D56 | Review 29: twelve v0.6 items without a scope checkbox. | Each has an issue: delete host `M3-10`; Add host steps `M3-06`, `M3-07`; runtime install `M3-05`; Unassigned and Assign session `M4-06`, `M4-07`; Session info `M4-08`, `M5-11`; clipboard `M3-12`; tray and Quit `M4-10`; activity and mute `M5-10`, `M5-12`; Settings search and apply timing `M2-16`; diagnostics `M9-06`; named workspaces `M4-11`; Reset layout `M2-14`; capability matrix `M5-03`; upload for an agent `M7-12`. Agent token copy is deferred (27-R9). 2026-12-14: agent token copy shipped in release 0.1.0 (#689). | listed |
 | D57 | Review 31, 32: tunnels and the queue have no scope item. | In this EPIC. | `M8-02` to `M8-09` |
 | D58 | Review 34, 35, 36: stale version references in ADR 0002, 0007, 0013, 0020, 0032, 0034. | One sweep corrects them. | `M1-02` |
 | D59 | Review 41 to 45: `docs/architecture.md` and `docs/feature-parity.md` are stale. | Rewritten. The comparison tables of `docs/feature-parity.md` (lines 15 to 167) are deleted. | `M1-03`, `M11-10` |
@@ -283,6 +296,8 @@ Changed:
 
 ADR 0003's adapter edge list gains: `tauminus-agents` -> `tauminus-cli`; `tauminus-runtime` -> `tauminus-cli`. `deny.toml` gains a ban for the screen model crate outside `tauminus-agents`.
 
+2026-12-14: issue #815 (PR #818) removed the guard parts of this table, and #814 brings them back: the domain `guard` module with `PolicyRevision` and the verdict classes, the `GuardBroker` use case and the broker's use of the SSH stdio exec. The helper installer stays in `tauminus_app::guard_broker`. Two crates came after the plan: `tauminus-forge` (adapter: GitHub owner avatars and their disk cache, D13) and `tauminus-managed` (the operator-side managed worktree VM service, built on `tauminus-cloud`, PR #766). [architecture.md](../architecture.md#adapters) lists the current crates.
+
 ### 3.2 New domain types
 
 All pure, no serde, each with unit tests.
@@ -295,7 +310,7 @@ All pure, no serde, each with unit tests.
 - `HostStatus { connection, runtime, freshness }`. `Connection` is Connecting, Connected, Reconnecting { attempt, next_try }, NeedsAttention { reason }, Unreachable { since, why }, Disabled. `RuntimeAxis` is Running { version }, NotRunning, NeedsUpdate, CheckFailed. `Freshness` is Live or Cached { at }. `ConnectErrorClass` has the eight classes of 4.3.
 - `Tunnel { id, host, kind, bind, listen, destination, project, auto_start }` with three separate facts: `RuleState` (Saved, Active, Error, PortInUse { owner }), `ServiceState` (Answering, NotResponding, NotChecked).
 - `DeviceLayout { device, class: Desktop | Phone, sidebar_px, inspector_px, region_pct, open_nodes, pane_ratios }`. Stored per device and class, never synced.
-- `PolicyRevision(u64)` and `Verdict` with classes Clean, Ask { findings }, HighImpact { findings }, Unread.
+- `PolicyRevision(u64)` and `Verdict` with classes Clean, Ask { findings }, HighImpact { findings }, Unread. Removed by #818 with the guard; #814 brings them back.
 
 ### 3.3 Stores
 
@@ -369,7 +384,7 @@ Deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814) on 2026-1
 | Agents list order | Group by first match, then unseen first, then oldest start, then id. Recomputed on a status change only. | O(n log n), n in the hundreds. |
 | File tree | One listing per opened folder, cached per project until Refresh. Rows are virtualised above 500. A folder shows its first 5 000 entries and the count of the rest. | Listing cap 100 000 entries and 32 MiB of names (ADR 0010). |
 | Git status | `git status --porcelain=v2 -z --branch` through `HostExec`, parsed in the domain. Refreshed on opening Changes, after an editor save, after a command ends in a project pane (OSC 133), after an agent turn ends, and by hand. Debounced 500 ms. No watcher runs on the host. | O(output). Cap 20 000 entries and 8 MiB. Diff output above 2 MiB per file shows as "too large". |
-| Editor save | The backend checks host policy and write permission before an auto save and again before replacing. It compares size, mtime and a content hash with the last confirmed version, writes a staged file, then renames. | Edit up to 10 MB, read-only up to 100 MB. One write in flight per file. |
+| Editor save | The backend checks host policy and write permission before an auto save and again before replacing (the guarded-host policy check is deferred to #814). It compares size, mtime and a content hash with the last confirmed version, writes a staged file, then renames. | Edit up to 10 MB, read-only up to 100 MB. One write in flight per file. |
 | Transfer queue | FIFO with a concurrency setting of 1 to 8. One SFTP session per running transfer on the host's shared connection. Host-to-host copies stream through the desktop. | O(1) scheduling. Throughput bound by the slower link. |
 | Tunnel probe | The service is checked by opening one channel to the destination on Start, on a preview load error and by hand. The state reads Not checked until then. | No polling. |
 | Port conflict | On `EADDRINUSE` the backend looks up the owner with the OS tool and tries the next 50 ports for a free one. | Owner unknown is shown as unknown. |
@@ -381,6 +396,8 @@ Deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814) on 2026-1
 Removed commands: `ai_settings_get`, `ai_settings_set`, `ai_key_set`, `ai_key_clear`, `ai_ask`, `ai_preview`, `ai_explain` (`M1-04`); `sftp_edit`, `edit_done`, `edits_status` (`M1-05`); `ssh_open` (`M3-06`); `tmux_open`, `tmux_pane_attach`, `tmux_new_window`, `tmux_detach` (`M4-04`); `session_probe` (`M3-02`).
 
 Added command families: `project_*`, `workspace_*`, `layout_*`, `settings_*`, `link_*` (status stream, reconnect, disable), `host_test`, `host_duplicate`, `preflight_*`, `inventory_*`, `runtime_*`, `agent_*`, `guard_*` (approval reply, mode), `fs_*`, `git_*`, `transfer_pause`, `transfer_resume`, `transfer_resolve`, `tunnel_*`, `port_scan`, `preview_*`, `deps_*`, `update_restart`, `lifecycle_*`, `diagnostics_copy`, `known_hosts_*`.
+
+2026-12-14: of the `guard_*` family only `guard_helper_status`, `guard_helper_login` and `guard_helper_install` remain (`apps/desktop/src-tauri/src/command_names.rs`). PR #818 removed the approval and check commands; #814 brings them back.
 
 Host status, agent sessions and guard requests use `Channel` subscriptions. The transfer queue reads snapshots. Tunnel status reads can wait up to ten seconds for the first entry. Each new command gets its generated `allow-*` permission and the main capability grants only commands the view calls.
 
@@ -394,7 +411,7 @@ apps/desktop/src/
     sidebar/      tree, rail, flyouts, reorder, row menus
     projects/     project dialog, folder browser, store
     workspace/    layout tree (kept), tabs, panes, launcher, window switcher, workspace store
-    terminal/     controller and helpers (kept), cached pane, guard dialogs, suggestions
+    terminal/     controller and helpers (kept), cached pane, guard dialogs (removed by #818), suggestions
     hosts/        host store (kept), status, Add host, delete flow
     hosttools/    dialog frame, Hosts, SFTP, Keys and vaults, Tunnels, Terminal tools
     agents/       sessions store, list, status marks, Session info, notifications bridge
@@ -534,7 +551,7 @@ Each milestone ends in an app a user can use. Until a legacy dialog is replaced,
 
 ### M6 Guarded hosts and agent safety
 
-Note (2026-12-11): issue #815 takes the prod guard out of the first release. Exit criteria 1, 2, 3, 6 and 7, the refusal on a guarded host in 5 and the demo script are deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814). Criterion 4 and the native dialog of 5 stay.
+Note (2026-12-11): issue #815 takes the prod guard out of the first release. Exit criteria 1, 2, 3, 6 and 7, the refusal on a guarded host in 5 and the demo script are deferred to [#814](https://github.com/KKloudTarus/tauminus/issues/814). Criterion 4 and the native dialog of 5 stay. The outcome below describes the guarded design. In release 0.1.0 a user runs agents supervised on saved hosts, and supervised or in full access on This computer.
 
 - Outcome: after this milestone a user can run an agent on a production host knowing every shell command it tries is checked, and that a dangerous one waits for the typed host name.
 - Entry: M5 exit criteria hold. ADR 0045 is merged.
@@ -543,7 +560,7 @@ Note (2026-12-11): issue #815 takes the prod guard out of the first release. Exi
   2. With the broker channel closed, every agent shell call on a guarded host is denied with a reason and none replays on reconnect (test).
   3. A policy change while a call is held invalidates the approval (test).
   4. For each supported agent CLI, an edit to its own settings file does not turn approvals off when Tauminus starts it (test).
-  5. Full access is refused on a guarded host and needs the native dialog elsewhere (test).
+  5. Full access is refused on a guarded host and needs the native dialog elsewhere (test). As shipped, full access is refused on every saved host and needs the native dialog on This computer (ADR 0038 amendment).
   6. A typed high-impact command on a `prod` host runs only after the host name is typed (test).
   7. Each tool call, approval and denial is a sealed event written with the vault locked (test).
 - Demo script (`M6-11`): tag `dev-box` as `prod`, start the fake agent, let it request `rm -rf /srv/app`, see the held call with the agent's name, type a wrong name (button stays disabled), type `dev-box`, see it run, disconnect the desktop link, see the next call denied.
@@ -551,7 +568,7 @@ Note (2026-12-11): issue #815 takes the prod guard out of the first release. Exi
 ### M7 Files, editor and Git
 
 - Outcome: after this milestone a user can browse a project's files on any host, edit a file with auto save, stage and commit changes, read a diff in its own tab and send line notes to an agent.
-- Entry: M5 exit criteria hold (line notes need agent sessions). M6 is needed for the guarded-host save rule.
+- Entry: M5 exit criteria hold (line notes need agent sessions). M6 is needed for the guarded-host save rule, which is deferred to #814.
 - Exit criteria:
   1. The file tree lists folders first, moves by keyboard as in 11-R7, and offers no Delete (test).
   2. A pending auto save stays unsaved when the host becomes guarded (deferred to #814). A same-size external edit with an unchanged mtime stops a save (test).
@@ -608,6 +625,8 @@ Note (2026-12-11): issue #815 takes the prod guard out of the first release. Exi
 
 ### M11 Security and performance
 
+Note (2026-12-14): `docs/security-review-v0.6.md` reviewed the guard helper and broker before #815 removed the broker. The review stays a record; #814 brings the broker back and needs its own review.
+
 - Outcome: after this milestone a user can rely on published budgets and a reviewed security posture: the terminal, editor and lists meet their gates in CI, the guard, vault, IPC and agent paths have a written threat review with fixes, and dependencies are audited.
 - Entry: M1 to M10 exit criteria hold.
 - Exit criteria:
@@ -625,15 +644,15 @@ Note (2026-12-11): issue #815 takes the prod guard out of the first release. Exi
 
 ## 5. Roadmap after the EPIC
 
-Always-on daemon, relay and native phone apps. A Tauminus daemon on the host keeps work going with no client attached. It listens on a unix socket reached through SSH and installs only after the user's yes. A relay, self-hosted or hosted, lets a phone reach hosts behind NAT with end-to-end encryption, pairing by QR code and per-device revocation. iOS and Android apps reuse the phone layout of this EPIC through a mobile composition root. This epic also brings one user on several devices in one session with Take control, agent sleep, settings stored on the host, phone approvals signed by the device key, and push messages that carry only a wake-up. It owes ADRs for the daemon, the relay protocol and the mobile composition root.
+Always-on daemon, relay and native phone apps. A Tauminus daemon on the host keeps work going with no client attached. It listens on a unix socket reached through SSH and installs only after the user's yes. A relay, self-hosted or hosted, lets a phone reach hosts behind NAT with end-to-end encryption, pairing by QR code and per-device revocation. iOS and Android apps reuse the phone layout of this EPIC through a mobile composition root. This epic also brings one user on several devices in one session with Take control, agent sleep, settings stored on the host, phone approvals signed by the device key, and push messages that carry only a wake-up. It owes ADRs for the daemon, the relay protocol and the mobile composition root. 2026-12-14: #810 owns this epic after the release, together with live terminal sharing (19-R4 to 19-R9) and the language setting.
 
-Worktrees and the task loop with forge integrations. A Git worktree per task on any host, with the agent and host chosen per worktree and setup commands per project. One prompt fans out to several agents with a compare view. The `tauminus` command lets an agent create worktrees and workers under a grant checked against its parent session. The review loop grows: drafted commit messages and pull requests, issues from GitHub and Linear, failing checks and review comments sent back to the agent, merge and push as reviewed actions, and replay of an agent run with its tool calls on the timeline. Agent tokens in the vault arrive here with the forge tokens.
+Worktrees and the task loop with forge integrations. A Git worktree per task on any host, with the agent and host chosen per worktree and setup commands per project. One prompt fans out to several agents with a compare view. The `tauminus` command lets an agent create worktrees and workers under a grant checked against its parent session. The review loop grows: drafted commit messages and pull requests, issues from GitHub and Linear, failing checks and review comments sent back to the agent, merge and push as reviewed actions, and replay of an agent run with its tool calls on the timeline. Agent tokens in the vault arrive here with the forge tokens. 2026-12-14: release 0.1.0 shipped task worktrees, the `tauminus` command, the review loop with drafts from the local diff, merge and push, replay and agent tokens (#689). Fan-out and the compare view stay in #689 (#851). GitHub and Linear workflows move to #809, and the worker limit decision to #807.
 
-Chat view and the in-app browser with Design Mode. Each agent session can show a chat view as a second process that resumes the same conversation from structured output, never from the screen. Content is sanitised, links ask, remote images do not load. The preview tab of this EPIC grows into a browser with Design Mode, which sends a picked element's selector, HTML and styles to an agent after showing the payload. A mobile emulator view and PDF preview belong here.
+Chat view and the in-app browser with Design Mode. Each agent session can show a chat view as a second process that resumes the same conversation from structured output, never from the screen. Content is sanitised, links ask, remote images do not load. The preview tab of this EPIC grows into a browser with Design Mode, which sends a picked element's selector, HTML and styles to an agent after showing the payload. A mobile emulator view and PDF preview belong here. 2026-12-14: PDF preview shipped in release 0.1.0. The rest moves to #811.
 
-Hub, teams and automations. The Hub serves team vaults on the finished team protocol, with roles, revocation, SSO, provisioning, team session logs, an admin log and admin-enforced guard rules that apply to agents (moved to #814 with 19-R12). Live terminal sharing with one controller at a time arrives with it. Automations start supervised agent runs from outside events and schedules, never on a guarded host and never in full access. Export of hosts, groups, snippets and workspaces, vault backup and restore, and private key export ship as the data portability item.
+Hub, teams and automations. The Hub serves team vaults on the finished team protocol, with roles, revocation, SSO, provisioning, team session logs, an admin log and admin-enforced guard rules that apply to agents (moved to #814 with 19-R12). Live terminal sharing with one controller at a time arrives with it. Automations start supervised agent runs from outside events and schedules, never on a guarded host and never in full access. Export of hosts, groups, snippets and workspaces, vault backup and restore, and private key export ship as the data portability item. 2026-12-14: #692 keeps the Hub, team vaults, team logs, the admin log, export and backup. Live terminal sharing moved to #810, automations to #808 and admin guard rules to #814.
 
-Cloud machines and the hosted offering. A cloud VM per worktree through the user's own cloud command-line tools, with a quota, an expiry, a tag, cleanup of leftovers and a host key pinned from console output. The hosted offering provides the relay with push, the Hub, webhook intake and managed VMs for users who prefer not to run them. Both speak the same protocol as the self-hosted parts, and each hosted part ships with a test that proves it stores only ciphertext.
+Cloud machines and the hosted offering. A cloud VM per worktree through the user's own cloud command-line tools, with a quota, an expiry, a tag, cleanup of leftovers and a host key pinned from console output. The hosted offering provides the relay with push, the Hub, webhook intake and managed VMs for users who prefer not to run them. Both speak the same protocol as the self-hosted parts, and each hosted part ships with a test that proves it stores only ciphertext. 2026-12-14: PR #766 merged cloud VMs through the user's own cloud CLI and managed VMs, and #694 closed. The relay's encryption checks moved to #810, webhook intake to #808 and the Hub's checks to #692.
 
 ---
 
@@ -695,49 +714,51 @@ The table below lists the plan's issues. It maps each spec section to the issues
 | 27 Agent modes and safety | `M5-03`, `M5-06`, `M5-09`, `M5-13`, `M6-01`, `M6-02`, `M6-04`, `M6-05`, `M6-06`, `M6-07`, `M6-08`, `M6-09`, `M6-10`, `M6-11`, `M11-01`, `M11-07`, `M11-08` |
 | 31 Services (31-R1 only) | `M11-11` |
 
-Check result: 435 requirement IDs in requirements.md, 0 in-scope IDs without an issue, 65 IDs deferred in full and listed below.
+Check result: 435 requirement IDs in requirements.md, 0 in-scope IDs without an issue, 65 IDs deferred in full and listed below. With the 8 IDs deferred in part (14.3-R5, 15-R4, 16-R4, 18.1-R2, 18.2-R1, 20-R2, 22.1-R3, 23-R7), the list holds 73 IDs.
 
-On 2026-12-11 issue #815 deferred the prod guard requirements to #814. The two rows that name #814 below list them, and the counts above predate them.
+On 2026-12-11 issue #815 deferred the prod guard requirements to #814. The three rows that name #814 below list them (19-R12, the guard row and the 16-R5 row), and the counts above predate them.
 
 ### Requirements deferred on purpose
 
 Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 deferred requirements in 18 groups. Check a requirement there when its owning epic opens an implementation issue, and link that issue. Moving a requirement into this EPIC requires an owner decision recorded in #233.
 
-| Requirement | Reason | Where it goes |
-|---|---|---|
-| 1-R8, 26-R1 to 26-R9 | Worktrees and orchestration are a separate product step. | Worktrees and the task loop |
-| 10-R3 to 10-R6 | Several devices in one session need the relay and a runtime with client roles. One desktop is the only client in this EPIC. | Daemon, relay and phone apps |
-| 10-R10 | Agent sleep is scheduled with the daemon work. Off by default, so its absence changes nothing. | Daemon, relay and phone apps |
-| 12-R7 | Merge, push and conflict resolution need the review flow. Conflicted files show in Changes with an alert (`M7-09`, `M7-10`). | Worktrees and the task loop |
-| 14.3-R3, 14.3-R4 | Design Mode and the emulator view. | Chat view and browser |
-| 14.3-R5 (PDF part) | Images and Markdown ship in `M7-07`. PDF needs a renderer decision. | Chat view and browser |
-| 16-R4 (import and notes part) | Search, bookmarks and export ship (`M9-04`). | Hub, teams and automations |
-| 16-R5 | The sealed events exist after `M6-09`. The timeline view is part of agent-run replay. | Worktrees and the task loop |
-| 16-R6 | No team log exists before the Hub. | Hub, teams and automations |
-| 18.1-R2 (private key part), 18.2-R7, 18.2-R1 (lock by policy) | Not in the UI reference and without a roadmap version. | Hub, teams and automations |
-| 19-R1 to 19-R11 | All need the Hub or the relay. Share session shows disabled with its reason. | Hub, teams and automations |
-| 19-R12 | Admin-enforced guard rules come back with the prod guard. | Moved to #814 |
-| 20-R2 (field mapping for file imports), 20-R4 | SSH config import has a preview (`M3-08`). Other imports keep their report. Export is unscheduled before the Hub. | Hub, teams and automations |
-| 22.1-R3 (language) | The interface is English only. The language setting in Appearance waits for translations (D25). | Daemon, relay and phone apps |
-| 22.2-R2 | Needs a process on the host. Default runtime and rule overrides are host-scope settings on the device here. | Daemon, relay and phone apps |
-| 23-R7 (voice, device file picker), 23-R8, 23-R9, 23-R10 | Need the native apps. | Daemon, relay and phone apps |
-| 27-R9 | Tauminus stores and copies no agent token in this EPIC, so the rule holds by absence. | Worktrees and the task loop |
-| 8-R9 (production paste), 11-R13 (guarded and production save), 25.4, 25.8 (guard clause), 27-R3 to 27-R6, 27-R10 | Issue #815 takes the prod guard out of the first release. | #814 |
-| 28-R1 to 28-R5 | Structured chat and its diff-note delivery need the second agent view. | Chat view and browser |
-| 29-R1 | Forge issues, worktrees and pull requests share the task review flow. | Worktrees and the task loop |
-| 29-R2 to 29-R7 | Event- and schedule-driven runs need the automation service and its authority checks. | Hub, teams and automations |
-| 30-R1 to 30-R4, 31-R5 | On-demand and managed VMs need a provisioner, quotas and cleanup. | Cloud machines and the hosted offering |
-| 31-R2, 31-R8 to 31-R10 | The relay, device pairing, wake-up push and signed phone approvals ship together. | Daemon, relay and phone apps |
-| 31-R3, 31-R4 | The Hub handles team access and unattended webhook intake. | Hub, teams and automations |
-| 31-R6, 31-R7, 31-R11 | Hosted and self-hosted services share the encryption, data-disclosure and interoperability requirements. | Cloud machines and the hosted offering, together with the relay and Hub epics |
+2026-12-14: #233 closed on 2026-12-09, once each group had a successor issue, and is no longer the live register. The last column names the current owner. [#689](https://github.com/KKloudTarus/tauminus/issues/689) and [#692](https://github.com/KKloudTarus/tauminus/issues/692) are open release-scope trackers, #693 and #694 are closed, and #807 to #811 and #814 are post-release issues ([issues.md](issues.md#release-and-follow-ups)).
+
+| Requirement | Reason | Where it goes | Owner on 2026-12-14 |
+|---|---|---|---|
+| 1-R8, 26-R1 to 26-R9 | Worktrees and orchestration are a separate product step. | Worktrees and the task loop | Shipped in 0.1.0: 1-R8, 26-R4 to 26-R9 (#689). Open in #689: 26-R1 to 26-R3, with fan-out and the compare view in #851. Issues as a worktree source (26-R2) and checks and review comments (26-R6): #809. Worker limit: #807. |
+| 10-R3 to 10-R6 | Several devices in one session need the relay and a runtime with client roles. One desktop is the only client in this EPIC. | Daemon, relay and phone apps | #810 |
+| 10-R10 | Agent sleep is scheduled with the daemon work. Off by default, so its absence changes nothing. | Daemon, relay and phone apps | #810 |
+| 12-R7 | Merge, push and conflict resolution need the review flow. Conflicted files show in Changes with an alert (`M7-09`, `M7-10`). | Worktrees and the task loop | Shipped in 0.1.0 (#689) |
+| 14.3-R3, 14.3-R4 | Design Mode and the emulator view. | Chat view and browser | #811 |
+| 14.3-R5 (PDF part) | Images and Markdown ship in `M7-07`. PDF needs a renderer decision. | Chat view and browser | Shipped in 0.1.0 (#811 records the check) |
+| 15-R4 (paths part) | The shell's Tab completes paths. [ADR 0023](../adr/0023-command-completion.md#paths-stay-out-of-completion) first removed file and directory paths from Tauminus autocomplete. | Roadmap, Later | Shipped in 0.1.0: the owner approved project path suggestions in #693, and the [ADR 0023 amendment](../adr/0023-command-completion.md#project-file-and-directory-suggestions) supersedes the exclusion |
+| 16-R4 (import and notes part) | Search, bookmarks and export ship (`M9-04`). | Hub, teams and automations | Shipped in 0.1.0 (PR #743, #692) |
+| 16-R5 | The sealed events exist after `M6-09`. The timeline view is part of agent-run replay. | Worktrees and the task loop | Tool calls on the timeline shipped in 0.1.0 (#689). Approvals and denials: #814, since PR #818 removed their markers. |
+| 16-R6 | No team log exists before the Hub. | Hub, teams and automations | #692 |
+| 18.1-R2 (private key part), 18.2-R7, 18.2-R1 (lock by policy) | Not in the UI reference and without a roadmap version. | Hub, teams and automations | #692 |
+| 19-R1 to 19-R11 | All need the Hub or the relay. Share session shows disabled with its reason. | Hub, teams and automations | #692: 19-R1 to 19-R3, 19-R10, 19-R11. #810: 19-R4 to 19-R9 (live terminal sharing). |
+| 19-R12 | Admin-enforced guard rules come back with the prod guard. | Moved to #814 | #814 |
+| 20-R2 (field mapping for file imports), 20-R4 | SSH config import has a preview (`M3-08`). Other imports keep their report. Export is unscheduled before the Hub. | Hub, teams and automations | #692 |
+| 22.1-R3 (language) | The interface is English only. The language setting in Appearance waits for translations (D25). | Daemon, relay and phone apps | #810 |
+| 22.2-R2 | Needs a process on the host. Default runtime and rule overrides are host-scope settings on the device here. | Daemon, relay and phone apps | #810 |
+| 23-R7 (voice, device file picker), 23-R8, 23-R9, 23-R10 | Need the native apps. | Daemon, relay and phone apps | #810 |
+| 27-R9 | Tauminus stores and copies no agent token in this EPIC, so the rule holds by absence. | Worktrees and the task loop | Shipped in 0.1.0 (#689) |
+| 8-R9 (production paste), 11-R13 (guarded and production save), 25.4, 25.8 (guard clause), 27-R3 to 27-R6, 27-R10 | Issue #815 takes the prod guard out of the first release. | #814 | #814. The phone approval of 27-R4 also needs the relay (31-R10, #810). |
+| 28-R1 to 28-R5 | Structured chat and its diff-note delivery need the second agent view. | Chat view and browser | #811 |
+| 29-R1 | Forge issues, worktrees and pull requests share the task review flow. | Worktrees and the task loop | #809 |
+| 29-R2 to 29-R7 | Event- and schedule-driven runs need the automation service and its authority checks. | Hub, teams and automations | #808 |
+| 30-R1 to 30-R4, 31-R5 | On-demand and managed VMs need a provisioner, quotas and cleanup. | Cloud machines and the hosted offering | #694, closed by PR #766 |
+| 31-R2, 31-R8 to 31-R10 | The relay, device pairing, wake-up push and signed phone approvals ship together. | Daemon, relay and phone apps | #810 |
+| 31-R3, 31-R4 | The Hub handles team access and unattended webhook intake. | Hub, teams and automations | #692: 31-R3. #808: 31-R4. |
+| 31-R6, 31-R7, 31-R11 | Hosted and self-hosted services share the encryption, data-disclosure and interoperability requirements. | Cloud machines and the hosted offering, together with the relay and Hub epics | 31-R6: relay part #810, Hub part #692. 31-R7: webhook and automation part #808, managed VM part #694 (closed). 31-R11: #694 (closed). |
 
 ### Requirements satisfied without a later epic
 
 | Requirement | How this EPIC satisfies it |
 |---|---|
 | 0-R2, 23-R1 to 23-R6, 23-R11 | The phone layout is a responsive layout of the desktop webview. It is tested at 390 x 844 and is the layout the native apps will load. |
-| 25.8, A1 | Tauminus starts an agent only from New tab. No orchestration exists. |
-| 27-R4 (phone part) | Deferred to #814 with 27-R4. Approval from a paired phone needs the relay. |
+| 25.8, A1 | Orchestration runs only on the user's action or under a grant the backend checks against the parent session, and a worker never gets more rights than its parent (#790, ADR 0045). Automations are deferred to #808. |
 | 27-R11 | `@skill` is typed into the agent's own CLI in the terminal pane. |
 | 31-R1 | No feature of this EPIC calls a service. `M11-11` runs with the network limited to the fixtures. |
 | 4.1-R3 | Groups, tags and inheritance stay in the model and are edited in Host tools. The sidebar shows a flat list by the owner's decision. Frequent hosts on the rail are the hosts that have projects. |

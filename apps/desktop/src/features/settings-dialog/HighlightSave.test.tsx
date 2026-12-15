@@ -48,7 +48,7 @@ it("keeps a new set's Save disabled across navigation until its create finishes"
     const submit = settings.getByRole("button", { name: "Save", exact: true });
     await submit.click();
     await expect.element(submit).toBeDisabled();
-    await settings.getByRole("button", { name: "Appearance", exact: true }).click();
+    await settings.getByRole("button", { name: "Appearance & preferences", exact: true }).click();
     await settings.getByRole("button", { name: "Notifications", exact: true }).click();
     await expect.element(submit).toBeDisabled();
     expect(save).toHaveBeenCalledTimes(1);

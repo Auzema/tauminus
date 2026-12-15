@@ -121,13 +121,17 @@ fn changing_the_connections_default_before_inventory_publication_keeps_the_group
     check_default_change_while_saving(ReviewedIdentity::GroupA);
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReviewedIdentity {
     EmptyDefault,
     DefaultA,
     GroupA,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one save raced against a default change, checked for each reviewed identity"
+)]
 fn check_default_change_while_saving(reviewed: ReviewedIdentity) {
     use tauminus_app::ports::HostStore as _;
     use tauminus_domain::settings::{Scope, Value};
@@ -197,7 +201,7 @@ fn check_default_change_while_saving(reviewed: ReviewedIdentity) {
         let scoped = import.identities(first.token, &vault).await.unwrap();
         let account = if reviewed == ReviewedIdentity::EmptyDefault {
             assert!(row.identity.is_none());
-            assert!(scoped.is_empty());
+            assert_eq!(scoped, Vec::<IdentitySummary>::new());
             assert_eq!(row.user.as_deref(), Some("file-user"));
             "file-user"
         } else {
@@ -423,6 +427,10 @@ fn moba_requires_a_new_selection_after_the_same_vault_identity_changes() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one preview followed through edits, remaps and an unlock"
+)]
 fn csv_confirms_only_selected_identity_revisions_across_edits_remaps_and_unlock() {
     let (desktop, _scratch) = app("csv-vault-revision");
     let password = json!({"password":"csv test passphrase"});
@@ -558,6 +566,10 @@ fn csv_confirms_only_selected_identity_revisions_across_edits_remaps_and_unlock(
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one preview followed through remaps and concurrent changes"
+)]
 fn remapped_and_concurrently_changed_identities_match_the_saved_login() {
     let (desktop, _scratch) = app("csv-identity-selection");
     call(

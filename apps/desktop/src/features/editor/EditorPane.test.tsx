@@ -462,16 +462,19 @@ it("opening another file over unsaved text asks first", async () => {
   f.store.open(f.request("src/app.ts"));
   await toEnd("src/app.ts");
   await userEvent.keyboard("// edit");
-  f.store.open(f.request("notes.txt"));
+  const keepNotes = { ...f.request("notes.txt"), keepTab: true };
+  f.store.open(keepNotes);
   const dialog = page.getByRole("dialog", { name: "Unsaved changes in app.ts" });
   await expect
     .element(dialog)
     .toMatchTextContent("Opening notes.txt without saving drops your edits.");
   await dialog.getByRole("button", { name: "Keep editing" }).click();
   expect((await viewOf("src/app.ts")).state.doc.toString()).toBe(`${SOURCE}// edit`);
-  f.store.open(f.request("notes.txt"));
+  expect(f.store.getSnapshot().docs.get("p")?.keepTab).toBe(false);
+  f.store.open(keepNotes);
   await dialog.getByRole("button", { name: "Discard" }).click();
   await expect.element(textbox("notes.txt")).toBeVisible();
+  expect(f.store.getSnapshot().docs.get("p")?.keepTab).toBe(true);
   expect(f.client.write).not.toHaveBeenCalled();
 });
 
@@ -715,7 +718,7 @@ it.each(["utf-8", "utf-16le", "utf-16be", "windows-1252"] as const)(
     const readsBeforeSearch = readRange.mock.calls.length;
     await page.getByLabelText("Search entire file").fill(needle);
     await page.getByRole("button", { name: "Find", exact: true }).click();
-    await expect.element(page.getByText("1 matches", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("1 match", { exact: true })).toBeVisible();
     expect(view.state.doc.toString()).toContain(legacy ? "\u00c3\u00a9" : "a");
     expect(readRange.mock.calls.slice(readsBeforeSearch).map((call) => [call[2], call[3]])).toEqual(
       legacy ? [[pageSize, pageSize]] : [],
@@ -812,7 +815,7 @@ it.each([1711111111, null])(
       hit += 8;
       bytes.set(needle, hit);
       await page.getByRole("button", { name: "Find", exact: true }).click();
-      await expect.element(page.getByText("1 matches", { exact: true })).toBeVisible();
+      await expect.element(page.getByText("1 match", { exact: true })).toBeVisible();
       await choose(page.getByRole("button", { name: "Search matches" }), String(hit));
       await expect
         .poll(() => f.store.getSnapshot().docs.get("p")?.body)
@@ -937,7 +940,7 @@ it("keeps the detected encoding when a search is cancelled during navigation", a
       encodingProvisional: false,
     });
   expect(view.state.doc.sliceString(0, 2)).toBe("\u00c3\u00a9");
-  await expect.element(page.getByText("1 matches", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("1 match", { exact: true })).toBeVisible();
   // The match stays listed: the picker's list holds it.
   await matches.click();
   await expect.element(page.getByRole("option", { name: "Byte 8", exact: true })).toBeVisible();

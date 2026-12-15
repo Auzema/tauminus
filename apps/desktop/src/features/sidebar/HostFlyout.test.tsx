@@ -8,6 +8,7 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import type { HostNode } from "@/features/hosts/host-tree.ts";
+import type { ProjectView } from "@/ipc/index.ts";
 
 import { HostFlyout, type HostFlyoutProps } from "./HostFlyout.tsx";
 
@@ -54,6 +55,9 @@ async function box(): Promise<DOMRect> {
   await Promise.all(el.getAnimations().map((a) => a.finished));
   return el.getBoundingClientRect();
 }
+
+/** An element's computed fill. */
+const fill = (el: Element) => getComputedStyle(el).backgroundColor;
 
 describe("HostFlyout", () => {
   it("says a host with nothing to list has no projects or tabs, and keeps focus inside", async () => {
@@ -183,6 +187,45 @@ describe("HostFlyout", () => {
         expect(at.height).toBeGreaterThan(before.height + 100);
         expect(at.bottom).toBeLessThanOrEqual(700 - 8 + 0.5);
       });
+    } finally {
+      button.remove();
+    }
+  });
+
+  it("fills a project row as one while the pointer moves from its name to its More button", async () => {
+    await page.viewport(1000, 700);
+    const button = opener(100);
+    const docs: ProjectView = {
+      id: "docs",
+      name: "Docs",
+      path: "/work/docs",
+      host: "web",
+      hostKnown: true,
+      home: false,
+      order: 0,
+      origin: { kind: "manual" },
+    };
+    try {
+      await show({
+        opener: button,
+        entries: [{ kind: "project", project: docs, tabs: [] }],
+        renderProjectMenu: () => null,
+      });
+      const name = page.getByRole("button", { name: "Docs", exact: true });
+      const more = page.getByRole("button", { name: "More actions for Docs" });
+      const row = () => name.element().closest<HTMLElement>("[data-flyout-item]")!;
+      const clear = "rgba(0, 0, 0, 0)";
+      await userEvent.unhover(name);
+      await expect.poll(() => fill(row())).toBe(clear);
+      await name.hover();
+      await expect.poll(() => fill(row())).not.toBe(clear);
+      const hovered = fill(row());
+      expect(fill(name.element())).toBe(clear);
+      await more.hover();
+      // The same one fill: no idle look, and no box inside the row.
+      await expect.poll(() => fill(row())).toBe(hovered);
+      expect(fill(name.element())).toBe(clear);
+      expect(fill(more.element())).toBe(clear);
     } finally {
       button.remove();
     }

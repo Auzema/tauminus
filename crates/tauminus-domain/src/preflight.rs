@@ -35,6 +35,28 @@ pub fn can_host_terminal(path: &str) -> bool {
     !name.is_empty() && !NON_INTERACTIVE_SHELLS.contains(&name)
 }
 
+/// The arguments a discovered shell starts a terminal with. A terminal starts a login
+/// shell, as other terminal apps do: the login files set the session up, and Git Bash,
+/// MSYS2 and Cygwin put their own programs (`/usr/bin`) on `PATH` only there. Windows'
+/// own shells have no login mode, elvish has no such option, and in scsh `-l` loads a
+/// file. A rule of this build, so a shell saved by an older check starts the same way.
+pub fn shell_launch_args(name: &str, path: &str) -> Vec<String> {
+    let login = if path.to_ascii_lowercase().ends_with(".exe") {
+        let name = name.to_ascii_lowercase();
+        matches!(
+            name.strip_suffix(".exe").unwrap_or(&name),
+            "bash" | "zsh" | "fish"
+        )
+    } else {
+        !matches!(name, "elvish" | "scsh")
+    };
+    if login {
+        vec!["-l".to_owned()]
+    } else {
+        Vec::new()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckStatus {
     Found,
@@ -241,6 +263,32 @@ mod tests {
             assert!(can_host_terminal(path), "{path}");
         }
         assert!(!can_host_terminal(""));
+    }
+
+    #[test]
+    fn a_shell_starts_as_a_login_shell_where_it_has_one() {
+        for (name, path) in [
+            ("bash", "/bin/bash"),
+            ("zsh", "/usr/bin/zsh"),
+            ("bash.exe", r"C:\Program Files\Git\bin\bash.exe"),
+            ("zsh.exe", "C:/msys64/usr/bin/zsh.exe"),
+            ("FISH.EXE", r"C:\cygwin64\bin\FISH.EXE"),
+        ] {
+            assert_eq!(shell_launch_args(name, path), ["-l"], "{path}");
+        }
+        for (name, path) in [
+            ("cmd.exe", r"C:\Windows\System32\cmd.exe"),
+            ("powershell.exe", r"C:\Windows\System32\powershell.exe"),
+            ("pwsh.exe", r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            ("elvish", "/usr/bin/elvish"),
+            ("scsh", "/usr/bin/scsh"),
+        ] {
+            assert_eq!(
+                shell_launch_args(name, path),
+                Vec::<String>::new(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

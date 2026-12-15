@@ -239,6 +239,16 @@ describe("platform helpers", () => {
     expect(displayChord(`meta+${key}`, "mac")).toBe(mac);
   });
 
+  it.each([
+    ["backspace", "Ctrl+Backspace", "⌃⌫"],
+    ["delete", "Ctrl+Delete", "⌃⌦"],
+    ["home", "Ctrl+Home", "⌃Home"],
+    ["end", "Ctrl+End", "⌃End"],
+  ])("names the %s key on both platforms", (key, other, mac) => {
+    expect(displayChord(`ctrl+${key}`, "other")).toBe(other);
+    expect(displayChord(`ctrl+${key}`, "mac")).toBe(mac);
+  });
+
   it("formats chords for each platform", () => {
     expect(displayChord("ctrl+shift+t", "other")).toBe("Ctrl+Shift+T");
     // Normalized order ctrl, alt, shift, meta matches Apple's ⌃⌥⇧⌘ convention.

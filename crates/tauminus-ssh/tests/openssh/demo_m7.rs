@@ -985,7 +985,7 @@ async fn demo_m7_commits_the_editor_bytes_through_saved_host_git() {
         "Document the editor workflow"
     );
     assert_eq!(repo.git(&["show", "HEAD:README.md"]).await, EDIT);
-    assert!(repo.git(&["status", "--porcelain"]).await.is_empty());
+    assert_eq!(repo.git(&["status", "--porcelain"]).await, "");
 }
 
 #[tokio::test]

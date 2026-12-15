@@ -67,7 +67,7 @@ export function ConnectionActions({
   };
 
   return (
-    <div className="tm-set-actions">
+    <div className="tm-set-connection-actions">
       <div className="tm-set-row">
         <div className="tm-set-text">
           <span className="tm-set-label">Preflight on {label}</span>

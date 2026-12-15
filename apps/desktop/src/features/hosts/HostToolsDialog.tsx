@@ -29,6 +29,7 @@ import {
   TunnelMark,
 } from "@/design/icons.tsx";
 import type { InventoryView, PreflightClient } from "@/ipc/preflight.ts";
+import { factText } from "./probe-text.ts";
 
 import { AddHostDialog } from "./AddHostDialog.tsx";
 import { GuardHelperSection, loginWatch } from "./GuardHelper.tsx";
@@ -39,8 +40,8 @@ import { useHostSessions } from "./use-host-sessions.ts";
 import { InfoTip } from "@/features/settings-dialog/parts.tsx";
 
 import { hostPort } from "./add-host.ts";
-import { connectionState, hostAxes, observedAt } from "./host-axes.ts";
-import { connectionOf, knownText, runtimeFix } from "./host-status.ts";
+import { connectionState, hostAxes } from "./host-axes.ts";
+import { connectionOf, knownText, observedAt, runtimeFix } from "./host-status.ts";
 import { isProd } from "./hosts-store.ts";
 import { rescanReason } from "./inventory-store.ts";
 
@@ -106,7 +107,7 @@ function probeText(
   nowMs: number,
 ): string {
   if (!probe) return failure ?? "Not checked";
-  const facts = probe.data.map((fact) => fact.version || fact.name).join(", ");
+  const facts = probe.data.map(factText).join(", ");
   const failed = probe.status === "failed";
   if (facts) {
     const seen =
@@ -216,6 +217,7 @@ export function HostToolsDialog({
   initialSnippet,
   tunnelProject,
   onClose,
+  onShowWorkspace,
 }: {
   shell: Workbench;
   initialHost: string | null;
@@ -229,6 +231,7 @@ export function HostToolsDialog({
   /** Opens the group form: a group's id, or `null` for a new group. */
   initialGroup?: string | null | undefined;
   onClose: () => void;
+  onShowWorkspace?: () => void;
   backToMore?: boolean;
 }) {
   const { view, status, error, pendingDeletes } = useSyncExternalStore(
@@ -429,6 +432,10 @@ export function HostToolsDialog({
         identities={vault.identities}
         inHostTools
         onClose={finishEditing}
+        onOpened={() => {
+          onClose();
+          onShowWorkspace?.();
+        }}
         onSaved={(id) => {
           setTag("");
           setOnlyFavourites(false);
@@ -694,11 +701,11 @@ export function HostToolsDialog({
                         Open terminal
                       </button>
                     )}
-                    {host && (
+                    {!missing && (
                       <button
                         type="button"
                         className="tm-btn"
-                        disabled={host.protocol === "telnet" || !shell.files}
+                        disabled={host?.protocol === "telnet" || !shell.files}
                         onClick={browse}
                       >
                         <FolderOpen aria-hidden="true" />

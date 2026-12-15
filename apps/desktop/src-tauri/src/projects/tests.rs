@@ -201,3 +201,33 @@ fn a_path_check_is_a_verdict_for_the_field_and_an_error_for_the_rest() {
     .unwrap_err();
     assert_eq!(gone.code, ErrorCode::NotFound);
 }
+
+#[test]
+fn a_chosen_folder_keeps_its_exact_name() {
+    let path = std::env::temp_dir().join("app");
+    assert_eq!(
+        chosen_folder_text(path.clone()).unwrap(),
+        path.to_str().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_folder_whose_name_is_not_text_is_refused_not_replaced() {
+    use std::os::unix::ffi::OsStringExt as _;
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(b"/srv/a\xff".to_vec()));
+    let refused = chosen_folder_text(path).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidArgument);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_chosen_folder_whose_name_is_not_text_is_refused_not_replaced() {
+    use std::os::windows::ffi::OsStringExt as _;
+    // A lone surrogate: valid in a Windows name, not in text.
+    let mut wide: Vec<u16> = r"C:\srv\a".encode_utf16().collect();
+    wide.push(0xD800);
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&wide));
+    let refused = chosen_folder_text(path).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidArgument);
+}

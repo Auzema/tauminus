@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-FileCopyrightText: 2026 Tauminus contributors
+  SPDX-License-Identifier: GPL-3.0-or-later
+
+  SignPath artifact configuration `windows-installers` (ADR 0033): the MSI
+  and NSIS installers, made from the signed app and helper. Only the outer
+  files are signed here: what they install was signed before bundling, and
+  SignPath cannot open an NSIS installer. The installer's own uninstaller,
+  which NSIS writes at install time, stays unsigned.
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <msi-file path="Tauminus_${version}_x64_en-US.msi" subject="Tauminus">
+      <authenticode-sign />
+    </msi-file>
+    <pe-file path="Tauminus_${version}_x64-setup.exe" product-name="Tauminus" product-version="${version}">
+      <authenticode-sign />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

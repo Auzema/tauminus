@@ -33,6 +33,8 @@ export interface MenuItem {
   danger?: boolean;
   /** Text at the right edge, such as a shortcut. */
   hint?: string;
+  /** An additional description already rendered by the menu's caller. */
+  descriptionId?: string;
   /**
    * One choice of a set, such as a layout: a radio item, checked when it is
    * the current one, with a check mark at the right edge.
@@ -196,6 +198,7 @@ export function Menu({
         aria-describedby={describedBy(
           reason ? `${baseId}-${i}` : undefined,
           it.hint ? `${baseId}-h${i}` : undefined,
+          it.descriptionId,
         )}
         tabIndex={-1}
         data-reason={it.reason}

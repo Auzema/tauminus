@@ -5,11 +5,11 @@ use super::*;
 use crate::HostId;
 
 fn local() -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Local { folder: None })
+    PaneTree::pane(PaneLaunch::Local { folder: None })
 }
 
 fn host(id: &str) -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Host {
+    PaneTree::pane(PaneLaunch::Host {
         folder: None,
         host: id.into(),
         transport: Transport::Ssh,
@@ -18,6 +18,9 @@ fn host(id: &str) -> PaneTree {
 
 fn split(children: Vec<PaneTree>) -> PaneTree {
     PaneTree::Split {
+        desktop_sizes: Vec::new(),
+        phone_sizes: Vec::new(),
+        focused_child: 0,
         direction: Direction::Row,
         sizes: vec![1.0; children.len()],
         children,
@@ -26,6 +29,7 @@ fn split(children: Vec<PaneTree>) -> PaneTree {
 
 fn tab(id: &str, project: &str, tree: PaneTree) -> SavedTab {
     SavedTab {
+        window_ratios: WindowRatios::new(),
         id: id.into(),
         title: format!("Tab {id}"),
         host: HostRef::Local,
@@ -73,6 +77,28 @@ fn a_tab_holds_at_most_sixteen_panes() {
 }
 
 #[test]
+fn an_out_of_range_focus_keeps_the_split_and_selects_its_first_pane() {
+    let tree = PaneTree::Split {
+        desktop_sizes: Vec::new(),
+        phone_sizes: Vec::new(),
+        direction: Direction::Row,
+        sizes: vec![1.0, 1.0],
+        focused_child: 2,
+        children: vec![local(), local()],
+    };
+    let PaneTree::Split {
+        focused_child,
+        children,
+        ..
+    } = tree.check().unwrap()
+    else {
+        panic!("lost the split");
+    };
+    assert_eq!(focused_child, 0);
+    assert_eq!(children.len(), 2);
+}
+
+#[test]
 fn unusable_sizes_become_equal_shares() {
     for sizes in [
         vec![1.0],
@@ -82,6 +108,9 @@ fn unusable_sizes_become_equal_shares() {
         vec![f64::INFINITY, 1.0],
     ] {
         let tree = PaneTree::Split {
+            desktop_sizes: Vec::new(),
+            phone_sizes: Vec::new(),
+            focused_child: 0,
             direction: Direction::Column,
             sizes,
             children: vec![local(), local()],
@@ -94,20 +123,96 @@ fn unusable_sizes_become_equal_shares() {
 }
 
 #[test]
+fn invalid_projected_shares_cannot_discard_the_tab() {
+    let mut saved = tab("tab", "home", local());
+    let valid = format!(r#"{}:[0,["row",0,1]]:desktop:0"#, "a".repeat(64));
+    saved.window_ratios = WindowRatios::from([
+        (valid.clone(), vec![37.0, 63.0]),
+        ("wrong".into(), vec![50.0, 50.0]),
+        (
+            format!(r#"{}:[0,["row",0,1]]:phone:0"#, "a".repeat(64)),
+            vec![0.0, 100.0],
+        ),
+    ]);
+    let doc = WorkspaceDoc {
+        tabs: vec![saved],
+        ..WorkspaceDoc::default()
+    }
+    .check(MAX_PANES)
+    .unwrap();
+    assert_eq!(
+        doc.tabs[0].window_ratios,
+        WindowRatios::from([(valid, vec![37.0, 63.0])])
+    );
+}
+
+#[test]
+fn an_invalid_device_override_keeps_the_shared_sizes_and_the_other_device() {
+    for invalid in [
+        vec![100.0],
+        vec![20.0, 70.0],
+        vec![0.0, 100.0],
+        vec![f64::NAN, 50.0],
+    ] {
+        let tree = PaneTree::Split {
+            direction: Direction::Row,
+            focused_child: 1,
+            sizes: vec![1.0, 3.0],
+            desktop_sizes: invalid,
+            phone_sizes: vec![65.0, 35.0],
+            children: vec![local(), local()],
+        };
+        let PaneTree::Split {
+            sizes,
+            desktop_sizes,
+            phone_sizes,
+            ..
+        } = tree.check().unwrap()
+        else {
+            panic!("lost the split");
+        };
+        assert_eq!(sizes, [1.0, 3.0]);
+        assert_eq!(desktop_sizes, [] as [f64; 0]);
+        assert_eq!(phone_sizes, [65.0, 35.0]);
+    }
+}
+
+#[test]
+fn a_pane_name_obeys_the_same_byte_bound_as_a_tab_title() {
+    let named = |name| PaneTree::Pane {
+        launch: PaneLaunch::Local { folder: None },
+        name: Some(name),
+    };
+    let full = "é".repeat(MAX_LABEL_BYTES / 2);
+    let pane = named(full.clone());
+    assert_eq!(pane.clone().check().unwrap(), pane);
+    assert!(matches!(
+        named(full + "x").check(),
+        Err(WorkspaceError::Limit {
+            what: "pane name",
+            ..
+        })
+    ));
+}
+
+#[test]
 fn an_empty_split_and_oversized_fields_are_refused() {
     let empty = PaneTree::Split {
+        desktop_sizes: Vec::new(),
+        phone_sizes: Vec::new(),
+        focused_child: 0,
         direction: Direction::Row,
         sizes: vec![],
         children: vec![],
     };
     assert!(empty.check().is_err());
-    let label = PaneTree::Pane(PaneLaunch::Unavailable {
+    let label = PaneTree::pane(PaneLaunch::Unavailable {
         label: "x".repeat(MAX_LABEL_BYTES + 1),
         reason: UnavailableReason::ConnectionNotSaved,
         conversation: None,
     });
     assert!(label.check().is_err());
-    let folder = PaneTree::Pane(PaneLaunch::Local {
+    let folder = PaneTree::pane(PaneLaunch::Local {
         folder: Some("/".repeat(MAX_FOLDER_BYTES + 1)),
     });
     assert!(folder.check().is_err());
@@ -212,7 +317,7 @@ fn a_preview_restores_with_no_terminal_budget() {
         ..tab(
             "preview",
             "project",
-            PaneTree::Pane(PaneLaunch::Preview { rule: None }),
+            PaneTree::pane(PaneLaunch::Preview { rule: None }),
         )
     };
     let doc = WorkspaceDoc {
@@ -284,7 +389,7 @@ fn seventeen_panes_in_a_tab_and_sixty_five_in_a_workspace_are_refused() {
 }
 
 fn session(instance: &str, id: &str, witness: u64) -> PaneTree {
-    PaneTree::Pane(PaneLaunch::Session {
+    PaneTree::pane(PaneLaunch::Session {
         host: "web".into(),
         instance: instance.into(),
         runtime_id: id.into(),
@@ -314,7 +419,7 @@ fn a_stored_conversation_belongs_to_its_agent_and_host() {
         id: "conversation-17".into(),
         host_id: Some("web".into()),
     };
-    let PaneTree::Pane(mut launch) = session("tmux:1:1", "$0", 5) else {
+    let PaneTree::Pane { mut launch, .. } = session("tmux:1:1", "$0", 5) else {
         unreachable!()
     };
     for (host_id, valid) in [(Some("web"), true), (Some("other"), false), (None, false)] {
@@ -380,7 +485,7 @@ fn a_session_pane_with_a_key_nothing_would_write_is_refused() {
         );
     }
     let long = "x".repeat(MAX_ID_BYTES + 1);
-    let pane = PaneTree::Pane(PaneLaunch::Session {
+    let pane = PaneTree::pane(PaneLaunch::Session {
         host: long,
         instance: "tmux:1:1".into(),
         runtime_id: "$0".into(),
@@ -399,7 +504,7 @@ fn diff_document_restores_at_the_terminal_pane_limit() {
     let mut diff = tab(
         "document",
         "p",
-        PaneTree::Pane(PaneLaunch::Diff {
+        PaneTree::pane(PaneLaunch::Diff {
             path: "src/lib.rs".into(),
             root: "/project".into(),
             scope: None,

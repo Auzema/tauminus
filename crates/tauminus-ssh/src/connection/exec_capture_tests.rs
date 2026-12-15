@@ -122,13 +122,13 @@ impl server::Handler for TestServer {
         Ok(())
     }
 
-    async fn agent_request(
+    fn agent_request(
         &mut self,
         _: ChannelId,
         _: &mut server::Session,
-    ) -> Result<bool, Self::Error> {
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         self.0.agent_requests.fetch_add(1, Ordering::Relaxed);
-        Ok(false)
+        ready(Ok(false))
     }
 
     fn channel_close(

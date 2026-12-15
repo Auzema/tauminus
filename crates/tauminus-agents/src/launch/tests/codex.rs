@@ -30,7 +30,7 @@ async fn fresh_and_refreshed_inventory_require_the_same_verified_supervised_poli
         Some("0.172.0"),
         Some("0.174.0"),
         Some("0.174.1"),
-        Some("0.175.0"),
+        Some("0.175.1"),
         Some("1.0.0"),
         Some("0.174.0-alpha.1"),
         Some("0.174.0+custom"),
@@ -120,6 +120,54 @@ impl HelperLocator for Helpers {
     fn forget(&self, _: &HostRef) {
         *self.cached.lock().unwrap() = None;
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn local_windows_0175_fresh_and_resume_require_the_verified_helper() {
+    let inventory = Arc::new(Inventory::default());
+    let helper = r"D:\Program Files\Tauminus\guard-helper\tauminus-guard-x86_64-pc-windows.exe";
+    let vendor = r"C:\Users\QA User\AppData\Roaming\npm\codex.cmd";
+    inventory.found.lock().unwrap().insert(
+        AgentCli::Codex,
+        Some(FoundAgent {
+            executable: vendor.into(),
+            version: Some("0.175.0".into()),
+        }),
+    );
+    let launcher = Launcher::new(inventory.clone()).with_helper(Arc::new(Helpers::at(helper)));
+    for args in [&[][..], &["resume", "--last"][..]] {
+        let mut req = request(AgentCli::Codex, args);
+        req.family = OsFamily::Windows;
+        let plan = launcher
+            .plan(&HostRef::Local, "This computer", &req)
+            .await
+            .unwrap();
+        let mut expected = vec![helper, "codex-supervised", "--codex", vendor, "--"];
+        expected.extend_from_slice(args);
+        assert_eq!(plan.argv, expected);
+        assert!(matches!(
+            launcher.plan(&host(), "web-1", &req).await,
+            Err(LaunchError::NotPosixSupervisedCodex)
+        ));
+        assert!(
+            Launcher::new(inventory.clone())
+                .plan(&HostRef::Local, "This computer", &req)
+                .await
+                .is_err()
+        );
+    }
+
+    let mut req = request(AgentCli::Codex, &[]);
+    req.family = OsFamily::Windows;
+    let network_helper = Launcher::new(inventory)
+        .with_helper(Arc::new(Helpers::at(r"\\files\share\tauminus-guard.exe")));
+    assert_eq!(
+        network_helper
+            .plan(&HostRef::Local, "This computer", &req)
+            .await,
+        Err(LaunchError::SupervisedCodexHelper)
+    );
 }
 
 #[test]
@@ -287,10 +335,6 @@ fn codex_0_174_rejects_the_legacy_flags() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires official Codex 0.174.0 in a disposable Linux container with the read-only managed fixture"]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the offline control reads the installed CLI's effective managed requirements"
-)]
 async fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start() {
     let executable = fs::canonicalize(env::var_os("TAUMINUS_CODEX_CLI").unwrap()).unwrap();
     let managed = Command::new("python3")
@@ -320,10 +364,6 @@ async fn a_managed_codex_profile_cannot_authorize_an_ordinary_supervised_start()
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires the official Linux x86-64 musl Codex 0.143.0 binary and Python 3.11+"]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the offline vendor fixture runs a synchronous PTY driver"
-)]
 async fn codex_0_143_keeps_supervised_approval_over_the_user_file() {
     let executable = fs::canonicalize(
         env::var_os("TAUMINUS_CODEX_CLI").expect("set the path to Codex CLI 0.143.0"),

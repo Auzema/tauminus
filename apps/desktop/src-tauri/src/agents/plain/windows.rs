@@ -179,15 +179,34 @@ const NO_DRIVE: &str = "The agent launcher is a .cmd or .bat file, and no drive 
 // has at least as many bytes as UTF-16 units.
 const _: () = assert!(2 * MAX_ARG_BYTES + 3 * MAX_ARGS + PLAN_ROOM <= PROCESS_LINE);
 
+/// Moves `PowerShell` into the folder `$here` names, or, without one, into
+/// the process's own folder when `PowerShell` did not start there. A script
+/// it runs reads its folder from the location, and a program the script
+/// runs starts in it.
+///
+/// `PowerShell` 5.1 spells a network or `\\?\` location by listing the
+/// folder above it, so it refuses a project whose folder above, such as
+/// the root of its share, the user may traverse but not list: at start it
+/// stays where it was, and `Set-Location` fails. Only then the location
+/// is a drive rooted at the folder, which needs the traverse right alone;
+/// its `ProviderPath` is still the folder.
+const LOCATION: &str = r"if ($null -eq $here -and (Get-Location).ProviderPath -ne [Environment]::CurrentDirectory) { $here = [Environment]::CurrentDirectory }
+if ($null -ne $here) {
+    try { Set-Location -LiteralPath $here }
+    catch [UnauthorizedAccessException] {
+        $null = New-PSDrive -Name TauminusFolder -PSProvider FileSystem -Root $here
+        Set-Location -LiteralPath 'TauminusFolder:\'
+    }
+    [Environment]::CurrentDirectory = (Get-Location).ProviderPath
+}";
+
 /// The `PowerShell` that starts the launch fields in `$p`. Errors print a
 /// fixed sentence and the exception's message, never the fields. It
 /// travels with the fields, so no command line carries its size.
 const SCRIPT: &str = r#"try {
     $receipt = $null
-    if ($null -ne $p.folder) {
-        Set-Location -LiteralPath $p.folder
-        [Environment]::CurrentDirectory = (Get-Location).ProviderPath
-    }
+    $here = $p.folder
+    LOCATION
     foreach ($pair in $p.env) { [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'Process') }
     $scriptFile = if ($p.mode -eq 'script') { $p.program }
     $program = $p.program
@@ -668,8 +687,13 @@ try {{
 /// [`SCRIPT`] with its limits, the drive API, the stop pipe's rights and
 /// the refusal filled in.
 fn script() -> String {
+    // The location step goes in first: no encoded text holds the placeholder.
     SCRIPT
-        .replace("TASK_SCRIPT", &encode(TASK_SCRIPT))
+        .replace("LOCATION", LOCATION)
+        .replace(
+            "TASK_SCRIPT",
+            &encode(&TASK_SCRIPT.replace("LOCATION", LOCATION)),
+        )
         .replace("SHIM_BYTES", &SHIM_BYTES.to_string())
         .replace("DRIVE_API", DRIVE_API)
         .replace("STOP_ACCESS", &STOP_ACCESS.to_string())
@@ -677,6 +701,8 @@ fn script() -> String {
 }
 
 const TASK_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$here = $null
+LOCATION
 $file = $env:TAUMINUS_TASK_FILE
 $count = [int]$env:TAUMINUS_TASK_COUNT
 $pipeName = $env:TAUMINUS_TASK_RECEIPT
@@ -810,7 +836,7 @@ pub(super) async fn confirm_task_start(
     // timed-out wrapper must not resume a delayed start after refusal.
     if !exited {
         while let Some(event) = stream.events.recv().await {
-            if matches!(event, tauminus_app::ports::TerminalEvent::Exited { .. }) {
+            if matches!(event, TerminalEvent::Exited { .. }) {
                 break;
             }
         }
@@ -1642,8 +1668,10 @@ mod tests {
 
     /// Where the script maps a letter of its own.
     const MAPPED: &str = "} else {\n                try { Add-Type";
-    /// Where the script removes the letter it mapped.
-    const CLEANUP: &str = "} finally {\n        if ($letter) {";
+    /// Where the script removes the letter it mapped, after it closes the
+    /// batch file it kept open for cmd.exe.
+    const CLEANUP: &str =
+        "} finally {\n        if ($scriptRead) { $scriptRead.Dispose() }\n        if ($letter) {";
 
     #[test]
     fn a_letter_that_maps_the_share_already_is_used_and_never_removed() {
@@ -1703,7 +1731,9 @@ mod tests {
         // The removal runs once cmd.exe has exited, and also when it could
         // not start, with the script's own folder off the share.
         let wait = script
-            .find("$process.WaitForExit()\n        $code = $process.ExitCode\n    } finally {\n        if ($letter) {")
+            .find(&format!(
+                "$process.WaitForExit()\n        $code = $process.ExitCode\n    {CLEANUP}"
+            ))
             .unwrap();
         let cleanup = block(&script, CLEANUP);
         assert!(wait < script.find(cleanup).unwrap());
@@ -1774,7 +1804,7 @@ mod tests {
         // Before the close, the letter is read to count opens and pin its name.
         let before = &cleanup[..closed];
         assert_eq!(before.matches("$letter").count(), 3);
-        assert!(before.starts_with("} finally {\n        if ($letter) {"));
+        assert!(before.starts_with(CLEANUP));
         assert!(before.contains("[Tauminus.Drive]::Opens($letter)"));
     }
 
@@ -2234,6 +2264,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn local_task_checks_its_branch_before_starting_the_program() {
         use std::io::Write as _;
         let folder = tempfile::tempdir().unwrap();
@@ -2342,6 +2376,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn an_unread_launch_expires_without_another_request() {
         let name = launch_pipe();
         let launch = plan(r"C:\Windows\System32\whoami.exe", &[]);
@@ -2370,6 +2408,14 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test(flavor = "multi_thread")]
+    #[expect(
+        clippy::print_stderr,
+        reason = "a runner without the local drive share says why the test does nothing"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one launch from a network folder, followed to its exit"
+    )]
     async fn a_selected_network_batch_agent_starts_in_its_confirmed_directory() {
         use tauminus_app::ports::TerminalEvent;
         use tauminus_domain::{HostRef, OsFamily, TerminalSize};
@@ -2407,7 +2453,9 @@ mod tests {
         .unwrap();
         let shells = tauminus_app::LocalShells::new(
             std::sync::Arc::new(tauminus_pty::NativePtyLauncher),
-            std::sync::Arc::new(tauminus_app::SessionManager::new(Default::default())),
+            std::sync::Arc::new(tauminus_app::SessionManager::new(
+                tauminus_app::SessionConfig::default(),
+            )),
         );
         let launcher = || {
             let mut launch = super::super::start_of(
@@ -2513,11 +2561,13 @@ mod tests {
         assert!(!path.join("received-head").exists());
     }
 
+    /// A folder with a `work` folder in it, spelled as `PowerShell` and node
+    /// report the folder a launch runs in.
     #[cfg(windows)]
     fn scratch(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("tauminus-plain-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("work")).unwrap();
-        dir
+        crate::ipc_tests::physical(&dir)
     }
 
     #[cfg(windows)]
@@ -2697,6 +2747,10 @@ mod tests {
 
     /// The network drives of this logon session as (letter, share).
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn mapped() -> Vec<(String, String)> {
         let output = std::process::Command::new("powershell.exe")
             .args([
@@ -2800,6 +2854,10 @@ mod tests {
 
     /// Runs `command` in Windows `PowerShell` and returns its output lines.
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn ps(command: &str) -> Vec<String> {
         let output = std::process::Command::new("powershell.exe")
             .args(["-NoLogo", "-NoProfile", "-Command", command])
@@ -2857,6 +2915,10 @@ mod tests {
 
     /// Polls `done` for up to 60 seconds.
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !done() {
@@ -3076,7 +3138,7 @@ mod tests {
         for letter in others {
             map(letter, &elsewhere_share, false);
         }
-        assert_eq!(free_letters(), [last.clone()]);
+        assert_eq!(free_letters(), std::slice::from_ref(last));
         // A stop the script does not answer, as over SSH.
         let mut first = start_waiting("one-letter-first");
         assert_eq!(&first.drive.0, last);
@@ -3089,7 +3151,7 @@ mod tests {
             children(script).is_empty()
         });
         assert!(mapped().contains(&first.drive));
-        assert!(free_letters().is_empty());
+        assert_eq!(free_letters(), Vec::<String>::new());
         // The launch after it runs from the letter the stop left, and leaves
         // it as it found it.
         let mut second = start_waiting("one-letter-second");
@@ -3117,14 +3179,14 @@ mod tests {
             "@(Get-CimInstance Win32_Process -Filter 'ProcessId={batch}').Count"
         ));
         assert_eq!(alive, ["0"]);
-        assert_eq!(free_letters(), [last.clone()]);
+        assert_eq!(free_letters(), std::slice::from_ref(last));
         // So a batch launch on another share, which no letter maps, maps
         // the letter and runs, then removes it as it ends normally.
         let named = by_name(&dir.join("work"));
         assert!(named.is_dir(), "{}", named.display());
         assert!(!mapped().iter().any(|(_, share)| *share == share_of(&named)));
         assert_eq!(letter_of_run(&dir, &named, false), *last);
-        assert_eq!(free_letters(), [last.clone()]);
+        assert_eq!(free_letters(), std::slice::from_ref(last));
         for letter in others {
             unmap(letter, false);
         }
@@ -3308,6 +3370,101 @@ exit 0"
         assert_eq!(after, before);
     }
 
+    /// A network folder below a folder the user may traverse but not list,
+    /// reached through the drive's administrative share: a program starts in
+    /// it and a batch launcher runs from the letter mapped for it, over both
+    /// transports, which leave no letter behind; and a program a script
+    /// launcher runs, where scripts may run, starts in it too.
+    #[cfg(windows)]
+    #[test]
+    fn a_network_folder_below_one_the_user_may_not_list_runs_its_launches_there() {
+        let _launches = one_launcher();
+        let before = mapped();
+        let dir = scratch("unlisted-parent");
+        let parent = dir.join("parent");
+        std::fs::create_dir_all(parent.join("work")).unwrap();
+        let work = unc(&parent.join("work"));
+        assert!(work.is_dir(), "{}", work.display());
+        let user = ps("[Security.Principal.WindowsIdentity]::GetCurrent().Name").remove(0);
+        // The ACE does not inherit: the project folder keeps its access.
+        let icacls = |args: &[&str]| {
+            assert!(
+                std::process::Command::new("icacls.exe")
+                    .arg(&parent)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        icacls(&["/deny", format!("{user}:(RD)").as_str()]);
+        let listed = ps(&format!(
+            "try {{ $null = [IO.Directory]::GetFileSystemEntries('{}'); 'listed' }} catch {{ 'refused' }}",
+            unc(&parent).display()
+        ));
+        let cwd = dir.join("cwd.txt");
+        let program = plan(
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            &[
+                "-NoLogo",
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "[IO.File]::WriteAllText('{}', [Environment]::CurrentDirectory)",
+                    cwd.display()
+                ),
+            ],
+        );
+        let ran_in = [false, true].map(|remote| {
+            let _ = std::fs::remove_file(&cwd);
+            let status = if remote {
+                run_remote(&program, &work)
+            } else {
+                run_local(&program, &work)
+            };
+            (status.success(), std::fs::read_to_string(&cwd).ok())
+        });
+        // PowerShell runs a script launcher itself, from its own location.
+        let script = dir.join("where.ps1");
+        std::fs::write(
+            &script,
+            format!(
+                "& \"$PSHOME\\powershell.exe\" -NoLogo -NoProfile -Command \"[IO.File]::WriteAllText('{}', [Environment]::CurrentDirectory)\"\r\n",
+                cwd.display()
+            ),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&cwd);
+        let scripted = std::process::Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-EncodedCommand", &local_command()])
+            .envs(local_env(&plan(script.to_str().unwrap(), &[]), work.to_str()).unwrap())
+            .env(NO_SCRIPTS.0, "Bypass")
+            .current_dir(&work)
+            .status()
+            .unwrap()
+            .success();
+        let scripted_in = std::fs::read_to_string(&cwd).ok();
+        let letters = [
+            letter_of_run(&dir, &work, false),
+            letter_of_run(&dir, &work, true),
+        ];
+        let after = mapped();
+        icacls(&["/remove:d", user.as_str()]);
+        let _ = std::fs::remove_dir_all(&dir);
+        // The premise: the folder above refuses a listing.
+        assert_eq!(listed, ["refused"]);
+        for (started, folder) in ran_in.into_iter().chain([(scripted, scripted_in)]) {
+            assert!(started);
+            let folder = folder.unwrap_or_default();
+            assert!(
+                folder.eq_ignore_ascii_case(work.to_str().unwrap()),
+                "{folder}"
+            );
+        }
+        assert_eq!(letters[1], letters[0]);
+        assert_eq!(after, before);
+    }
+
     /// Ends a waiting launch normally with a file open through its letter,
     /// then closes the file and maps the letter to another share, idle,
     /// which a retry by letter would remove. With `during`, that happens
@@ -3317,6 +3474,10 @@ exit 0"
     /// when the script exited (`None` with `during`) and whether the new
     /// mapping survived.
     #[cfg(windows)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn replaced_after_a_busy_end(tag: &str, during: bool) -> (Option<bool>, bool) {
         let _launches = one_launcher();
         let before = mapped();

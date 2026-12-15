@@ -29,6 +29,8 @@ const hosts = [
   { id: "h2", name: "Backup", online: true, ssh: true },
 ];
 const tmux = () => page.getByRole("region", { name: "tmux", exact: true });
+const text = (name: string) =>
+  page.getByRole("region", { name, exact: true }).element().textContent ?? "";
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 async function choose(name: string) {
   await button("Dependency host").click();
@@ -68,9 +70,129 @@ describe("Host dependencies in Settings", () => {
     expect(check).not.toHaveBeenCalled();
     expect(installs.calls).toEqual([]);
     const codex = page.getByRole("region", { name: "Codex", exact: true });
-    await codex.getByText("Open instructions").click();
+    await codex.getByRole("button", { name: "Open instructions" }).click();
     await expect.element(codex.getByText(/original installation instructions/)).toBeVisible();
+    await expect
+      .element(codex.getByRole("button", { name: "Hide instructions" }))
+      .toHaveAttribute("aria-expanded", "true");
     expect(codex.getByRole("button", { name: "Update" }).query()).toBeNull();
+  });
+
+  it("reads an unchecked host as Not checked and a found agent CLI as Installed with its version", async () => {
+    const deps = new FakeHostDependencies();
+    await render(
+      <HostDependenciesSection
+        client={deps}
+        installs={new FakeInstalls(() => undefined)}
+        hosts={hosts}
+        scope="h1"
+      />,
+    );
+    const claude = page.getByRole("region", { name: "Claude Code", exact: true });
+    await expect.element(claude.getByRole("status")).toHaveTextContent("Not checked");
+    expect(claude.element().textContent).not.toMatch(/Installed|unknown/);
+    await button("Check dependencies").click();
+    await expect.element(claude.getByRole("status")).toHaveTextContent("Installed");
+    await expect.element(claude.getByText("2.1.4", { exact: true })).toBeVisible();
+    expect(claude.element().textContent).toContain("Version 2.1.4");
+    const codex = page.getByRole("region", { name: "Codex", exact: true });
+    await expect.element(codex.getByRole("status")).toHaveTextContent("Not installed");
+    // Said once: the state is not repeated below it, and the check time sits by its button.
+    expect(codex.element().textContent?.match(/not installed/gi)).toHaveLength(1);
+    expect(codex.element().textContent).not.toContain("Checked");
+    await expect.element(page.getByText(/^Checked \S/)).toBeVisible();
+  });
+
+  it("keeps the host label on one line beside a narrow picker", async () => {
+    await render(
+      <div style={{ width: 260 }}>
+        <HostDependenciesSection client={new FakeHostDependencies()} hosts={hosts} />
+      </div>,
+    );
+    const label = page.getByText("Host", { exact: true }).element();
+    expect(getComputedStyle(label).whiteSpace).toBe("nowrap");
+    const size = parseFloat(getComputedStyle(label).fontSize);
+    expect(label.getBoundingClientRect().height).toBeLessThan(size * 2);
+  });
+
+  it("says each fact once: no version where nothing was found, and only an older check time", async () => {
+    const deps = new FakeHostDependencies();
+    const now = Date.now();
+    const old = now - 3 * 24 * 3600 * 1000;
+    const row = (id: string, over: Partial<HostDependencyView>): HostDependencyView =>
+      Object.assign(
+        {
+          id,
+          status: "notChecked" as const,
+          version: null,
+          availableVersion: null,
+          source: null,
+          permission: null,
+          compatibility: null,
+          reason: null,
+          instructions: null,
+          checkedMs: now,
+          action: null,
+        },
+        over,
+      );
+    deps.saved.set("h1", [
+      row("tmux", { status: "unconfirmed", reason: "Check the host again." }),
+      row("herdr", { status: "unsupported", reason: "Not supported here" }),
+      row("claude", { status: "installed", version: null }),
+      row("codex", { status: "checkFailed", checkedMs: old }),
+      row("opencode", { status: "updateAvailable", version: "1.0", availableVersion: "1.1" }),
+      row("gemini", { status: "notInstalled" }),
+    ]);
+    await render(<HostDependenciesSection client={deps} hosts={hosts} scope="h1" />);
+    await expect.element(page.getByText("Unconfirmed", { exact: true })).toBeVisible();
+    for (const name of ["tmux", "Herdr Core", "Gemini CLI"]) {
+      expect(text(name)).not.toMatch(/Version|Installed|unknown/);
+    }
+    expect(text("Claude Code")).toContain("Version unknown");
+    expect(text("OpenCode")).toContain("Installed 1.0");
+    // Only the row read at another time carries its own time.
+    expect(text("Codex")).toMatch(/Checked \S/);
+    for (const name of ["tmux", "Claude Code", "OpenCode", "Gemini CLI"]) {
+      expect(text(name)).not.toContain("Checked");
+    }
+    // The header's time and Codex's older one: never a repeat of the header's.
+    expect(page.getByText(/^Checked /).elements()).toHaveLength(2);
+  });
+
+  it("hides the check time while a check runs, and points a found tmux at the check", async () => {
+    const deps = new FakeHostDependencies();
+    await deps.check("h1");
+    deps.saved.set(
+      "h1",
+      (await deps.get("h1")).rows.map((r) =>
+        r.id === "tmux"
+          ? Object.assign({}, r, { status: "installed" as const, version: "3.4", action: null })
+          : r,
+      ),
+    );
+    const pending = deferred<Awaited<ReturnType<typeof deps.check>>>();
+    const client: HostDependenciesClient = {
+      get: (h) => deps.get(h),
+      check: () => pending.promise,
+    };
+    await render(
+      <HostDependenciesSection
+        client={client}
+        installs={new FakeInstalls(() => undefined)}
+        hosts={hosts}
+        scope="h1"
+      />,
+    );
+    await expect
+      .element(tmux().getByRole("button", { name: "Update" }))
+      .toHaveAttribute("data-reason", "Check dependencies to look for an update");
+    await expect.element(page.getByText(/^Checked /)).toBeVisible();
+    await button("Check dependencies").click();
+    await expect.element(button("Checking…")).toBeVisible();
+    expect(page.getByText(/^Checked /).query()).toBeNull();
+    pending.resolve(await deps.get("h1"));
+    await expect.element(page.getByText(/^Checked /)).toBeVisible();
   });
 
   it("keeps the old version on check failure and blocks Update while checking and after failure", async () => {
@@ -300,7 +422,10 @@ describe("Host dependencies in Settings", () => {
     await button("Check dependencies").click();
     await choose("Backup");
     late.resolve(await deps.get("h1"));
-    await expect.element(tmux().getByText("Never", { exact: true })).toBeVisible();
+    // The other host was never checked: its line says no check time at all.
+    await expect.element(tmux()).toBeVisible();
+    await expect.poll(() => tmux().element().textContent).not.toContain("Checked");
+    expect(page.getByText(/^Checked /).query()).toBeNull();
     expect(tmux().getByText("3.3a", { exact: true }).query()).toBeNull();
     await screen.rerender(section(hosts.slice(0, 1)));
     await expect.element(button("Dependency host")).toHaveTextContent("Choose a host");

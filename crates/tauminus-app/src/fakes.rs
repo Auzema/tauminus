@@ -342,6 +342,8 @@ pub(crate) struct Store {
     pub(crate) write_delay: Mutex<Duration>,
     /// Writes at or past this offset fail as a dropped connection, once.
     pub(crate) cut_at: Mutex<Option<u64>>,
+    /// Writes at or past this offset never answer.
+    pub(crate) stall_write_at: Mutex<Option<u64>>,
     /// Reads (offset, len) in the order they were asked.
     pub(crate) reads: Mutex<Vec<(u64, u32)>>,
     /// Sessions ended by [`crate::ports::RemoteRead::close`].
@@ -508,8 +510,17 @@ impl crate::ports::RemoteWrite for FakeWriter {
         data: Vec<u8>,
     ) -> BoxFuture<'_, Result<(), crate::ports::SftpError>> {
         let delay = *self.store.write_delay.lock().unwrap();
+        let stalled = self
+            .store
+            .stall_write_at
+            .lock()
+            .unwrap()
+            .is_some_and(|at| offset >= at);
         let meter = Arc::clone(&self.store.meter.lock().unwrap());
         Box::pin(async move {
+            if stalled {
+                std::future::pending::<()>().await;
+            }
             tokio::time::sleep(delay).await;
             let len = data.len();
             let cut = {

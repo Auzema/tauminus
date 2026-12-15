@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The child only returns text from a user-initiated pick. WebKit's isolated
+//! The child only returns text from a user-initiated pick. `WebKit`'s isolated
 //! world keeps page-defined functions and globals out of the collector.
 
 use javascriptcore::ValueExt as _;
@@ -33,7 +33,7 @@ pub(super) fn install(view: &webkit2gtk::WebView, port: u16) {
 }
 
 pub(super) fn pick<R: Runtime>(
-    webview: Webview<R>,
+    webview: &Webview<R>,
     port: u16,
     reply: oneshot::Sender<Result<Option<String>, PreviewHostError>>,
 ) -> Result<(), PreviewHostError> {

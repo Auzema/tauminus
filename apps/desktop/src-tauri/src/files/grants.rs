@@ -279,10 +279,12 @@ fn local_path(path: &str) -> Result<PathBuf, CommandError> {
     #[cfg(windows)]
     {
         let path = super::local::windows_transfer_root(path.to_str().ok_or_else(unavailable)?)?;
-        return Ok(PathBuf::from(path.as_str()));
+        Ok(PathBuf::from(path.as_str()))
     }
     #[cfg(not(windows))]
-    Ok(path.components().collect())
+    {
+        Ok(path.components().collect())
+    }
 }
 
 fn remote_path(path: &str) -> Result<&str, CommandError> {
@@ -542,6 +544,27 @@ impl TransferGrants {
             None,
             vec![selected],
             vec![native_selection(into.to_str().unwrap(), TransferAccess::Write).unwrap()],
+        )
+        .unwrap()
+    }
+
+    /// A plan that may read `source`, picked natively, and write into the
+    /// remote folder `into` of SFTP session `session`, as approved there.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn upload_plan(&self, source: &Path, session: u32, into: &Path) -> u32 {
+        let source = source.to_str().unwrap();
+        self.picked(source).unwrap();
+        let selected = self.picked_source(&local_path(source).unwrap()).unwrap();
+        self.retain_selection(
+            self.generation(),
+            None,
+            vec![selected],
+            vec![Selection::Remote {
+                session,
+                name: into.to_str().unwrap().to_owned(),
+                access: TransferAccess::Write,
+                directory: true,
+            }],
         )
         .unwrap()
     }
@@ -1171,6 +1194,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a plain test thread, not a runtime worker: blocking stalls nothing"
+    )]
     fn missing_first_reply_drops_the_picked_file_handle_while_the_window_is_idle() {
         let registry = TransferGrants {
             acknowledgement_timeout: std::time::Duration::from_millis(300),
@@ -1403,7 +1430,7 @@ mod tests {
             assert_eq!(denied["code"], "invalid_argument", "{command}: {denied}");
         }
         assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
-        assert!(files.transfers().is_empty());
+        assert_eq!(files.transfers(), Vec::<tauminus_app::TransferState>::new());
         let (source, _) = plan.source(&text(&first)).unwrap();
         assert_eq!(std::fs::read(&source).unwrap(), b"tea");
         assert!(plan.source(&text(&second)).is_err());

@@ -147,7 +147,9 @@ describe("the Terminal group", () => {
   it("explains the paste confirm instead of promising one it does not have", async () => {
     await open({});
     await vi.waitFor(() => expect(row("Multi-line paste")).toBeTruthy());
-    expect(row("Multi-line paste").textContent).toContain("Ask before pasting several lines.");
+    expect(row("Multi-line paste").textContent).toContain(
+      "Ask before pasting several lines into a shell.",
+    );
     expect(row("Multi-line paste").textContent).not.toContain("Production");
   });
 
@@ -386,7 +388,7 @@ describe("Host scope of the Connections group", () => {
   it("explains in App scope how to reach the host actions", async () => {
     const screen = await open({ group: "connections" });
     await expect
-      .element(screen.getByText("Pick a host in Scope to override these for it."))
+      .element(screen.getByText(/^Pick a host in Scope to override these for one host/u))
       .toBeVisible();
     await expect
       .element(screen.getByRole("button", { name: "Run preflight again" }))

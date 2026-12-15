@@ -15,6 +15,10 @@ by itself (ADR 0022), and the recording of typed input all miss them. Shipping
 agents on production hosts without changing this would make the guard's claim
 false.
 
+2026-12-14: PR #818 removed `CommandGuard` and `Policy::check` with the
+guard, and the AI answer of ADR 0022 is gone with the assistant. The
+amendment at the end says what holds in the first release.
+
 ## Decision
 
 ### The guard checks agent tool calls

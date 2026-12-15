@@ -9,6 +9,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "not_a_repository",
   "limit_reached",
   "launch_failed",
+  "unsupported_codex_approval",
   "connect_failed",
   "host_key_changed",
   "host_key_revoked",

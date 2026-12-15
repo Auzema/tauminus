@@ -26,7 +26,7 @@ import {
   picker,
   pickedValue,
 } from "@/design/select-testing.ts";
-import { observedAt } from "@/features/hosts/host-axes.ts";
+import { observedAt } from "@/features/hosts/host-status.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { fakeSessions, fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
@@ -247,6 +247,14 @@ describe("Terminal settings per host", () => {
   });
 });
 
+async function applyAndReopenConnections(app: Workbench, dialog: Locator) {
+  await dialog.getByRole("button", { name: "Apply" }).click();
+  await expect.element(dialog.getByText(/^Applied 1 setting\./u)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  app.settings.open({ group: "connections" });
+}
+
 describe("Terminal settings in the dialog", () => {
   it("applies scrollback to new sessions after Apply and leaves existing tabs unchanged", async () => {
     const { app } = await start(async () => {});
@@ -291,6 +299,149 @@ describe("Terminal settings in the dialog", () => {
         page.getByText("New terminals on This computer use fish. Existing tabs are unchanged."),
       )
       .toBeVisible();
+  });
+
+  it("saves and clears the named default identity across Settings reopens (#875)", async () => {
+    const { app } = await start(async () => {});
+    await app.vault.create("fixture password");
+    const id = await app.vault.saveIdentity({
+      name: "Release key",
+      user: "deploy",
+      generate: "ed25519",
+    });
+    const other = await app.vault.saveIdentity({
+      name: "Release  key",
+      user: "backup",
+      generate: "ed25519",
+    });
+    const clearLookalikes = [];
+    for (const name of ["No  default identity", "No\u00a0default identity"]) {
+      const key = await app.vault.saveIdentity({ name, user: "ops", generate: "ed25519" });
+      clearLookalikes.push({ name, key });
+    }
+    await app.vault.saveIdentity({
+      name: "Saved\u00a0identity unavailable",
+    });
+    const nonbreaking = await app.vault.saveIdentity({ name: "Release\u00a0key" });
+    const invisible = await app.vault.saveIdentity({ name: "Release key\u200b" });
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    const identity = dialog.getByRole("button", { name: "Identity", exact: true });
+    app.settings.open({ group: "connections" });
+    await expect.element(identity).toHaveTextContent("No default identity");
+    await identity.click();
+    await expect.element(page.getByRole("listbox")).toBeVisible();
+    const labels = page
+      .getByRole("option")
+      .elements()
+      .filter((option) => option instanceof HTMLElement)
+      .map((option) => option.innerText.replaceAll("\u00a0", " ").replaceAll("\u200b", ""));
+    expect(labels.filter((label) => label === "No default identity")).toHaveLength(1);
+    expect(labels).toContain(`Vault · Release key [${nonbreaking}]`);
+    expect(labels).toContain(`Vault · Release key [${invisible}]`);
+    expect(labels).toContain("Vault · Saved identity unavailable");
+    await expect
+      .element(
+        page.getByRole("option", { name: `Vault · Release key [backup, ${other}]`, exact: true }),
+      )
+      .toBeVisible();
+    const keyLabel = `Vault · Release key [deploy, ${id}]`;
+    await page.getByRole("option", { name: keyLabel, exact: true }).click();
+    await applyAndReopenConnections(app, dialog);
+    await expect.element(identity).toHaveTextContent(keyLabel);
+    await expect.element(identity).toHaveAccessibleDescription(/Release key/);
+    await expect.element(identity).toHaveAttribute("data-value", id);
+
+    for (const { name, key } of clearLookalikes) {
+      const label = `Vault · No default identity [ops, ${key}]`;
+      await identity.click();
+      await page.getByRole("option", { name: label, exact: true }).click();
+      await applyAndReopenConnections(app, dialog);
+      await expect.element(identity).toHaveAttribute("data-value", key);
+      await expect.element(identity).toHaveTextContent(label);
+      expect(app.vault.getSnapshot().identities.find((item) => item.id === key)?.name).toBe(name);
+    }
+
+    await identity.click();
+    await expect
+      .element(page.getByRole("option", { name: "No default identity", exact: true }))
+      .toBeVisible();
+    await userEvent.keyboard("{Home}{Enter}");
+    await applyAndReopenConnections(app, dialog);
+    await expect.element(identity).toHaveTextContent("No default identity");
+    await expect.element(identity).toHaveAttribute("data-value", "");
+  });
+
+  it.each(["No default identity", "Saved identity unavailable"])(
+    "distinguishes a saved identity named '%s' with a zero-width space (#883)",
+    async (reserved) => {
+      const { app, settings } = await start(async (client) => {
+        await client.set("connections.identity", "missing-key");
+      });
+      await app.vault.create("fixture password");
+      const name = `${reserved}\u200b`;
+      const id = await app.vault.saveIdentity({ name, generate: "ed25519" });
+      const dialog = page.getByRole("dialog", { name: "Settings" });
+      const identity = dialog.getByRole("button", { name: "Identity", exact: true });
+      const savedReference = async () =>
+        (await settings.list()).find((view) => view.id === "connections.identity")?.value.text;
+
+      app.settings.open({ group: "connections" });
+      await expect.element(identity).toHaveTextContent("Saved identity unavailable");
+      await expectPicked(identity, "missing-key");
+      await identity.click();
+      await userEvent.keyboard(`${reserved.charAt(0)}{Enter}`);
+      await expectPicked(identity, id);
+      await applyAndReopenConnections(app, dialog);
+      expect(await savedReference()).toBe(id);
+      const label = `Vault · ${reserved}`;
+      await expectPicked(identity, id);
+      await expect.element(identity.getByText(label)).toBeVisible();
+      await expect.element(identity).toHaveAccessibleDescription(new RegExp(label, "u"));
+      await identity.click();
+      const option = page.getByRole("option", { name: label });
+      await expect.element(option).toBeVisible();
+      await expect.element(option).toHaveAttribute("aria-selected", "true");
+      await userEvent.keyboard("{Home}{Enter}");
+      await applyAndReopenConnections(app, dialog);
+      await expect.element(identity).toHaveTextContent("No default identity");
+      await expectPicked(identity, "");
+      expect(await savedReference()).toBe("");
+      expect(app.vault.getSnapshot().identities.find((item) => item.id === id)?.name).toBe(name);
+    },
+  );
+
+  it("preserves locked and missing identities in App and Host scope", async () => {
+    const { app, web, settings } = await start(async () => {});
+    await app.vault.create("fixture password");
+    const id = await app.vault.saveIdentity({ name: "Release key", generate: "ed25519" });
+    await settings.set("connections.identity", id);
+    await settings.override(web, "connections.identity", "missing-key");
+    await app.vault.lock();
+
+    app.settings.open({ group: "connections" });
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    const identity = dialog.getByRole("button", { name: "Identity", exact: true });
+    await expect.element(identity).toHaveTextContent("Saved identity unavailable");
+    await expect.element(identity).toHaveAccessibleDescription(/Saved identity unavailable/);
+    await dialog.getByRole("textbox", { name: "Connect timeout" }).fill("60");
+    await dialog.getByRole("button", { name: "Apply" }).click();
+    await expect.element(dialog.getByText(/^Applied 1 setting\./u)).toBeVisible();
+    await app.vault.unlock("fixture password");
+    await expect.element(identity).toHaveTextContent("Vault · Release key");
+    await expect.element(identity).toHaveAttribute("data-value", id);
+
+    app.settings.open({ group: "connections", host: web });
+    await expect.element(identity).toHaveTextContent("Saved identity unavailable");
+    await expect.element(identity).toHaveAttribute("data-value", "missing-key");
+    await identity.click();
+    await page.getByRole("option", { name: "No default identity" }).click();
+    await dialog.getByRole("button", { name: "Apply" }).click();
+    await expect.element(dialog.getByText(/^Applied 1 setting\./u)).toBeVisible();
+    await expect.element(identity).toHaveTextContent("No default identity");
+    await dialog.getByRole("button", { name: "Use app value" }).click();
+    await expect.element(identity).toHaveAttribute("aria-disabled", "true");
+    await expect.element(identity).toHaveTextContent("Vault · Release key");
+    await expect.element(identity).toHaveAccessibleDescription(/Release key.*Inherited from App/);
   });
 
   it("opens the host's editor from Open in Host tools and closes Settings", async () => {

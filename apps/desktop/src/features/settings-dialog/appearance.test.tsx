@@ -130,7 +130,7 @@ describe("the dialog and the root element", () => {
     await screen.getByRole("button", { name: "Interface text size" }).click();
     await screen.getByRole("option", { name: "Large" }).click();
     await expect.poll(() => root.getAttribute("data-ui-size")).toBe("large");
-    await screen.getByRole("button", { name: "Reduced motion" }).click();
+    await screen.getByRole("button", { name: "Reduce motion" }).click();
     await screen.getByRole("option", { name: "Reduce" }).click();
     await expect.poll(() => root.getAttribute("data-motion")).toBe("reduced");
   });

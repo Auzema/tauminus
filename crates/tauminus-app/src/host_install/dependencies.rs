@@ -20,11 +20,14 @@ pub(super) struct Update {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DependencyStatus {
+    /// The host has not been checked for it yet.
+    NotChecked,
     NotInstalled,
+    /// Found, with no way yet to tell whether a newer version exists.
+    Installed,
     UpToDate,
     UpdateAvailable,
     Unsupported,
-    Unknown,
     CheckFailed,
 }
 
@@ -63,10 +66,11 @@ fn dependency(inventory: &HostInventory, id: &'static str) -> HostDependency {
     let binary = probe.and_then(|p| p.data.iter().find(|d| d.name == name));
     let version = binary.and_then(|d| d.version.clone());
     let status = match probe.map(|p| p.status) {
+        None => S::NotChecked,
         Some(CheckStatus::Failed) => S::CheckFailed,
         Some(CheckStatus::Unsupported) => S::Unsupported,
         Some(CheckStatus::NotFound | CheckStatus::Found) if binary.is_none() => S::NotInstalled,
-        _ => S::Unknown,
+        Some(CheckStatus::NotFound | CheckStatus::Found) => S::Installed,
     };
     let mut row = HostDependency {
         id, status, version, available_version: None, permission: None,
@@ -80,6 +84,12 @@ fn dependency(inventory: &HostInventory, id: &'static str) -> HostDependency {
             _ => "Use the Gemini CLI instructions for the installation method on this host at https://geminicli.com/docs/get-started/installation/.",
         }.to_owned()),
     };
+    // A clean negative probe's own reason says what the state already says.
+    if status == S::NotInstalled
+        && row.reason.as_deref() == Some(crate::preflight::Reason::NotInstalled.message())
+    {
+        row.reason = None;
+    }
     if id != "tmux" {
         if id == "herdr" {
             row.compatibility =
@@ -100,11 +110,8 @@ fn dependency(inventory: &HostInventory, id: &'static str) -> HostDependency {
                 name,
                 row.instructions.as_deref().unwrap_or("")
             ));
-        } else if status == S::Unknown && binary.is_some() {
-            row.source = row.source.map(|path| format!("Unknown source ({path})"));
-            row.reason =
-                Some("The executable was found. Its update method has not been verified.".into());
         }
+        // A CLI whose package was not identified keeps only its path as the source.
         return row;
     }
     tmux_dependency(inventory, row)
@@ -116,7 +123,8 @@ fn tmux_dependency(inventory: &HostInventory, mut row: HostDependency) -> HostDe
     let probe = inventory.probe("runtimes");
     let installed = probe.is_some_and(|p| p.data.iter().any(|d| d.name == "tmux"));
     row.compatibility = match verdict(inventory) {
-        Verified::Current(_) => Some("Meets tmux 3.2 minimum.".into()),
+        // Only a problem is worth a line: a tmux that meets the minimum says nothing.
+        Verified::Current(_) => None,
         Verified::TooOld(_) => Some("Control mode requires tmux 3.2 or later.".into()),
         _ => Some("Control mode requires tmux 3.2 or later; compatibility unverified.".into()),
     };
@@ -151,8 +159,12 @@ fn tmux_dependency(inventory: &HostInventory, mut row: HostDependency) -> HostDe
                 Some(false) if matches!(verdict(inventory), Verified::TooOld(_)) => S::Unsupported,
                 Some(false) if matches!(verdict(inventory), Verified::Current(_)) => S::UpToDate,
                 _ if package.reason.is_some() => S::Unsupported,
-                _ => S::Unknown,
+                _ => S::Installed,
             };
+            // Checked just now and still no answer: another check would not tell either.
+            if status == S::Installed {
+                row.reason = Some("Could not tell whether a newer tmux exists.".into());
+            }
         }
         if package.reason.is_none() {
             row.action = match status {
@@ -164,12 +176,20 @@ fn tmux_dependency(inventory: &HostInventory, mut row: HostDependency) -> HostDe
     }
     row.status = status;
     if let Some(server) = &package.server_version {
-        show_server(&mut row, server);
+        show_server(
+            &mut row,
+            server,
+            matches!(verdict(inventory), Verified::Current(_)),
+        );
     }
     row
 }
 
-fn show_server(row: &mut HostDependency, server: &str) {
+fn show_server(row: &mut HostDependency, server: &str, binary_current: bool) {
+    // Both meet the minimum: the facts line already gives the version.
+    if binary_current && TmuxVersion::parse(server).is_some_and(|v| v >= TmuxVersion::MIN) {
+        return;
+    }
     let binary = row.version.as_deref().unwrap_or("unknown");
     row.compatibility = Some(format!(
         "Installed tmux {binary}. Running server {server}. Control mode requires tmux 3.2 or later."
@@ -218,8 +238,10 @@ fn package_facts(facts: &HostFacts, at: i64) -> TmuxPackage {
         && matches!(facts.tmux[0].path.as_str(), "/bin/tmux" | "/usr/bin/tmux")
         && facts.installed.is_some();
     let refusal = decide(facts, InstallRuntime::Tmux, false).err();
+    // A packaged copy whose comparison with the candidate was inconclusive is not refused:
+    // it reads Installed, with why no update can be named, and offers no Update.
     let reason = refusal.map(|r| r.message().to_owned()).or_else(|| {
-        (!facts.tmux.is_empty() && (!packaged || facts.newer.is_none())).then(||
+        (!facts.tmux.is_empty() && !packaged).then(||
             "No verified package update method and candidate are available for this installation.".into())
     });
     TmuxPackage {

@@ -40,13 +40,14 @@ async fn an_upgraded_split_with_the_old_tmux_leaf_loads_whole_and_saves() {
     let state: Arc<dyn StateStore> = Arc::new(SqliteStateStore::open(&directory.0).unwrap().store);
     let workspaces = Workspaces::new(state.clone(), Arc::new(JsonPaneTrees), None);
     let tab = SavedTab {
+        window_ratios: std::collections::BTreeMap::new(),
         id: "t1".into(),
         title: "Old".into(),
         host: HostRef::Local,
         project: ProjectId::parse("home").unwrap(),
         kind: TabKind::Terminal,
         folder: None,
-        tree: PaneTree::Pane(PaneLaunch::Local { folder: None }),
+        tree: PaneTree::pane(PaneLaunch::Local { folder: None }),
     };
     workspaces
         .save(WorkspaceDoc {
@@ -69,13 +70,16 @@ async fn an_upgraded_split_with_the_old_tmux_leaf_loads_whole_and_saves() {
     );
     assert_eq!(loaded.failed_tabs.len(), 0);
     let expected = PaneTree::Split {
+        desktop_sizes: Vec::new(),
+        phone_sizes: Vec::new(),
+        focused_child: 0,
         direction: Direction::Row,
         sizes: vec![30.0, 70.0],
         children: vec![
-            PaneTree::Pane(PaneLaunch::Local {
+            PaneTree::pane(PaneLaunch::Local {
                 folder: Some("/srv/api".into()),
             }),
-            PaneTree::Pane(PaneLaunch::Unavailable {
+            PaneTree::pane(PaneLaunch::Unavailable {
                 label: TMUX_FROM_EARLIER.into(),
                 reason: UnavailableReason::NotRestorable,
                 conversation: None,

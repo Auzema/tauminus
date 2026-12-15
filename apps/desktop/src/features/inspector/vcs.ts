@@ -5,6 +5,7 @@
 // its own state, a folder by what sits below it. Pure.
 
 import type { Change } from "@/ipc/inspector.ts";
+import { belowRoot } from "./git-root.ts";
 
 export type VcsStatus = "modified" | "added" | "deleted" | "renamed" | "unversioned" | "conflicted";
 
@@ -64,10 +65,8 @@ const IGNORE_QUERY_MAX = 2_000;
  * Git roots (forward slashes, no trailing slash).
  */
 export function projectPrefix(projectRoot: string, repoRoot: string): string | undefined {
-  if (projectRoot === repoRoot) return "";
-  return projectRoot.startsWith(repoRoot + "/")
-    ? projectRoot.slice(repoRoot.length + 1) + "/"
-    : undefined;
+  const rest = belowRoot(projectRoot, repoRoot);
+  return rest ? rest + "/" : rest;
 }
 
 /** Whether `path` (project-relative) or a folder above it is in `ignored`. O(depth). */

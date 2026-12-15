@@ -20,9 +20,8 @@ export const commands = {
 	 */
 	sessionOpen: (project: string, size: GridSize, shell: string | null, folder: string | null, onOutput: Channel<ArrayBuffer>, onExit: Channel<SessionExit>) => typedError<SessionHandle, CommandError>(__TAURI_INVOKE("session_open", { project, size, shell, folder, onOutput, onExit })),
 	/**
-	 *  The shells a new terminal on This computer may start, the default
-	 *  first: the known shells found on `PATH` until the inventory lists them
-	 *  (spec 7.2-R2). Nothing is run to find them.
+	 *  The shells a new terminal on This computer may start, the default first
+	 *  (spec 7.2-R2). Windows also offers native shells absent from preflight.
 	 */
 	localShells: () => typedError<LocalShellView[], CommandError>(__TAURI_INVOKE("local_shells")),
 	deviceViewList: () => typedError<LocalDeviceViewTarget[], CommandError>(__TAURI_INVOKE("device_view_list")),
@@ -37,7 +36,7 @@ export const commands = {
 	inventoryHerdrSpaces: (hostId: string) => typedError<string[] | null, CommandError>(__TAURI_INVOKE("inventory_herdr_spaces", { hostId })),
 	inventorySessionsGet: (hostId: string) => typedError<SessionInventoryView_Serialize, CommandError>(__TAURI_INVOKE("inventory_sessions_get", { hostId })),
 	inventorySetMapping: (hostId: string, key: SessionKeyView, projectId: string | null) => typedError<null, CommandError>(__TAURI_INVOKE("inventory_set_mapping", { hostId, key, projectId })),
-	hostDefaultShellSet: (hostId: string | null, path: string) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
+	hostDefaultShellSet: (hostId: string | null, path: string | null) => typedError<InventoryView_Serialize, CommandError>(__TAURI_INVOKE("host_default_shell_set", { hostId, path })),
 	hostDependenciesGet: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_get", { hostId })),
 	hostDependenciesCheck: (hostId: string | null) => typedError<HostDependenciesView, CommandError>(__TAURI_INVOKE("host_dependencies_check", { hostId })),
 	runtimeUpdatePlan: (hostId: string | null, runtime: string) => typedError<PlanReply, CommandError>(__TAURI_INVOKE("runtime_update_plan", { hostId, runtime })),
@@ -341,6 +340,19 @@ export const commands = {
 	 *  host that cannot be reached is `unavailable`.
 	 */
 	projectBrowse: (host: string | null, path: string | null) => typedError<BrowseView, CommandError>(__TAURI_INVOKE("project_browse", { host, path })),
+	/**
+	 *  Opens the system's own folder dialog on This computer (Explorer on Windows,
+	 *  Finder on macOS, the desktop portal on Linux). It opens at `start` only
+	 *  when the guarded folder check reads it, so a typed share is never
+	 *  touched; otherwise the system chooses. `None` when it is closed without
+	 *  a choice. A saved host's folders are not on this computer, so they are
+	 *  browsed with `project_browse`. The dialog belongs to the window that
+	 *  asked, so that window waits for it.
+	 * 
+	 *  The dialog library answers a dialog that could not open as it answers
+	 *  one closed without a choice, so both come back as `None`.
+	 */
+	projectChooseLocalFolder: (start: string | null) => typedError<string | null, CommandError>(__TAURI_INVOKE("project_choose_local_folder", { start })),
 	/**
 	 *  Checks a typed folder without saving anything: valid for the host, not
 	 *  another project's, and a folder the host lists.
@@ -1912,7 +1924,9 @@ export type CsvRow = {
 
 export type DependencyActionView = "install" | "update";
 
-export type DependencyStatusView = "notInstalled" | "upToDate" | "updateAvailable" | "unsupported" | "unknown" | "checkFailed";
+export type DependencyStatusView = "notChecked" | "notInstalled" | "installed" | "upToDate" | "updateAvailable" | "unsupported" | "checkFailed" | 
+/**  Checked before an install was interrupted; its result now needs a new check. */
+"unconfirmed";
 
 export type DiffNoteSideSpec = "old" | "new";
 
@@ -2176,7 +2190,7 @@ export type ErrorCode = "invalid_argument" | "not_found" |
  *  A request was sent and its result is not known. It is never repeated
  *  by itself.
  */
-"unconfirmed" | "internal" | "not_a_repository" | "git_file_absent" | "folder_unavailable";
+"unconfirmed" | "internal" | "not_a_repository" | "git_file_absent" | "folder_unavailable" | "unsupported_codex_approval";
 
 export type EventKind = "assistant" | "turnError" | "error" | "closed" | "restored";
 
@@ -2869,6 +2883,11 @@ export type HostView = {
 	 *  when this is null. A problem prevents opening the terminal.
 	 */
 	target: SshTargetSpec | null,
+	/**
+	 *  The SSH port the host connects on: its own, else the nearest group's,
+	 *  else 22. Known even when `target` is null.
+	 */
+	sshPort: number,
 	problem: string | null,
 	/**  The agent is forwarded, by the host's setting or a group's. */
 	forwardsAgent: boolean,
@@ -3208,6 +3227,8 @@ export type LifecycleEvent =
 { kind: "quitRequested" } | 
 /**  The user clicked the native notification for this agent session. */
 { kind: "agentNoticeOpened"; key: AgentKeyView } | 
+/**  An agent registered a worktree. Read the project's current list from Git. */
+{ kind: "taskWorktreesChanged"; projectId: string } | 
 /**  The main window was hidden into the tray. */
 { kind: "hiddenToTray" } | 
 /**  The main window was restored from the tray. */
@@ -3531,13 +3552,13 @@ export type PaneTreeSpec = PaneTreeSpec_Serialize | PaneTreeSpec_Deserialize;
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
  *  split, one per child.
  */
-export type PaneTreeSpec_Deserialize = ({ kind: "pane"; launch: PaneLaunchSpec_Deserialize }) & { children?: never; direction?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec_Deserialize[] }) & { launch?: never };
+export type PaneTreeSpec_Deserialize = ({ kind: "pane"; launch: PaneLaunchSpec_Deserialize; name?: string | null }) & { children?: never; desktopSizes?: never; direction?: never; focusedChild?: never; phoneSizes?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; focusedChild?: number; sizes: (number | null)[]; desktopSizes?: (number | null)[]; phoneSizes?: (number | null)[]; children: PaneTreeSpec_Deserialize[] }) & { launch?: never; name?: never };
 
 /**
  *  A tab's panes: a pane, or a split of panes. `sizes` are shares of the
  *  split, one per child.
  */
-export type PaneTreeSpec_Serialize = ({ kind: "pane"; launch: PaneLaunchSpec_Serialize }) & { children?: never; direction?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; sizes: (number | null)[]; children: PaneTreeSpec_Serialize[] }) & { launch?: never };
+export type PaneTreeSpec_Serialize = ({ kind: "pane"; launch: PaneLaunchSpec_Serialize; name?: string | null }) & { children?: never; desktopSizes?: never; direction?: never; focusedChild?: never; phoneSizes?: never; sizes?: never } | ({ kind: "split"; direction: SplitDirectionSpec; focusedChild: number; sizes: (number | null)[]; desktopSizes?: (number | null)[]; phoneSizes?: (number | null)[]; children: PaneTreeSpec_Serialize[] }) & { launch?: never; name?: never };
 
 export type ParitySpec = "none" | "odd" | "even";
 
@@ -4038,6 +4059,7 @@ export type SavedTabSpec_Deserialize = {
 	kind: TabKindSpec,
 	folder?: string | null,
 	tree: PaneTreeSpec_Deserialize,
+	windowRatios?: { [key in string]: (number | null)[] },
 };
 
 export type SavedTabSpec_Serialize = {
@@ -4054,6 +4076,7 @@ export type SavedTabSpec_Serialize = {
 	kind: TabKindSpec,
 	folder: string | null,
 	tree: PaneTreeSpec_Serialize,
+	windowRatios?: { [key in string]: (number | null)[] },
 };
 
 export type SearchPageView = {
@@ -4085,7 +4108,7 @@ export type SecretRefsSpec = {
 	passphrase?: SecretRefSpec | null,
 };
 
-/**  The locations returned by identities_list. Write requests keep their existing slot names. */
+/**  The locations returned by `identities_list`. Write requests keep their existing slot names. */
 export type SecretRefsView = {
 	passwordRef: SecretRefSpec | null,
 	privateKeyRef: SecretRefSpec | null,

@@ -7,6 +7,7 @@
 // the way terminals do: "pwsh", "pwsh (2)", "pwsh (3)" (spec 7.1).
 
 import type { PaneTerminal, Tab, Workspace } from "./workspace.ts";
+import { paneIds } from "./layout.ts";
 
 /** What a tab's name is read from: its focused pane's terminal. */
 export interface TitledTerminal extends PaneTerminal {
@@ -59,19 +60,29 @@ function baseName(tab: Tab, terminal: TitledTerminal | undefined): string {
 
 /**
  * Every tab's shown name, kept current as tabs change and programs set
- * titles. Each tab's focused terminal is watched; a change recomputes all
- * names in O(t) for t tabs and notifies only when a name changed.
+ * titles. Plain agent sessions have their own numbered names within each
+ * strip. Watching their terminals also picks up titles from unfocused panes.
  */
 export class TabNames<T extends TitledTerminal, S> {
   readonly #workspace: Workspace<T, S>;
   readonly #listeners = new Set<() => void>();
-  /** The terminal each tab is watched through, with its unsubscribe. */
-  readonly #watched = new Map<string, { terminal: T; stop: () => void }>();
+  /** A plain agent keeps the last tab name given to it across a merge. */
+  readonly #watched = new Map<
+    T,
+    { stop: () => void; nameTab?: string; lastTabName: string | undefined; given?: string }
+  >();
+  readonly #agentKey: (terminal: T) => string | null | undefined;
   #names: ReadonlyMap<string, string> = new Map();
+  #agentNames: ReadonlyMap<string, string> = new Map();
   readonly #stopWorkspace: () => void;
 
-  constructor(workspace: Workspace<T, S>) {
+  constructor(
+    workspace: Workspace<T, S>,
+    /** Null for a plain pane waiting for its key, undefined for other terminals. */
+    agentKey: (terminal: T) => string | null | undefined = () => undefined,
+  ) {
     this.#workspace = workspace;
+    this.#agentKey = agentKey;
     this.#stopWorkspace = workspace.subscribe(() => this.#refresh());
     this.#refresh();
   }
@@ -83,6 +94,9 @@ export class TabNames<T extends TitledTerminal, S> {
 
   /** Tab id to shown name. Replaced, never changed in place. */
   getSnapshot = (): ReadonlyMap<string, string> => this.#names;
+
+  /** Live plain session key to its own pane's shown name. */
+  getAgentNames = (): ReadonlyMap<string, string> => this.#agentNames;
 
   /** The name `tabId` shows, or "" for a tab that is gone. */
   nameOf(tabId: string): string {
@@ -98,7 +112,6 @@ export class TabNames<T extends TitledTerminal, S> {
 
   #refresh(): void {
     const { tabs } = this.#workspace.getSnapshot();
-    this.#watch(tabs);
     const groups = new Map<string, Tab[]>();
     for (const tab of tabs) {
       const key = this.#workspace.groupKey(tab);
@@ -107,41 +120,64 @@ export class TabNames<T extends TitledTerminal, S> {
       else groups.set(key, [tab]);
     }
     const names = new Map<string, string>();
+    const agentNames = new Map<string, string>();
+    const open = new Set<T>();
     for (const group of groups.values()) {
       const shown = dedupeNames(
         group.map((tab) => baseName(tab, this.#workspace.terminal(tab.focused))),
       );
       group.forEach((tab, i) => names.set(tab.id, shown[i] ?? ""));
+      const agents = group.flatMap((tab) => this.#watch(tab, open));
+      const numbered = dedupeNames(agents.map((agent) => agent.name));
+      agents.forEach((agent, i) => agentNames.set(agent.key, numbered[i]!));
     }
-    if (sameNames(names, this.#names)) return;
-    this.#names = names;
+    for (const [terminal, watch] of this.#watched) {
+      if (open.has(terminal)) continue;
+      watch.stop();
+      this.#watched.delete(terminal);
+    }
+    const tabsChanged = !sameNames(names, this.#names);
+    const agentsChanged = !sameNames(agentNames, this.#agentNames);
+    if (!tabsChanged && !agentsChanged) return;
+    if (tabsChanged) this.#names = names;
+    if (agentsChanged) this.#agentNames = agentNames;
     for (const listener of this.#listeners) listener();
   }
 
-  /** Watches each tab's focused terminal, and stops watching the rest. O(t). */
-  #watch(tabs: readonly Tab[]): void {
-    const open = new Set<string>();
-    for (const tab of tabs) {
-      open.add(tab.id);
-      const terminal = this.#workspace.terminal(tab.focused);
-      const current = this.#watched.get(tab.id);
-      if (current?.terminal === terminal) continue;
-      current?.stop();
-      if (terminal) {
-        this.#watched.set(tab.id, {
-          terminal,
-          stop: terminal.subscribe(() => this.#refresh()),
-        });
-      } else {
-        this.#watched.delete(tab.id);
+  #watch(tab: Tab, open: Set<T>): { key: string; name: string }[] {
+    const agents: { key: string; name: string }[] = [];
+    let firstAgent = true;
+    for (const pane of paneIds(tab.root)) {
+      const terminal = this.#workspace.terminal(pane);
+      if (!terminal) continue;
+      const key = this.#agentKey(terminal);
+      if (key === undefined && pane !== tab.focused) continue;
+      open.add(terminal);
+      let watch = this.#watched.get(terminal);
+      if (!watch) {
+        watch = { stop: terminal.subscribe(() => this.#refresh()), lastTabName: tab.name };
+        if (key !== undefined && firstAgent && tab.kind === "agent") watch.nameTab = tab.id;
+        this.#watched.set(terminal, watch);
+      }
+      if (key === undefined) continue;
+      firstAgent = false;
+      // A subsequent rename of a sole pane's tab belongs to that session, even after a move.
+      if (tab.root.kind === "pane" && tab.name !== undefined && tab.name !== watch.lastTabName)
+        watch.nameTab = tab.id;
+      watch.lastTabName = tab.name;
+      if (watch.nameTab === tab.id) {
+        if (tab.name === undefined) delete watch.given;
+        else watch.given = tab.name;
+      }
+      if (key !== null) {
+        const name =
+          this.#workspace.paneName(pane) ??
+          watch.given ??
+          (terminal.title || terminal.defaultTitle);
+        agents.push({ key, name });
       }
     }
-    for (const [id, { stop }] of this.#watched) {
-      if (!open.has(id)) {
-        stop();
-        this.#watched.delete(id);
-      }
-    }
+    return agents;
   }
 }
 

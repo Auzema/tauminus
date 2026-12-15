@@ -47,12 +47,9 @@ impl TaskCheckout {
         let head = self.action_oid(&src).await?;
         let url = self.push_url().await?;
         drop(self.project_guard.take());
+        let windows = self.scope.root.family() == tauminus_domain::OsFamily::Windows;
         // The selected host's null device, which differs from this computer's for an SSH checkout.
-        let null = if self.scope.root.family() == tauminus_domain::OsFamily::Windows {
-            "NUL"
-        } else {
-            "/dev/null"
-        };
+        let null = if windows { "NUL" } else { "/dev/null" };
         let git_transport =
             async |args: Vec<String>, dispatch: Option<crate::ports::LocalSetupDispatch>| {
                 let mut argv = vec![
@@ -69,6 +66,12 @@ impl TaskCheckout {
                         "-c".into(),
                         "credential.https://github.com.helper=!gh auth git-credential".into(),
                     ]);
+                }
+                // `git daemon` of Git for Windows stalls a push that multiplexes its
+                // report on side-band-64k, so the push would run to its time limit and
+                // end unconfirmed. A git:// origin is a loopback service of this computer.
+                if windows && url.starts_with("git://") {
+                    argv.extend(["-c".into(), "sendpack.sideband=false".into()]);
                 }
                 argv.extend(args);
                 let mut request = ExecRequest::new(argv)

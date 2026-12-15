@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { connectedLink } from "@/features/hosts/test-support.ts";
 import type { HostInventory } from "@/features/hosts/inventory-store.ts";
@@ -20,6 +20,7 @@ const host: HostView = {
   tags: [],
   settings: {},
   target: null,
+  sshPort: 22,
   problem: null,
   forwardsAgent: false,
   forwards: [],
@@ -289,5 +290,47 @@ describe("plain agents", () => {
     );
     expect(result.localTabs).toBe(1);
     expect(result.plainSshByHost).toEqual([{ hostId: "gpu", hostName: "gpu", count: 1 }]);
+  });
+});
+
+// An offline host whose tmux was last scanned at `scannedMs`, read from state.db.
+const offline = (scannedMs: number) => {
+  const view: SessionInventoryView = {
+    scanning: false,
+    scannedMs,
+    runtimes: [{ kind: "tmux", state: "running", version: "3.4", reason: null }],
+    sessions: [],
+    skipped: 0,
+    unassigned: 0,
+    new: 0,
+    spaces: [],
+    failure: null,
+  };
+  const inventory: HostInventory = { scanning: false, view, error: undefined, seen: new Set() };
+  return computeQuitImpact({
+    tabs: [],
+    specOf: () => undefined,
+    hosts: [host],
+    links: new Map(),
+    inventory: new Map([[host.id, inventory]]),
+    activeForwards: 0,
+    transfers: [],
+  }).unknown[0]?.text;
+};
+
+describe("last seen", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("gives the date of a host last seen on an earlier day", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 14, 9, 0));
+    expect(offline(new Date(2026, 11, 11, 22, 55).getTime())).toBe(
+      "last seen 2026-12-11 22:55, state unknown until reconnect",
+    );
+    expect(offline(new Date(2026, 11, 14, 8, 5).getTime())).toBe(
+      "last seen 08:05, state unknown until reconnect",
+    );
   });
 });

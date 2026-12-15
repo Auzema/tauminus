@@ -25,6 +25,7 @@ function host(label: string, address: string, tags: string[] = [], user = "me"):
       identityFiles: [],
       identitiesOnly: false,
     },
+    sshPort: 22,
     problem: null,
     forwardsAgent: false,
     forwards: [],

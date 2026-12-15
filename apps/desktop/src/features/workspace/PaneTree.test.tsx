@@ -4,7 +4,7 @@
 import "@/app/styles.css";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Locator, page, userEvent } from "vitest/browser";
+import { cdp, type Locator, page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
@@ -177,7 +177,86 @@ async function prodSplit() {
 
 const prodLine = () => document.querySelector<HTMLElement>('[data-testid="prod-line"]');
 
+function buttonAtCenter(button: Element) {
+  const box = button.getBoundingClientRect();
+  return button.ownerDocument
+    .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    ?.closest("button");
+}
+
+async function hoverCopy(toolbar: Locator, name: string) {
+  const button = toolbar.getByRole("button", { name });
+  await userEvent.hover(button);
+  await new Promise<void>((done) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done())),
+  );
+  await expect.element(button).toBeVisible();
+  expect(buttonAtCenter(button.element())).toBe(button.element());
+}
+
 describe("the look of a split", () => {
+  it.each(["short", "dense"])(
+    "keeps copy targets clear of pane controls with %s output (#899)",
+    async (kind) => {
+      const { app } = await opened();
+      await split(app, "row");
+      const [left] = paneIds(tab(app).root);
+      const pane = section(left!);
+      const controller = app.workspace.terminal(left!)!;
+      const term = controller.terminal;
+      await document.fonts.ready;
+      term.options.letterSpacing = Math.floor(
+        (7 - controller.cellSize().width) * window.devicePixelRatio,
+      );
+      pane.style.width = "320px";
+      const grid = pane.querySelector(".xterm-screen")!;
+      await vi.waitFor(() =>
+        expect(Math.abs(320 - grid.getBoundingClientRect().width)).toBeLessThan(55),
+      );
+      expect(pane.getBoundingClientRect().width).toBe(320);
+      const header = "QA_PS_PROFILE> ";
+      const command = kind === "short" ? "echo report" : "a".repeat(term.cols - header.length - 1);
+      const output = kind === "short" ? "report" : "x".repeat(term.cols - 1);
+      const marked = "\u001b]133;A\u0007" + header + "\u001b]133;B\u0007";
+      await new Promise<void>((done) =>
+        term.write(
+          "\u001bc" +
+            marked +
+            command +
+            "\r\n\u001b]133;C\u0007" +
+            output +
+            "\r\n\u001b]133;D;7\u0007" +
+            marked,
+          done,
+        ),
+      );
+      await userEvent.hover(pane);
+      const corner = pane.querySelector<HTMLElement>("[data-pane-controls]")!;
+      await vi.waitFor(() => expect(getComputedStyle(corner).pointerEvents).toBe("auto"));
+      const cells = grid.getBoundingClientRect();
+      grid.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: cells.left + 5,
+          clientY: cells.top + controller.cellSize().height / 2,
+        }),
+      );
+      const toolbar = page.getByRole("toolbar", { name: /^Command/u });
+      await expect.element(toolbar).toBeVisible();
+      for (const name of ["Copy command", "Copy output", "Maximize pane", "Close pane"]) {
+        const button = pane.querySelector("button[aria-label='" + name + "']")!;
+        expect(buttonAtCenter(button)).toBe(button);
+      }
+      const box = toolbar.element().getBoundingClientRect();
+      const controls = corner.getBoundingClientRect();
+      expect(
+        box.right <= controls.left || box.top >= controls.bottom || box.bottom <= controls.top,
+      ).toBe(true);
+      await hoverCopy(toolbar, "Copy command");
+      await hoverCopy(toolbar, "Copy output");
+    },
+  );
+
   it("draws no line and dims nothing while the tab holds one pane", async () => {
     const { app } = await opened();
     const [only] = paneIds(tab(app).root);
@@ -624,6 +703,178 @@ describe("maximise and restore", () => {
     expect(app.getState().maximized).toBeUndefined();
   });
 
+  it("keeps a short receiving pane's broadcast indicator clear of its controls (#921)", async () => {
+    const { app } = await opened();
+    app.windowLayout.setSidebarForm("rail");
+    await split(app, "row");
+    await split(app, "row");
+    app.workspace.focusPane(paneIds(tab(app).root)[0]!);
+    await split(app, "column");
+    await split(app, "column");
+    const ids = paneIds(tab(app).root);
+    expect(ids).toHaveLength(5);
+    app.terminalInput.broadcast.set(ids);
+    const pane = section(ids[0]!);
+    await document.fonts.ready;
+    container().style.width = "760px";
+    container().style.height = "332px";
+    const resize = async (direction: "row" | "column", keys: string) => {
+      const separator = container().querySelector<HTMLElement>(
+        `[role="separator"][aria-label="${SEPARATOR_LABEL[direction]}"]`,
+      )!;
+      await expect
+        .poll(() => separator.getAttribute("aria-valuemin"))
+        .toBe(fallbackMinimum(3).slice(0, -1));
+      separator.focus();
+      await userEvent.keyboard(keys);
+    };
+    await resize("row", "{Home}{ArrowRight}{ArrowRight}{ArrowRight}");
+    await resize("column", "{Home}{ArrowDown}{ArrowDown}");
+    const box = pane.getBoundingClientRect();
+    expect(box.width).toBeGreaterThan(160);
+    expect(box.width).toBeLessThan(192);
+    expect(box.height).toBeGreaterThan(54);
+    expect(box.height).toBeLessThan(60);
+    const status = pane.querySelector<HTMLElement>('[data-testid="broadcast-badge"]')!;
+    await expect.element(status).toBeVisible();
+    const badge = status.getBoundingClientRect();
+    const controls = pane.querySelector("[data-pane-controls]")!.getBoundingClientRect();
+    expect(badge.left).toBeGreaterThanOrEqual(box.left);
+    expect(badge.right).toBeLessThanOrEqual(box.right);
+    expect(badge.top).toBeGreaterThanOrEqual(box.top);
+    expect(badge.bottom).toBeLessThanOrEqual(box.bottom);
+    expect(badge.right <= controls.left || badge.top >= controls.bottom).toBe(true);
+    expect(status.textContent).toBe("Broadcast");
+    await expect.element(status.querySelector("svg")!).toBeVisible();
+
+    // At both 8% minimums the controls can fill the entire row.
+    await resize("row", "{Home}");
+    await resize("column", "{Home}");
+    const tiny = pane.getBoundingClientRect();
+    expect(tiny.width).toBeLessThan(62);
+    expect(tiny.height).toBeLessThan(28);
+    const mark = status.getBoundingClientRect();
+    expect(mark.width).toBeGreaterThanOrEqual(12);
+    expect(mark.height).toBeGreaterThanOrEqual(3);
+    expect(mark.left).toBeGreaterThanOrEqual(tiny.left);
+    expect(mark.right).toBeLessThanOrEqual(tiny.right);
+    expect(mark.bottom).toBeLessThanOrEqual(
+      pane.querySelector("[data-pane-controls]")!.getBoundingClientRect().top,
+    );
+    expect(mark.top).toBeGreaterThanOrEqual(tiny.top);
+    expect(mark.bottom).toBeLessThanOrEqual(tiny.bottom);
+
+    const chrome = cdp();
+    try {
+      await chrome.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+      await expect.poll(() => matchMedia("(pointer: coarse)").matches).toBe(true);
+      // Keep the 8% column and give the first row 18% of 284 px.
+      container().style.height = "292px";
+      await expect.poll(() => container().clientHeight).toBe(292);
+      await resize("column", "{Home}{ArrowDown}{ArrowDown}");
+      const touchPane = pane.getBoundingClientRect();
+      const bar = pane.querySelector("[data-pane-controls]")!.getBoundingClientRect();
+      expect(touchPane.width).toBeCloseTo(60, 0);
+      expect(touchPane.height).toBeCloseTo(51, 0);
+      expect(bar.height).toBeGreaterThanOrEqual(40);
+      expect(bar.left).toBeLessThan(touchPane.left);
+      const live = status.getBoundingClientRect();
+      expect(live.width).toBeGreaterThanOrEqual(12);
+      expect(live.height).toBeGreaterThanOrEqual(3);
+      expect(live.left).toBeGreaterThanOrEqual(touchPane.left);
+      expect(live.right).toBeLessThanOrEqual(touchPane.right);
+      expect(live.top).toBeGreaterThanOrEqual(touchPane.top);
+      expect(live.bottom).toBeLessThanOrEqual(bar.top);
+    } finally {
+      await chrome.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
+  });
+
+  it("keeps the active broadcast status on a pane resized to the fallback minimum (#921)", async () => {
+    const { app } = await opened();
+    app.windowLayout.setSidebarForm("rail");
+    await split(app, "row");
+    await split(app, "row");
+    const ids = paneIds(tab(app).root);
+    expect(ids).toHaveLength(3);
+    app.terminalInput.broadcast.set(ids);
+    const pane = section(ids[0]!);
+    await document.fonts.ready;
+    container().style.width = "760px";
+    await expect.poll(() => container().clientWidth).toBe(760);
+    const separator = container().querySelector<HTMLElement>('[role="separator"]')!;
+    await expect
+      .poll(() => separator.getAttribute("aria-valuemin"))
+      .toBe(fallbackMinimum(3).slice(0, -1));
+    separator.focus();
+    await userEvent.keyboard("{Home}");
+    await expect.poll(() => pane.getBoundingClientRect().width).toBeLessThan(62);
+    const label = pane.querySelector<HTMLElement>('[data-testid="broadcast-badge"]')!;
+    await expect.element(label).toBeVisible();
+    const box = pane.getBoundingClientRect();
+    const badge = label.getBoundingClientRect();
+    await expect.element(label.querySelector("svg")!).toBeVisible();
+    expect(badge.top).toBeGreaterThanOrEqual(
+      pane.querySelector("[data-pane-controls]")!.getBoundingClientRect().bottom,
+    );
+    expect(badge.bottom).toBeLessThanOrEqual(box.bottom);
+    expect(badge.left).toBeGreaterThanOrEqual(box.left);
+    expect(badge.right).toBeLessThanOrEqual(box.right);
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    expect(label.textContent).toBe("Broadcast");
+  });
+
+  it.each([404, 760])(
+    "keeps broadcast status clear of pane controls at %ipx (#921)",
+    async (width) => {
+      const { app } = await opened();
+      await split(app, "column");
+      const [left, right] = paneIds(tab(app).root);
+      const pane = section(right!);
+      container().style.width = width + "px";
+      app.terminalInput.broadcast.set([left!, right!]);
+      await document.fonts.ready;
+      await expect.poll(() => pane.getBoundingClientRect().width).toBe(width);
+
+      async function checkStatus(caption: string, action: string, extra: Element[] = []) {
+        const status = pane.querySelector<HTMLElement>('[data-testid="broadcast-badge"]')!;
+        const controls = pane.querySelector<HTMLElement>("[data-pane-controls]")!;
+        await expect.element(status).toBeVisible();
+        expect(status.textContent).toBe(caption);
+        expect(status.querySelector("svg")?.getBoundingClientRect().width ?? 0).toBe(0);
+        await userEvent.hover(pane);
+        await vi.waitFor(() => expect(getComputedStyle(controls).pointerEvents).toBe("auto"));
+        const buttons = Array.from(controls.querySelectorAll("button"));
+        expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([action, "Close pane"]);
+        const box = pane.getBoundingClientRect();
+        const label = status.getBoundingClientRect();
+        expect(label.left).toBeGreaterThanOrEqual(box.left);
+        expect(label.right).toBeLessThanOrEqual(box.right);
+        expect(label.top).toBeGreaterThanOrEqual(box.top);
+        expect(label.bottom).toBeLessThanOrEqual(box.bottom);
+        expect(status.scrollWidth).toBeLessThanOrEqual(status.clientWidth);
+        for (const button of [...buttons, ...extra]) {
+          const other = button.getBoundingClientRect();
+          expect(buttonAtCenter(button)).toBe(button);
+          expect(
+            label.right <= other.left ||
+              label.left >= other.right ||
+              label.top >= other.bottom ||
+              label.bottom <= other.top,
+          ).toBe(true);
+        }
+      }
+
+      await checkStatus("Broadcast", "Maximize pane");
+      app.tabs.toggleMaximize();
+      await expect.poll(() => pane.dataset["maximized"]).toBe("true");
+      app.workspace.terminal(left!)!.terminal.write("\u0007");
+      const alert = page.getByRole("button", { name: hiddenLabel("waiting", 1) });
+      await expect.element(alert).toBeVisible();
+      await checkStatus("Broadcast paused", "Restore panes", [alert.element()]);
+    },
+  );
+
   it("types into the shown pane only while broadcasting", async () => {
     const { app, sessions, left, right } = await maximisedSplit();
     app.windowLayout.setSidebarForm("rail");
@@ -674,6 +925,57 @@ describe("maximise and restore", () => {
     expect(app.getState().maximized).toBeUndefined();
     await expect.poll(() => hidden.getActivity()).toBe("idle");
     expect(document.querySelector("[data-hidden-mark]")).toBeNull();
+  });
+
+  it("keeps both copy targets clear when a hidden pane rings during paused broadcast (#899)", async () => {
+    const { app, left, right } = await maximisedSplit();
+    app.terminalInput.broadcast.set([left, right]);
+    app.tabs.toggleMaximize();
+    const pane = section(right);
+    const grid = pane.querySelector(".xterm-screen")!;
+    const controller = app.workspace.terminal(right)!;
+    await document.fonts.ready;
+    container().style.width = "404px";
+    await expect
+      .poll(() => pane.querySelector('[data-testid="broadcast-badge"]')?.textContent)
+      .toBe("Broadcast paused");
+    await vi.waitFor(() =>
+      expect(Math.abs(404 - grid.getBoundingClientRect().width)).toBeLessThan(55),
+    );
+    const prompt = "\u001b]133;A\u0007$ \u001b]133;B\u0007";
+    await new Promise<void>((done) =>
+      controller.terminal.write(
+        "\u001bc" +
+          prompt +
+          "echo report\r\n\u001b]133;C\u0007report\r\n\u001b]133;D;0\u0007" +
+          prompt,
+        done,
+      ),
+    );
+    const cells = grid.getBoundingClientRect();
+    grid.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: cells.left + 5,
+        clientY: cells.top + controller.cellSize().height / 2,
+      }),
+    );
+    const toolbar = page.getByRole("toolbar", { name: /^Command/u });
+    await expect.element(toolbar).toBeVisible();
+    app.workspace.terminal(left)!.terminal.write("\u0007");
+    const mark = page.getByRole("button", { name: hiddenLabel("waiting", 1) });
+    await expect.element(mark).toBeVisible();
+    const badge = mark.element().getBoundingClientRect();
+    await vi.waitFor(() => {
+      const box = toolbar.element().getBoundingClientRect();
+      expect(box.right <= badge.left || box.left >= badge.right || box.top >= badge.bottom).toBe(
+        true,
+      );
+    });
+    await hoverCopy(toolbar, "Copy command");
+    await hoverCopy(toolbar, "Copy output");
+    await mark.click();
+    expect(app.getState().maximized).toBeUndefined();
   });
 
   it("counts new output in hidden panes apart from what needs the user", () => {

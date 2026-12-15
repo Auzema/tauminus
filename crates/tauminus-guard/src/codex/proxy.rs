@@ -4,9 +4,9 @@
 //! The proxy owns both RPC directions and releases a human approval only for
 //! a pending server request on the thread the server verified.
 
+use super::{ServerInput, UnixStream};
 use std::collections::HashMap;
 use std::io;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::thread;
@@ -29,7 +29,7 @@ pub(super) enum Event {
 
 pub(super) fn run(
     mut stream: UnixStream,
-    input: UnixStream,
+    input: ServerInput,
     send: &SyncSender<Event>,
     events: &Receiver<Event>,
     rules: Rules,
@@ -104,7 +104,7 @@ fn next_event(events: &Receiver<Event>, deadline: Option<Instant>) -> io::Result
 }
 
 struct Proxy<'a> {
-    input: UnixStream,
+    input: ServerInput,
     stream: &'a mut UnixStream,
     rules: Rules,
     threads: ThreadAdmission,
@@ -555,7 +555,7 @@ mod supervised_tests {
             .reply(
                 "1",
                 &json!({"result":{
-                    "thread":{"id":"fixture"},"cwd":"/work","approvalPolicy":"on-request",
+                    "thread":{"id":"fixture"},"cwd":std::env::temp_dir().join("work"),"approvalPolicy":"on-request",
                     "approvalsReviewer":"user","sandbox":{"type":"readOnly","networkAccess":false}
                 }}),
             )

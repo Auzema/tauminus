@@ -24,6 +24,7 @@ export function HookEntries({
   const [error, setError] = useState("");
   const [asking, setAsking] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [removed, setRemoved] = useState(false);
   useEffect(() => {
     let current = true;
     if (agents)
@@ -47,6 +48,7 @@ export function HookEntries({
       const c = await agents();
       await c.removeHook(host, id);
       setRows((old) => old?.filter((r) => r.id !== id));
+      setRemoved(true);
       setAsking(undefined);
     } catch (e) {
       setError(String(e));
@@ -54,6 +56,9 @@ export function HookEntries({
       setBusy(false);
     }
   };
+  // Nothing added and nothing wrong: the page says nothing about hooks, unless
+  // the last entry was just removed here, which the section confirms.
+  if (rows?.length === 0 && !error && !removed) return null;
   return (
     <section aria-label="Hook entries">
       <SectionHead
@@ -68,7 +73,7 @@ export function HookEntries({
       {rows === undefined ? (
         !error && <p className="tm-set-hint">Loading hook entries…</p>
       ) : rows.length === 0 ? (
-        <p className="tm-set-hint">No entries added.</p>
+        <output className="tm-set-meta">Entry removed.</output>
       ) : (
         <ul className="tm-set-items">
           {rows.map((r) => (

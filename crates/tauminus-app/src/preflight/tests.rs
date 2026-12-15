@@ -138,6 +138,41 @@ async fn os_probe_reads_only_the_literal_linux_id_and_keeps_uname_facts() {
     }
 }
 
+#[test]
+fn windows_agent_probe_accepts_both_drive_root_separators() {
+    for path in [
+        r"D:/tools/2.1.345\claude.exe",
+        "D:/tools/2.1.345/claude.exe",
+        r"D:\tools\2.1.345\claude.exe",
+    ] {
+        let record = format!(
+            "found\tclaude\t{path}\t2.1.345 (Claude Code)\u{1e} \u{1f}0\u{1f}\tunknown\tno\r\n"
+        );
+        let (status, _, facts) = parse("claude", record.as_bytes()).unwrap();
+        assert_eq!(status, CheckStatus::Found);
+        assert_eq!(facts[0].path, path);
+        assert_eq!(facts[0].version.as_deref(), Some("2.1.345"));
+    }
+}
+
+#[test]
+fn windows_tool_paths_require_a_root_and_at_most_512_visible_characters() {
+    let longest = format!("D:/{}", "é".repeat(509));
+    assert_eq!(outcome::tool_path(&longest), Some(longest));
+    for path in [
+        "D:claude.exe",
+        "D:tools/claude.exe",
+        "tools/claude.exe",
+        "1:/tools/claude.exe",
+        "D:/tools/\u{7}claude.exe",
+        "D:/tools/\u{202e}claude.exe",
+        "D:/tools/\u{200b}claude.exe",
+        &format!("D:/{}", "a".repeat(510)),
+    ] {
+        assert!(outcome::tool_path(path).is_none(), "{path:?}");
+    }
+}
+
 #[tokio::test]
 async fn linux_macos_windows_fixtures_preserve_paths_versions_login_and_readiness() {
     // Real banners of each platform, with the version a person reads off each one.
@@ -209,6 +244,94 @@ async fn linux_macos_windows_fixtures_preserve_paths_versions_login_and_readines
     }
 }
 #[tokio::test]
+async fn system_default_clears_only_the_local_preference() {
+    let (preflight, _) = setup(round("found\tfish\t/bin/fish\tfish 4\tunknown\tyes\n"));
+    preflight
+        .preflight_run(&HostRef::Local, OsFamily::Posix, 1)
+        .await
+        .unwrap();
+    preflight
+        .set_default_shell(&HostRef::Local, Some("/bin/fish"), 2)
+        .await
+        .unwrap();
+    let cleared = preflight
+        .set_default_shell(&HostRef::Local, None, 3)
+        .await
+        .unwrap();
+    assert!(cleared.default_shell.is_none());
+    assert!(
+        preflight
+            .inventory_get(&HostRef::Local)
+            .await
+            .unwrap()
+            .default_shell
+            .is_none()
+    );
+    assert!(
+        preflight
+            .set_default_shell(&saved(), None, 4)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_windows_port_of_a_posix_shell_starts_as_a_login_shell() {
+    let (preflight, _) = setup(round(concat!(
+        "found\tbash.exe\tC:\\Program Files\\Git\\bin\\bash.exe\tGNU bash, version 5.2.37(1)-release (x86_64-pc-msys)\tunknown\tno\n",
+        "found\tpowershell.exe\tC:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\t5.1\tunknown\tno\n",
+    )));
+    let result = preflight
+        .preflight_run(&HostRef::Local, OsFamily::Windows, 1)
+        .await
+        .unwrap();
+    let shells = &result.probe("shells").unwrap().data;
+    let args = |name: &str| &shells.iter().find(|s| s.name == name).unwrap().args;
+    assert_eq!(args("bash.exe"), &["-l"]);
+    assert_eq!(args("powershell.exe"), &Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_rescan_keeps_the_observed_spelling_of_the_chosen_windows_shell() {
+    let back = r"D:\Git\bin\bash.exe";
+    let mixed = r"D:/Git/bin\bash.exe";
+    for (family, first, second, expected) in [
+        (OsFamily::Windows, back, mixed, Some(mixed)),
+        (OsFamily::Windows, mixed, back, Some(back)),
+        (OsFamily::Windows, back, r"D:\Other\bash.exe", None),
+        (
+            OsFamily::Posix,
+            r"/opt/git\bin/bash",
+            "/opt/git/bin/bash",
+            None,
+        ),
+    ] {
+        let shells = |path| {
+            format!(
+                "found\tbash\t{path}\tGNU bash, version 5.2.37(1)-release (x86_64)\tunknown\tno\n"
+            )
+        };
+        let mut responses = round(&shells(first));
+        responses.extend(round(&shells(second)));
+        let (preflight, _) = setup(responses);
+        let host = HostRef::Local;
+        preflight.preflight_run(&host, family, 1).await.unwrap();
+        preflight
+            .set_default_shell(&host, Some(first), 2)
+            .await
+            .unwrap();
+        preflight.preflight_run(&host, family, 3).await.unwrap();
+        let saved = preflight.inventory_get(&host).await.unwrap();
+        assert_eq!(
+            saved.default_shell.as_deref(),
+            expected,
+            "{first} → {second}"
+        );
+        assert_eq!(saved.probe("shells").unwrap().data[0].path, second);
+    }
+}
+
+#[tokio::test]
 async fn failure_keeps_last_known_facts_and_default_shell_but_refuses_new_choice() {
     let fixture = "found\tfish\t/bin/fish\tfish 4\tunknown\tyes\n";
     let mut responses = round(fixture);
@@ -221,7 +344,7 @@ async fn failure_keeps_last_known_facts_and_default_shell_but_refuses_new_choice
         .await
         .unwrap();
     let selected = preflight
-        .set_default_shell(&HostRef::Local, "/bin/fish", 2)
+        .set_default_shell(&HostRef::Local, Some("/bin/fish"), 2)
         .await
         .unwrap();
     let result = preflight
@@ -241,7 +364,7 @@ async fn failure_keeps_last_known_facts_and_default_shell_but_refuses_new_choice
     assert_eq!(result.default_shell.as_deref(), Some("/bin/fish"));
     assert!(
         preflight
-            .set_default_shell(&HostRef::Local, "/bin/fish", 4)
+            .set_default_shell(&HostRef::Local, Some("/bin/fish"), 4)
             .await
             .is_err()
     );
@@ -697,7 +820,7 @@ async fn rebinding_an_inventory_clears_previous_account_shell_preference() {
         .await
         .unwrap();
     preflight
-        .set_default_shell(&HostRef::Local, "/bin/fish", 2)
+        .set_default_shell(&HostRef::Local, Some("/bin/fish"), 2)
         .await
         .unwrap();
     bind.set("account-b");
@@ -721,7 +844,7 @@ async fn transport_failure_is_persisted_without_erasing_last_success_or_preferen
         .await
         .unwrap();
     preflight
-        .set_default_shell(&HostRef::Local, "/bin/fish", 11)
+        .set_default_shell(&HostRef::Local, Some("/bin/fish"), 11)
         .await
         .unwrap();
     let failed = preflight
@@ -852,7 +975,7 @@ async fn a_repointed_host_returns_no_facts_from_its_previous_endpoint() {
     bind.set("endpoint-a");
     checked_under(&preflight, "endpoint-a", 1).await;
     preflight
-        .set_default_shell(&saved(), "/bin/fish", 2)
+        .set_default_shell(&saved(), Some("/bin/fish"), 2)
         .await
         .unwrap();
     assert_eq!(
@@ -874,7 +997,7 @@ async fn a_repointed_host_returns_no_facts_from_its_previous_endpoint() {
     assert!(cached.default_shell.is_none());
     assert!(
         preflight
-            .set_default_shell(&saved(), "/bin/fish", 3)
+            .set_default_shell(&saved(), Some("/bin/fish"), 3)
             .await
             .is_err(),
         "a shell from endpoint A cannot be chosen for endpoint B"
@@ -923,7 +1046,7 @@ async fn a_lease_that_finishes_after_the_endpoint_was_edited_writes_nothing() {
     bind.set("endpoint-b");
     checked_under(&preflight, "endpoint-b", 2).await;
     let chosen = preflight
-        .set_default_shell(&saved(), "/bin/zsh", 3)
+        .set_default_shell(&saved(), Some("/bin/zsh"), 3)
         .await
         .unwrap();
     let late = preflight
@@ -996,6 +1119,69 @@ fn windows_scripts_bound_native_bytes_before_any_line_parsing() {
         }
         // Every native call goes through the bounded reader.
         assert!(!script.contains("& $path"), "{group}");
+    }
+}
+
+#[test]
+fn windows_scripts_load_only_powershells_own_modules_before_any_command_lookup() {
+    for group in scripts::GROUPS {
+        let script = scripts::windows(group);
+        let off = script
+            .find("$PSModuleAutoLoadingPreference = 'None'")
+            .expect("module autoloading is turned off");
+        let import = script
+            .find("Import-Module")
+            .expect("the modules are imported");
+        assert!(off < import, "{group}");
+        // With autoloading off, a cmdlet outside these three modules is not found: the
+        // group would exit with an error. Core, then Utility, then Management.
+        let allowed = [
+            "Import-Module",
+            "Get-Command",
+            "ForEach-Object",
+            "Where-Object",
+            "New-Object",
+            "Select-Object",
+            "Get-Item",
+            "Test-Path",
+        ];
+        for word in script.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+            let Some((verb, noun)) = word.split_once('-') else {
+                continue;
+            };
+            // A cmdlet name: an approved verb (three letters at least) and one noun.
+            let capitalized = |part: &str| {
+                part.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && part.chars().all(|c| c.is_ascii_alphabetic())
+            };
+            if verb.len() >= 3 && capitalized(verb) && capitalized(noun) {
+                assert!(allowed.contains(&word), "{group}: {word} is not loaded");
+            }
+        }
+        let first = allowed[1..]
+            .iter()
+            .filter_map(|lookup| script.find(lookup))
+            .min()
+            .expect("a command lookup");
+        assert!(import < first, "{group}: a command runs before the import");
+        // The two modules the script uses come from PowerShell's own directory, never by
+        // name from PSModulePath, where a host module of the same name could answer.
+        let imports: Vec<_> = script
+            .lines()
+            .filter(|line| line.contains("Import-Module"))
+            .collect();
+        assert_eq!(imports.len(), 1, "{group}");
+        for module in [
+            "Microsoft.PowerShell.Utility",
+            "Microsoft.PowerShell.Management",
+        ] {
+            assert!(
+                imports[0].contains(&format!(
+                    "[IO.Path]::Combine($PSHOME, 'Modules', '{module}')"
+                )),
+                "{group}: {module}"
+            );
+        }
     }
 }
 
@@ -1096,7 +1282,7 @@ async fn a_failure_for_a_superseded_endpoint_leaves_the_new_inventory_intact() {
     bind.set("endpoint-b");
     checked_under(&preflight, "endpoint-b", 2).await;
     let chosen = preflight
-        .set_default_shell(&saved(), "/bin/fish", 3)
+        .set_default_shell(&saved(), Some("/bin/fish"), 3)
         .await
         .unwrap();
     // A's connection then fails.
@@ -1110,7 +1296,7 @@ async fn a_failure_for_a_superseded_endpoint_leaves_the_new_inventory_intact() {
     assert_eq!(now.probe("shells").unwrap().observed_ms, Some(2));
     // A new default is still allowed without a recheck.
     preflight
-        .set_default_shell(&saved(), "/bin/fish", 10)
+        .set_default_shell(&saved(), Some("/bin/fish"), 10)
         .await
         .unwrap();
 }
@@ -1121,7 +1307,7 @@ async fn a_failure_for_b_after_an_a_to_b_to_a_edit_leaves_a_intact() {
     bind.set("endpoint-a");
     checked_under(&preflight, "endpoint-a", 1).await;
     let chosen = preflight
-        .set_default_shell(&saved(), "/bin/fish", 2)
+        .set_default_shell(&saved(), Some("/bin/fish"), 2)
         .await
         .unwrap();
     // The acquisition resolved endpoint B and failed; the host is back at A when the
@@ -1139,7 +1325,7 @@ async fn a_failure_for_b_after_an_a_to_b_to_a_edit_leaves_a_intact() {
     assert_eq!(now, chosen);
     assert!(now.probes.iter().all(|p| p.status != CheckStatus::Failed));
     preflight
-        .set_default_shell(&saved(), "/bin/fish", 10)
+        .set_default_shell(&saved(), Some("/bin/fish"), 10)
         .await
         .unwrap();
 }
@@ -1270,14 +1456,54 @@ fn fixture_shells_match_the_raw_inputs_and_fail_when_the_probe_drops_data() {
     );
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_shell_probe_filters_aliases_and_marks_comspec_with_forward_slashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let aliases = dir.path().join("AppData/Local/Microsoft/WindowsApps");
+    let wsl = dir.path().join("System32");
+    for (folder, name) in [(&aliases, "cmd.exe"), (&wsl, "bash.exe")] {
+        std::fs::create_dir_all(folder).unwrap();
+        // Get-Command sees these entries, but the shell probe must never execute them.
+        std::fs::write(folder.join(name), []).unwrap();
+    }
+    let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    let path = std::env::join_paths([&aliases, &wsl, &system]).unwrap();
+    let argv = scripts::argv(OsFamily::Windows, "shells");
+    let output = tokio::process::Command::new(system.join("WindowsPowerShell/v1.0/powershell.exe"))
+        .args(&argv[1..])
+        .env("PATH", path.to_string_lossy().replace('\\', "/"))
+        .env("ComSpec", system.join("cmd.exe"))
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (_, _, shells) = parse("shells", &output.stdout).unwrap();
+    let cmd = shells.iter().find(|s| s.name == "cmd.exe").unwrap();
+    assert_eq!(
+        cmd.path,
+        format!(
+            "{}\\cmd.exe",
+            system.display().to_string().replace('\\', "/")
+        )
+    );
+    assert!(cmd.login);
+    assert!(!shells.iter().any(|s| s.name == "bash.exe"));
+}
+
 /// Windows: the expected shells come from `where.exe` and each shell's own version
 /// command run here, with the exclusions of the probe (the `WindowsApps` stubs and the
-/// WSL launcher) written out again. Paths compare without case. Not run on this
+/// WSL launcher) written out again. Paths compare without case or separator spelling. Not run on this
 /// machine's CI lane unless it is a Windows one.
 #[cfg(windows)]
 #[tokio::test]
 async fn live_windows_shell_probe_reports_the_installed_shells_paths_and_versions() {
     let mut expected = Shells::new();
+    let compare_path = |path: &str| path.replace('/', "\\").to_ascii_lowercase();
     for name in [
         "cmd.exe",
         "powershell.exe",
@@ -1293,7 +1519,7 @@ async fn live_windows_shell_probe_reports_the_installed_shells_paths_and_version
             .unwrap();
         let listing = String::from_utf8_lossy(&listed.stdout).into_owned();
         let Some(path) = listing.lines().map(str::trim).find(|path| {
-            let lower = path.to_ascii_lowercase();
+            let lower = compare_path(path);
             let store_stub = lower.contains("\\appdata\\local\\microsoft\\windowsapps\\");
             let wsl_launcher = name == "bash.exe" && lower.ends_with("\\system32\\bash.exe");
             !path.is_empty() && !store_stub && !wsl_launcher
@@ -1320,10 +1546,7 @@ async fn live_windows_shell_probe_reports_the_installed_shells_paths_and_version
         let out = command.output().await.unwrap();
         let both = [out.stdout, out.stderr].concat();
         let version = String::from_utf8_lossy(&both).replace('\r', "");
-        expected.insert(
-            path.to_ascii_lowercase(),
-            independent_version(name, &version),
-        );
+        expected.insert(compare_path(path), independent_version(name, &version));
     }
     assert!(!expected.is_empty(), "this machine has no shell at all");
     let argv = scripts::argv(OsFamily::Windows, "shells");
@@ -1343,7 +1566,7 @@ async fn live_windows_shell_probe_reports_the_installed_shells_paths_and_version
         .into_iter()
         .map(|s| {
             (
-                s.path.to_ascii_lowercase(),
+                compare_path(&s.path),
                 s.version.map(|v| v.trim().to_owned()),
             )
         })
@@ -1815,7 +2038,7 @@ async fn a_non_interactive_entry_cannot_be_saved_as_the_default_shell() {
         .unwrap();
     for path in ["/bin/false", "/usr/sbin/nologin"] {
         let error = preflight
-            .set_default_shell(&HostRef::Local, path, 3)
+            .set_default_shell(&HostRef::Local, Some(path), 3)
             .await
             .unwrap_err();
         assert!(
@@ -1833,7 +2056,7 @@ async fn a_non_interactive_entry_cannot_be_saved_as_the_default_shell() {
     );
     assert!(
         preflight
-            .set_default_shell(&HostRef::Local, "/bin/bash", 4)
+            .set_default_shell(&HostRef::Local, Some("/bin/bash"), 4)
             .await
             .is_ok()
     );
@@ -2012,19 +2235,72 @@ fn a_policy_that_refuses_scripts_fails_the_group_with_a_fixed_reason() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_windows_install_with_ps1_and_cmd_shims_reports_the_cmd_version() {
-    let dir = std::env::temp_dir().join(format!("tauminus-shims-{}", std::process::id()));
+    let dir = shim_fixture("shims");
+    let output = windows_gemini_probe(&dir, None).await;
+    assert_found_cmd_shim(&output);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Windows only: Windows PowerShell resolves a command it has not loaded by searching every
+/// module on `PSModulePath` and importing the one that exports it. The probe's own cmdlets
+/// (New-Object) and the extensions it looks for and does not find (gemini.exe) must never
+/// reach a host module: importing one ran its code inside the probe, and importing a large
+/// one (`AWSPowerShell` on CI runners) took the whole 10 s deadline.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_windows_probe_never_loads_a_module_from_the_host_module_path() {
+    let dir = shim_fixture("modules");
+    let modules = dir.join("modules");
+    for (module, function) in [("ShadowNew", "New-Object"), ("ShadowGemini", "gemini.exe")] {
+        let home = modules.join(module);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join(format!("{module}.psd1")),
+            format!("@{{ RootModule = '{module}.psm1'; ModuleVersion = '1.0'; FunctionsToExport = @('{function}') }}\r\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(format!("{module}.psm1")),
+            format!("[IO.File]::WriteAllText(\"$PSScriptRoot\\loaded\", 'x')\r\nfunction {function} {{ }}\r\n"),
+        )
+        .unwrap();
+    }
+    let output = windows_gemini_probe(&dir, Some(&modules)).await;
+    for module in ["ShadowNew", "ShadowGemini"] {
+        assert!(
+            !modules.join(module).join("loaded").exists(),
+            "{module} was loaded"
+        );
+    }
+    assert_found_cmd_shim(&output);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(windows)]
+fn shim_fixture(kind: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("tauminus-{kind}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("gemini.cmd"), "@echo off\r\necho gemini 9.9\r\n").unwrap();
     std::fs::write(dir.join("gemini.ps1"), "Write-Output 'ps1 shim ran'\r\n").unwrap();
-    // A controlled environment: only the fixture directory and the system directories,
-    // built from SystemRoot. A native gemini.exe on the machine's own PATH would be
-    // preferred over the fixture's gemini.cmd, so the inherited PATH is never used.
+    dir
+}
+
+/// Runs the exact gemini probe in a controlled environment: only the fixture directory and
+/// the system directories, built from `SystemRoot`. A native gemini.exe on the machine's own
+/// PATH would be preferred over the fixture's gemini.cmd, so the inherited PATH is never
+/// used. Without `modules`, PowerShell builds `PSModulePath` from the machine's own settings.
+#[cfg(windows)]
+async fn windows_gemini_probe(
+    dir: &std::path::Path,
+    modules: Option<&std::path::Path>,
+) -> std::process::Output {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let system32 = format!("{root}\\System32");
     let powershell = format!("{system32}\\WindowsPowerShell\\v1.0");
     let argv = scripts::argv(OsFamily::Windows, "gemini");
-    let output = tokio::process::Command::new(format!("{powershell}\\powershell.exe"))
+    let mut command = tokio::process::Command::new(format!("{powershell}\\powershell.exe"));
+    command
         .args(&argv[1..])
         .env_clear()
         .env("SystemRoot", &root)
@@ -2032,10 +2308,18 @@ async fn a_windows_install_with_ps1_and_cmd_shims_reports_the_cmd_version() {
         .env(
             "PATH",
             format!("{};{system32};{root};{powershell}", dir.display()),
-        )
-        .output()
-        .await
-        .unwrap();
+        );
+    if let Some(modules) = modules {
+        command.env(
+            "PSModulePath",
+            format!("{};{powershell}\\Modules", modules.display()),
+        );
+    }
+    command.output().await.unwrap()
+}
+
+#[cfg(windows)]
+fn assert_found_cmd_shim(output: &std::process::Output) {
     assert!(
         output.status.success(),
         "{}",
@@ -2050,7 +2334,6 @@ async fn a_windows_install_with_ps1_and_cmd_shims_reports_the_cmd_version() {
         String::from_utf8_lossy(&output.stdout)
     );
     assert!(found[0].path.to_ascii_lowercase().ends_with("gemini.cmd"));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn fact(
@@ -2300,7 +2583,7 @@ async fn two_rounds(second: &str) -> (HostInventory, HostInventory, Arc<Fake>) {
         .await
         .unwrap();
     let before = preflight
-        .set_default_shell(&HostRef::Local, "/opt/x/zsh", 2)
+        .set_default_shell(&HostRef::Local, Some("/opt/x/zsh"), 2)
         .await
         .unwrap();
     let after = preflight
@@ -2596,7 +2879,7 @@ async fn an_unreadable_row_is_reported_by_reads_only_and_a_refresh_replaces_it()
     // A default change on an unreadable row finds no previous inventory and refuses cleanly.
     assert!(
         preflight
-            .set_default_shell(&HostRef::Local, "/bin/bash", 1)
+            .set_default_shell(&HostRef::Local, Some("/bin/bash"), 1)
             .await
             .is_err()
     );
@@ -2611,7 +2894,7 @@ async fn an_unreadable_row_is_reported_by_reads_only_and_a_refresh_replaces_it()
         refreshed
     );
     preflight
-        .set_default_shell(&HostRef::Local, "/bin/bash", 3)
+        .set_default_shell(&HostRef::Local, Some("/bin/bash"), 3)
         .await
         .unwrap();
 }
@@ -2651,7 +2934,7 @@ async fn a_transient_read_failure_writes_nothing_and_a_repairable_row_is_replace
             .preflight_run(&HostRef::Local, OsFamily::Posix, 1)
             .await
             .unwrap();
-        p.set_default_shell(&HostRef::Local, "/opt/x/zsh", 2)
+        p.set_default_shell(&HostRef::Local, Some("/opt/x/zsh"), 2)
             .await
             .unwrap();
         let _ = first;
@@ -2690,7 +2973,7 @@ async fn a_transient_read_failure_writes_nothing_and_a_repairable_row_is_replace
         );
         assert!(
             preflight
-                .set_default_shell(&HostRef::Local, "/bin/bash", 7)
+                .set_default_shell(&HostRef::Local, Some("/bin/bash"), 7)
                 .await
                 .is_err()
         );
@@ -2989,6 +3272,7 @@ fn agent_cli_versions_read_in_the_forms_the_tools_print() {
         ("gemini", "gemini 9.9", Some("9.9")),
         ("gemini", "9.9", Some("9.9")),
         ("gemini", "gemini 0.1.5", Some("0.1.5")),
+        ("gemini", "gemini v2.4.1", None),
         ("gemini", "gemini 1ghp_abcSECRET", None),
         ("gemini", "gemini 9.9 token=abc", None),
         ("gemini", "warning 1ghp_abc\u{1e}9.9", None),
@@ -2998,6 +3282,9 @@ fn agent_cli_versions_read_in_the_forms_the_tools_print() {
         ("codex", "codex-cli 1ghp_abc", None),
         ("opencode", "opencode 0.15.3", Some("0.15.3")),
         ("opencode", "0.15.3", Some("0.15.3")),
+        ("opencode", "opencode v2.4.1", Some("2.4.1")),
+        ("opencode", "opencode v2.4.1 unexpected", None),
+        ("opencode", "v2.4.1", None),
         ("opencode", "opencode 1ghp_abc", None),
     ] {
         assert_eq!(

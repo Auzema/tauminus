@@ -3,6 +3,7 @@
 
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
+import { userEvent } from "vitest/browser";
 import { Workbench } from "@/app/workbench.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeAgents } from "@/ipc/fake-agents.ts";
@@ -39,7 +40,7 @@ it.each([
       hosts: fakeHosts(),
       vault: fakeVault(),
       preflight,
-      userAgent: "test",
+      userAgent: hostId ? "Windows" : "test",
       storage: undefined,
       root: document.documentElement,
       clipboard: undefined,
@@ -69,6 +70,11 @@ it.each([
       await expect
         .element(view.getByRole("menuitemcheckbox", { name: "Allow worktrees and workers" }))
         .not.toBeInTheDocument();
+      const codex = view.getByRole("menuitem", { name: "Codex", exact: true });
+      await expect.element(codex).toBeVisible();
+      await expect.element(codex).not.toHaveAccessibleDescription(/Rescan/u);
+      await expect.element(view.getByRole("menu")).not.toHaveAccessibleDescription(/Rescan/u);
+      expect(newTab).not.toHaveBeenCalled();
       await view
         .getByRole("menuitem", { name: custom ? "Custom command" : "Codex", exact: true })
         .click();
@@ -76,7 +82,7 @@ it.each([
       const [placement, spec] = newTab.mock.calls[0]!;
       expect(placement).toMatchObject({ host: hostId, kind: "agent" });
       if (spec?.kind !== "plain-agent") throw new Error("Expected the plain PTY spec");
-      expect(originOf(spec, hostId)).toEqual({ kind: "plain", label: "Plain PTY" });
+      expect(originOf(spec, hostId)).toBeUndefined();
       const events = {
         onOutput: vi.fn<SessionEvents["onOutput"]>(),
         onExit: vi.fn<SessionEvents["onExit"]>(),
@@ -100,6 +106,69 @@ it.each([
       );
       await opened.close();
       expect(fakeAgents.rows()).not.toContain(row);
+    } finally {
+      app.dispose();
+    }
+  },
+);
+
+it.each(["0.148.0", "0.177.4"])(
+  "describes Codex on focus after the Windows inventory returns %s",
+  async (version) => {
+    const preflight = new FakeInventory();
+    const inventory = await preflight.run(null);
+    const codex = inventory.probes.find((probe) => probe.group === "codex")!.data[0]!;
+    codex.version = version;
+    codex.path = "C:\\Tools\\codex.exe";
+    let release!: (value: typeof inventory) => void;
+    const pending = new Promise<typeof inventory>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(preflight, "get").mockReturnValue(pending);
+    const app = new Workbench({
+      sessions: { ...fakeSessions, localShells: async () => [] },
+      hosts: fakeHosts(),
+      vault: fakeVault(),
+      preflight,
+      userAgent: "Windows",
+      storage: undefined,
+      root: document.documentElement,
+      clipboard: undefined,
+    });
+    const newTab = vi.spyOn(app.workspace, "newTab");
+    try {
+      const view = await render(
+        <Launcher
+          shell={app}
+          launcher={{
+            at: { x: 0, y: 0, opener: document.body },
+            target: { kind: "local" },
+            menuId: undefined,
+            fromStrip: true,
+          }}
+        />,
+      );
+      const shell = view.getByRole("menuitem", { name: "Default shell" });
+      await expect.element(shell).toHaveFocus();
+      await expect.element(view.getByRole("menuitem", { name: "Coding agent" })).toBeVisible();
+      release(inventory);
+      const item = view.getByRole("menuitem", { name: "Codex", exact: true });
+      await expect.element(item).toBeVisible();
+      await userEvent.keyboard("{ArrowDown}");
+      await expect.element(item).toHaveFocus();
+      await expect.element(item).not.toHaveAttribute("aria-disabled", "true");
+      await expect
+        .element(item)
+        .toHaveAccessibleDescription(
+          "codex Some Codex builds cannot start in supervised mode on Windows. " +
+            "After installing a supported build, refresh the CLI list with " +
+            "Settings > Agents & sessions > Agent CLIs > Rescan.",
+        );
+      await expect.element(shell).toHaveAccessibleDescription("default");
+      await expect
+        .element(view.getByRole("menuitem", { name: "OpenCode", exact: true }))
+        .not.toHaveAccessibleDescription(/Rescan/u);
+      expect(newTab).not.toHaveBeenCalled();
     } finally {
       app.dispose();
     }

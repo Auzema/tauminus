@@ -199,13 +199,16 @@ describe("a persistent session in a saved tab", () => {
       launch: expect.objectContaining({ kind: "session", runtimeId: "$3", conversation }),
     });
   });
-  it("keeps the other panes of a tab beside the one pane of the session", () => {
+  it.each([
+    ["p2", 0],
+    ["p3", 1],
+  ] as const)("keeps focus on %s when windows of the same session collapse", (focused, index) => {
     const tree = {
       kind: "split" as const,
       id: "s1",
       direction: "row" as const,
       sizes: [1, 2, 3],
-      children: [pane("p1"), pane("p2"), pane("p3")],
+      children: [pane("p2"), pane("p1"), pane("p3")],
     };
     const specs = new Map<string, SessionSpec>([
       ["p1", { ...attach, control: 1, window: 0, pane: 1 }],
@@ -214,22 +217,21 @@ describe("a persistent session in a saved tab", () => {
     ]);
     const saved = workspaceSpecOf(
       {
-        tabs: [
-          { id: "t1", host: null, project: "home", kind: "terminal", root: tree, focused: "p1" },
-        ],
+        tabs: [{ id: "t1", host: null, project: "home", kind: "terminal", root: tree, focused }],
         activeTabId: "t1",
       },
       (id) => specs.get(id),
     );
     // The session once, the local pane kept, and the shares of what is left.
     const kept = saved.tabs[0]?.tree;
+    expect(kept?.kind === "split" && (kept.focusedChild ?? 0)).toBe(index);
     expect(kept).toMatchObject({
       kind: "split",
       direction: "row",
       sizes: [1, 2],
       children: [
-        { kind: "pane", launch: { kind: "session", runtimeId: "$3" } },
         { kind: "pane", launch: { kind: "local" } },
+        { kind: "pane", launch: { kind: "session", runtimeId: "$3" } },
       ],
     });
     // Restored, the same two panes come back.
@@ -238,7 +240,7 @@ describe("a persistent session in a saved tab", () => {
     );
     expect(back).toMatchObject({
       kind: "split",
-      children: [{ spec: { kind: "runtime" } }, { spec: { kind: "local" } }],
+      children: [{ spec: { kind: "local" } }, { spec: { kind: "runtime" } }],
     });
   });
 

@@ -170,11 +170,16 @@ fn argv_split(text: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
-/// `Include` paths: `~` is the home directory, a relative path is relative
-/// to `~/.ssh`, and `*` and `?` match within one path component. Matches
-/// are sorted, as glob(3) returns them.
+/// `Include` paths: `~` before a path separator is the home directory, a
+/// relative path is relative to `~/.ssh`, and `*` and `?` match within one
+/// path component. Matches are sorted, as glob(3) returns them. On Windows
+/// `\` is a separator, as OpenSSH for Windows reads `~\x`; elsewhere it
+/// belongs to the name.
 fn expand_include(pattern: &str, home: &Path) -> Vec<PathBuf> {
-    let path = if let Some(rest) = pattern.strip_prefix("~/") {
+    let after_tilde = pattern
+        .strip_prefix('~')
+        .and_then(|rest| rest.strip_prefix(std::path::is_separator));
+    let path = if let Some(rest) = after_tilde {
         home.join(rest)
     } else if Path::new(pattern).is_absolute() {
         PathBuf::from(pattern)

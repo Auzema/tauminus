@@ -17,8 +17,8 @@ import time
 
 
 EXPECTED_MISS = {
-    "backend RSS < 128 MiB": "#223",
-    "idle CPU < 1% of one core over 60 s": "#223",
+    "backend RSS < 128 MiB": "#798",
+    "idle CPU < 1% of one core over 60 s": "#798",
 }
 
 

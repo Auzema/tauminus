@@ -3,6 +3,7 @@
 
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { AgentMark, More, Server, TerminalMark } from "@/design/icons.tsx";
+import { inputCountLabel } from "@/features/agents/agents-list.ts";
 
 const destinations = [
   { name: "Terminal", icon: TerminalMark },
@@ -124,7 +125,7 @@ export function PhoneFrame({
             <button
               key={name}
               type="button"
-              aria-label={count ? `Agents, ${count} need input` : name}
+              aria-label={count ? `Agents, ${inputCountLabel(count)}` : name}
               aria-current={active === name ? "page" : undefined}
               onClick={() => onNavigate(name)}
             >

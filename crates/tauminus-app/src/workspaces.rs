@@ -36,7 +36,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use tauminus_domain::workspace::{
     Direction, MAX_PANES, MAX_SPLIT_DEPTH, PaneLaunch, PaneTree, ProjectSelection, SavedTab,
-    TabKind, Transport, UnavailableReason, WorkspaceDoc, WorkspaceError,
+    TabKind, Transport, UnavailableReason, WindowRatios, WorkspaceDoc, WorkspaceError,
 };
 use tauminus_domain::{HostId, HostRef, ProjectId, SerialSettings};
 use thiserror::Error;
@@ -66,10 +66,18 @@ const UNREADABLE_TAB: &str = "This tab could not be read";
 
 /// Turns a pane tree into the text `state.db` holds, and back.
 pub trait PaneTreeCodec: Send + Sync + 'static {
-    fn encode(&self, tree: &PaneTree) -> String;
+    fn encode_with_ratios(&self, tree: &PaneTree, ratios: &WindowRatios) -> String;
+    fn encode(&self, tree: &PaneTree) -> String {
+        self.encode_with_ratios(tree, &WindowRatios::new())
+    }
     /// # Errors
     /// Text that does not hold a pane tree, with a reason fit to show.
-    fn decode(&self, text: &str) -> Result<PaneTree, String>;
+    fn decode_with_ratios(&self, text: &str) -> Result<(PaneTree, WindowRatios), String>;
+    /// # Errors
+    /// Text that does not hold a pane tree, with a reason fit to show.
+    fn decode(&self, text: &str) -> Result<PaneTree, String> {
+        self.decode_with_ratios(text).map(|(tree, _)| tree)
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -409,16 +417,23 @@ impl Workspaces {
             let tree = text
                 .clone()
                 .ok_or_else(|| "it has no pane tree".to_owned())
-                .and_then(|t| self.inner.codec.decode(&t))
-                .and_then(|t| t.check().map_err(|e| e.to_string()));
+                .and_then(|t| self.inner.codec.decode_with_ratios(&t))
+                .and_then(|(t, ratios)| {
+                    t.check()
+                        .map(|tree| (tree, ratios))
+                        .map_err(|e| e.to_string())
+                });
             let readable = tree.is_ok();
-            let tree = tree.unwrap_or_else(|why| {
+            let (tree, window_ratios) = tree.unwrap_or_else(|why| {
                 tracing::warn!(tab = %tab.id, %why, "a saved tab could not be read");
-                PaneTree::Pane(PaneLaunch::Unavailable {
-                    label: UNREADABLE_TAB.to_owned(),
-                    reason: UnavailableReason::NotRestorable,
-                    conversation: None,
-                })
+                (
+                    PaneTree::pane(PaneLaunch::Unavailable {
+                        label: UNREADABLE_TAB.to_owned(),
+                        reason: UnavailableReason::NotRestorable,
+                        conversation: None,
+                    }),
+                    WindowRatios::new(),
+                )
             });
             let tab = SavedTab {
                 id: tab.id,
@@ -428,6 +443,7 @@ impl Workspaces {
                 kind,
                 folder: tab.folder,
                 tree,
+                window_ratios,
             };
             match tab.check_fields() {
                 Ok(()) => {
@@ -516,7 +532,12 @@ impl Workspaces {
         let mut tabs = Vec::with_capacity(doc.tabs.len());
         let mut pane_trees = Vec::with_capacity(doc.tabs.len());
         for (position, tab) in doc.tabs.into_iter().enumerate() {
-            pane_trees.push((tab.id.clone(), self.inner.codec.encode(&tab.tree)));
+            pane_trees.push((
+                tab.id.clone(),
+                self.inner
+                    .codec
+                    .encode_with_ratios(&tab.tree, &tab.window_ratios),
+            ));
             tabs.push(TabRecord {
                 id: tab.id,
                 workspace_id: workspace_id.to_owned(),
@@ -816,6 +837,7 @@ fn convert(
         // These tabs were opened outside any project, so they belong to the
         // Home project on This computer, as a tab opened so now does.
         tabs.push(SavedTab {
+            window_ratios: WindowRatios::new(),
             id: format!("{workspace_id}-{index}"),
             // Named by what runs in it until the user renames it.
             title: String::new(),
@@ -845,23 +867,23 @@ fn tree_of(
         return Err(format!("it nests more than {MAX_SPLIT_DEPTH} splits"));
     }
     Ok(match tree {
-        LegacyTree::Pane(LegacyPane::Local) => PaneTree::Pane(PaneLaunch::Local { folder: None }),
-        LegacyTree::Pane(LegacyPane::Host(host)) => PaneTree::Pane(PaneLaunch::Host {
+        LegacyTree::Pane(LegacyPane::Local) => PaneTree::pane(PaneLaunch::Local { folder: None }),
+        LegacyTree::Pane(LegacyPane::Host(host)) => PaneTree::pane(PaneLaunch::Host {
             folder: None,
             host: host.clone(),
             transport: Transport::Ssh,
         }),
         LegacyTree::Pane(LegacyPane::Serial(port)) => {
-            PaneTree::Pane(PaneLaunch::Serial(port.clone()))
+            PaneTree::pane(PaneLaunch::Serial(port.clone()))
         }
-        LegacyTree::Pane(LegacyPane::Tmux) => PaneTree::Pane(PaneLaunch::Unavailable {
+        LegacyTree::Pane(LegacyPane::Tmux) => PaneTree::pane(PaneLaunch::Unavailable {
             label: TMUX_FROM_EARLIER.to_owned(),
             reason: UnavailableReason::NotRestorable,
             conversation: None,
         }),
         LegacyTree::Pane(LegacyPane::Ssh { endpoint }) => {
             endpoints.push(endpoint.clone());
-            PaneTree::Pane(PaneLaunch::Unavailable {
+            PaneTree::pane(PaneLaunch::Unavailable {
                 label: CONNECTION_NOT_SAVED.to_owned(),
                 reason: UnavailableReason::ConnectionNotSaved,
                 conversation: None,
@@ -872,6 +894,9 @@ fn tree_of(
             sizes,
             children,
         } => PaneTree::Split {
+            desktop_sizes: Vec::new(),
+            phone_sizes: Vec::new(),
+            focused_child: 0,
             direction: *direction,
             sizes: sizes.clone(),
             children: children
@@ -886,7 +911,10 @@ fn tree_of(
 fn remap_tabs(doc: &mut WorkspaceDoc, prefix: &str) -> HashMap<String, String> {
     fn opener(tree: &mut PaneTree, ids: &HashMap<String, String>) {
         match tree {
-            PaneTree::Pane(PaneLaunch::Diff { opener, .. }) => {
+            PaneTree::Pane {
+                launch: PaneLaunch::Diff { opener, .. },
+                ..
+            } => {
                 *opener = opener.as_ref().and_then(|id| ids.get(id).cloned());
             }
             PaneTree::Split { children, .. } => {
@@ -894,7 +922,7 @@ fn remap_tabs(doc: &mut WorkspaceDoc, prefix: &str) -> HashMap<String, String> {
                     opener(child, ids);
                 }
             }
-            PaneTree::Pane(_) => {}
+            PaneTree::Pane { .. } => {}
         }
     }
     let ids: HashMap<_, _> = doc

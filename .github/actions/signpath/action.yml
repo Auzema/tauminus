@@ -1,0 +1,106 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Signs one workflow artifact through SignPath with the SignPath Foundation
+# certificate (ADR 0033), checks what comes back, and uploads it as another
+# artifact. Runs on Windows, where Get-AuthenticodeSignature reads the
+# signatures. The artifact configurations SignPath applies are the files in
+# .signpath/artifact-configurations/, one per slug.
+
+name: Sign through SignPath
+description: Authenticode-signs a workflow artifact through SignPath and uploads the result.
+
+inputs:
+  api-token:
+    description: SignPath API token of the CI submitter user.
+    required: true
+  organization-id:
+    description: SignPath organization ID.
+    required: true
+  project-slug:
+    description: SignPath project slug.
+    required: true
+  signing-policy-slug:
+    description: SignPath signing policy slug.
+    required: true
+  artifact-configuration-slug:
+    description: SignPath artifact configuration slug.
+    required: true
+  unsigned-id:
+    description: ID of the workflow artifact to sign, from actions/upload-artifact.
+    required: true
+  signed-name:
+    description: Name of the workflow artifact to upload the signed files as.
+    required: true
+  publisher:
+    description: Common name the signing certificate must have.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The product version SignPath's metadata restrictions check every
+    # signed file against: the tag's, which the windows-helper job has
+    # checked against the workspace version the binaries carry. The
+    # repository is not checked out here. Only a pushed v* tag signs.
+    - name: Read the version
+      id: version
+      shell: pwsh
+      run: |
+        if ($env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF_TYPE -ne 'tag' -or -not $env:GITHUB_REF_NAME.StartsWith('v')) {
+          throw "only a pushed v* tag is signed, not $env:GITHUB_EVENT_NAME $env:GITHUB_REF_TYPE $env:GITHUB_REF_NAME"
+        }
+        "version=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_OUTPUT
+
+    # The check of the returned files ships next to this file. Missing, it
+    # would fail only after an approver has signed; fail before asking.
+    - name: Find the signed-file check
+      shell: pwsh
+      run: |
+        if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_ACTION_PATH 'check-signed.ps1') -PathType Leaf)) {
+          throw "check-signed.ps1 is not in $env:GITHUB_ACTION_PATH"
+        }
+
+    - name: Submit the signing request
+      uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+      with:
+        api-token: ${{ inputs.api-token }}
+        organization-id: ${{ inputs.organization-id }}
+        project-slug: ${{ inputs.project-slug }}
+        signing-policy-slug: ${{ inputs.signing-policy-slug }}
+        artifact-configuration-slug: ${{ inputs.artifact-configuration-slug }}
+        github-artifact-id: ${{ inputs.unsigned-id }}
+        # An approver confirms each request in SignPath, so allow an hour.
+        wait-for-completion: true
+        wait-for-completion-timeout-in-seconds: 3600
+        output-artifact-directory: ${{ runner.temp }}/signpath/signed
+        parameters: |
+          version: ${{ toJSON(steps.version.outputs.version) }}
+
+    # The artifact SignPath signed, by ID: no other upload of the run,
+    # whatever its name, stands in for it.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.unsigned-id }}
+        merge-multiple: true
+        path: ${{ runner.temp }}/signpath/unsigned
+
+    # The same files came back, each changed, validly signed by the
+    # expected certificate and timestamped, and a signed exe is the file
+    # sent (check-signed.ps1, which ci/test-check-signed.ps1 tests).
+    - name: Check the signed files
+      shell: pwsh
+      env:
+        PUBLISHER: ${{ inputs.publisher }}
+      run: |
+        & (Join-Path $env:GITHUB_ACTION_PATH 'check-signed.ps1') `
+          -Unsigned (Join-Path $env:RUNNER_TEMP 'signpath/unsigned') `
+          -Signed (Join-Path $env:RUNNER_TEMP 'signpath/signed') `
+          -Publisher $env:PUBLISHER
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.signed-name }}
+        path: ${{ runner.temp }}/signpath/signed
+        if-no-files-found: error
+        retention-days: 7

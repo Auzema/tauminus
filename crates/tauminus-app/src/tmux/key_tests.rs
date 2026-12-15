@@ -235,11 +235,27 @@ impl Server {
             out.push_str(&rest[..at]);
             let end = matching(&rest[at + 2..]);
             let name = &rest[at + 2..at + 2 + end];
-            out.push_str(&self.variable(name, session));
+            match self.choose(name, session) {
+                Some(branch) => out.push_str(&self.expand(branch, session)),
+                None => out.push_str(&self.variable(name, session)),
+            }
             rest = &rest[at + 2 + end + 1..];
         }
         out.push_str(rest);
         out
+    }
+
+    /// The branch `#{?name,yes,no}` takes: `yes` where the variable is set
+    /// and not `0`. tmux expands only that branch. `None` for another format.
+    fn choose<'a>(&self, inner: &'a str, session: Option<&Sess>) -> Option<&'a str> {
+        let (name, branches) = inner.strip_prefix('?')?.split_once(',')?;
+        let (yes, no) = split_args(branches);
+        let value = self.variable(name, session);
+        Some(if value.is_empty() || value == "0" {
+            no
+        } else {
+            yes
+        })
     }
 
     fn variable(&self, name: &str, session: Option<&Sess>) -> String {
@@ -248,7 +264,11 @@ impl Server {
             "start_time" => self.start.to_string(),
             "version" => self.version.clone(),
             "session_id" => session.map_or_else(String::new, |s| format!("${}", s.id)),
-            "session_created" => session.map_or_else(String::new, |s| s.created.to_string()),
+            // tmux 3.2 ends its server expanding a time with no session.
+            "session_created" => session.map_or_else(
+                || panic!("tmux 3.2 crashes on #{{session_created}} with no session"),
+                |s| s.created.to_string(),
+            ),
             "session_name" => session.map_or_else(String::new, |s| s.name.clone()),
             "pane_id" => format!("%{}", self.eval_pane),
             "pane_pid" => self.pane_pid(self.eval_pane).to_string(),
@@ -264,30 +284,34 @@ impl Server {
         }
     }
 
-    /// The truth of a guard: `#{&&:A,B}` and `#{==:A,B}` over the variables.
-    fn truth(&self, guard: &str, session: &Sess) -> bool {
+    /// The truth of a guard: `#{&&:A,B}`, `#{==:A,B}` and `#{?name,A,B}` over
+    /// the variables of the server and, when the target found one, a session.
+    fn truth(&self, guard: &str, session: Option<&Sess>) -> bool {
         let text = self.eval(guard, session);
         !text.is_empty() && text != "0"
     }
 
-    fn eval(&self, text: &str, session: &Sess) -> String {
+    fn eval(&self, text: &str, session: Option<&Sess>) -> String {
         let Some(inner) = text.strip_prefix("#{").and_then(|t| t.strip_suffix('}')) else {
             return text.to_owned();
         };
         if let Some(args) = inner.strip_prefix("&&:") {
+            // tmux expands both sides, whatever the first one gives.
             let (a, b) = split_args(args);
-            let both = [a, b].iter().all(|x| {
-                let v = self.eval(x, session);
-                !v.is_empty() && v != "0"
-            });
+            let both = [self.eval(a, session), self.eval(b, session)]
+                .iter()
+                .all(|v| !v.is_empty() && v != "0");
             return if both { "1" } else { "0" }.to_owned();
+        }
+        if let Some(branch) = self.choose(inner, session) {
+            return self.eval(branch, session);
         }
         if let Some(args) = inner.strip_prefix("==:") {
             let (a, b) = split_args(args);
             let same = self.eval(a, session) == self.eval(b, session);
             return if same { "1" } else { "0" }.to_owned();
         }
-        self.variable(inner, Some(session))
+        self.variable(inner, session)
     }
 
     /// Runs the arguments after `tmux`. `Attach` for a command line that
@@ -534,13 +558,15 @@ impl Server {
         self.eval_pane = by_pane.map_or(0, |(_, n)| n);
         let found = by_pane.map(|(s, _)| s).or(by_name);
         let Some(mut session) = found.or_else(|| self.find(target)).cloned() else {
+            // The guard is still expanded, with no session to read from.
+            assert!(!self.truth(guard, None), "{guard}");
             assert!(otherwise.contains("MISMATCH"), "{otherwise}");
             return Outcome::Mismatch;
         };
         if by_pane.is_none() && !target.starts_with('%') {
             self.eval_pane = session.pane_ids.first().copied().unwrap_or(0);
         }
-        if !self.truth(guard, &session) {
+        if !self.truth(guard, Some(&session)) {
             assert!(otherwise.contains("MISMATCH"), "{otherwise}");
             return Outcome::Mismatch;
         }
@@ -4046,6 +4072,51 @@ mod agent {
         ) -> Arc<dyn crate::ports::OutputTap> {
             Arc::new(ReadsTap(signals))
         }
+    }
+
+    #[tokio::test]
+    async fn a_reattached_control_pane_marks_its_captured_screen_for_the_view() {
+        let mut server = Server::new("3.4");
+        let session = server.add("work", &[1]);
+        let (key, witness) = server.key(&session);
+        let rig = rig(server);
+        let first = rig.attach(&key, Some(witness)).await.unwrap();
+        rig.close(&first);
+
+        let attached = rig.attach(&key, Some(witness)).await.unwrap();
+        let AttachedHow::Control(opened) = &attached.how else {
+            panic!("a single-pane session attaches in control mode");
+        };
+        let tmux = rig.host.state().controls.last().unwrap().clone();
+        let window = &opened.windows[0];
+        tmux.state()
+            .screens
+            .insert(window.pane.0, vec!["still running".to_owned()]);
+        let agents = Arc::new(crate::agents::AgentSessions::new(
+            Arc::new(NoRuntime),
+            Arc::clone(&rig.sessions),
+            || tauminus_domain::agent_status::HostTime(1),
+        ));
+        let view = Sink::default();
+        agents
+            .show_pane(
+                &rig.tmuxes,
+                &Reads,
+                opened.control,
+                window.window,
+                window.pane,
+                TerminalSize::default(),
+                view.clone(),
+            )
+            .await
+            .unwrap();
+        tests::until("the view received the first screen", || {
+            !view.drawn().is_empty()
+        })
+        .await;
+        let drawn = view.drawn()[0];
+        assert!(String::from_utf8_lossy(&view.bytes()[..drawn]).contains("still running"));
+        rig.close(&attached);
     }
 
     /// The production path of an agent started by the app and shown with no journal

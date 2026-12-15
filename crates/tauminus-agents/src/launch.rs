@@ -104,7 +104,7 @@ pub enum LaunchError {
     )]
     UnsupportedCodexArguments,
     #[error(
-        "This release of supervised Codex requires a POSIX host. Choose another agent on this host."
+        "Helper-based Codex supervision supports POSIX hosts and local Windows x64 with Codex 0.175.0."
     )]
     NotPosixSupervisedCodex,
     #[error(
@@ -564,7 +564,8 @@ impl Launcher {
             }
             return direct_plan(&found.executable, request);
         }
-        supervised_codex::check_supervised(found, request)?;
+        let local = *host == HostRef::Local;
+        supervised_codex::check_supervised(found, request, local)?;
         let locator = self
             .helper
             .as_ref()
@@ -580,7 +581,7 @@ impl Launcher {
                 HostRef::Saved(_) => LaunchError::SupervisedCodexHelper,
             });
         };
-        supervised_codex::supervised_with_helper(found, request, &helper, *host == HostRef::Local)
+        supervised_codex::supervised_with_helper(found, request, &helper, local)
     }
 
     /// Use the same inventory entry and preset that the operator approved.

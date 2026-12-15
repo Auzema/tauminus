@@ -135,7 +135,7 @@ impl SshTask {
     /// A task fixture whose repository uses `ref_format`; `None` when this Git cannot
     /// create one.
     async fn with_ref_format(tag: &str, ref_format: Option<&str>) -> Option<Self> {
-        let base = std::env::temp_dir().join(format!("tm-ssh-task-{tag}-{}", std::process::id()));
+        let base = canonical_temp_dir().join(format!("tm-ssh-task-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("demo");
         let home = base.join("home");

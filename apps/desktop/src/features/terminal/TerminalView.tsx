@@ -1,14 +1,21 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
+import { CodexApprovalNote } from "@/features/agents/CodexApprovalNote.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
 import { terminalWheelZoom } from "./wheel-zoom.ts";
 import { PaneFailure } from "./PaneFailure.tsx";
-import { connectionDetail, connectionOf, runtimeIssue } from "@/features/hosts/host-status.ts";
+import {
+  connectionDetail,
+  connectionOf,
+  observedAt,
+  runtimeIssue,
+} from "@/features/hosts/host-status.ts";
+import { sizeText } from "@/features/files/transfer-text.ts";
 import type {
   CompletionState,
   LiveSessionStep,
@@ -16,13 +23,13 @@ import type {
   TerminalStatus,
 } from "./controller.ts";
 import { BlockLayer } from "./BlockLayer.tsx";
-import { Composer } from "./Composer.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
-import { type ZmodemState, SETTLE, formatBytes } from "./zmodem.ts";
+import { type ZmodemState, SETTLE } from "./zmodem.ts";
 
 interface TerminalViewProps {
   controller: TerminalController;
+  localWindows?: boolean;
   className?: string;
   onUnlockVault?: (retry: () => void) => void;
   /** Shows the review of the pane's saved host, then retries. */
@@ -33,25 +40,27 @@ interface TerminalViewProps {
   project?: string | undefined;
   /** The tab's shown name, for paste target confirmation. */
   tab?: string | undefined;
-  /** The Git branch of the pane's project, for the command input's chip. */
-  branch?: string | undefined;
   /** Ctrl+wheel (Cmd+wheel on macOS) over the terminal: one font step up or down. */
   onZoom?: ((direction: -1 | 1) => void) | undefined;
 }
 
-/** The host's padding above and beside the cells; the completion layer copies it. */
-const HOST_PAD = "px-3 pt-2";
+/**
+ * The host's padding above and beside the cells; the completion layer copies it.
+ * None at the right: xterm keeps its scrollbar's width there (14 px) beside
+ * the last column, so the text sits as far from the right edge as from the left.
+ */
+const HOST_PAD = "pl-3 pr-0 pt-2";
 
 /** Shows a terminal. Mounting attaches it; unmounting detaches it and keeps the session. */
 export function TerminalView({
   controller,
+  localWindows,
   className,
   onUnlockVault,
   onReview,
   onFixRuntime,
   project,
   tab,
-  branch,
   onZoom,
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -61,6 +70,16 @@ export function TerminalView({
     controller.subscribeSpec,
     () => controller.lostConversation,
   );
+  const adviceId = useId();
+  const explainResume =
+    localWindows && conversation?.cli === "codex" && conversation.hostId === null;
+  const refusal =
+    status.kind === "failed" &&
+    status.code === "unsupported_codex_approval" &&
+    controller.spec.kind === "plain-agent" &&
+    controller.spec.hostId === null
+      ? controller.spec
+      : undefined;
   const liveSession = useSyncExternalStore(controller.subscribe, controller.getLiveSession);
   const prompt = useSyncExternalStore(controller.subscribe, controller.getPrompt);
   const pasteRequest = useSyncExternalStore(controller.subscribe, controller.getPasteRequest);
@@ -94,12 +113,11 @@ export function TerminalView({
       return undefined;
     }
     controller.attach(host);
-    // A click at a marked prompt goes to the command input, as the reference
-    // has it; a drag that selected text keeps its selection.
+    // The host's own padding, outside the terminal's cells, focuses the pane
+    // too; a drag that selected text keeps its selection.
     const click = (event: MouseEvent) => {
       if (event.button !== 0 || controller.terminal.hasSelection()) return;
-      // The host's own padding, outside the terminal's cells, focuses the pane too.
-      if (controller.getComposer().active || event.target === host) controller.focus();
+      if (event.target === host) controller.focus();
     };
     host.addEventListener("mouseup", click);
     return () => {
@@ -130,18 +148,23 @@ export function TerminalView({
       */}
       <div
         ref={hostRef}
-        inert={status.kind === "failed" && status.projectFolder === true}
+        inert={refusal !== undefined || (status.kind === "failed" && status.projectFolder === true)}
         className={`terminal-host box-content min-h-0 flex-1 ${HOST_PAD} pb-1`}
         style={{ minWidth: 0, contain: "strict" }}
         data-testid="terminal-host"
         {...{ [PRESS_FOCUS_ATTR]: "" }}
       />
       <BlockLayer controller={controller} area={rootRef} />
-      <Composer controller={controller} branch={branch} />
+      {explainResume && controller.resumeConversation && (
+        <div id={adviceId} className="min-h-0 overflow-auto px-3 py-1 text-xs">
+          <CodexApprovalNote conversation={conversation} />
+        </div>
+      )}
       {conversation && controller.resumeConversation && (
         <button
           type="button"
           className="tm-btn tm-btn-primary mx-2 my-1 self-start"
+          aria-describedby={explainResume ? adviceId : undefined}
           onClick={controller.resumeConversation}
         >
           Resume conversation
@@ -157,14 +180,27 @@ export function TerminalView({
       {status.kind === "cached" && (
         <CachedPane status={status} liveSession={liveSession} controller={controller} />
       )}
-      {controller.restoredLocal && status.kind === "running" && <RestoredShellNote />}
       {status.kind === "exited" && (
         <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-muted">
           {remote ? "Connection closed" : "Process exited"}
           {status.code === null ? "" : ` with code ${status.code}`}
         </output>
       )}
+      {refusal && (
+        <div role="alert" className="absolute inset-0 overflow-auto bg-terminal p-4 text-sm">
+          <strong>Codex did not start</strong>
+          <CodexApprovalNote refused conversation={refusal.conversation} />
+          <p className="mt-2">
+            {refusal.conversation
+              ? "Keep this pane in your workspace. On restore, check the project folder and run mode before choosing Resume conversation."
+              : refusal.taskCheckout
+                ? "Reopen Task worktrees, check the branch and folder, then use Choose agent to select Codex."
+                : "Check the project and working folder, then choose Codex again."}
+          </p>
+        </div>
+      )}
       {status.kind === "failed" &&
+        !refusal &&
         (status.waiting === true ? (
           <HerdrWaiting
             host={controller.defaultTitle}
@@ -232,7 +268,8 @@ export function TerminalView({
           controller.spec.kind === "unavailable" &&
           controller.spec.saved.kind === "unavailable" &&
           (controller.spec.saved.reason === "plainAgent" ||
-            controller.spec.saved.reason === "plainAgentExited") ? (
+            controller.spec.saved.reason === "plainAgentExited" ||
+            controller.spec.saved.reason === "notRestorable") ? (
           <output className="border-t border-line px-3 py-1 text-sm text-muted">
             {status.message}
           </output>
@@ -288,7 +325,8 @@ export function TerminalView({
         ) : (
           <output className="block border-t border-line bg-surface-1 px-3 py-1.5 text-xs text-error">
             Could not start the shell: {status.message}
-            {controller.restoredLocal && (
+            {(controller.restoredLocal ||
+              (controller.spec.kind === "local" && status.code === "unavailable")) && (
               <button type="button" className="tm-btn ml-2" onClick={() => controller.retry()}>
                 Retry
               </button>
@@ -298,6 +336,7 @@ export function TerminalView({
       {(fill?.kind === "echoed" || fill?.kind === "failed") && (
         <p
           role="alert"
+          data-block-obstacle
           data-testid={fill.kind === "echoed" ? "password-echoed" : "password-failed"}
           className="absolute right-3 bottom-2 max-w-[70%] rounded-md bg-warn px-2 py-1 text-xs font-medium text-black shadow"
         >
@@ -312,6 +351,7 @@ export function TerminalView({
           type="button"
           tabIndex={-1}
           data-testid="password-fill"
+          data-block-obstacle
           title={`Types the vault password for ${fill.login}, without Enter`}
           className="tm-btn tm-btn-sm absolute right-3 bottom-2 bg-background text-xs shadow"
           onClick={() => {
@@ -331,8 +371,10 @@ export function TerminalView({
       {recording && (
         <output
           data-testid="recording-status"
-          // Below the Broadcast badge when the pane has one, so both show.
-          className="inline-flex items-center rounded-full px-1.5 text-xs bg-prod-fill font-bold text-on-primary absolute top-2 right-3 in-data-[broadcast=true]:top-9"
+          data-block-obstacle
+          // Below the Broadcast badge when the pane has one, so both show; above a
+          // command's header.
+          className="inline-flex items-center rounded-full px-1.5 text-xs bg-prod-fill font-bold text-on-primary absolute top-2 right-3 z-[4] in-data-[broadcast=true]:top-9"
           title="This pane is being recorded"
         >
           ● REC
@@ -403,8 +445,8 @@ function Receive({ controller, state }: { controller: TerminalController; state:
           <span className="min-w-0 flex-1 truncate">
             {state.folder === null ? "Sending" : "Receiving"} {state.name ?? "files"}
             {state.size === null
-              ? ` · ${formatBytes(state.bytes)}`
-              : ` · ${formatBytes(state.bytes)} of ${formatBytes(state.size)}`}
+              ? ` · ${sizeText(state.bytes)}`
+              : ` · ${sizeText(state.bytes)} of ${sizeText(state.size)}`}
             <span className="text-faint"> · Ctrl+C stops</span>
           </span>
           {state.size !== null && state.size > 0 && (
@@ -482,6 +524,43 @@ function names(list: string[], more: number): string {
 }
 
 /**
+ * The current time for `observedAt`, read again at local midnight and when the
+ * window comes back from sleep or the background. A view that stays mounted
+ * overnight then dates a time from the day before, as Host tools does (#956).
+ */
+function useCurrentDay(): number {
+  const [nowMs, setNowMs] = useState(Date.now);
+  useEffect(() => {
+    const untilMidnight = () => {
+      const now = new Date();
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      return midnight.getTime() - now.getTime();
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A timer that fires early, or late after sleep, reads the clock again
+    // and waits for the next midnight from there.
+    function read() {
+      const now = Date.now();
+      // Only a new day changes what `observedAt` shows.
+      setNowMs((shown) =>
+        new Date(shown).toDateString() === new Date(now).toDateString() ? shown : now,
+      );
+      clearTimeout(timer);
+      timer = setTimeout(read, untilMidnight());
+    }
+    timer = setTimeout(read, untilMidnight());
+    document.addEventListener("visibilitychange", read);
+    window.addEventListener("focus", read);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", read);
+      window.removeEventListener("focus", read);
+    };
+  }, []);
+  return nowMs;
+}
+
+/**
  * A cached screen and its supervised host state (spec 4.6-R6, 4.6-R7): the
  * time it was last known, and input locked until the host reconnects and
  * sends a fresh screen.
@@ -505,6 +584,7 @@ function CachedPane({
     (connection?.kind === "needsAttention" && connection.retryAtMs !== null);
   // The time this pane's own screen was last live, not the host's.
   const at = status.since;
+  const nowMs = useCurrentDay();
   if (liveSession === "offered") {
     return (
       <div
@@ -639,8 +719,8 @@ function CachedPane({
       className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-1 px-3 py-1 text-xs"
     >
       <output className="min-w-0 flex-1">
-        Cached at {new Date(at).toLocaleTimeString()}. Input is locked until the host reconnects and
-        sends a fresh screen. {notice}
+        Cached at {observedAt(at, nowMs)}. Input is locked until the host reconnects and sends a
+        fresh screen. {notice}
       </output>
       {connection && canOpen && connection.kind !== "connecting" && (
         <button
@@ -744,26 +824,5 @@ function CompletionList({
         </ul>
       </div>
     </div>
-  );
-}
-
-/** How long the note on a fresh local shell stays, in ms. */
-export const RESTORED_NOTE_MS = 6000;
-
-/**
- * Says once that a restored local tab runs a new shell, then goes: the
- * reference keeps no standing line under a terminal.
- */
-export function RestoredShellNote() {
-  const [shown, setShown] = useState(true);
-  useEffect(() => {
-    const timer = setTimeout(() => setShown(false), RESTORED_NOTE_MS);
-    return () => clearTimeout(timer);
-  }, []);
-  if (!shown) return null;
-  return (
-    <output className="border-t border-line px-3 py-1 text-xs text-muted">
-      The previous local shell ended. A new shell is running.
-    </output>
   );
 }

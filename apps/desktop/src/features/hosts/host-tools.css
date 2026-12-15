@@ -304,11 +304,29 @@
   opacity: 0.5;
 }
 
-/* The guard helper sits under the host's actions, apart from its facts. */
-.tm-ht-actions + section[aria-label="Guard helper"] {
+/* The guard helper and the agent tokens sit under the host's actions, each
+   apart from what is above it. */
+.tm-ht-actions ~ section:is([aria-label="Guard helper"], [aria-label="Agent tokens"]) {
   margin-top: var(--tm-space-3);
   padding-top: var(--tm-space-3);
   border-top: 1px solid var(--tm-line);
+}
+/* Heading, note and controls one step apart, the controls at their own width. */
+.tm-ht-actions ~ section[aria-label="Agent tokens"] {
+  display: grid;
+  justify-items: start;
+  gap: var(--tm-space-2);
+}
+.tm-ht-actions ~ section[aria-label="Agent tokens"] > :is(h4, p) {
+  margin: 0;
+}
+.tm-ht-actions ~ section[aria-label="Agent tokens"] > h4 {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-1);
+}
+.tm-ht-actions ~ section[aria-label="Agent tokens"] > p {
+  color: var(--tm-muted);
 }
 
 .tm-host-tools-layout dd > .tm-set-info {

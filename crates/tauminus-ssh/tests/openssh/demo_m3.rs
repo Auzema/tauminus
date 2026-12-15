@@ -12,7 +12,7 @@ use tauminus_app::ports::{Clock as _, SshConnection, SystemClock};
 use tauminus_app::preflight::Preflight;
 use tauminus_app::{Connections, SshHosts};
 use tauminus_domain::HostRef;
-use tauminus_domain::preflight::{CheckStatus, can_host_terminal};
+use tauminus_domain::preflight::{CheckStatus, Discovery, can_host_terminal};
 use tauminus_store::{preflight::StateInventory, state::SqliteStateStore};
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout};
@@ -77,7 +77,7 @@ async fn check_preflight(access: &Arc<SshHosts>, host: &HostRef, scratch: &Scrat
     assert_eq!(checker.inventory_get(host).await.unwrap(), facts);
     let shells = facts.probe("shells").unwrap();
     assert_eq!(shells.status, CheckStatus::Found, "{shells:?}");
-    assert!(!shells.data.is_empty());
+    assert_ne!(shells.data, Vec::<Discovery>::new());
     for found in &shells.data {
         let file = std::fs::metadata(&found.path).unwrap();
         assert!(
@@ -136,6 +136,10 @@ async fn status(
 /// The network goes away for 30 seconds. The real supervisor retires the
 /// transport, retries automatically and fetches the host's changed state.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one outage, reconnect and state refresh story against real sshd"
+)]
 async fn a_thirty_second_outage_is_survived_by_reconnecting_to_tmux() {
     let Some(sshd_bin) = sshd_binary() else {
         return;

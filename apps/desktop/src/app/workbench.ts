@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import {
+  agentKeyId,
   agentsClient,
   type AgentsClient,
   type GuardClient,
@@ -23,6 +24,7 @@ import { loadKeymap } from "@/features/keymap/editing.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
 import { ZmodemHub } from "@/features/terminal/zmodem.ts";
 import { TabNames } from "@/features/workspace/tab-names.ts";
+import { isLive } from "@/features/workspace/close-tab.ts";
 import { paneIds } from "@/features/workspace/layout.ts";
 import type { Workspace } from "@/features/workspace/workspace.ts";
 import { type Opened } from "@/features/workspace/workspace.ts";
@@ -285,7 +287,11 @@ export class Workbench {
       ? new MigrationNoticeStore(options.migrationNotice)
       : undefined;
     void this.migration?.load();
-    this.tabNames = new TabNames(this.workspace);
+    this.tabNames = new TabNames(this.workspace, (terminal) => {
+      const spec = terminal.spec;
+      if (spec.kind !== "plain-agent") return undefined;
+      return spec.key && isLive(terminal.getStatus().kind) ? agentKeyId(spec.key) : null;
+    });
     this.agentActivity.watchSessions();
     this.workspace.subscribe(() => this.tabs.syncWatched());
     this.terminalTools.watchHistoryPolicy();
@@ -445,7 +451,7 @@ export class Workbench {
   /** Runs the action bound to a key event. Returns true when it handled the key. */
   handleKey(event: KeyboardEvent): boolean {
     const action = this.keymap.match(event);
-    if (!action) {
+    if (!action || this.commands.passesKey(action, event.target)) {
       return false;
     }
     event.preventDefault();

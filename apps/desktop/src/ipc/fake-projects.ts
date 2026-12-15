@@ -351,6 +351,13 @@ export interface FakeProjects extends ProjectsClient {
   readonly setReachable: (host: string, reachable: boolean) => void;
   /** Listings asked for, in order: `host:path`. */
   readonly browsed: () => readonly string[];
+  /**
+   * What the system folder dialog answers next: a folder, `null` for closed, or
+   * a promise the test settles, to answer late or fail.
+   */
+  readonly setLocalChoice: (path: string | null | Promise<string | null>) => void;
+  /** Where each system folder dialog opened, in order. */
+  readonly localChoices: () => readonly (string | null)[];
   /** The saved host takes longer than the deadline to answer, or not. */
   readonly setSlow: (host: string, slow: boolean) => void;
   /** Links in `path` that a listing leaves unfollowed. */
@@ -387,6 +394,8 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
   const slow = new Set<string>();
   const skipped = new Map<string, number>();
   const questions: PromptKind[] = [];
+  const opened: (string | null)[] = [];
+  let localChoice: string | null | Promise<string | null> = null;
   /** A host that cannot be asked now, as the backend says it. */
   const unusable = (host: string | null): ["unavailable" | "timed_out", string] | null => {
     if (host === null) return null;
@@ -684,6 +693,14 @@ export function fakeProjects(options: FakeProjectsOptions = {}): FakeProjects {
       locked.delete(host);
     },
     browse: async (host, path) => browse(host, path),
+    chooseLocalFolder: async (start) => {
+      opened.push(start);
+      return await localChoice;
+    },
+    setLocalChoice: (path) => {
+      localChoice = path;
+    },
+    localChoices: () => opened,
     checkPath: async (target, path) => checkPath(target, path),
     removeFolder: (host, path) => {
       const family = familyOf(host);

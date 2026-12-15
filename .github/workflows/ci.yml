@@ -8,11 +8,12 @@ on:
     branches: [main]
   pull_request:
   merge_group:
+  workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -44,18 +45,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libudev-dev \
             libayatana-appindicator3-dev librsvg2-dev openssh-server busybox-static socat tmux mosh \
-            zlib1g-dev xvfb xauth
+            zlib1g-dev xvfb xauth zsh fish
           # The Telnet tests run BusyBox's telnetd, which the static build has;
           # the serial tests join two pseudo-terminals with socat; the
           # reconnect test joins a tmux session again; the Mosh test runs
           # mosh-server and mosh-client; zlib is for building OpenSSH's test
-          # security key (ci/sk-agent.sh).
+          # security key (ci/sk-agent.sh); zsh and fish 3 run the shell
+          # integration tests.
           echo "TAUMINUS_BUSYBOX=/bin/busybox" >> "$GITHUB_ENV"
+          echo "TAUMINUS_REQUIRE_SHELLS=1" >> "$GITHUB_ENV"
 
-      # Mosh is for macOS and Linux; the macOS job runs its test too.
-      - name: Install Mosh on macOS
+      # Mosh is for macOS and Linux; the macOS job runs its test too. A bash
+      # of 4.4 or later runs the tests of command marks, which macOS's own
+      # bash 3.2 cannot send.
+      - name: Install Mosh and bash on macOS
         if: runner.os == 'macOS'
-        run: brew install mosh
+        run: brew install mosh bash
 
       # The password and keyboard-interactive tests need an sshd that checks
       # passwords, which only root can run. The runner is thrown away after.
@@ -88,6 +93,18 @@ jobs:
           Start-Process $pageant
           Start-Sleep -Seconds 3
           'TAUMINUS_WINDOWS_AGENTS=1' >> $env:GITHUB_ENV
+
+      # SQLCipher's OpenSSL builds from source, and its Configure needs
+      # Perl modules that Git Bash's perl lacks. Steps that run in bash
+      # use the runner's Strawberry Perl, which has them.
+      - name: Use Strawberry Perl for OpenSSL
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perl = 'C:\Strawberry\perl\bin\perl.exe'
+          & $perl -MLocale::Maketext::Simple -e 1
+          if ($LASTEXITCODE -ne 0) { throw "$perl lacks Locale::Maketext::Simple" }
+          "OPENSSL_SRC_PERL=$perl" >> $env:GITHUB_ENV
 
       # rustup reads rust-toolchain.toml and installs the pinned compiler.
       - name: Install Rust toolchain
@@ -242,6 +259,15 @@ jobs:
             cargo test "${args[@]}" --list | grep -Fx "$test_name: test"
             dbus-run-session -- cargo test "${args[@]}" --test-threads=1
           done
+
+      - name: Hand a second launch over during startup on a session bus
+        shell: bash
+        run: |
+          test_name=lifecycle::tests::a_second_launch_during_startup_finds_its_state
+          args=(--locked -p tauminus-desktop --lib --features tauri/custom-protocol "$test_name" -- --exact)
+          # Cargo also succeeds when a filter matches zero tests.
+          cargo test "${args[@]}" --list | grep -Fx "$test_name: test"
+          dbus-run-session -- cargo test "${args[@]}"
 
       - name: Check packaged updater manifest logging
         shell: bash
@@ -413,6 +439,10 @@ jobs:
         if: success() || failure()
         run: python ci/secret_flow_test.py
 
+      - name: Test the release's Windows bundle marking
+        if: success() || failure()
+        run: python -B ci/bundle_type_test.py
+
   workflows:
     name: Workflow security
     runs-on: ubuntu-24.04
@@ -423,7 +453,31 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test release publication locally
+        run: |
+          python3 ci/test-release-events.py
+          bash ci/test-upload-release.sh
+          bash ci/test-verify-release.sh
+
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           advanced-security: false
           persona: pedantic
+
+  # The check of the files SignPath returns runs only on a release tag;
+  # this runs it here, on files signed with a test root it trusts for the
+  # run, which needs an elevated Windows session like this runner's.
+  signed-files:
+    name: Signed-file check (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the signed-file check
+        shell: pwsh
+        run: ./ci/test-check-signed.ps1

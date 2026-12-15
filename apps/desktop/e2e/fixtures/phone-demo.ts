@@ -109,8 +109,8 @@ async function visitMoreDestinations(page: Page, more: Locator, capture?: Captur
   await visit("Start", "start");
 }
 
-/** Drives the mobile milestone with the in-memory host and its two waiting agents. */
-export async function runPhoneDemo(page: Page, capture?: Capture): Promise<void> {
+/** Opens the demo project on the in-memory host with its two waiting agents. */
+export async function openPhoneDemoProject(page: Page, capture?: Capture) {
   await page.addInitScript((s) => {
     window.tauminusSeed = s;
   }, seed);
@@ -139,7 +139,11 @@ export async function runPhoneDemo(page: Page, capture?: Capture): Promise<void>
     "page",
   );
   await newProjectShell(page, capture);
+  return { ui, nav, agentTab };
+}
 
+export async function runPhoneDemo(page: Page, capture?: Capture): Promise<void> {
+  const { ui, nav, agentTab } = await openPhoneDemoProject(page, capture);
   const firstPane = await ui.focusedPane.getAttribute("data-pane-id");
   expect(firstPane).toBeTruthy();
   const keys = page.getByRole("toolbar", { name: "Terminal keys" });
@@ -184,7 +188,7 @@ export async function runPhoneDemo(page: Page, capture?: Capture): Promise<void>
   await capture?.("agent-smart-keys");
   await yes.tap();
   await expect(ui.focusedScreen).toContainText("Answer received: Use short notes");
-  await expect(agentTab).toHaveAccessibleName("Agents, 1 need input");
+  await expect(agentTab).toHaveAccessibleName("Agents, 1 needs input");
   await agentTab.tap();
   await expect(waiting.getByRole("button", { name: /^docs-review\./u })).toBeVisible();
   await expect(review).toHaveCount(0);

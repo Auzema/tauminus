@@ -24,6 +24,7 @@ import { HOME_PROJECT } from "@/features/workspace/workspace.ts";
 import type { MoveOutcome } from "./reorder.ts";
 
 type WorktreesListener = (project: ProjectView, entries: readonly TaskWorktreeView[]) => void;
+type WorktreeChange = (id: string, read: () => Promise<TaskWorktreeView[]>) => void;
 
 export interface ProjectsSnapshot {
   readonly status: "loading" | "ready" | "failed";
@@ -53,6 +54,7 @@ export class ProjectsStore {
     { path: string; host: string | null; entries: readonly TaskWorktreeView[] }
   >();
   readonly #worktreesListeners = new Set<WorktreesListener>();
+  readonly #worktreeChanges = new Set<WorktreeChange>();
   #snapshot: ProjectsSnapshot;
   #loads = 0;
   #moveQueue: Promise<unknown> = Promise.resolve();
@@ -102,6 +104,18 @@ export class ProjectsStore {
   async checkLocal(project: ProjectView): Promise<ProjectCheck | undefined> {
     if (project.host === null && project.path) return this.#client?.check(project.id);
     return undefined;
+  }
+
+  /** Only interested views read Git. The dialog and tree share one list per change. */
+  taskWorktreesChanged(id: string, load = () => this.taskWorktrees(id)): void {
+    let pending: Promise<TaskWorktreeView[]> | undefined;
+    const read = () => (pending ??= load());
+    for (const listener of this.#worktreeChanges) listener(id, read);
+  }
+
+  onTaskWorktreesChanged(listener: WorktreeChange): () => void {
+    this.#worktreeChanges.add(listener);
+    return () => this.#worktreeChanges.delete(listener);
   }
 
   onTaskWorktrees(listener: WorktreesListener): () => void {
@@ -304,6 +318,11 @@ export class ProjectsStore {
 
   async browse(host: string | null, path: string | null): Promise<BrowseView> {
     return this.#needClient().browse(host, path);
+  }
+
+  /** The system folder dialog on This computer; `null` when closed. */
+  async chooseLocalFolder(start: string | null): Promise<string | null> {
+    return this.#needClient().chooseLocalFolder(start);
   }
 
   async checkPath(target: CheckFor, path: string): Promise<PathCheckView> {

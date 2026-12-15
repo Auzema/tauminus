@@ -3,17 +3,18 @@
 
 // The Agents flyout beside the rail's Agents button: a non-modal dialog that
 // lists the same groups and rows as the sidebar region, with the Needs input
-// count in its head and a Pin button that opens the tree with the Agents
-// region expanded. Its placement, focus and close behaviour come from
+// count in its head and a Pin button when the tree can show the Agents
+// region. Its placement, focus and close behaviour come from
 // `useFlyout`, shared with `HostFlyout`.
 
-import { useRef } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 
 import { IconButton } from "@/design/Button.tsx";
 import { PanelLeft } from "@/design/icons.tsx";
 import type { Workbench } from "@/app/workbench.ts";
 import { AgentsList, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { inputCountLabel } from "@/features/agents/agents-list.ts";
 import type { AgentsStore } from "@/features/agents/agents-store.ts";
 
 import { FLYOUT_WIDTH, useFlyout } from "./HostFlyout.tsx";
@@ -55,6 +56,10 @@ export function AgentsFlyout({
 }: AgentsFlyoutProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const menuId = useFlyout(ref, opener, onClose, onFocusLost);
+  const canPin = useSyncExternalStore(
+    shell.settings.subscribeApp,
+    () => shell.settings.agentsRegion,
+  );
 
   return createPortal(
     // Shown without a backdrop: the rail and the work area stay usable.
@@ -69,11 +74,11 @@ export function AgentsFlyout({
       <div className="tm-flyout-head">
         <strong className="min-w-0 flex-1 truncate">Agents</strong>
         {needsInput > 0 && (
-          <span className="shrink-0 text-[12px] text-faint">
-            {needsInput} {needsInput === 1 ? "needs" : "need"} input
-          </span>
+          <span className="shrink-0 text-[12px] text-faint">{inputCountLabel(needsInput)}</span>
         )}
-        <IconButton size="sm" label="Pin sidebar open" icon={<PanelLeft />} onClick={onPin} />
+        {canPin && (
+          <IconButton size="sm" label="Pin sidebar open" icon={<PanelLeft />} onClick={onPin} />
+        )}
       </div>
       <div className="tm-flyout-body">
         <AgentsList store={store} shell={shell} open={open} opening={opening} menuId={menuId} />

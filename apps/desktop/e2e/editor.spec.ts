@@ -85,6 +85,124 @@ test("opens a file over the work area as a file tab after the terminal tabs", as
   await expect(text(page, "notes.txt")).toHaveText("first line");
 });
 
+for (const gesture of ["double-click", "Enter"]) {
+  test(`keeps a clean Files preview after ${gesture} on its tree row`, async ({ page }) => {
+    await page.goto("/");
+    await newFile(page, "package.json");
+    await newFile(page, "vite.config.ts");
+    const work = frame(page);
+    const file = row(page, "package.json");
+    const kept = work.fileTab("package.json");
+    await file.click();
+    await expect(kept).toHaveAccessibleName("package.json, file, preview");
+    if (gesture === "double-click") await file.dblclick();
+    else await file.press("Enter");
+
+    await row(page, "vite.config.ts").click();
+    await expect(work.fileTab("vite.config.ts")).toHaveAccessibleName(
+      "vite.config.ts, file, preview",
+    );
+    await expect(kept).toHaveAccessibleName("package.json, file");
+    await kept.click();
+    await expect(text(page, "package.json")).toBeFocused();
+  });
+}
+
+test("applies the editor indent setting to open and newly opened files", async ({ page }) => {
+  await page.addInitScript(
+    (seed: Seed) => {
+      window.tauminusSeed = seed;
+    },
+    {
+      groups: [],
+      hosts: [],
+      projects: [],
+      files: [
+        { project: "home", name: "open.txt", bytes: [...Buffer.from("\tx")] },
+        { project: "home", name: "next.txt", bytes: [...Buffer.from("\ty")] },
+      ],
+    },
+  );
+  await page.goto("/");
+  const preferences = settings(page);
+  const changeIndent = async (option: string) => {
+    await preferences.openFromAppMenu();
+    await preferences.group("Files & transfers");
+    await preferences.choose("Editor indent", option);
+    await page.keyboard.press("Escape");
+  };
+  await preferences.openFromAppMenu();
+  await preferences.group("Files & transfers");
+  await preferences.choose("Auto save", "Off");
+  await preferences.choose("Editor indent", "4 spaces");
+  await page.keyboard.press("Escape");
+  await row(page, "open.txt").click();
+  const source = text(page, "open.txt");
+  const doc = editor(page, "open.txt");
+  await source.press("ArrowRight");
+  await source.press("Tab");
+  await expect(source).toHaveJSProperty("textContent", "\t    x");
+  await expect(doc.getByText("Ln 1, Col 9")).toBeVisible();
+
+  await changeIndent("2 spaces");
+  await expect(source).toHaveCSS("tab-size", "2");
+  await expect(doc.getByText("Spaces: 2")).toBeVisible();
+  await expect(doc.getByText("Ln 1, Col 7")).toBeVisible();
+  await expect(doc.getByText("Unsaved", { exact: true })).toBeVisible();
+  await source.press("ControlOrMeta+z");
+  await expect(source).toHaveJSProperty("textContent", "\tx");
+  await source.press("Tab");
+  await expect(source).toHaveJSProperty("textContent", "\t  x");
+  await doc.getByRole("button", { name: /^Save/u }).click();
+
+  await row(page, "next.txt").click();
+  const next = text(page, "next.txt");
+  await expect(next).toHaveCSS("tab-size", "2");
+  await next.press("Tab");
+  await expect(next).toHaveJSProperty("textContent", "  \ty");
+
+  await changeIndent("Detect from file");
+  await expect(next).toHaveCSS("tab-size", "4");
+  await expect(editor(page, "next.txt").getByText("Tabs", { exact: true })).toBeVisible();
+  await next.press("Tab");
+  await expect(next).toHaveJSProperty("textContent", "  \t\ty");
+});
+
+test("keeps a double-clicked file after the user resolves unsaved edits", async ({ page }) => {
+  await page.goto("/");
+  await settings(page).openFromAppMenu();
+  await settings(page).group("Files & transfers");
+  await settings(page).choose("Auto save", "Off");
+  await page.keyboard.press("Escape");
+  await newFile(page, "a.txt");
+  await newFile(page, "b.txt");
+  await newFile(page, "c.txt");
+  await row(page, "a.txt").click();
+  await text(page, "a.txt").fill("unsaved draft");
+
+  const work = frame(page);
+  const target = row(page, "b.txt");
+  const prompt = page.getByRole("dialog", { name: "Unsaved changes in a.txt" });
+  await target.click();
+  await prompt.getByRole("button", { name: "Keep editing" }).click();
+  await expect(text(page, "a.txt")).toHaveText("unsaved draft");
+  await target.dblclick();
+  await expect(prompt).toBeVisible();
+  await prompt.getByRole("button", { name: "Keep editing" }).click();
+  await expect(text(page, "a.txt")).toHaveText("unsaved draft");
+  await expect(work.fileTab("b.txt")).toHaveCount(0);
+
+  // The browser still identifies a double click when the person uses a slower interval.
+  await target.dblclick({ delay: 650 });
+  await prompt.getByRole("button", { name: "Discard" }).click();
+  await expect(text(page, "b.txt")).toBeFocused();
+  await row(page, "c.txt").click();
+  await expect(work.fileTab("c.txt")).toHaveAccessibleName("c.txt, file, preview");
+  await expect(work.fileTab("b.txt")).toHaveAccessibleName("b.txt, file");
+  await work.fileTab("b.txt").click();
+  await expect(text(page, "b.txt")).toBeFocused();
+});
+
 test("keeps project file tabs reachable before its first terminal", async ({ page }) => {
   await page.addInitScript((seed) => {
     window.tauminusSeed = seed;
@@ -312,19 +430,20 @@ test("Markdown switches between source, split and preview, remembers it, and kee
   await expect(text(page, "notes.md")).not.toHaveClass(/cm-lineWrapping/u);
 });
 
+const PIXEL_PNG = Array.from(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/S64AAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
+
 test("opens a PNG from project bytes without requesting an image over HTTP", async ({ page }) => {
   const name = "pixel.png";
-  const bytes = Array.from(
-    Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/S64AAAAASUVORK5CYII=",
-      "base64",
-    ),
-  );
   await page.addInitScript(
     (seed: Seed) => {
       window.tauminusSeed = seed;
     },
-    { groups: [], hosts: [], projects: [], files: [{ project: "home", name, bytes }] },
+    { groups: [], hosts: [], projects: [], files: [{ project: "home", name, bytes: PIXEL_PNG }] },
   );
   await page.goto("/");
   const file = row(page, name);
@@ -345,6 +464,37 @@ test("opens a PNG from project bytes without requesting an image over HTTP", asy
     }),
   ).toEqual([1, 1]);
   expect(imageRequests).toEqual([]);
+});
+
+test("reports a truncated PNG in the editor and recovers on the next image", async ({ page }) => {
+  await page.addInitScript(
+    (seed: Seed) => {
+      window.tauminusSeed = seed;
+    },
+    {
+      groups: [],
+      hosts: [],
+      projects: [],
+      files: [
+        // Keep the PNG signature and IHDR but omit the pixel data.
+        { project: "home", name: "incomplete.png", bytes: PIXEL_PNG.slice(0, 33) },
+        { project: "home", name: "pixel.png", bytes: PIXEL_PNG },
+      ],
+    },
+  );
+  await page.goto("/");
+  await row(page, "incomplete.png").click();
+  const broken = editor(page, "incomplete.png");
+  await expect(broken.getByRole("alert")).toBeVisible();
+  await expect(broken.getByRole("alert")).toHaveText("This image could not be opened.");
+  await expect(broken.getByRole("img")).toBeHidden();
+
+  await row(page, "pixel.png").click();
+  const valid = editor(page, "pixel.png");
+  const image = valid.getByRole("img", { name: "pixel.png" });
+  await expect(image).toBeVisible();
+  await expect(image).toHaveJSProperty("naturalWidth", 1);
+  await expect(valid.getByRole("alert")).toHaveCount(0);
 });
 
 test("retries the embedded JavaScript grammar after a failed request and another Markdown edit", async ({

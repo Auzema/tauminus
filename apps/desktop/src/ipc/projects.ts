@@ -35,7 +35,6 @@ export type {
   AddedProjectView,
   ForgeView,
   BrowseView,
-  GitCommittedComparisonView,
   GitCommittedFileView,
   CheckFor,
   FamilyView,
@@ -161,6 +160,11 @@ export interface ProjectsClient {
    * A host that cannot be reached throws `unavailable`.
    */
   browse(host: string | null, path: string | null): Promise<BrowseView>;
+  /**
+   * Opens the system's own folder dialog on This computer, at `start` when
+   * that folder exists: the chosen folder, or `null` when it was closed.
+   */
+  chooseLocalFolder(start: string | null): Promise<string | null>;
   /** Checks a typed folder without saving anything. */
   checkPath(target: CheckFor, path: string): Promise<PathCheckView>;
   /**
@@ -244,6 +248,7 @@ export const tauriProjects: ProjectsClient = {
   forge: (id) => unwrap(commands.projectForge(id)),
   ownerAvatar: (owner) => unwrap(commands.forgeAvatar(owner)),
   browse: (host, path) => unwrap(commands.projectBrowse(host, path)),
+  chooseLocalFolder: (start) => unwrap(commands.projectChooseLocalFolder(start)),
   checkPath: (target, path) => unwrap(commands.projectCheckPath(target, path)),
   connect: (host, onPrompt) =>
     unwrap(commands.projectConnect(host, promptChannel(onPrompt))).then(() => {}),

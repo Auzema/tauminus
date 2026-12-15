@@ -28,7 +28,7 @@ import { Button, IconButton } from "@/design/Button.tsx";
 import { cx, uniqueKeys } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
-import { ArrowUp, ChevronRight, Folder, Locked, Offline } from "@/design/icons.tsx";
+import { ArrowUp, ChevronRight, Folder, FolderOpen, Locked, Offline } from "@/design/icons.tsx";
 import { Select, type SelectOption } from "@/design/Select.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import {
@@ -401,6 +401,27 @@ function FolderDialog({
     }
   };
 
+  // Explorer, Finder or the desktop's portal, opened where the field points.
+  const [choosing, setChoosing] = useState(false);
+  const chooseLocal = async () => {
+    setChoosing(true);
+    // The system dialog does not hold the app: the host can change or the
+    // field be typed in while it is open. Its answer is for the form as it was.
+    const asked = controller.snapshot();
+    const unchanged = () => {
+      const now = controller.snapshot();
+      return now.host === null && now.host === asked.host && now.edit === asked.edit;
+    };
+    try {
+      const chosen = await store.chooseLocalFolder(okPath ?? (text.trim() || null));
+      if (chosen !== null && unchanged()) controller.dispatch({ kind: "edit", text: chosen });
+    } catch (err) {
+      if (unchanged()) setErrors({ at: asked.edit, form: bare(err) });
+    } finally {
+      setChoosing(false);
+    }
+  };
+
   const options: SelectOption[] = [
     { value: LOCAL, label: THIS_COMPUTER },
     ...hosts
@@ -464,7 +485,8 @@ function FolderDialog({
               />
             </div>
           )}
-          {telnet ? null : (
+          {/* This computer's folders are chosen in the system's own dialog (Browse…). */}
+          {telnet || host === null ? null : (
             <FolderBrowser
               key={host ?? LOCAL}
               store={store}
@@ -509,18 +531,29 @@ function FolderDialog({
             }
           >
             {(control) => (
-              <TextInput
-                {...control}
-                data-autofocus
-                className="font-mono"
-                spellCheck={false}
-                autoComplete="off"
-                value={text}
-                placeholder={examplePath(family)}
-                onChange={(e) => {
-                  controller.dispatch({ kind: "edit", text: e.target.value });
-                }}
-              />
+              <div className="flex items-center gap-2">
+                <TextInput
+                  {...control}
+                  data-autofocus
+                  className="min-w-0 flex-1 font-mono"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={text}
+                  placeholder={examplePath(family)}
+                  onChange={(e) => {
+                    controller.dispatch({ kind: "edit", text: e.target.value });
+                  }}
+                />
+                {host === null && (
+                  <Button
+                    icon={<FolderOpen />}
+                    disabled={choosing}
+                    onClick={() => void chooseLocal()}
+                  >
+                    Browse…
+                  </Button>
+                )}
+              </div>
             )}
           </Field>
           {!changing && (

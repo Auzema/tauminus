@@ -283,6 +283,10 @@ pub(crate) async fn history_clear_session(
 /// Directory on this device containing history.db and the recordings directory.
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects State by value into command handlers"
+)]
 pub(crate) fn history_storage(paths: State<'_, crate::Paths>) -> String {
     paths.config_dir.to_string_lossy().into_owned()
 }

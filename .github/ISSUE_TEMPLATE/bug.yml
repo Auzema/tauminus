@@ -25,8 +25,15 @@ body:
     id: version
     attributes:
       label: Tauminus version or commit
+      description: Settings, Updates & dependencies shows the installed version.
+      placeholder: 0.1.0
     validations:
       required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Installed from
+      options: [setup.exe, MSI, dmg, deb, rpm, AppImage, Built from source]
   - type: dropdown
     id: os
     attributes:
@@ -43,5 +50,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Run with `TAUMINUS_LOG=debug` and paste the relevant lines. Remove hostnames and secrets.
+      description: On Linux or macOS, start Tauminus from a terminal with `TAUMINUS_LOG=debug` and paste the relevant lines (see docs/install.md, Troubleshooting). Remove hostnames and secrets.
       render: text

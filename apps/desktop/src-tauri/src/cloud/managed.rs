@@ -221,7 +221,7 @@ impl Managed {
         }
         Ok(bytes)
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(in crate::cloud) async fn checkout_id(
         &self,
         project: &str,

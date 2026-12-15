@@ -59,6 +59,12 @@ describe("queueSummary", () => {
     );
     expect(queueSummary([view({ total: null })]).text).toContain("Progress unknown");
   });
+  it("stays below 100% until the transfer completes", () => {
+    const left = (done: number) => queueSummary([view({ total: 10_000_000_000, done })]).text;
+    expect(left(9_960_000_000)).toBe("1 transfer, 99%, Measuring rate");
+    expect(left(10_000_000_000)).toBe("1 transfer, 99%, Measuring rate");
+    expect(queueSummary([view({ total: 100, done: 29 })]).text).toContain(", 29%,");
+  });
   it("uses the transfer's destination host and preserves colons in paths", () => {
     expect(
       transferDestination(
@@ -79,6 +85,16 @@ describe("statusText", () => {
     expect(statusText(view({ status: { kind: "completed" } }))).toBe("Completed");
     expect(statusText(view({ status: { kind: "cancelled" } }))).toBe("Cancelled");
     expect(statusText(view({ status: { kind: "failed", reason: "" } }))).toBe("Failed");
+  });
+
+  it("stays below 100% until the transfer completes", () => {
+    expect(statusText(view({ total: 10_000_000_000, done: 9_960_000_000 }))).toBe("99%");
+    expect(statusText(view({ total: 10_000_000_000, done: 9_999_999_999 }))).toBe("99%");
+    expect(statusText(view({ total: 1000, done: 1000 }))).toBe("99%");
+    expect(statusText(view({ total: 1000, done: 1000, status: { kind: "completed" } }))).toBe(
+      "Completed",
+    );
+    expect(statusText(view({ total: 100, done: 29 }))).toBe("29%");
   });
 
   it("shows speed and time left only when the backend has them", () => {
@@ -190,6 +206,19 @@ describe("text helpers", () => {
     expect(durationText(7200)).toBe("2 h");
     expect(durationText(7440)).toBe("2 h 4 min");
     expect(sizeText(1500)).toBe("1.5 kB");
+  });
+
+  it("moves to the next unit when rounding reaches it", () => {
+    expect(sizeText(999)).toBe("999 B");
+    expect(sizeText(1000)).toBe("1.0 kB");
+    expect(sizeText(9_949)).toBe("9.9 kB");
+    expect(sizeText(9_999)).toBe("10 kB");
+    expect(sizeText(999_499)).toBe("999 kB");
+    expect(sizeText(999_999)).toBe("1.0 MB");
+    expect(sizeText(1_048_575)).toBe("1.0 MB");
+    expect(sizeText(999_999_999)).toBe("1.0 GB");
+    expect(sizeText(999_999_999_999)).toBe("1.0 TB");
+    expect(sizeText(1_500_000_000_000_000)).toBe("1500 TB");
   });
 });
 

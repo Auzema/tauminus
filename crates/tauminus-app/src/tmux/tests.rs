@@ -9,15 +9,12 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use tauminus_domain::{PANE_LAUNCH_FORMAT, PANE_TAG_FORMAT, SshTarget};
+use tauminus_domain::{PANE_LAUNCH_FORMAT, PANE_TAG_FORMAT};
 
 use super::*;
-use crate::fakes::{login, prompter};
-use crate::ports::{
-    BoxFuture, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection, SshConnector,
-    TunnelError,
-};
-use crate::{Connections, SessionConfig};
+use crate::SessionConfig;
+use crate::fakes::login;
+use crate::ports::BoxFuture;
 
 /// The window the host has `pane` in: a split window holds all its panes.
 fn window_of_pane(state: &State, pane: u32) -> String {
@@ -131,8 +128,8 @@ pub(super) struct State {
     pub(super) guarded: Option<bool>,
     pub(super) to_app: Option<mpsc::Sender<TerminalEvent>>,
     pub(super) next_window: u32,
-    /// The next capture is answered as it was asked, and its reply, and every
-    /// reply after it, wait for `release`: tmux answers in order.
+    /// The next capture reply, including a refusal, and every subsequent
+    /// reply wait for `release`. tmux answers in order.
     pub(super) hold_capture: bool,
     /// The reply to the next `list-panes` waits for `release` too.
     pub(super) hold_list_panes: bool,
@@ -233,7 +230,8 @@ impl FakeTmux {
                 let line = line.as_str();
                 number += 1;
                 let (lines, ok, after) = self.answer(line);
-                let held = (line.starts_with("capture-pane")
+                let held = ((line.starts_with("capture-pane")
+                    || line.starts_with("display-message -p 'tauminus-guard-refused "))
                     && std::mem::take(&mut self.state().hold_capture))
                     || (line.starts_with("list-panes")
                         && std::mem::take(&mut self.state().hold_list_panes));
@@ -1569,7 +1567,7 @@ fn run_ops(ops: &[Op], eager: bool) {
                 if let Some(pin) = held.take() {
                     // A pane replaced since the claim cannot begin: the attach
                     // fails and releases its pin, queuing nothing.
-                    if let Ok((_, generation)) = TmuxSessions::begin(&pin.0) {
+                    if let Ok((_, generation)) = TmuxSessions::begin(&pin.0, Weak::new()) {
                         transition(&mut lock(&pin.0.state), Event::Installed);
                         control.queue(PaneId(current), generation, PaneCommand::Continue);
                         control.queue(
@@ -1777,7 +1775,7 @@ async fn an_attach_that_queued_continue_before_the_reader_added_the_pane_is_neve
                     name: "w10".into(),
                 };
                 let pin = control.track(&window, true).ok().flatten().unwrap();
-                let (_, generation) = TmuxSessions::begin(&pin.0).unwrap();
+                let (_, generation) = TmuxSessions::begin(&pin.0, Weak::new()).unwrap();
                 transition(&mut lock(&pin.0.state), Event::Installed);
                 control.queue(PaneId(910), generation, PaneCommand::Continue);
                 control.queue(
@@ -2216,7 +2214,7 @@ fn run_replies(ops: &[Move]) {
             .ok()
             .flatten()
             .unwrap();
-        let (_, generation) = TmuxSessions::begin(&pin.0).unwrap();
+        let (_, generation) = TmuxSessions::begin(&pin.0, Weak::new()).unwrap();
         transition(&mut lock(&pin.0.state), Event::Installed);
         // tmux executes the capture as it receives it.
         attaches.set(attaches.get() + 1);
@@ -3201,6 +3199,130 @@ async fn closing_the_shown_pane_session_keeps_the_client_for_the_next_one() {
     assert_eq!(detaches(&world), 0);
 }
 
+// The first deadline falls between publishing Hidden and arming the
+// second grace. Read the command queue directly, without a session pump
+// or a reader that could finish the close on our behalf.
+#[tokio::test(start_paused = true)]
+async fn the_first_grace_cannot_expire_in_the_middle_of_the_second_close() {
+    let (client, mut commands) = Control::for_test();
+    let window = TabWindow {
+        window: WindowId(1),
+        pane: PaneId(1),
+        name: "shell".into(),
+    };
+    let show = || {
+        let pin = client.add(&window, true).0.unwrap();
+        client.begin_showing(&pin.0).unwrap();
+        transition(&mut lock(&pin.0.state), Event::Installed);
+        PaneTerminator {
+            id: window.pane,
+            pane: Arc::clone(&pin.0),
+            control: Arc::downgrade(&client),
+        }
+    };
+    let mut detaches = || {
+        let mut count = 0;
+        while let Ok(request) = commands.try_recv() {
+            if matches!(request, Outgoing::Command(TmuxCommand::Detach, _)) {
+                count += 1;
+            }
+        }
+        count
+    };
+    show().terminate();
+    tokio::time::sleep(UNSEEN_GRACE / 2).await;
+    let second = show();
+    second.hide();
+    tokio::time::sleep(UNSEEN_GRACE * 3 / 4).await;
+    assert_eq!(detaches(), 0, "the old timer saw the second hide");
+    client.nothing_shown();
+    tokio::time::sleep(UNSEEN_GRACE / 2).await;
+    assert_eq!(detaches(), 0);
+    tokio::time::sleep(UNSEEN_GRACE).await;
+    assert_eq!(detaches(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_the_replacement_before_installing_its_sink_rearms_the_grace() {
+    let (client, mut commands) = Control::for_test();
+    let window = TabWindow {
+        window: WindowId(1),
+        pane: PaneId(1),
+        name: "shell".into(),
+    };
+    let pin = client.add(&window, true).0.unwrap();
+    client.begin_showing(&pin.0).unwrap();
+    // A second lookup is still waiting when the first attach is cancelled.
+    let waiting = client.pin(window.pane).unwrap();
+    drop(pin);
+    drop(waiting);
+    tokio::time::sleep(UNSEEN_GRACE * 2).await;
+    assert!(
+        std::iter::from_fn(|| commands.try_recv().ok())
+            .any(|cmd| matches!(cmd, Outgoing::Command(TmuxCommand::Detach, _)))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_last_window_detaches_once_even_with_an_old_grace_pending() {
+    let (client, mut commands) = Control::for_test();
+    lock(&client.windows).insert(WindowId(1), PaneId(1));
+    client.nothing_shown();
+    lock(&client.windows).clear();
+    client.nothing_shown();
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(Outgoing::Command(TmuxCommand::Detach, _))
+    ));
+    tokio::time::sleep(UNSEEN_GRACE * 2).await;
+    assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_an_already_hidden_window_does_not_extend_the_grace() {
+    let world = world("3.4", &["@1 %1 1 shell", "@2 %2 1 hidden"]);
+    let control = world.open().await.unwrap().control;
+    let first = world
+        .tmuxes
+        .attach_pane(control, PaneId(1), TerminalSize::default(), Sink::default())
+        .await
+        .unwrap();
+    let client = world.tmuxes.control(control).unwrap();
+    world.sessions.close(first).unwrap();
+    until("first close", || !client.shows_any()).await;
+    tokio::time::sleep(UNSEEN_GRACE * 3 / 4).await;
+    world.tmux.emit(b"%window-close @2\n").await;
+    tokio::time::sleep(UNSEEN_GRACE / 2).await;
+    assert!(!lock(&client.windows).contains_key(&WindowId(2)));
+    assert_eq!(detaches(&world), 1, "the original grace was already over");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_close_gets_its_own_grace_before_detaching() {
+    let world = world("3.4", &["@1 %1 1 shell"]);
+    let control = world.open().await.unwrap().control;
+    let show = || {
+        world
+            .tmuxes
+            .attach_pane(control, PaneId(1), TerminalSize::default(), Sink::default())
+    };
+    let client = world.tmuxes.control(control).unwrap();
+    let first = show().await.unwrap();
+    world.sessions.close(first).unwrap();
+    until("first close", || !client.shows_any()).await;
+    tokio::time::sleep(UNSEEN_GRACE / 2).await;
+    let second = show().await.unwrap();
+    world.sessions.close(second).unwrap();
+    until("second close", || !client.shows_any()).await;
+    // Past the first deadline, but still within the second close's grace.
+    tokio::time::sleep(UNSEEN_GRACE * 3 / 4).await;
+    assert_eq!(detaches(&world), 0);
+    until("one detach after the second grace", || {
+        detaches(&world) == 1
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn closing_the_last_shown_tab_detaches_and_the_end_reaches_all() {
     let world = world("3.4", &["@1 %1 1 shell"]);
@@ -3272,11 +3394,15 @@ mod real {
     use tokio::process::{Child, Command};
 
     use super::*;
+    use crate::fakes::prompter;
     use crate::host_access::SshHosts;
     use crate::host_links::TmuxSessionIdentity;
-    use crate::ports::ControlChannel;
-    use crate::{AttachRequest, Attached, AttachedHow, LoginSource, SavedLiveKey};
-    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey};
+    use crate::ports::{
+        ControlChannel, Credentials, ForwardHandle, ScriptOutcome, SftpPort, SshConnection,
+        SshConnector, TunnelError,
+    };
+    use crate::{AttachRequest, Attached, AttachedHow, Connections, LoginSource, SavedLiveKey};
+    use tauminus_domain::{HostId, HostRef, RuntimeId, RuntimeInstance, SessionKey, SshTarget};
 
     struct Local {
         tmp: std::path::PathBuf,
@@ -4340,6 +4466,7 @@ async fn a_swap_before_the_layout_update_refuses_the_capture_and_the_keys_and_th
     // and 2, and the layout notification is held: the app still maps window 1
     // to pane 1, and the check of the attach passes on that map.
     swap_host_panes(&world, 1, 2);
+    world.tmux.state().hold_capture = true;
     let sink = Sink::default();
     let id = world
         .tmuxes
@@ -4354,6 +4481,7 @@ async fn a_swap_before_the_layout_update_refuses_the_capture_and_the_keys_and_th
         .unwrap();
     // Typed at once, before anything was answered: keys queue behind the capture.
     world.sessions.write(id, "typed\r".into()).await.unwrap();
+    world.tmux.state().release.notify_one();
     until("the refusal ends the session", || {
         !lock(&sink.exits).is_empty()
     })
@@ -4645,13 +4773,18 @@ async fn input_waits_then_the_showing_ends(how: EndsBefore) {
         tokio::time::sleep(Duration::from_millis(5)).await;
         assert!(alive_tasks() > waiting);
         world.tmux.state().to_app = None;
+    } else {
+        // The refusal must reach the reader only after input is queued.
+        world.tmux.state().release.notify_one();
     }
     until(&format!("{how:?}: the showing ends"), || {
         !lock(&sink.exits).is_empty()
     })
     .await;
-    // The held reply is let go, so the fake's own task ends too.
-    world.tmux.state().release.notify_one();
+    if matches!(how, EndsBefore::Disconnect) {
+        // Let the fake finish once the disconnected session has ended.
+        world.tmux.state().release.notify_one();
+    }
     until(&format!("{how:?}: the tasks finish"), || {
         Arc::strong_count(&client) <= strong && alive_tasks() <= waiting
     })
@@ -5003,13 +5136,21 @@ async fn settle_visible(world: &World, control: ControlId, moves: &[Vis], sessio
         let at = window as usize - 1;
         let host = host_pane_of(world, window);
         let label = format!("{moves:?}: window {window}");
+        // A session on a pane the host moved is ended by the step that moved
+        // the map, or by tmux's refusal of its capture; the end reaches the
+        // view through the session's pump, a moment later.
+        if let Some((_, sink, pane)) = sessions[at].as_ref()
+            && *pane != host
+        {
+            until(
+                &format!("{label}: the session on a pane the host moved ends"),
+                || !lock(&sink.exits).is_empty(),
+            )
+            .await;
+        }
         let live = sessions[at]
             .as_ref()
             .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane == host);
-        let stale_live = sessions[at]
-            .as_ref()
-            .is_some_and(|(_, sink, pane)| lock(&sink.exits).is_empty() && *pane != host);
-        assert!(!stale_live, "{label}: still live on a pane the host moved");
         if !live {
             if let Some((old, _, _)) = sessions[at].take() {
                 let _ = world.sessions.close(old);
@@ -5299,20 +5440,19 @@ fn split_and_move(world: &World) {
         return;
     }
     let old = host_pane_of(world, 1).0;
-    {
-        let mut state = world.tmux.state();
-        for pane in [3, 5, 6] {
-            state
-                .screens
-                .insert(pane, vec![format!("screen of {pane}")]);
-        }
+    // A concurrent listing must never see both windows owning the old pane.
+    let mut state = world.tmux.state();
+    for pane in [3, 5, 6] {
+        state
+            .screens
+            .insert(pane, vec![format!("screen of {pane}")]);
     }
-    if host_has(world, 3) {
-        assign_host_panes(world, &[(3, old)]);
+    if state.windows.iter().any(|w| w.starts_with("@3 ")) {
+        set_panes(&mut state, 3, &[old], old);
     } else {
-        world.tmux.state().windows.push(format!("@3 %{old} 1 w3"));
+        state.windows.push(format!("@3 %{old} 1 w3"));
     }
-    set_host_panes(world, 1, &[5, 6], 5);
+    set_panes(&mut state, 1, &[5, 6], 5);
 }
 
 /// One ordering of creating window 3, swapping its pane with window 1's,
@@ -5440,7 +5580,10 @@ async fn every_ordering_of_create_swap_close_and_listings_tracks_and_publishes_e
 /// Another client gives window `window` these panes, `active` the pane the
 /// host lists for it. A single pane is a window that is not split.
 fn set_host_panes(world: &World, window: u32, panes: &[u32], active: u32) {
-    let mut state = world.tmux.state();
+    set_panes(&mut world.tmux.state(), window, panes, active);
+}
+
+fn set_panes(state: &mut State, window: u32, panes: &[u32], active: u32) {
     let at = state
         .windows
         .iter()

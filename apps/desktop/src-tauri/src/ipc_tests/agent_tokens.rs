@@ -8,7 +8,9 @@
 
 use serde_json::json;
 
-use super::{SecretFlowCanaries, TestConsent, app, call};
+#[cfg(target_os = "linux")]
+use super::{SecretFlowCanaries, TestConsent};
+use super::{app, call};
 
 #[cfg(target_os = "linux")]
 #[test]
