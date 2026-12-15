@@ -173,16 +173,16 @@ The comparison starts at `0ac58f03`, the parent of the commit introducing the re
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. Lefthook, its 11 platform binaries and react-resizable-panels were checked on 2026-12-14. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. The **Last activity** date is the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. Lefthook, its 11 platform binaries and react-resizable-panels were checked on 2026-12-14, and the X11 entries on 2026-12-15. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. The **Last activity** date is the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
-The managed HTTP inventory check on 2026-12-10 passed Cargo's bans, licences and sources checks, the pnpm production audit and REUSE lint. The Cargo advisory check reported RUSTSEC-2026-0662 for `p521@0.14.0`, also present in the base branch's lockfile.
+The managed HTTP inventory check on 2026-12-10 passed Cargo's bans, licences and sources checks, the pnpm production audit and REUSE lint. The Cargo advisory check reported RUSTSEC-2026-0662 for `p521@0.14.0`, also present in the base branch's lockfile. The X11 inventory check on 2026-12-15 passed all four Cargo checks, the pnpm production audit and REUSE lint. Cargo reported the second `x11rb` and `x11rb-protocol` versions as duplicate-version warnings, which `deny.toml` allows.
 
 The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell widths for wrapping and editing. It still drops combining marks from the stored text. With the locked Cargo and desktop dependencies installed, run `node ci/agent-widths.mjs` to compare every Unicode scalar. After updating either width provider, regenerate the differing ranges with `node ci/agent-widths.mjs --write` and run the comparison again.
 
 <details>
-<summary>Rust packages (133)</summary>
+<summary>Rust packages (134)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance | Last activity | Bytes |
 | --- | --- | --- | --- | --- | ---: |
@@ -313,7 +313,8 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `windows-threading@0.101.0` | Windows threading | MIT OR Apache-2.0 | Active | 2026-12-08 | 11,284 |
 | `windows-time@0.101.0` | Windows time types | MIT OR Apache-2.0 | Active | 2026-12-08 | 12,681 |
 | `wry@0.58.2` | Cross-platform WebView rendering library | Apache-2.0 OR MIT | Active | 2026-12-06 | 235,667 |
-| `x11rb@0.13.2` | Rust bindings to X11 | MIT OR Apache-2.0 | Active | 2026-11-11 | 220,549 |
+| `x11rb@0.14.0` | Rust bindings to X11 | MIT OR Apache-2.0 | Active | 2026-12-14 | 219,227 |
+| `x11rb-protocol@0.14.0` | Rust bindings to X11 | MIT OR Apache-2.0 | Active | 2026-12-14 | 513,842 |
 | `xattr@1.6.1` | unix extended filesystem attributes | MIT OR Apache-2.0 | Active | 2026-12-01 | 15,952 |
 | `yaml_serde@0.10.7` | Decodes YAML errors from `gcloud` so the cloud adapter can recognize a refused VM launch | MIT OR Apache-2.0 | Active | 2026-08-18 | 72,752 |
 | `zeroize@1.9.2` | Securely clear secrets from memory with a simple trait built on stable Rust primitives which guarantee memory is zeroed using an operation will not be 'optimized away' by the compiler. Uses a portable pure Rust implementation that works everywhere, even WASM, with `asm!` optimizations on select platforms | Apache-2.0 OR MIT | Active | 2026-12-07 | 30,529 |

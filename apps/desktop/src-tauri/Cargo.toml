@@ -114,14 +114,14 @@ tauminus-fido.workspace = true
 
 # Wayland sessions need the data-control protocol; X11 works without it.
 # x11rb checks the `_NET_SYSTEM_TRAY_S<n>` selection owner for legacy XEmbed
-# trays without unsafe code; already in the tree (MIT OR Apache-2.0).
+# trays without unsafe code (MIT OR Apache-2.0). `arboard` still uses 0.13.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 nix = { version = "0.28", default-features = false, features = ["inotify"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.28", default-features = false, features = ["feature", "time"] }
 arboard = { workspace = true, features = ["wayland-data-control"] }
-x11rb = { version = "0.13.2", default-features = false }
+x11rb = { version = "0.14.0", default-features = false }
 # Keep the native resize margin outside the main WebKit view.
 gtk = "=0.19.0"
 # Configure popup reporting on the child and enable a mock capture device in its engine test.
