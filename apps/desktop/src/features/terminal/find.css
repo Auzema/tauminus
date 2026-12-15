@@ -1,0 +1,155 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* The find bar over a terminal's top right. Colours come from tokens.css only. */
+.tm-find {
+  /* Clear of xterm's scrollbar. */
+  --tm-find-right: 18px;
+  --tm-find-top: 6px;
+  --tm-find-bottom: 6px;
+  position: absolute;
+  top: var(--tm-find-top);
+  --tm-find-inset: max(var(--tm-find-right), var(--tm-find-corner, 0px));
+  right: var(--tm-find-inset);
+  /* Over a command's sticky header; below the badges in its corner, not over them. */
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  /* Leave the terminal's left padding for the block's vertical Copy buttons. */
+  max-width: calc(100% - var(--tm-find-inset) - var(--tm-find-left, 12px));
+  /* A short split needs room for a row of text between the two sites.
+     Tab and scrolling still reach every control when they wrap. */
+  max-height: var(--tm-find-height, none);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+  border: 1px solid var(--tm-line);
+  border-radius: 8px;
+  background: var(--tm-elev);
+  box-shadow: var(--tm-shadow-lg);
+  font-family: var(--tm-font-ui);
+  font-size: 12px;
+}
+.tm-find-input {
+  /* Keep the count on the field's row when the buttons wrap below it. */
+  flex: 1 1 min(180px, calc(100% - 66px));
+  min-width: min(60px, 40%);
+  max-width: 180px;
+  height: var(--tm-ctl-h-sm);
+  font-size: 12px;
+}
+.tm-find-count {
+  display: grid;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  color: var(--tm-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tm-find-count > span {
+  grid-area: 1 / 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tm-find-measure {
+  visibility: hidden;
+  width: max-content;
+}
+.tm-find-measure::before {
+  content: attr(data-label);
+}
+.tm-find-count:not(:empty) {
+  min-width: min(64px, calc(60% - 2px));
+}
+.tm-find-count[data-problem="true"] {
+  color: var(--tm-red);
+}
+.tm-find .tm-icon-btn > svg {
+  width: 14px;
+  height: 14px;
+}
+.tm-find-toggle > span {
+  font-family: var(--tm-font-mono);
+  font-size: 11px;
+  line-height: 1;
+}
+/* At the bottom, clear of a match on the top rows that no scroll can reveal. */
+.tm-find[data-dodge="true"] {
+  top: auto;
+  bottom: var(--tm-find-bottom);
+}
+/* Left of a split pane's Maximize and Close, which show in the same corner. */
+[data-pane-id]:has([data-pane-controls] button) .tm-find {
+  --tm-find-right: 64px;
+}
+/* A split's live Broadcast badge already leaves room for REC on its right.
+   Otherwise keep REC beside the pane buttons, even after Escape. */
+[data-pane-id]:has([data-pane-controls] button):has(.tm-find)
+  > [data-block-obstacle]:not([data-pane-controls], .broadcast-live),
+[data-pane-id]:has([data-pane-controls] button) .tm-terminal-view:has(.tm-find) > [data-connecting],
+[data-pane-id]:has([data-pane-controls] button):not(:has(> .broadcast-live))
+  .tm-terminal-view
+  > [data-recording] {
+  right: 64px;
+}
+[data-pane-id]:has(.tm-find[data-dodge-controls="true"]) > [data-block-obstacle],
+.tm-terminal-view:has(.tm-find[data-dodge-controls="true"])
+  > :is([data-recording], [data-connecting]) {
+  translate: 0 var(--tm-find-shift);
+}
+/* A compact badge sits beside Find or in the stripe above it. Only
+   badges in the same corner need extra vertical space. */
+[data-pane-id][data-broadcast="true"] .tm-find:not([data-compact]) {
+  --tm-find-top: 34px;
+}
+.tm-terminal-view:has([data-connecting]) .tm-find {
+  --tm-find-top: 40px;
+}
+/* REC shows at 8 px, or at 36 px while broadcasting. */
+.tm-terminal-view:has([data-recording]) .tm-find:not([data-compact]) {
+  --tm-find-top: 30px;
+}
+[data-pane-id][data-broadcast="true"]
+  .tm-terminal-view:has([data-recording])
+  .tm-find:not([data-compact]) {
+  --tm-find-top: 58px;
+}
+/* Leave the buttons room to move off the first row in a short split. */
+[data-pane-id]:has([data-pane-controls] button)
+  .tm-terminal-view:has(.tm-find[data-compact]:not([data-stack-rec]))
+  > [data-recording] {
+  right: calc(2 * var(--tm-ctl-h-sm) + 10px);
+  top: 8px;
+  padding-inline: 2px;
+  font-size: 10px;
+}
+[data-pane-id]:has([data-pane-controls] button)
+  .tm-terminal-view:has(.tm-find[data-stack-rec])
+  > [data-recording] {
+  right: 12px;
+  top: 36px;
+}
+.tm-find[data-narrow] {
+  padding-inline: 0;
+  scrollbar-width: none;
+}
+.tm-find[data-narrow] .tm-find-count:not(:empty) {
+  /* Size the rank from its widest label, including the step from 9 to 10. */
+  font-size: 11px;
+  flex: 0 1 max-content;
+  min-width: 0;
+  max-width: calc(100% - 22px);
+}
+.tm-find[data-narrow] .tm-find-input {
+  flex-basis: 0;
+  min-width: 20px;
+}
+.tm-find[data-narrow] .tm-find-input,
+.tm-find[data-narrow] .tm-find-count {
+  padding-inline: 1px;
+}

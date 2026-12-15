@@ -14,6 +14,10 @@
 /** A line in the terminal's buffer that follows scrolling. */
 export interface LineMarker {
   readonly line: number;
+  /** The marked cell's column after a resize reflows its logical line. */
+  readonly column?: number;
+  /** Keep the row marker on this cell before any more rows can trim. */
+  reflow?(): void;
   readonly isDisposed: boolean;
   dispose(): void;
 }
@@ -45,8 +49,8 @@ interface Open {
 }
 
 interface BlockDeps {
-  /** A marker on the cursor's line. */
-  mark(): LineMarker | undefined;
+  /** Starts follow the next glyph. The end is exclusive of anything printed later. */
+  mark(edge: "start" | "end"): LineMarker | undefined;
   cursorX(): number;
   now(): number;
   /** The typed command between the B mark and the output, for an empty Enter. */
@@ -80,6 +84,18 @@ export class BlockTracker {
     return this.#open?.output !== undefined;
   }
 
+  /** A resize can move every mark. A trim can split only the first remaining line. */
+  reflow(change: "resize" | "scroll"): void {
+    this.#open?.command.reflow?.();
+    this.#open?.output?.reflow?.();
+    for (const block of change === "scroll" ? this.blocks : this.#blocks) {
+      block.command.reflow?.();
+      block.output?.reflow?.();
+      block.end.reflow?.();
+      if (change === "scroll") break;
+    }
+  }
+
   /**
    * One OSC 133 mark, with the folder the prompt reported. `true` when the
    * blocks changed. A B only counts after its prompt's A, as ShellMarks
@@ -97,14 +113,14 @@ export class BlockTracker {
         if (!this.#prompted) return false;
         this.#prompted = false;
         this.#drop(this.#open);
-        const command = this.#deps.mark();
+        const command = this.#deps.mark("start");
         this.#open = command ? { command, commandX: this.#deps.cursorX(), folder } : undefined;
         return false;
       }
       case "C": {
         const open = this.#open;
         if (!open || open.output) return false;
-        open.output = this.#deps.mark();
+        open.output = this.#deps.mark("start");
         open.startedAt = this.#deps.now();
         return false;
       }
@@ -161,20 +177,29 @@ export class BlockTracker {
     const open = this.#open;
     this.#open = undefined;
     if (!open) return false;
-    const end = this.#deps.mark();
-    const typed = this.#deps.commandText(open.command, open.commandX, open.output);
+    const end = this.#deps.mark("end");
+    const typed = this.#deps.commandText(
+      open.command,
+      open.command.column ?? open.commandX,
+      open.output,
+    );
     if (!end || !typed.trim()) {
       this.#drop(open);
       end?.dispose();
       return false;
     }
+    const endX = this.#deps.cursorX();
     this.#blocks.push({
       id: this.#next,
       command: open.command,
-      commandX: open.commandX,
+      get commandX() {
+        return open.command.column ?? open.commandX;
+      },
       output: open.output,
       end,
-      endX: this.#deps.cursorX(),
+      get endX() {
+        return end.column ?? endX;
+      },
       folder: open.folder,
       ms: open.startedAt === undefined ? undefined : Math.max(0, this.#deps.now() - open.startedAt),
       exit: code === undefined ? undefined : Number(code),

@@ -535,8 +535,26 @@
    terminal row below the controls. Keep the live marker on their left. */
 @container pane (height < 7rem) {
   .broadcast-live {
+    --tm-broadcast-edge: left;
     inset: 0.25rem auto auto 0.25rem;
     margin: 0;
+  }
+  /* After Escape, keep REC below the buttons and inside the short pane. */
+  .broadcast-live ~ .tm-terminal-view:not(:has(.tm-find)) > [data-recording] {
+    top: clamp(calc(6px + var(--tm-ctl-h-sm)), 100% - 1lh, 2.25rem);
+  }
+}
+
+/* While Find shares this row, leave space for its field and result count. */
+@container pane (1.75rem <= height < 7rem) and (9rem <= width < 16rem) {
+  .broadcast-live:has(~ .tm-terminal-view .tm-find) {
+    padding-inline: 2px;
+  }
+  .broadcast-live:has(~ .tm-terminal-view .tm-find) > span {
+    @apply sr-only;
+  }
+  .broadcast-live:has(~ .tm-terminal-view .tm-find) > svg {
+    display: block;
   }
 }
 
@@ -544,16 +562,30 @@
    clear. Center the live stripe there, away from the rounded corners. */
 @container pane ((height < 7rem) and (width < 9rem)) or (height < 1.75rem) {
   .broadcast-live {
+    --tm-broadcast-edge: top;
     inset: 1px 20% auto;
     margin: 0;
     padding: 0;
     height: 3px;
     overflow: hidden;
   }
-
   .broadcast-live svg {
     display: none;
   }
+}
+
+.broadcast-live:has(~ .tm-terminal-view .tm-find[data-stripe]) {
+  inset: 1px 20% auto;
+  margin: 0;
+  padding: 0;
+  height: 3px;
+  overflow: hidden;
+}
+.broadcast-live:has(~ .tm-terminal-view .tm-find[data-stripe]) > svg {
+  display: none;
+}
+.broadcast-live:has(~ .tm-terminal-view .tm-find[data-stripe]) > span {
+  @apply sr-only;
 }
 
 .pane-size {

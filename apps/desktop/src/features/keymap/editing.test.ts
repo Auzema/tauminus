@@ -219,7 +219,9 @@ describe("isShellKey", () => {
   it("leaves Ctrl+Shift, Cmd, other arrows and function keys to the app", () => {
     const chords = [
       "ctrl+shift+k",
+      "ctrl+shift+f",
       "meta+k",
+      "meta+f",
       "ctrl+alt+k",
       "alt+arrowleft",
       "ctrl+arrowup",
