@@ -25,6 +25,7 @@ import type {
   TerminalStatus,
 } from "./controller.ts";
 import { BlockLayer } from "./BlockLayer.tsx";
+import { FindBar } from "./FindBar.tsx";
 import { HerdrWaiting } from "./HerdrWaiting.tsx";
 import { PasteConfirmDialog } from "./PasteConfirmDialog.tsx";
 import { type ZmodemState, SETTLE } from "./zmodem.ts";
@@ -132,7 +133,7 @@ export function TerminalView({
   return (
     <div
       ref={rootRef}
-      className={`relative flex flex-col ${className ?? ""}`}
+      className={`tm-terminal-view relative flex flex-col ${className ?? ""}`}
       style={{ minWidth: 0 }}
     >
       {taskPortConflict && (
@@ -158,6 +159,7 @@ export function TerminalView({
         {...{ [PRESS_FOCUS_ATTR]: "" }}
       />
       <BlockLayer controller={controller} area={rootRef} />
+      <FindBar controller={controller} />
       {explainResume && controller.resumeConversation && (
         <div id={adviceId} className="min-h-0 overflow-auto px-3 py-1 text-xs">
           <CodexApprovalNote conversation={conversation} />
@@ -202,7 +204,10 @@ export function TerminalView({
         </Dialog>
       )}
       {status.kind === "starting" && remote && !prompt && (
-        <output className="absolute top-2 right-3 flex items-center gap-2 rounded-full border border-line bg-surface-3 px-3 py-1 text-xs text-muted shadow-lg">
+        <output
+          data-connecting
+          className="absolute top-2 right-3 flex items-center gap-2 rounded-full border border-line bg-surface-3 px-3 py-1 text-xs text-muted shadow-lg"
+        >
           <span aria-hidden className="size-1.5 rounded-full bg-accent" />
           Connecting to {controller.defaultTitle}…
           {controller.inputLocked && " Type after the session opens."}
@@ -402,6 +407,7 @@ export function TerminalView({
       {recording && (
         <output
           data-testid="recording-status"
+          data-recording
           data-block-obstacle
           // Below the Broadcast badge when the pane has one, so both show; above a
           // command's header.

@@ -178,4 +178,16 @@ describe.each([".dark", ".light"])("%s", (selector) => {
       contrast(color("--terminal-foreground"), color("--terminal-selection")),
     ).toBeGreaterThanOrEqual(4.5);
   });
+
+  test("a found match reads, and the current one stands out from the rest", () => {
+    // The find draws matches in the terminal's foreground over these.
+    const text = color("--terminal-foreground");
+    const match = color("--terminal-find-match");
+    const active = color("--terminal-find-active");
+    expect(contrast(text, match)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(text, active)).toBeGreaterThanOrEqual(4.5);
+    // Each tells itself from the terminal's background and the other.
+    expect(contrast(match, color("--terminal-background"))).toBeGreaterThanOrEqual(1.3);
+    expect(contrast(active, match)).toBeGreaterThanOrEqual(1.3);
+  });
 });

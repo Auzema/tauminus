@@ -194,6 +194,14 @@ describe("buildKeymap", () => {
     expect(keymap.match(event("KeyK", "k", { meta: true }))).toBe("terminal.clear");
   });
 
+  it("finds in the terminal with Ctrl+Shift+F, Cmd+F on macOS, and leaves Ctrl+F to the shell", () => {
+    const other = buildKeymap("other").keymap;
+    expect(other.match(event("KeyF", "F", { ctrl: true, shift: true }))).toBe("terminal.find");
+    expect(other.match(event("KeyF", "f", { ctrl: true }))).toBeUndefined();
+    const mac = buildKeymap("mac").keymap;
+    expect(mac.match(event("KeyF", "f", { meta: true }))).toBe("terminal.find");
+  });
+
   it.each([null, 42, "x", ["a"]])("treats non-object overrides %j as a problem", (overrides) => {
     const { problems } = buildKeymap("other", overrides);
     expect(problems).toHaveLength(1);

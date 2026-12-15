@@ -153,6 +153,52 @@ describe("the shell's commands", () => {
     },
   );
 
+  it.each(["Linux", "Macintosh"])(
+    "leaves copy, paste and clear to a text field outside the terminal on %s",
+    (platform) => {
+      const app = bare(false, platform);
+      const field = document.body.appendChild(document.createElement("input"));
+      const terminal = document.body.appendChild(document.createElement("div"));
+      terminal.className = "xterm";
+      const terminalInput = terminal.appendChild(document.createElement("textarea"));
+      try {
+        for (const action of ["terminal.copy", "terminal.paste", "terminal.clear"] as const) {
+          const chord = app.keymap.chords(action)[0] ?? "";
+          const parts = chord.split("+");
+          const press = (target: HTMLElement) => {
+            const event = new KeyboardEvent("keydown", {
+              key: parts.at(-1) ?? "",
+              code: `Key${(parts.at(-1) ?? "").toUpperCase()}`,
+              ctrlKey: parts.includes("ctrl"),
+              metaKey: parts.includes("meta"),
+              shiftKey: parts.includes("shift"),
+              altKey: parts.includes("alt"),
+              bubbles: true,
+              cancelable: true,
+            });
+            let handled = false;
+            const listen = (seen: Event) => {
+              if (seen instanceof KeyboardEvent) handled = app.handleKey(seen);
+            };
+            target.addEventListener("keydown", listen, { once: true });
+            target.dispatchEvent(event);
+            return { handled, prevented: event.defaultPrevented };
+          };
+          // In the field the key is the field's: its own copy or paste, never the scrollback's clear.
+          expect({ action, ...press(field) }).toEqual({ action, handled: false, prevented: false });
+          // In the terminal it is the app's.
+          expect({ action, handled: press(terminalInput).handled }).toEqual({
+            action,
+            handled: true,
+          });
+        }
+      } finally {
+        field.remove();
+        terminal.remove();
+      }
+    },
+  );
+
   it("shows a project load failure while other commands stay visible", async () => {
     const app = bare(false, "test", {
       ...fakeProjects({ home: "/home/me" }),
@@ -249,6 +295,18 @@ describe("the shell's commands", () => {
     expect(app.commands.run("tab.new")).toEqual({ status: "ran" });
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
     expect(app.commands.run("pane.splitRight")).toEqual({ status: "ran" });
+  });
+
+  it("finds in no terminal while the open file covers it", () => {
+    const app = bare();
+    app.commands.run("tab.new");
+    expect(app.commands.unavailableReason("terminal.find")).toBeUndefined();
+    const uncover = app.coverWorkArea(() => true);
+    expect(app.commands.unavailableReason("terminal.find")).toBe(
+      "The open file covers the terminal",
+    );
+    uncover();
+    expect(app.commands.unavailableReason("terminal.find")).toBeUndefined();
   });
 
   it("requires a split tab to switch between maximised and restored panes", () => {

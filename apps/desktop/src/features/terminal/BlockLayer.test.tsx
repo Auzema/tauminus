@@ -543,6 +543,34 @@ describe("a command's block", () => {
     await vi.waitFor(() => expect(bar.element().getBoundingClientRect().right).toBe(before.right));
   });
 
+  it("keeps both copy targets clickable when Find opens over the toolbar (#910)", async () => {
+    const { screen, controller, show, copied } = await pane();
+    await document.fonts.ready;
+    await show(PROMPT + "echo item\r\n\u001b]133;C\u0007item\r\n\u001b]133;D;0\u0007" + PROMPT);
+    controller.jumpToCommand(-1);
+    const toolbar = screen.getByRole("toolbar", { name: /^Command/u });
+    await expect.element(toolbar).toBeVisible();
+    const initial = toolbar.element().getBoundingClientRect();
+    controller.openFind();
+    const find = screen.getByRole("search");
+    await expect.element(find).toBeVisible();
+    const box = find.element().getBoundingClientRect();
+    expect(initial.right).toBeGreaterThan(box.left);
+    expect(initial.top).toBeLessThan(box.bottom);
+    await vi.waitFor(() => {
+      const moved = toolbar.element().getBoundingClientRect();
+      expect(moved.right <= box.left || moved.top >= box.bottom).toBe(true);
+    });
+    await toolbar.getByRole("button", { name: "Copy command" }).click();
+    await toolbar.getByRole("button", { name: "Copy output" }).click();
+    await vi.waitFor(() => expect(copied).toEqual(["echo item", "item"]));
+    controller.closeFind();
+    await expect.element(find).not.toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(toolbar.element().getBoundingClientRect().right).toBeGreaterThan(box.left),
+    );
+  });
+
   it("shows a dense block's exit code on hover and keyboard focus (#899)", async () => {
     const { screen, controller, show, copied } = await pane();
     await render(<TooltipLayer />);

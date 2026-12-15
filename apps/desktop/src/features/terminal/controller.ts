@@ -7,11 +7,10 @@ import { agentKeyId, type AgentKeyView } from "@/ipc/agents.ts";
 import type { ConversationSpec } from "@/ipc/workspaces.ts";
 import { MAX_PATH_BYTES } from "@/ipc/projects.ts";
 import { FitAddon } from "@xterm/addon-fit";
-import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { WebglAddon } from "@xterm/addon-webgl";
-import { type IMarker, type ITheme, Terminal } from "@xterm/xterm";
+import { type IDisposable, type IMarker, type ITheme, Terminal } from "@xterm/xterm";
 
 import { SerializeAddon } from "@xterm/addon-serialize";
 
@@ -57,7 +56,16 @@ import type { ZmodemHub, ZmodemState } from "./zmodem.ts";
 import { TaskPortDiagnostics, type TaskPortChecker } from "./task-port-diagnostic.ts";
 import { sanitizeTitle } from "./title.ts";
 import { ForegroundWatch } from "./foreground.ts";
-import { BlockTracker, type CommandBlock, lastLine, placeOf, runTime } from "./command-blocks.ts";
+import {
+  BlockTracker,
+  type CommandBlock,
+  type LineMarker,
+  lastLine,
+  placeOf,
+  runTime,
+} from "./command-blocks.ts";
+import { escapeTerm } from "./find.ts";
+import { type FindColours, TerminalFind } from "./find-session.ts";
 
 import { ShellMarks } from "./shell-marks.ts";
 import {
@@ -611,7 +619,6 @@ export class TerminalController {
   #linkError: string | undefined;
 
   readonly #fit = new FitAddon();
-  readonly #search = new SearchAddon();
   #acks = new AckBatcher(ACK_THRESHOLD_BYTES);
   /** Output on its way to xterm.js, parsed in turns shared with other panes. */
   readonly #output: Lane;
@@ -1071,7 +1078,6 @@ export class TerminalController {
       () => this.#mac && this.rendererKind === "dom",
     );
     this.terminal.loadAddon(this.#fit);
-    this.terminal.loadAddon(this.#search);
     this.terminal.loadAddon(new Unicode11Addon());
     // Plain URLs in the output, and OSC 8 hyperlinks a program declares.
     const hint = this.#mac ? "Cmd+click to open" : "Ctrl+click to open";
@@ -1188,11 +1194,29 @@ export class TerminalController {
     const cursorX = () => this.terminal.buffer.active.cursorX;
     this.#marks = new ShellMarks(mark, cursorX);
     this.#blocks = new BlockTracker({
-      mark,
+      mark: (edge) => markBlockCell(this.terminal, edge),
       cursorX,
       now: () => Date.now(),
       commandText: (command, x, until) =>
         this.#bufferText(command.line, x, until ? until.line : command.line + 1),
+    });
+    this.find = new TerminalFind(this.terminal, {
+      hasStickyHeader: () => this.stickyBlock() !== undefined,
+      pickBlock: () => this.#findBlock(),
+      // From the typed command to where the shell said it ended, as Copy takes them.
+      blockRange: (id) => {
+        if (this.terminal.buffer.active.type !== "normal") return undefined;
+        const block = this.#blocks.blocks.find((b) => b.id === id);
+        return (
+          block && {
+            from: block.command.line,
+            fromX: block.commandX,
+            to: lastLine(block),
+            toX: block.endX > 0 ? block.endX : undefined,
+          }
+        );
+      },
+      colours: () => findColours(this.terminal.element),
     });
     // Clearing the screen takes the blocks it blanked. ED 2 blanks the shown
     // lines and xterm drops their markers after this handler, which would
@@ -1229,15 +1253,23 @@ export class TerminalController {
     // were: the blocks would frame what is written there next.
     this.terminal.parser.registerEscHandler({ final: "c" }, () => {
       this.#forgetBlocks();
+      this.find.reset();
       return false;
     });
     // Blocks and completions are offered on the normal screen only.
-    this.terminal.buffer.onBufferChange(() => this.#notify());
-    this.terminal.onScroll(() => this.#keepChoiceInView());
+    this.terminal.buffer.onBufferChange(() => {
+      if (this.terminal.buffer.active.type === "normal") this.#blocks.reflow("resize");
+      this.#notify();
+    });
+    this.terminal.onScroll(() => {
+      if (this.terminal.buffer.active.type === "normal") this.#blocks.reflow("scroll");
+      this.#keepChoiceInView();
+    });
     // The completion list's keys, until the app adds its own shortcuts.
     this.setKeyHandler(() => false);
     // Its place is a cell, which a resize moves.
     this.terminal.onResize(() => {
+      if (this.terminal.buffer.active.type === "normal") this.#blocks.reflow("resize");
       this.#closeCompletion();
       if (this.#suggestions) void this.#refreshGhost();
     });
@@ -3422,10 +3454,6 @@ export class TerminalController {
     );
   }
 
-  get search(): SearchAddon {
-    return this.#search;
-  }
-
   get rendererKind(): "webgl" | "dom" {
     return this.#webgl ? "webgl" : "dom";
   }
@@ -3541,6 +3569,7 @@ export class TerminalController {
 
   /** A scroll that takes the chosen block out of view ends the choice. */
   #keepChoiceInView(): void {
+    if (this.#chosen === undefined) return;
     const block = this.#blocks.blocks.find((b) => b.id === this.#chosen);
     if (!block) return;
     const buffer = this.terminal.buffer.active;
@@ -3595,6 +3624,41 @@ export class TerminalController {
     const blocks = this.#blocks.blocks;
     const block = blocks.find((b) => b.id === this.#chosen) ?? blocks.at(-1);
     return SHELL_KINDS.has(this.#spec.kind) && block ? this.#view(block) : undefined;
+  }
+
+  /** The pane's find: what the find bar shows and does. */
+  readonly find: TerminalFind;
+
+  /**
+   * Opens the find bar, or takes the focus back to it. A selection on one
+   * line becomes the term when the bar opens or the terminal has the focus;
+   * otherwise the term stays, so finding again from the bar keeps what was
+   * typed there.
+   */
+  openFind(): void {
+    const fromTerminal =
+      !this.find.state.open || this.terminal.element?.contains(document.activeElement) === true;
+    const selected = fromTerminal ? this.terminal.getSelection() : "";
+    const taken = selected && !/[\r\n]/u.test(selected) ? selected : undefined;
+    // In regular-expression mode the selection is found as it reads.
+    this.find.open(taken && this.find.state.regex ? escapeTerm(taken) : taken);
+  }
+
+  /** Closes the find bar and gives the terminal the focus again. */
+  closeFind(): void {
+    this.find.close();
+    this.focus();
+  }
+
+  /** The block "In this command" searches: the chosen one, else the one at the top of the view, else the last. */
+  #findBlock(): number | undefined {
+    if (!this.canJump) return undefined;
+    const blocks = this.#blocks.blocks;
+    const block =
+      blocks.find((b) => b.id === this.#chosen) ??
+      this.#blocks.at(this.terminal.buffer.active.viewportY) ??
+      blocks.at(-1);
+    return block?.id;
   }
 
   getBlockCopy = (): BlockCopyFeedback | undefined => this.#blockCopy;
@@ -3840,6 +3904,7 @@ export class TerminalController {
   refreshTheme(): void {
     if (this.#host) {
       this.terminal.options.theme = themeFrom(this.#host);
+      this.find.redraw();
     }
   }
 
@@ -3901,6 +3966,21 @@ export class TerminalController {
       this.#started = true;
       this.#open();
     }
+    this.#syncFind();
+  }
+
+  /** The pane is out of sight (true), as a maximised tab's other pane or under the editor. */
+  setUnseen(unseen: boolean): void {
+    if (unseen === this.#unseen) return;
+    this.#unseen = unseen;
+    this.#syncFind();
+  }
+
+  #unseen = false;
+
+  /** The find runs while the terminal is in the page and in sight. */
+  #syncFind(): void {
+    this.find.setAttached(this.#host !== undefined && !this.#unseen);
   }
 
   /** An ordinary shell, serial connection or agent process stays alive after its tab leaves the view.
@@ -3942,6 +4022,7 @@ export class TerminalController {
 
   /** Removes the terminal from its host. The session keeps running. */
   detach(): void {
+    this.find.setAttached(false);
     this.#observer?.disconnect();
     this.#observer = undefined;
     cancelAnimationFrame(this.#frame);
@@ -3975,6 +4056,7 @@ export class TerminalController {
     this.#stopLink?.();
     this.#marks.dispose();
     this.#blocks.dispose();
+    this.find.dispose();
     this.#stopZmodem?.();
     this.detach();
     clearTimeout(this.#ackRetry);
@@ -4688,6 +4770,204 @@ export class TerminalController {
       listener();
     }
   }
+}
+
+/**
+ * A shell mark names a cell. xterm tracks the first row of a wrapped
+ * line through reflow, but the row containing the mark can disappear.
+ * Keep both that distance in cells and a marker on the cell's current
+ * row. The latter survives when only the start of a prompt is trimmed.
+ */
+function markBlockCell(term: Terminal, edge: "start" | "end"): LineMarker | undefined {
+  const buffer = term.buffer.active;
+  const row = buffer.baseY + buffer.cursorY;
+  const x = buffer.cursorX;
+  const initial = term.registerMarker(0);
+  if (!initial || (x === 0 && !buffer.getLine(row)?.isWrapped)) return initial;
+  // A wide glyph can leave the final cell unused when it wraps.
+  const width = (at: number) => {
+    const last = buffer.getLine(at)?.getCell(term.cols - 1);
+    return last?.getWidth() === 1 &&
+      !last.getChars() &&
+      buffer
+        .getLine(at + 1)
+        ?.getCell(0)
+        ?.getWidth() === 2
+      ? term.cols - 1
+      : term.cols;
+  };
+  let first = row;
+  let offset = x;
+  while (first > 0 && buffer.getLine(first)?.isWrapped) {
+    first -= 1;
+    offset += width(first);
+  }
+  const start = first === row ? initial : term.registerMarker(first - row);
+  if (!start) return initial;
+  let origin = start;
+  let physical = initial;
+  let cols = term.cols;
+  let column = x;
+  const offsetFrom = (from: number) => {
+    let cells = column;
+    for (let at = from; at < physical.line; at++) cells += width(at);
+    return cells;
+  };
+  const containsCursor = (cursor: number) => {
+    if (cursor < origin.line) return false;
+    for (let at = origin.line + 1; at <= cursor; at++) {
+      if (!buffer.getLine(at)?.isWrapped) return false;
+    }
+    return true;
+  };
+  // Narrowing can insert rows and trim the start of this line in the same
+  // resize. Even the marker on the old physical row can go while its text
+  // survives. The next hard line break follows that text through both changes.
+  const cellsUntil = (from: number, after: number): number | undefined => {
+    if (from >= after || buffer.getLine(after)?.isWrapped) return undefined;
+    let cells = 0;
+    for (let at = from; at < after - 1; at++) {
+      if (!buffer.getLine(at + 1)?.isWrapped) return undefined;
+      cells += width(at);
+    }
+    const last = buffer.getLine(after - 1);
+    const cell = buffer.getNullCell();
+    for (let i = term.cols - 1; i >= 0; i--) {
+      if (last?.getCell(i, cell)?.getChars()) return cells + i + cell.getWidth();
+    }
+    return cells;
+  };
+  let tail: { after: IMarker; cells: number } | undefined;
+  // At OSC 133 B the next glyph may still wrap, including a wide glyph
+  // with one cell left. Soft wraps don't emit a line feed. Resolve the
+  // cell on the write that prints it, before a resize clips the prefix.
+  const followWrap = () => {
+    if (!pending || term.buffer.active.type !== "normal") return;
+    pending.dispose();
+    pending = undefined;
+    if (
+      !physical.isDisposed &&
+      column >= cols - 1 &&
+      buffer.getLine(physical.line + 1)?.isWrapped &&
+      column >= width(physical.line)
+    ) {
+      const wrapped = term.registerMarker(physical.line + 1 - (buffer.baseY + buffer.cursorY));
+      if (wrapped) {
+        if (physical !== origin) physical.dispose();
+        physical = wrapped;
+        column = 0;
+      }
+    }
+  };
+  // At D the last output cell is already printed. Its exclusive end can
+  // equal the new width even when xterm clips the cursor one cell back.
+  let pending: IDisposable | undefined;
+  if (edge === "start") {
+    pending = term.onWriteParsed(() => {
+      if (physical.line !== buffer.baseY + buffer.cursorY || column !== buffer.cursorX)
+        followWrap();
+    });
+  }
+  const feed = term.onLineFeed(() => {
+    if (term.buffer.active.type !== "normal") return;
+    feed.dispose();
+    // A hard break in the same write arrives before onWriteParsed.
+    followWrap();
+    if (physical.isDisposed) return;
+    const next = buffer.baseY + buffer.cursorY;
+    const cells = cellsUntil(physical.line, next);
+    if (cells === undefined || cells < column) return;
+    const after = term.registerMarker(0);
+    if (after) tail = { after, cells: cells - column };
+  });
+  const reflow = () => {
+    if (origin.isDisposed) {
+      if (cols !== term.cols && tail) {
+        // Only the top logical line can have lost a prefix. Count back
+        // from its end, excluding the unused cells before wide glyphs.
+        const cells = cellsUntil(0, tail.after.line);
+        if (cells === undefined || cells < tail.cells) {
+          physical.dispose();
+          return;
+        }
+        offset = cells - tail.cells;
+      } else {
+        if (physical.isDisposed) return;
+        offset = offsetFrom(0);
+      }
+      // Row zero is now the start of the surviving fragment. Mark it
+      // before a wider reflow can merge away the physical row.
+      const remaining =
+        physical.line === 0 ? physical : term.registerMarker(-(buffer.baseY + buffer.cursorY));
+      if (!remaining) return;
+      origin = remaining;
+    }
+    if (cols === term.cols) return;
+    const cursor = buffer.baseY + buffer.cursorY;
+    cols = term.cols;
+    // Before the first glyph, xterm clips the insertion point to the
+    // last cell. A narrow glyph fits there and a wide one still wraps.
+    if (pending && physical.line === cursor && column >= cols) {
+      column = buffer.cursorX;
+      offset = offsetFrom(origin.line);
+      return;
+    }
+    // xterm clips the cursor's logical line in place. A wrapped command
+    // keeps its physical cell, but the prefix can lose cells before Enter.
+    if (!physical.isDisposed && physical !== origin && containsCursor(cursor)) {
+      offset = offsetFrom(origin.line);
+      return;
+    }
+    let line = origin.line;
+    column = offset;
+    while (column >= cols - 1 && buffer.getLine(line + 1)?.isWrapped) {
+      const cells = width(line);
+      if (column < cells) break;
+      column -= cells;
+      line += 1;
+    }
+    if (physical.line !== line) {
+      const next = line === origin.line ? origin : term.registerMarker(line - cursor);
+      if (!next) return;
+      if (physical !== origin) physical.dispose();
+      physical = next;
+    }
+  };
+  return {
+    reflow,
+    get line() {
+      return physical.line;
+    },
+    get column() {
+      return column;
+    },
+    get isDisposed() {
+      return origin.isDisposed && physical.isDisposed;
+    },
+    dispose() {
+      feed.dispose();
+      pending?.dispose();
+      tail?.after.dispose();
+      origin.dispose();
+      if (origin !== physical) physical.dispose();
+    },
+  };
+}
+
+const HEX_COLOUR = /^#[0-9a-f]{6}$/iu;
+
+/** The find's colours from the pane's tokens; `undefined` while it has none to read. */
+function findColours(element: HTMLElement | undefined): FindColours | undefined {
+  if (!element) return undefined;
+  const style = getComputedStyle(element);
+  const read = (name: string) => {
+    const value = style.getPropertyValue(name).trim();
+    return HEX_COLOUR.test(value) ? value : undefined;
+  };
+  const match = read("--terminal-find-match");
+  const active = read("--terminal-find-active");
+  const text = read("--terminal-foreground");
+  return match && active && text ? { match, active, text } : undefined;
 }
 
 function themeFrom(element: HTMLElement): ITheme {

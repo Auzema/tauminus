@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -62,7 +64,12 @@ interface PaneTreeProps {
   onSpace?: ((space: { width: number; height: number }) => void) | undefined;
   /** The folder of a pane's own project, which the paste question names. */
   projectOf?: ((paneId: PaneId) => string | undefined) | undefined;
+  /** A view over the panes, such as an open file, hides them all. */
+  covered?: boolean;
 }
+
+/** Whether a view covers the tab's panes: they keep running, out of sight. */
+const Covered = createContext(false);
 
 /** What a separator says it moves, by the direction of its split. */
 export const SEPARATOR_LABEL = {
@@ -91,6 +98,7 @@ export function PaneTree({
   shell,
   onSpace,
   projectOf,
+  covered = false,
 }: PaneTreeProps) {
   const split = tab.root.kind === "split";
   const filling = maximized && split ? tab.focused : undefined;
@@ -111,20 +119,22 @@ export function PaneTree({
       data-maximized={filling !== undefined}
       className="relative h-full w-full overflow-hidden"
     >
-      <Node
-        workspace={workspace}
-        tab={tab}
-        node={tab.root}
-        filling={filling}
-        onMaximize={onMaximize}
-        onClosePane={onClosePane}
-        shell={shell}
-        broadcast={broadcast}
-        onUnlockVault={onUnlockVault}
-        onReview={onReview}
-        onFixRuntime={onFixRuntime}
-        projectOf={projectOf}
-      />
+      <Covered value={covered}>
+        <Node
+          workspace={workspace}
+          tab={tab}
+          node={tab.root}
+          filling={filling}
+          onMaximize={onMaximize}
+          onClosePane={onClosePane}
+          shell={shell}
+          broadcast={broadcast}
+          onUnlockVault={onUnlockVault}
+          onReview={onReview}
+          onFixRuntime={onFixRuntime}
+          projectOf={projectOf}
+        />
+      </Covered>
       {filling !== undefined && (
         <HiddenMark
           workspace={workspace}
@@ -501,11 +511,18 @@ function TerminalPane({
     if (focused && !pane.current?.contains(document.activeElement)) controller?.focus();
   }, [focused, controller]);
 
+  const fills = filling === paneId;
+  const hidden = filling !== undefined && !fills;
+  const covered = useContext(Covered);
+  // Out of sight, under another pane that fills the tab or a view over them all.
+  const unseen = hidden || covered;
+  useEffect(() => {
+    controller?.setUnseen(unseen);
+  }, [controller, unseen]);
+
   if (!controller) {
     return null;
   }
-  const fills = filling === paneId;
-  const hidden = filling !== undefined && !fills;
   return (
     <section
       ref={pane}
