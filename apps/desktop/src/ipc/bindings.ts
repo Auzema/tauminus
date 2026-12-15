@@ -1881,7 +1881,9 @@ export type CsvRow = {
 
 export type DependencyActionView = "install" | "update";
 
-export type DependencyStatusView = "notInstalled" | "upToDate" | "updateAvailable" | "unsupported" | "unknown" | "checkFailed";
+export type DependencyStatusView = "notChecked" | "notInstalled" | "installed" | "upToDate" | "updateAvailable" | "unsupported" | "checkFailed" | 
+/**  Checked before an install was interrupted; its result now needs a new check. */
+"unconfirmed";
 
 export type DiffNoteSideSpec = "old" | "new";
 

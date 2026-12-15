@@ -375,12 +375,15 @@ pub(crate) enum DependencyActionView {
 #[derive(Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum DependencyStatusView {
+    NotChecked,
     NotInstalled,
+    Installed,
     UpToDate,
     UpdateAvailable,
     Unsupported,
-    Unknown,
     CheckFailed,
+    /// Checked before an install was interrupted; its result now needs a new check.
+    Unconfirmed,
 }
 
 #[derive(Serialize, Type)]
@@ -413,11 +416,12 @@ fn dependency_view(inventory: &tauminus_domain::preflight::HostInventory) -> Hos
             .map(|row| HostDependencyView {
                 id: row.id.to_owned(),
                 status: match row.status {
+                    S::NotChecked => DependencyStatusView::NotChecked,
                     S::NotInstalled => DependencyStatusView::NotInstalled,
+                    S::Installed => DependencyStatusView::Installed,
                     S::UpToDate => DependencyStatusView::UpToDate,
                     S::UpdateAvailable => DependencyStatusView::UpdateAvailable,
                     S::Unsupported => DependencyStatusView::Unsupported,
-                    S::Unknown => DependencyStatusView::Unknown,
                     S::CheckFailed => DependencyStatusView::CheckFailed,
                 },
                 version: row.version,
@@ -450,7 +454,7 @@ async fn dependency_result(
     if status.unknown_since_ms.is_some()
         && let Some(row) = view.rows.iter_mut().find(|row| row.id == "tmux")
     {
-        row.status = DependencyStatusView::Unknown;
+        row.status = DependencyStatusView::Unconfirmed;
         row.action = None;
         row.reason = Some("An interrupted install left this host's tmux version unconfirmed. Check the host again.".into());
     }

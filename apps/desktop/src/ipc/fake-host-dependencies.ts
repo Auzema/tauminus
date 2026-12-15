@@ -8,7 +8,7 @@ const fakeDependencyIds = ["tmux", "herdr", "claude", "codex", "opencode", "gemi
 function initial(id: string): HostDependencyView {
   return {
     id,
-    status: "unknown",
+    status: "notChecked",
     version: null,
     availableVersion: null,
     source: null,
@@ -28,11 +28,13 @@ export class FakeHostDependencies implements HostDependenciesClient {
   }
   async check(host: string | null): ReturnType<HostDependenciesClient["check"]> {
     const { rows } = await this.get(host);
+    // One check reads every row at once, as the backend's does.
+    const at = Date.now();
     const next = rows.map((row) =>
       Object.assign(
         {},
         row,
-        { checkedMs: Date.now() },
+        { checkedMs: at },
         row.id === "tmux" && row.version === null
           ? {
               status: "updateAvailable" as const,
@@ -40,16 +42,21 @@ export class FakeHostDependencies implements HostDependenciesClient {
               availableVersion: "3.4",
               source: "apt-get",
               permission: "Root or passwordless sudo",
-              compatibility: "Meets tmux 3.2 minimum.",
               action: "update" as const,
             }
-          : {},
+          : row.id === "claude" && row.version === null
+            ? { status: "installed" as const, version: "2.1.4", source: "npm" }
+            : row.status === "notChecked"
+              ? { status: "notInstalled" as const }
+              : {},
       ),
     );
     this.saved.set(host, next);
     return { rows: next };
   }
   verified(host: string | null, version: string) {
+    // The install's own check reads the whole host again.
+    const at = Date.now();
     this.saved.set(
       host,
       (this.saved.get(host) ?? fakeDependencyIds.map(initial)).map((row) =>
@@ -57,11 +64,11 @@ export class FakeHostDependencies implements HostDependenciesClient {
           ? Object.assign({}, row, {
               version,
               availableVersion: version,
-              checkedMs: Date.now(),
+              checkedMs: at,
               status: "upToDate" as const,
               action: null,
             })
-          : row,
+          : Object.assign({}, row, { checkedMs: at }),
       ),
     );
   }
