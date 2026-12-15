@@ -116,6 +116,7 @@ const IMPORTS = {
 const NO_TAB = "No tab is open";
 const NO_TERMINAL = "No terminal is open";
 const COVERED = "The open file covers the terminal";
+const CHAT_SHOWN = "This pane shows Chat";
 
 /** `undefined` when `have` is there, else the reason a command that needs it cannot run. */
 const missing = (have: unknown, what: string) =>
@@ -490,8 +491,14 @@ export function registerCommands(shell: Workbench): void {
     "Terminal & agents",
     ["search", "find", "match"],
     () => shell.activeController()?.openFind(),
-    // Not into a pane out of sight under the editor.
-    () => (shell.workAreaCovered() ? COVERED : needTerminal()),
+    () => {
+      // Not into a pane out of sight under the editor.
+      if (shell.workAreaCovered()) return COVERED;
+      // Chat replaces the terminal and its find bar until Raw CLI returns.
+      const tab = shell.workspace.activeTab;
+      if (tab && shell.chat.snapshot(tab.focused)?.view === "chat") return CHAT_SHOWN;
+      return needTerminal();
+    },
   );
   for (const [id, label, step] of [
     ["terminal.zoomIn", "Increase terminal font size", 1],

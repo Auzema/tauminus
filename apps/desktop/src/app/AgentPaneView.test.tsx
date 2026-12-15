@@ -194,6 +194,28 @@ it.each([
   ).toBe(false);
 });
 
+it("keeps Find in terminal out of a pane while it shows Chat", async () => {
+  const f = await fixture();
+  f.finish();
+  await f.view.getByRole("button", { name: "Chat", exact: true }).click();
+  await expect.element(f.view.getByText("Reply from the structured process.")).toBeVisible();
+  const controller = f.app.workspace.terminal(f.pane)!;
+  expect(f.app.workspace.activeTab?.focused).toBe(f.pane);
+  expect(f.app.commands.run("terminal.find")).toEqual({
+    status: "unavailable",
+    reason: "This pane shows Chat",
+  });
+  expect(controller.find.state.open).toBe(false);
+  await f.view.getByRole("button", { name: "Raw CLI", exact: true }).click();
+  await vi.waitUntil(
+    () =>
+      f.app.chat.snapshot(f.pane)?.view === "cli" && controller.terminal.textarea?.isConnected,
+  );
+  // The returned terminal opens without a find bar to take its keys.
+  expect(controller.find.state.open).toBe(false);
+  expect(f.app.commands.unavailableReason("terminal.find")).toBeUndefined();
+});
+
 async function refuseRawDuringReply(kind: "turnError" | "error", ordering: "before" | "after") {
   const f = await fixture();
   f.finish();
