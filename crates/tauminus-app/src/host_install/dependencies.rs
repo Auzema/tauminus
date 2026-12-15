@@ -450,6 +450,10 @@ impl HostInstalls {
         self.preflight.inventory_get(host).await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one check, step by step under one slot"
+    )]
     pub async fn check_dependencies(&self, host: &HostRef) -> Result<HostInventory, Refusal> {
         // Resolve the endpoint outside the slot lock. A newly offered plan which won
         // that race belongs to another review and must not be withdrawn.

@@ -15,7 +15,7 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
 use crate::ipc::{
-    ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
+    ChannelSink, CommandError, ErrorCode, GridSize, SessionExit, SessionHandle, TerminalFrame,
 };
 use crate::projects::{ProjectsState, invalid};
 
@@ -47,7 +47,7 @@ pub(crate) async fn session_open<R: tauri::Runtime>(
     size: GridSize,
     shell: Option<String>,
     folder: Option<String>,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
 ) -> Result<SessionHandle, CommandError> {
     let windows = app.state::<crate::windows_shells::WindowsShells>();
@@ -336,6 +336,58 @@ pub(crate) async fn session_resize(
     size: GridSize,
 ) -> Result<(), CommandError> {
     Ok(sessions.resize(id.into(), size.try_into()?).await?)
+}
+
+/// Returns current local control and its revision, then sends changes on the channel.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn session_watch_control(
+    sessions: State<'_, Arc<SessionManager>>,
+    id: SessionHandle,
+    on_change: Channel<(bool, u32, GridSize)>,
+) -> Result<(bool, u32, GridSize), CommandError> {
+    let mut changes = sessions.watch_local_control(id.into())?;
+    let view = |(local, revision, size): (bool, u32, TerminalSize)| {
+        (
+            local,
+            revision,
+            GridSize {
+                cols: size.cols(),
+                rows: size.rows(),
+            },
+        )
+    };
+    let current = view(*changes.borrow_and_update());
+    tauri::async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let next = view(*changes.borrow_and_update());
+            if on_change.send(next).is_err() {
+                break;
+            }
+        }
+    });
+    Ok(current)
+}
+
+/// Recover the screen on the original ordered output channel.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn session_recover_screen(
+    sessions: State<'_, Arc<SessionManager>>,
+    id: SessionHandle,
+) -> Result<(), CommandError> {
+    Ok(sessions.recover_local_screen(id.into()).await?)
+}
+
+/// Takes local control of the session if the displayed grant is still current.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn session_take_control(
+    sessions: State<'_, Arc<SessionManager>>,
+    id: SessionHandle,
+    revision: u32,
+) -> Result<(), CommandError> {
+    Ok(sessions.take_local_control_at(id.into(), revision)?)
 }
 
 /// Reports bytes the terminal view has finished parsing, for flow control.

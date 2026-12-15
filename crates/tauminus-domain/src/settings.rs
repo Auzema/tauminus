@@ -406,6 +406,18 @@ impl SettingsDoc {
     }
 }
 
+/// Settings that belong to the host itself (spec 22.2): a host's own value
+/// lives on that host and every device that connects to it reads the same
+/// one. It changes only while the host is connected. The App value stays on
+/// the device, as the value for hosts that hold none.
+pub const STORED_ON_HOST: &[&str] = &["agents.defaultRuntime"];
+
+/// Whether a host's own value of `id` is stored on the host. O(1).
+#[must_use]
+pub fn stored_on_host(id: &str) -> bool {
+    STORED_ON_HOST.contains(&id)
+}
+
 /// Ids that have a reader in the app.
 pub const READERS: &[&str] = &[
     "agents.defaultRuntime",
@@ -415,6 +427,7 @@ pub const READERS: &[&str] = &[
     "agents.geminiArgs",
     "agents.customArgs",
     "agents.customExecutable",
+    "agents.sleepAfter",
     "notify.input",
     "notify.completed",
     "notify.failed",
@@ -427,6 +440,7 @@ pub const READERS: &[&str] = &[
     "notify.quiet",
     "notify.mute",
     "appearance.theme",
+    "appearance.language",
     "appearance.uiFont",
     "appearance.uiSize",
     "appearance.density",
@@ -555,11 +569,34 @@ pub const BUILTIN: &[Definition] = &[
         device: false,
         sync: SyncPolicy::Local,
     },
+    // Spec 10-R10, off by default: minutes without interaction before a
+    // finished, resumable agent of this device is stopped. Opening its tab
+    // resumes the conversation. The processes belong to this device.
+    Definition {
+        id: "agents.sleepAfter",
+        group: "agents",
+        kind: Kind::Choice(&["off", "15", "30", "60"]),
+        default: DefaultValue::Text("off"),
+        apply: ApplyMode::Now,
+        host: false,
+        device: true,
+        sync: SyncPolicy::Local,
+    },
     Definition {
         id: "appearance.theme",
         group: "appearance",
         kind: Kind::Choice(&["system", "light", "dark"]),
         default: DefaultValue::Text("system"),
+        apply: ApplyMode::Now,
+        host: false,
+        device: false,
+        sync: SyncPolicy::Shared,
+    },
+    Definition {
+        id: "appearance.language",
+        group: "appearance",
+        kind: Kind::Choice(&["en", "vi"]),
+        default: DefaultValue::Text("en"),
         apply: ApplyMode::Now,
         host: false,
         device: false,
@@ -1211,6 +1248,18 @@ mod tests {
     }
 
     #[test]
+    fn settings_stored_on_the_host_are_per_host_and_shared_by_devices() {
+        let r = Registry::builtin();
+        for id in STORED_ON_HOST {
+            let def = r.get(id).unwrap();
+            assert!(def.host && !def.device, "{id}");
+            assert!(stored_on_host(id));
+        }
+        assert!(!stored_on_host("agents.claudeArgs"));
+        assert!(!stored_on_host("appearance.theme"));
+    }
+
+    #[test]
     fn repository_avatars_are_an_app_setting_that_defaults_on() {
         let r = Registry::builtin();
         let def = r.get("appearance.avatars").unwrap();
@@ -1244,6 +1293,17 @@ mod tests {
         assert_eq!(close.default.value(), Value::Text("tray".into()));
         let minimize = r.get("workspace.minimizeButton").unwrap();
         assert_eq!(minimize.default.value(), Value::Text("taskbar".into()));
+    }
+
+    #[test]
+    fn agent_sleep_is_off_by_default_and_belongs_to_this_device() {
+        let r = Registry::builtin();
+        let def = r.get("agents.sleepAfter").unwrap();
+        assert_eq!(def.kind, Kind::Choice(&["off", "15", "30", "60"]));
+        assert_eq!(def.default.value(), Value::Text("off".into()));
+        assert_eq!(def.apply, ApplyMode::Now);
+        assert!(def.device && !def.host);
+        assert!(READERS.contains(&def.id));
     }
 
     #[test]

@@ -139,6 +139,7 @@ fn spawn(
         socket,
         Arc::clone(&telnet),
         target.encoding,
+        size,
         input_rx,
         events_tx,
         Arc::clone(&close),
@@ -154,6 +155,7 @@ async fn run(
     socket: TcpStream,
     telnet: Arc<Mutex<Telnet>>,
     encoding: tauminus_domain::Encoding,
+    size: TerminalSize,
     input: mpsc::Receiver<TerminalInput>,
     events: mpsc::Sender<TerminalEvent>,
     close: Arc<Notify>,
@@ -161,8 +163,14 @@ async fn run(
     let (mut reader, writer) = socket.into_split();
     let (wire_tx, wire_rx) = Wire::new();
     let first = lock(&telnet).start();
-    let _ = wire_tx.send((first, None)).await;
-    let writing = tokio::spawn(write_wire(writer, wire_rx, Arc::clone(&wire_tx.queued)));
+    let _ = wire_tx.send((WireData::Bytes(first), None)).await;
+    let writing = tokio::spawn(write_wire(
+        writer,
+        wire_rx,
+        Arc::clone(&wire_tx.queued),
+        size,
+        events.clone(),
+    ));
     let typing = tokio::spawn(forward_input(
         Arc::clone(&telnet),
         input,
@@ -190,24 +198,24 @@ async fn run(
             }
             Ok(n) => n,
         };
-        let received = lock(&telnet).receive(&buffer[..n]);
-        if !received.reply.is_empty() {
+        let (data, reply) = WireData::receive(&telnet, &buffer[..n]);
+        if let Some(reply) = reply {
             // A server that never reads fills the queue; a close must still
             // get through.
             tokio::select! {
                 biased;
                 () = close.notified() => break,
-                sent = wire_tx.send((received.reply, None)) => {
+                sent = wire_tx.send((reply, None)) => {
                     if sent.is_err() {
                         break;
                     }
                 }
             }
         }
-        if received.data.is_empty() {
+        if data.is_empty() {
             continue;
         }
-        let shown = output.decode(&received.data, false);
+        let shown = output.decode(&data, false);
         tokio::select! {
             biased;
             () = close.notified() => break,
@@ -236,8 +244,66 @@ async fn run(
     let _ = events.send(end).await;
 }
 
-/// Bytes for the socket, with the delivery a managed write carries.
-type WireItem = (Vec<u8>, Option<InputDelivery>);
+enum WireData {
+    Bytes(Vec<u8>),
+    Resize(TerminalSize),
+    Negotiation {
+        reply: Vec<u8>,
+        naws: Vec<(usize, bool)>,
+    },
+}
+
+struct WireWindow {
+    size: TerminalSize,
+    enabled: bool,
+}
+
+impl WireData {
+    fn receive(protocol: &Arc<Mutex<Telnet>>, input: &[u8]) -> (Vec<u8>, Option<Self>) {
+        let mut naws = Vec::new();
+        let out = lock(protocol).receive_with_naws(input, &mut |enabled, _, reply| {
+            naws.push((reply.len(), enabled));
+        });
+        let reply = if naws.is_empty() {
+            (!out.reply.is_empty()).then_some(Self::Bytes(out.reply))
+        } else {
+            Some(Self::Negotiation {
+                reply: out.reply,
+                naws,
+            })
+        };
+        (out.data, reply)
+    }
+
+    fn bytes(self, window: &mut WireWindow) -> Vec<u8> {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Resize(size) => {
+                let mut bytes = Vec::new();
+                if window.enabled {
+                    Telnet::push_size(size, &mut bytes);
+                }
+                bytes
+            }
+            Self::Negotiation { reply, naws } => {
+                let mut bytes = Vec::new();
+                let mut start = 0;
+                for (offset, enabled) in naws {
+                    bytes.extend_from_slice(&reply[start..offset]);
+                    window.enabled = enabled;
+                    if enabled {
+                        Telnet::push_size(window.size, &mut bytes);
+                    }
+                    start = offset;
+                }
+                bytes.extend_from_slice(&reply[start..]);
+                bytes
+            }
+        }
+    }
+}
+
+type WireItem = (WireData, Option<InputDelivery>);
 
 /// The queue toward the socket writer. `queued` counts items sent and not
 /// yet finished by the writer, so an interrupt can tell an idle socket from
@@ -310,32 +376,69 @@ async fn write_wire<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut wire: mpsc::Receiver<WireItem>,
     queued: Arc<AtomicUsize>,
+    size: TerminalSize,
+    events: mpsc::Sender<TerminalEvent>,
 ) {
-    while let Some((bytes, delivery)) = wire.recv().await {
+    let mut window = WireWindow {
+        size,
+        enabled: false,
+    };
+    while let Some((data, delivery)) = wire.recv().await {
         // The item counts as queued until it has left or been dropped.
         let _done = Counted(Some(&queued));
+        let resize = match &data {
+            WireData::Resize(size) => Some(*size),
+            _ => None,
+        };
+        let bytes = data.bytes(&mut window);
         let mut rest = bytes.as_slice();
-        if let Some(delivery) = delivery.as_ref().filter(|d| d.is_conditional()) {
+        if let Some(guard) = delivery
+            .as_ref()
+            .filter(|d| d.is_conditional() || d.is_controller())
+        {
             if rest.is_empty() {
-                delivery.begin();
-                delivery.finished();
+                let accepted = guard.poll_start(
+                    || {
+                        if let Some(size) = resize {
+                            window.size = size;
+                        }
+                        std::task::Poll::Ready(())
+                    },
+                    |()| true,
+                );
+                guard.finished();
+                if matches!(accepted, std::task::Poll::Ready(Some(())))
+                    && let Some(size) = resize
+                    && events.send(TerminalEvent::Resized(size)).await.is_err()
+                {
+                    return;
+                }
                 continue;
             }
-            // The decision is made when the socket takes the first bytes,
-            // which is the most it will take now; a socket that takes none
-            // now is a busy refusal. Bytes it took are sent.
-            let first = std::future::poll_fn(|cx| {
-                delivery.poll_start(
-                    || std::pin::Pin::new(&mut writer).poll_write(cx, rest),
+            let first = guard
+                .start_when_ready(
+                    |cx| {
+                        std::pin::Pin::new(&mut writer)
+                            .poll_write(cx, rest)
+                            .map(|result| {
+                                if matches!(result, Ok(n) if n > 0)
+                                    && let Some(size) = resize
+                                {
+                                    window.size = size;
+                                }
+                                result
+                            })
+                    },
                     |written| matches!(written, Ok(n) if *n > 0),
                 )
-            })
-            .await;
+                .await;
             match first {
                 None => continue,
                 Some(Ok(0) | Err(_)) => return,
                 Some(Ok(written)) => rest = &rest[written..],
             }
+        } else if let Some(size) = resize {
+            window.size = size;
         }
         if writer.write_all(rest).await.is_err() {
             if let Some(delivery) = &delivery {
@@ -345,6 +448,11 @@ async fn write_wire<W: AsyncWrite + Unpin>(
         }
         if let Some(delivery) = &delivery {
             delivery.finished();
+        }
+        if let Some(size) = resize
+            && events.send(TerminalEvent::Resized(size)).await.is_err()
+        {
+            return;
         }
     }
     let _ = writer.shutdown().await;
@@ -367,15 +475,20 @@ async fn forward_input(
             }
             TerminalInput::Data(bytes) => lock(&telnet).send(&bytes),
             TerminalInput::SecretBytes(bytes) => lock(&telnet).send(&bytes),
-            TerminalInput::Resize(size) => lock(&telnet).resize(size),
+            TerminalInput::Resize(size) => {
+                if wire.send((WireData::Resize(size), delivery)).await.is_err() {
+                    return;
+                }
+                continue;
+            }
         };
         if bytes.is_empty() && delivery.is_none() {
             continue;
         }
         let sent = if delivery.as_ref().is_some_and(InputDelivery::is_conditional) {
-            wire.send_alone((bytes, delivery))
+            wire.send_alone((WireData::Bytes(bytes), delivery))
         } else {
-            wire.send((bytes, delivery)).await
+            wire.send((WireData::Bytes(bytes), delivery)).await
         };
         if sent.is_err() {
             return;
@@ -399,6 +512,86 @@ mod tests {
         Zero,
         Full,
         Open,
+    }
+
+    #[tokio::test]
+    async fn naws_reenable_reports_one_admitted_size_in_wire_order() {
+        let initial = TerminalSize::new(80, 24).unwrap();
+        let protocol = Arc::new(Mutex::new(Telnet::new("xterm", initial)));
+        lock(&protocol).start();
+        let (wire, rx) = Wire::new();
+        let (_, enable) = WireData::receive(&protocol, &[255, 253, 31]);
+        wire.send((enable.unwrap(), None)).await.unwrap();
+        let (_, disable) = WireData::receive(&protocol, &[255, 254, 31]);
+        wire.send((disable.unwrap(), None)).await.unwrap();
+        let (_, reenable) = WireData::receive(&protocol, &[255, 253, 31]);
+        let accepted = TerminalSize::new(99, 33).unwrap();
+        wire.send((WireData::Resize(accepted), None)).await.unwrap();
+        let revoked = InputDelivery::controller_for_test(|_| false);
+        wire.send((WireData::Resize(TerminalSize::default()), Some(revoked)))
+            .await
+            .unwrap();
+        wire.send((reenable.unwrap(), None)).await.unwrap();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let count = Arc::clone(&wire.queued);
+        drop(wire);
+        let (events, mut marks) = mpsc::channel(8);
+        write_wire(
+            FakeSocket(Socket::Open, Arc::clone(&written)),
+            rx,
+            count,
+            initial,
+            events,
+        )
+        .await;
+        assert!(matches!(marks.try_recv(), Ok(TerminalEvent::Resized(size)) if size == accepted));
+        assert!(marks.try_recv().is_err());
+        assert_eq!(
+            *written.lock().unwrap(),
+            [
+                255, 250, 31, 0, 80, 0, 24, 255, 240, 255, 252, 31, 255, 251, 31, 255, 250, 31, 0,
+                99, 0, 33, 255, 240,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_full_telnet_socket_rechecks_rights_before_its_first_peer_byte() {
+        let (mut tx, mut reader) = tokio::io::duplex(1);
+        tx.write_all(b"x").await.unwrap();
+        let (wire, rx) = Wire::new();
+        let live = Arc::new(Mutex::new(true));
+        let checked = Arc::new(Notify::new());
+        let rights = Arc::clone(&live);
+        let first_poll = Arc::clone(&checked);
+        let guard = InputDelivery::controller_for_test(move |effect| {
+            let live = rights.lock().unwrap();
+            if *live {
+                effect();
+                first_poll.notify_one();
+            }
+            *live
+        });
+        wire.send((WireData::Bytes(b"peer".to_vec()), Some(guard)))
+            .await
+            .unwrap();
+        wire.send((WireData::Bytes(b"local".to_vec()), None))
+            .await
+            .unwrap();
+        let writing = tokio::spawn(write_wire(
+            tx,
+            rx,
+            Arc::clone(&wire.queued),
+            TerminalSize::default(),
+            mpsc::channel(1).0,
+        ));
+        drop(wire);
+        checked.notified().await;
+        *live.lock().unwrap() = false;
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).await.unwrap();
+        writing.await.unwrap();
+        assert_eq!(got, b"xlocal");
     }
 
     struct FakeSocket(Socket, Arc<Mutex<Vec<u8>>>);
@@ -443,8 +636,11 @@ mod tests {
             FakeSocket(socket, Arc::clone(&written)),
             rx,
             Arc::clone(&wire.queued),
+            TerminalSize::default(),
+            mpsc::channel(1).0,
         ));
-        wire.send_alone((b"ls\r".to_vec(), Some(delivery))).unwrap();
+        wire.send_alone((WireData::Bytes(b"ls\r".to_vec()), Some(delivery)))
+            .unwrap();
         drop(wire);
         let _ = writing.await;
         let seen = outcome.try_recv().ok();
@@ -492,12 +688,21 @@ mod tests {
     #[tokio::test]
     async fn a_conditional_write_behind_queued_bytes_is_busy_and_never_queued() {
         let (wire, mut rx) = Wire::new();
-        wire.send((b"reply".to_vec(), None)).await.unwrap();
+        wire.send((WireData::Bytes(b"reply".to_vec()), None))
+            .await
+            .unwrap();
         let (delivery, outcome) = InputDelivery::for_test(false, || true);
-        wire.send_alone((b"ls\r".to_vec(), Some(delivery))).unwrap();
+        wire.send_alone((WireData::Bytes(b"ls\r".to_vec()), Some(delivery)))
+            .unwrap();
         assert_eq!(outcome.try_recv(), Ok(TestOutcome::Busy));
         assert_eq!(
-            rx.recv().await.map(|(bytes, _)| bytes),
+            rx.recv()
+                .await
+                .and_then(|(data, _)| if let WireData::Bytes(bytes) = data {
+                    Some(bytes)
+                } else {
+                    None
+                }),
             Some(b"reply".to_vec())
         );
         assert!(rx.try_recv().is_err(), "the interrupt was not queued");
@@ -507,9 +712,16 @@ mod tests {
     async fn an_interrupt_on_an_idle_wire_is_queued() {
         let (wire, mut rx) = Wire::new();
         let (delivery, _outcome) = InputDelivery::for_test(true, || true);
-        wire.send_alone((b"\x03".to_vec(), Some(delivery))).unwrap();
+        wire.send_alone((WireData::Bytes(b"\x03".to_vec()), Some(delivery)))
+            .unwrap();
         assert_eq!(
-            rx.recv().await.map(|(bytes, _)| bytes),
+            rx.recv()
+                .await
+                .and_then(|(data, _)| if let WireData::Bytes(bytes) = data {
+                    Some(bytes)
+                } else {
+                    None
+                }),
             Some(b"\x03".to_vec())
         );
     }
@@ -518,9 +730,11 @@ mod tests {
     async fn a_cancelled_send_gives_back_its_place() {
         let (wire, _rx) = Wire::new();
         for _ in 0..WIRE_QUEUE {
-            wire.send((b"x".to_vec(), None)).await.unwrap();
+            wire.send((WireData::Bytes(b"x".to_vec()), None))
+                .await
+                .unwrap();
         }
-        let blocked = wire.send((b"y".to_vec(), None));
+        let blocked = wire.send((WireData::Bytes(b"y".to_vec()), None));
         assert!(
             tokio::time::timeout(Duration::from_millis(10), blocked)
                 .await

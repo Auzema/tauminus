@@ -11,7 +11,7 @@ use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::ipc::{
-    ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
+    ChannelSink, CommandError, ErrorCode, GridSize, SessionExit, SessionHandle, TerminalFrame,
 };
 use crate::ssh::{PromptBroker, PromptRequest, login, prompter};
 
@@ -52,7 +52,7 @@ pub(crate) async fn mosh_connect(
     gate: State<'_, crate::sync::Gate>,
     id: String,
     size: GridSize,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
     on_prompt: Channel<PromptRequest>,
 ) -> Result<SessionHandle, CommandError> {

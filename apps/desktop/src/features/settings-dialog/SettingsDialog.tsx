@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { LanguageContext, uiText } from "@/app/language.ts";
+import { translatedCatalog } from "./catalog-language.ts";
+import { useContext } from "react";
 import { ManagedServiceSettings } from "./ManagedServiceSettings.tsx";
 import { AboutDiagnostics } from "./AboutDiagnostics.tsx";
 import { AppearancePreview } from "./AppearancePreview.tsx";
@@ -199,10 +202,6 @@ export function SettingsDialog({
   restartImpact,
   onWatchRestartImpact,
 }: SettingsDialogProps) {
-  const catalog = useMemo(
-    () => catalogForTray(baseCatalog, trayAvailable),
-    [baseCatalog, trayAvailable],
-  );
   const [compact, setCompact] = useState(false);
   const [showGroup, setShowGroup] = useState(initialGroup !== undefined);
   const groupNav = useRef<HTMLElement>(null);
@@ -223,6 +222,12 @@ export function SettingsDialog({
   const leave = useRef<((then: () => void) => void) | null>(null);
   // The list on screen is the one read for the scope on screen; a late answer for another scope is ignored.
   const views = loaded && loaded.host === hostId ? loaded.list : undefined;
+  const inheritedLanguage = useContext(LanguageContext);
+  const language = views ? readAppearance(views).language : inheritedLanguage;
+  const t = (label: string) => uiText(language, label);
+  const catalog = useMemo(() => {
+    return catalogForTray(translatedCatalog(baseCatalog, language), trayAvailable);
+  }, [baseCatalog, trayAvailable, language]);
   const loadError = failed && failed.host === hostId ? failed.why : undefined;
   const askKey = `${hostId ?? ""}\u0000${group}`;
   const asking = askingFor === askKey;
@@ -639,7 +644,9 @@ export function SettingsDialog({
       (list) => {
         if (!resetApplied(list, g, forHost)) {
           // The store answered Busy and did not take it: report what it holds, keep the drafts.
-          setStatus(`Could not reset ${groupLabel(g)}. The store was busy and did not apply it.`);
+          setStatus(
+            `Could not reset ${t(groupLabel(g))}. The store was busy and did not apply it.`,
+          );
           return;
         }
         setPending((now) => {
@@ -650,11 +657,11 @@ export function SettingsDialog({
         });
         setStatus(
           forHost === undefined
-            ? `${groupLabel(g)} reset to defaults. Host overrides kept.`
-            : `${groupLabel(g)} on ${host?.name ?? "this host"} uses the App values again.`,
+            ? `${t(groupLabel(g))} reset to defaults. Host overrides kept.`
+            : `${t(groupLabel(g))} on ${host?.name ?? "this host"} uses the App values again.`,
         );
       },
-      (error: unknown) => setStatus(`Could not reset ${groupLabel(g)}. ${message(error)}`),
+      (error: unknown) => setStatus(`Could not reset ${t(groupLabel(g))}. ${message(error)}`),
     );
   };
 
@@ -737,7 +744,7 @@ export function SettingsDialog({
           <div className="tm-set-page">
             <div className="tm-set-head">
               <div>
-                <h2>{groupLabel(group)}</h2>
+                <h2>{t(groupLabel(group))}</h2>
               </div>
             </div>
             <div className="tm-set-note">
@@ -768,10 +775,10 @@ export function SettingsDialog({
       return (
         <div className="tm-set-results">
           {groups.map((g) => (
-            <section key={g} aria-label={groupLabel(g)}>
+            <section key={g} aria-label={t(groupLabel(g))}>
               <h3 className="tm-set-gh">
                 <button type="button" className="tm-set-link" onClick={() => goto(g)}>
-                  {groupLabel(g)}
+                  {t(groupLabel(g))}
                 </button>
               </h3>
               <div className="tm-set-rows">
@@ -798,23 +805,23 @@ export function SettingsDialog({
     const n = changedIn(group);
     const what =
       hostId === undefined
-        ? `Reset ${groupLabel(group)} to defaults`
-        : `Remove ${n} ${host?.name ?? "host"} ${n === 1 ? "override" : "overrides"} in ${groupLabel(group)}`;
+        ? `Reset ${t(groupLabel(group))} to defaults`
+        : `Remove ${n} ${host?.name ?? "host"} ${n === 1 ? "override" : "overrides"} in ${t(groupLabel(group))}`;
     return (
       <div className="tm-set-page">
         <div className="tm-set-head">
           <div>
-            <h2>{groupLabel(group)}</h2>
+            <h2>{t(groupLabel(group))}</h2>
             <p>
               {hostScope
                 ? // A page whose settings are all app-wide has nothing inherited: it says so below.
                   `Host scope for ${hostScope.name}.${listed.length > 0 ? " Values marked Inherited come from the app." : ""}`
-                : "App scope. Hosts inherit these values unless overridden."}
+                : t("App scope. Hosts inherit these values unless they override them.")}
             </p>
           </div>
           {all.length > 0 && listed.length > 0 ? (
             asking ? (
-              <fieldset className="tm-set-confirm" aria-label="Confirm reset">
+              <fieldset className="tm-set-confirm" aria-label={t("Confirm reset")}>
                 <span>{what}?</span>
                 <Button
                   size="sm"
@@ -822,7 +829,7 @@ export function SettingsDialog({
                   onKeyDown={cancelResetOnEscape}
                   onClick={() => setAsking(false)}
                 >
-                  Cancel
+                  {t("Cancel")}
                 </Button>
                 <Button
                   size="sm"
@@ -830,7 +837,7 @@ export function SettingsDialog({
                   onKeyDown={cancelResetOnEscape}
                   onClick={() => resetGroup(group)}
                 >
-                  Reset
+                  {t("Reset")}
                 </Button>
               </fieldset>
             ) : (
@@ -841,10 +848,10 @@ export function SettingsDialog({
                 ref={resetButton}
                 icon={<Undo />}
                 disabled={n === 0}
-                {...(n === 0 ? { reason: "Nothing changed in this group" } : {})}
+                {...(n === 0 ? { reason: t("Nothing changed in this group") } : {})}
                 onClick={() => setAsking(true)}
               >
-                {hostId === undefined ? "Reset group" : "Reset overrides"}
+                {t(hostId === undefined ? "Reset group" : "Reset overrides")}
               </Button>
             )
           ) : null}
@@ -875,7 +882,7 @@ export function SettingsDialog({
         !(group === "updates" && (updates || dependencies)) ? (
           <p className="tm-set-note">
             {meta?.fills
-              ? `${groupLabel(group)} settings arrive with milestone ${meta.fills}.`
+              ? `${t(groupLabel(group))} settings arrive with milestone ${meta.fills}.`
               : "Nothing to set here yet."}
           </p>
         ) : all.length === 0 ? null : listed.length === 0 ? (
@@ -883,7 +890,7 @@ export function SettingsDialog({
             <p>
               {showHighlights
                 ? "Other Notifications settings are app-wide."
-                : `${groupLabel(group)} settings are app-wide.`}{" "}
+                : `${t(groupLabel(group))} settings are app-wide.`}{" "}
               Switch to App scope to change them.
             </p>
             {switchToApp}
@@ -1013,11 +1020,11 @@ export function SettingsDialog({
     );
   };
 
-  return (
+  const dialog = (
     <Dialog
       size="lg"
-      title="Settings"
-      backLabel={backToMore && !showGroup && !searching ? "Back to More" : "Back"}
+      title={t("Settings")}
+      backLabel={t(backToMore && !showGroup && !searching ? "Back to More" : "Back")}
       className="tm-settings"
       dirty={dirty || highlightDirty}
       leaveRef={leave}
@@ -1060,10 +1067,10 @@ export function SettingsDialog({
                     setPending({});
                   }}
                 >
-                  Discard
+                  {t("Discard")}
                 </Button>
                 <Button variant="primary" busy={applying} onClick={() => void applyAll()}>
-                  Apply
+                  {t("Apply")}
                 </Button>
               </>
             ) : null}
@@ -1077,20 +1084,20 @@ export function SettingsDialog({
             className="tm-set-scope"
             data-tip={
               hostId === undefined
-                ? "App scope. Hosts inherit these values unless they override them."
+                ? t("App scope. Hosts inherit these values unless they override them.")
                 : "Host scope. Rows marked Inherited use the App value."
             }
           >
-            <span>Scope</span>
+            <span>{t("Scope")}</span>
             <Select
-              aria-label="Settings scope"
+              aria-label={t("Settings scope")}
               value={hostId ?? ""}
               onChange={(v) => {
                 setGone(undefined);
                 setHostId(v === "" ? undefined : v);
               }}
               options={[
-                { value: "", label: "App: This computer and synced devices" },
+                { value: "", label: t("App: This computer and synced devices") },
                 ...hosts.map((h) => ({ value: h.id, label: `Host: ${h.name}` })),
               ]}
             />
@@ -1099,15 +1106,15 @@ export function SettingsDialog({
             <Search aria-hidden="true" />
             <TextInput
               type="search"
-              aria-label="Search all settings"
-              placeholder="Search settings…"
+              aria-label={t("Search all settings")}
+              placeholder={t("Search settings") + "…"}
               data-autofocus
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
           </span>
         </div>
-        <nav ref={groupNav} className="tm-set-nav" aria-label="Settings groups">
+        <nav ref={groupNav} className="tm-set-nav" aria-label={t("Settings groups")}>
           {GROUPS.map((g) => {
             const n = views ? changedIn(g.id) : 0;
             const here = !searching && group === g.id;
@@ -1119,7 +1126,7 @@ export function SettingsDialog({
                 data-on={here || undefined}
                 onClick={() => goto(g.id)}
               >
-                <span className="tm-set-trunc">{g.label}</span>
+                <span className="tm-set-trunc">{t(g.label)}</span>
                 {n > 0 ? (
                   <span
                     className="tm-set-count"
@@ -1149,4 +1156,5 @@ export function SettingsDialog({
       </div>
     </Dialog>
   );
+  return <LanguageContext value={language}>{dialog}</LanguageContext>;
 }

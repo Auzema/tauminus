@@ -683,7 +683,7 @@ impl TmuxSessions {
         )
         .await?;
         let session = self.sessions.attach(
-            slot,
+            slot.with_size(request.size),
             confirmed.stream,
             sink,
             SessionMeta {
@@ -940,7 +940,7 @@ pub(super) async fn confirm_client(
                 }
             }
             // Not sent before the acknowledgement; the client's own is below.
-            Some(TerminalEvent::Drawn) => {}
+            Some(TerminalEvent::Drawn | TerminalEvent::Resized(_)) => {}
             // The link dropped, which is not the person cancelling.
             Some(TerminalEvent::Lost) => {
                 return Err(TmuxError::CheckFailed(

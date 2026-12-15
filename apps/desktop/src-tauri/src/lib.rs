@@ -131,6 +131,9 @@ macro_rules! registered_commands {
             zmodem::zmodem_reveal,
             commands::session_write_bytes,
             commands::session_resize,
+            commands::session_watch_control,
+            commands::session_recover_screen,
+            commands::session_take_control,
             commands::session_acknowledge,
             commands::session_close,
             commands::session_foreground,
@@ -703,6 +706,7 @@ impl tauminus_app::ports::HostFs for LocalOnlyHostFs {
 /// The state of every command that needs the saved hosts, when they could not
 /// be read: this computer only, and the reason for the rest.
 fn manage_projects_unavailable<R: tauri::Runtime>(app: &tauri::App<R>, reason: &str) {
+    app.manage(settings::HostStored(None));
     app.manage(inspector::GitState(None));
     app.manage(projects::ProjectLogins(None));
     app.manage(preflight::PreflightState(None, None));
@@ -793,6 +797,12 @@ fn manage_projects<R: tauri::Runtime>(
         local: Arc::new(LocalHost::new()),
         saved: Arc::clone(&saved),
     });
+    // Settings stored on a saved host travel over its open connection only.
+    app.manage(settings::HostStored(Some(Arc::new(
+        tauminus_app::host_settings::HostSettings::new(
+            Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>
+        ),
+    ))));
     let git = Arc::new(tauminus_app::GitChanges::new(
         Arc::clone(&access) as Arc<dyn tauminus_app::ports::HostExec>
     ));

@@ -61,6 +61,7 @@ import { WindowLifecycle } from "@/features/lifecycle/window-controller.ts";
 import { DiffNoteDelivery } from "@/features/inspector/diff-note-delivery.ts";
 import { InspectorRequests } from "@/features/inspector/inspector-requests.ts";
 import { AgentActivityController } from "@/features/agents/activity-controller.ts";
+import { AgentSleep } from "@/features/agents/agent-sleep.ts";
 import { createWorkspace } from "@/features/workspace/create-workspace.ts";
 import { AgentContext } from "@/features/agents/agent-context.ts";
 import { SerialPicker } from "@/features/serial/picker.ts";
@@ -87,6 +88,8 @@ export class Workbench {
   readonly windowLayout: WindowLayout;
   readonly windowLifecycle: WindowLifecycle;
   readonly agentActivity: AgentActivityController;
+  /** Stops finished agents off screen after the chosen time (spec 10-R10). */
+  readonly agentSleep: AgentSleep;
   readonly agentContext: AgentContext;
   readonly serialPicker: SerialPicker;
 
@@ -101,6 +104,7 @@ export class Workbench {
     this.windowLayout = new WindowLayout(this, options);
     this.windowLifecycle = new WindowLifecycle(this);
     this.agentActivity = new AgentActivityController(this);
+    this.agentSleep = new AgentSleep(this);
     this.agentContext = new AgentContext(this);
     this.serialPicker = new SerialPicker();
     this.platform = detectPlatform(options.userAgent);
@@ -295,6 +299,7 @@ export class Workbench {
     });
     this.tabs.watchSelection();
     this.savedWorkspaces.watchStart();
+    this.agentSleep.watch();
     registerCommands(this);
   }
 
@@ -499,6 +504,7 @@ export class Workbench {
     this.#stopHostSystems();
     this.inventory?.dispose();
     this.agentActivity.dispose();
+    this.agentSleep.dispose();
     this.agentSessions?.dispose();
     this.tabNames.dispose();
     this.workspace.dispose();

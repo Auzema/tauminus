@@ -877,7 +877,9 @@ runtime reports):
   finished and saw no interaction for a time the user sets, when the agent can
   be resumed. Opening the tab again resumes the conversation. Never applied to
   a session on screen, in Needs input, or controlled from another device.
-  Deferred to #810.
+  The setting offers Off, 15 minutes, 30 minutes and 1 hour on this device.
+  It stops plain agents only, whose process belongs to this device; tmux and
+  Herdr agents keep running on their host.
 - **The three window buttons mean different things:**
   - **Minimize** goes to the taskbar (or the tray, by setting).
   - **Close** goes to the tray by default; it can be set to quit with a
@@ -1341,7 +1343,12 @@ runtime reports):
 - **Stored on the host:** some settings belong to the host itself (the
   default runtime, overridden agent screen rules) and are shared by every
   device that connects to it. Settings says which ones are stored on the host,
-  and they can be changed only while the host is connected. Deferred to #810.
+  and they can be changed only while the host is connected. The default
+  runtime is stored on the host; screen-rule overrides wait for their editor
+  (#986). A device that kept its own value for a host before this change
+  moves it to the host the first time it reads a host that has never held
+  the setting, unless another device stored a value or a removal there
+  first. A value removed on the host is cleared on every device.
 - Settings shows where each value comes from and which settings apply to the
   whole app or to one device. A font missing on a device uses its fallback and
   says so.

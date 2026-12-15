@@ -14,6 +14,7 @@ import type { PreflightClient } from "@/ipc/index.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 
 import { SettingsController, SettingsMount } from "./controller.tsx";
+import { SettingsHub } from "./hub.ts";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 
 const HOSTS = [
@@ -79,6 +80,43 @@ function rowButton(label: string, text: string): HTMLElement {
 function dialogs(): number {
   return document.querySelectorAll('[role="dialog"]').length;
 }
+
+it("changes the interface language and restores it in a new settings client", async () => {
+  const client = fakeSettings(sessionStorage);
+  const screen = await render(
+    <SettingsDialog client={client} hosts={HOSTS} onClose={() => undefined} />,
+  );
+  try {
+    await screen.getByRole("button", { name: "Interface language" }).click();
+    await screen.getByRole("option", { name: /Tiếng Việt/ }).click();
+    await expect.element(screen.getByRole("dialog", { name: "Cài đặt" })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Giao diện" })).toBeVisible();
+    await screen.getByRole("searchbox", { name: "Tìm trong tất cả cài đặt" }).fill("ngôn ngữ");
+    await expect.element(screen.getByRole("button", { name: "Ngôn ngữ giao diện" })).toBeVisible();
+    await expect.poll(() => value(client, "appearance.language")).toBe("vi");
+    await screen.unmount();
+
+    document.documentElement.lang = "en";
+    const newClient = fakeSettings(sessionStorage);
+    const hub = new SettingsHub(newClient, document.documentElement, () => {});
+    await hub.load();
+    expect(document.documentElement.lang).toBe("vi");
+    const reopened = await render(
+      <SettingsDialog client={newClient} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await expect.element(reopened.getByRole("dialog", { name: "Cài đặt" })).toBeVisible();
+    expect(document.documentElement.lang).toBe("vi");
+    await reopened.getByRole("button", { name: "Ngôn ngữ giao diện" }).click();
+    await reopened.getByRole("option", { name: "English" }).click();
+    await expect
+      .element(reopened.getByRole("heading", { name: "Appearance & preferences" }))
+      .toBeVisible();
+    expect(document.documentElement.lang).toBe("en");
+  } finally {
+    await client.resetGroup("appearance");
+    document.documentElement.lang = "en";
+  }
+});
 
 /** A dialog that goes away when closed, over a store that logs the id of each write. */
 async function closable(group?: "history" | "files") {

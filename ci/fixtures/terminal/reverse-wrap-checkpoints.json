@@ -1,0 +1,38 @@
+{
+  "cols": 6,
+  "rows": 4,
+  "stages": [
+    {
+      "output": "SECRET\r\u001b[2K\u001b[?45habcdefG\r",
+      "checkpoint": "abcdefG\r\n\u001b[0m\u001b[2;1H\u001b[0m\u001b[?45h"
+    },
+    {
+      "output": "\b!",
+      "checkpoint": "abcdef\r\nG\r\n\u001b[0m\u001b[1;6H\u001b[0m\u001b[?45h!"
+    },
+    {
+      "output": "\b?\u001b[?45l",
+      "checkpoint": "abcde?\r\nG\r\n\u001b[0m\u001b[1;7H\u001b[0m?\u001b[0m"
+    },
+    {
+      "output": "\u001bc\u001b[?45habcde界\r",
+      "checkpoint": "abcde 界\r\n\u001b[1;6H\u001b[1X\u001b[0m\u001b[2;1H\u001b[0m\u001b[?45h"
+    },
+    {
+      "output": "\b#",
+      "checkpoint": "abcde\r\n界\r\n\u001b[0m\u001b[1;5H\u001b[0m\u001b[?45h#"
+    },
+    {
+      "output": "\u001bc\u001b[?45habcde G\r",
+      "checkpoint": "abcde G\r\n\u001b[0m\u001b[2;1H\u001b[0m\u001b[?45h"
+    },
+    {
+      "output": "\b#",
+      "checkpoint": "abcde \r\nG\r\n\u001b[0m\u001b[1;6H\u001b[0m\u001b[?45h#"
+    },
+    {
+      "output": "\u001bc\u001b[?45habcdefG\r\u001b[1X",
+      "checkpoint": "abcdef \r\u001b[1X\r\n\u001b[0m\u001b[2;1H\u001b[0m\u001b[?45h"
+    }
+  ]
+}

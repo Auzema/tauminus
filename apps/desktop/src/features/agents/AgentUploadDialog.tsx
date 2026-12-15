@@ -99,7 +99,12 @@ export function AgentUploadDialog({
         if (
           current?.host !== destination.host ||
           current.path !== destination.root ||
-          shell.workspace.terminal(target.paneId)?.sessionId !== target.sessionId
+          !shell.diffNotes
+            .targets(project)
+            .some(
+              (candidate) =>
+                candidate.paneId === target.paneId && candidate.sessionId === target.sessionId,
+            )
         )
           throw new Error("The selected host, project or agent changed.");
         const upload = await files.uploadForAgent(project, destination.host);

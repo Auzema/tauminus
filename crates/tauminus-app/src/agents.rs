@@ -4136,6 +4136,18 @@ impl<S> StreamSink<S> {
 }
 
 impl<S: OutputSink> OutputSink for StreamSink<S> {
+    fn send_screen(&self, snapshot: crate::ScreenSnapshot) -> bool {
+        self.inner.send_screen(snapshot)
+    }
+
+    fn send_gap(&self) {
+        self.inner.send_gap();
+    }
+
+    fn send_grid(&self, size: TerminalSize) {
+        self.inner.send_grid(size);
+    }
+
     fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
         let sent = self.inner.send_output(batch);
         if sent.is_err() {

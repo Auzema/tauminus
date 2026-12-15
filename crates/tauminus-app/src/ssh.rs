@@ -97,13 +97,14 @@ impl SshSessions {
         target: &SshTarget,
         sink: impl OutputSink,
         host: SavedHost,
+        size: TerminalSize,
         agent: bool,
         connect: impl Future<Output = Result<TerminalStream, ConnectError>>,
     ) -> Result<SessionId, SshOpenError> {
         let slot = self.sessions.reserve()?;
         let stream = connect.await?;
         Ok(self.sessions.attach(
-            slot,
+            slot.with_size(size),
             stream,
             sink,
             SessionMeta {
@@ -128,7 +129,7 @@ impl SshSessions {
         prompter: Arc<dyn Prompter>,
     ) -> Result<SessionId, SshOpenError> {
         let target = &login.target;
-        self.open_for(target, sink, login.saved(), false, async {
+        self.open_for(target, sink, login.saved(), size, false, async {
             let connection = dial
                 .connect(
                     login,
@@ -156,7 +157,7 @@ impl SshSessions {
     ) -> Result<SessionId, SshOpenError> {
         let target = &login.target;
         let options = agent_options(&target.session);
-        self.open_for(target, sink, login.saved(), true, async {
+        self.open_for(target, sink, login.saved(), size, true, async {
             let connection = dial
                 .connect(login, prompter, Arc::clone(&login.credentials), false)
                 .await?;

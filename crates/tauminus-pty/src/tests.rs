@@ -64,7 +64,7 @@ fn queued_exit_follows_the_complete_final_read() {
         eof: false,
     };
     let (tx, mut rx) = mpsc::channel(EVENT_QUEUE);
-    let output = tx.clone();
+    let output = Mutex::new(tx.clone());
     let (drained, done) = std_mpsc::channel();
     let reader = thread::spawn(move || {
         read_loop(Box::new(source), &output, drained, &PtyReadiness::default());
@@ -123,6 +123,7 @@ async fn collect_until_exit(events: &mut mpsc::Receiver<TerminalEvent>) -> (Vec<
                 Some(TerminalEvent::Exited { code }) => return code,
                 Some(TerminalEvent::Closed) => return None,
                 Some(TerminalEvent::Lost) => panic!("a local shell has no connection to lose"),
+                Some(TerminalEvent::Resized(_)) => {}
                 Some(TerminalEvent::Drawn) => panic!("a local shell marks no first screen"),
                 None => panic!("event channel closed before exit"),
             }
@@ -207,6 +208,233 @@ fn user_library_path_is_kept_outside_appimage() {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use tauminus_app::ports::{OutputSink, SinkClosed};
+    use tauminus_app::{
+        DeviceAccess, DeviceAuthorizer, DeviceSession, DeviceSessionError, LocalShells,
+        SessionConfig, SessionError, SessionManager,
+    };
+    use tauminus_domain::SessionId;
+
+    struct Desktop;
+    impl OutputSink for Desktop {
+        fn send_output(&self, _: Vec<u8>) -> Result<(), SinkClosed> {
+            Ok(())
+        }
+        fn send_exit(&self, _: Option<u32>) {}
+    }
+
+    async fn read_line(device: &mut DeviceSession, mut bytes: Vec<u8>) -> String {
+        tokio::time::timeout(TIMEOUT, async {
+            while !bytes.ends_with(b"\n") {
+                bytes.extend_from_slice(&device.next_output().await.unwrap());
+            }
+        })
+        .await
+        .expect("the running shell reported a line");
+        String::from_utf8(bytes).unwrap().trim_end().to_owned()
+    }
+
+    #[tokio::test]
+    async fn recovered_device_control_reaches_the_same_native_pty() {
+        #[derive(Debug)]
+        struct Authorized(SessionId);
+        impl DeviceAuthorizer for Authorized {
+            fn with_access(
+                &self,
+                connection: u64,
+                session: SessionId,
+                visit: &mut dyn FnMut(DeviceAccess),
+            ) {
+                if session == self.0 && matches!(connection, 1 | 2) {
+                    visit(DeviceAccess::MayTakeControl);
+                }
+            }
+        }
+
+        let manager = Arc::new(SessionManager::new(SessionConfig::default()));
+        let shells = LocalShells::new(Arc::new(NativePtyLauncher), Arc::clone(&manager));
+        let script = "stty -echo || exit 1; echo ready; while IFS= read -r line; do printf '%s %s ' \"$$\" \"$line\"; stty size; done";
+        let id = shells
+            .open(
+                &shell("/bin/sh", &["-c", script]),
+                TerminalSize::default(),
+                Desktop,
+            )
+            .unwrap();
+        manager
+            .set_device_authorizer(Arc::new(Authorized(id)))
+            .unwrap();
+        let (tail, mut first) = manager.attach_authorized_device(1, id).unwrap();
+        assert_eq!(read_line(&mut first, tail).await, "ready");
+        first.take_control().unwrap();
+        let (_, mut second) = manager.attach_authorized_device(2, id).unwrap();
+
+        // A refresh must keep the holder's lease. Observe both operations at the child.
+        assert!(first.recover_output().unwrap().ends_with(b"ready\r\n"));
+        first
+            .resize(TerminalSize::new(83, 27).unwrap())
+            .await
+            .unwrap();
+        first.write(b"first\n".to_vec()).await.unwrap();
+        let report = read_line(&mut second, Vec::new()).await;
+        let pid = report
+            .strip_suffix(" first 27 83")
+            .expect("child saw input and size")
+            .parse::<u32>()
+            .unwrap();
+        assert_ne!(pid, 0);
+
+        second.take_control().unwrap();
+        let tail = first.recover_output().unwrap();
+        assert!(String::from_utf8(tail).unwrap().contains(&report));
+        assert!(matches!(
+            first.write(b"old\n".to_vec()).await,
+            Err(DeviceSessionError::Session(SessionError::Watching))
+        ));
+        assert!(matches!(
+            first.resize(TerminalSize::default()).await,
+            Err(DeviceSessionError::Session(SessionError::Watching))
+        ));
+        second
+            .resize(TerminalSize::new(71, 19).unwrap())
+            .await
+            .unwrap();
+        second.write(b"second\n".to_vec()).await.unwrap();
+        assert_eq!(
+            read_line(&mut first, Vec::new()).await,
+            format!("{pid} second 19 71")
+        );
+        manager.close_and_wait(id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn queued_device_operations_need_control_at_the_native_writer() {
+        use tauminus_domain::SessionMeta;
+
+        #[derive(Debug)]
+        struct Rights(Mutex<bool>);
+        impl DeviceAuthorizer for Rights {
+            fn with_access(
+                &self,
+                connection: u64,
+                _: SessionId,
+                visit: &mut dyn FnMut(DeviceAccess),
+            ) {
+                let authorized = self.0.lock().unwrap();
+                match connection {
+                    1 if *authorized => visit(DeviceAccess::MayTakeControl),
+                    2 => visit(DeviceAccess::Watch),
+                    _ => {}
+                }
+            }
+        }
+
+        let manager = Arc::new(SessionManager::new(SessionConfig::default()));
+        let rights = Arc::new(Rights(Mutex::new(true)));
+        manager.set_device_authorizer(rights.clone()).unwrap();
+        let size = TerminalSize::new(80, 24).unwrap();
+        let script = "stty -echo || exit 1; echo ready; while IFS= read -r line; do printf '%s ' \"$line\"; stty size; done";
+        let mut stream = NativePtyLauncher
+            .launch(&shell("/bin/sh", &["-c", script]), size)
+            .unwrap();
+        let (input, mut queued) = mpsc::channel(4);
+        let native = std::mem::replace(&mut stream.input, input);
+        let id = manager.attach(
+            manager.reserve().unwrap(),
+            stream,
+            Desktop,
+            SessionMeta::local(),
+        );
+        let (tail, mut viewer) = manager.attach_authorized_device(2, id).unwrap();
+        assert_eq!(read_line(&mut viewer, tail).await, "ready");
+        let (_, mut controller) = manager.attach_authorized_device(1, id).unwrap();
+        controller.take_control().unwrap();
+        controller.write(b"old\n".to_vec()).await.unwrap();
+        controller
+            .resize(TerminalSize::new(99, 33).unwrap())
+            .await
+            .unwrap();
+        *rights.0.lock().unwrap() = false;
+        for _ in 0..2 {
+            native.send(queued.recv().await.unwrap()).await.unwrap();
+        }
+        // A line behind both operations witnesses the native writer's progress and dimensions.
+        native
+            .send(TerminalInput::Text("ready\n".into()))
+            .await
+            .unwrap();
+        assert_eq!(read_line(&mut viewer, Vec::new()).await, "ready 24 80");
+        manager.take_local_control(id).unwrap();
+        manager.write(id, b"local\n".to_vec()).await.unwrap();
+        native.send(queued.recv().await.unwrap()).await.unwrap();
+        assert_eq!(read_line(&mut viewer, Vec::new()).await, "local 24 80");
+        manager.close_and_wait(id).await.unwrap();
+    }
+
+    #[test]
+    fn a_zero_first_pty_write_reports_write_zero_without_sending_a_tail() {
+        struct ZeroOnce(bool);
+        impl Write for ZeroOnce {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(if std::mem::take(&mut self.0) {
+                    0
+                } else {
+                    bytes.len()
+                })
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let guard = InputDelivery::controller_for_test(|effect| {
+            effect();
+            true
+        });
+        let readiness = PtyReadiness {
+            descriptor: Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into())),
+        };
+        let error =
+            write_input(&mut ZeroOnce(true), b"peer", Some(&guard), &readiness).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    }
+
+    #[test]
+    fn a_pty_write_that_encounters_backpressure_rechecks_its_controller() {
+        struct FullOnce {
+            full: bool,
+            sent: Vec<u8>,
+        }
+        impl Write for FullOnce {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.full) {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                self.sent.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let first = std::sync::atomic::AtomicBool::new(true);
+        let guard = InputDelivery::controller_for_test(move |effect| {
+            let granted = first.swap(false, std::sync::atomic::Ordering::AcqRel);
+            if granted {
+                effect();
+            }
+            granted
+        });
+        let readiness = PtyReadiness {
+            descriptor: Some(Arc::new(std::fs::File::open("/dev/null").unwrap().into())),
+        };
+        let mut writer = FullOnce {
+            full: true,
+            sent: Vec::new(),
+        };
+        write_input(&mut writer, b"peer", Some(&guard), &readiness).unwrap();
+        write_input(&mut writer, b"local", None, &readiness).unwrap();
+        assert_eq!(writer.sent, b"local");
+    }
 
     #[tokio::test]
     async fn reports_output_and_exit_code() {
@@ -254,6 +482,18 @@ mod unix {
             .send(TerminalInput::Resize(resized))
             .await
             .unwrap();
+        let applied = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                match handle.events.recv().await {
+                    Some(TerminalEvent::Resized(size)) => return size,
+                    Some(TerminalEvent::Output(_)) => {}
+                    event => panic!("PTY ended before its resize acknowledgement: {event:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(applied, resized);
         handle
             .input
             .send(TerminalInput::Data(b"\n".to_vec()))
@@ -656,6 +896,7 @@ mod windows {
                     Some(TerminalEvent::Exited { code }) => return code,
                     Some(TerminalEvent::Closed) => return None,
                     Some(TerminalEvent::Lost) => panic!("a local shell has no connection to lose"),
+                    Some(TerminalEvent::Resized(_)) => {}
                     Some(TerminalEvent::Drawn) => panic!("a local shell marks no first screen"),
                     None => panic!("event channel closed before exit"),
                 }
@@ -785,7 +1026,16 @@ fn full_native_pty_refuses_guarded_keys_before_drain_and_preserves_manual_input(
     }
     let (sender, receiver) = mpsc::channel(INPUT_QUEUE);
     let master = Mutex::new(pair.master);
-    let worker = thread::spawn(move || write_loop(&master, writer, receiver, &readiness));
+    let (events, _output) = mpsc::channel(8);
+    let worker = thread::spawn(move || {
+        write_loop(
+            |size| master.lock().unwrap().resize(pty_size(size)),
+            writer,
+            receiver,
+            &readiness,
+            &Mutex::new(events),
+        )
+    });
     let active = Arc::new(AtomicBool::new(true));
     for (key, interrupt) in [(b'x', false), (3, true)] {
         let valid = Arc::clone(&active);
@@ -819,6 +1069,38 @@ fn full_native_pty_refuses_guarded_keys_before_drain_and_preserves_manual_input(
     assert_eq!(&final_bytes, b"end");
     drop(sender);
     worker.join().unwrap();
+}
+
+#[test]
+fn writer_reports_only_the_resizes_the_pty_accepted() {
+    let wide = TerminalSize::new(120, 40).unwrap();
+    let narrow = TerminalSize::new(80, 40).unwrap();
+    let refused = TerminalSize::new(100, 40).unwrap();
+    let (tx, rx) = mpsc::channel(8);
+    let (events, mut display) = mpsc::channel(8);
+    for size in [wide, refused, narrow, wide] {
+        tx.blocking_send(TerminalInput::Resize(size)).unwrap();
+    }
+    drop(tx);
+    write_loop(
+        |size| {
+            if size == refused {
+                Err(io::Error::other("injected PTY resize refusal"))
+            } else {
+                Ok(())
+            }
+        },
+        Box::new(io::sink()),
+        rx,
+        &PtyReadiness::default(),
+        &Mutex::new(events.clone()),
+    );
+    drop(events);
+    let mut observed = Vec::new();
+    while let Some(TerminalEvent::Resized(size)) = display.blocking_recv() {
+        observed.push(size);
+    }
+    assert_eq!(observed, [wide, narrow, wide]);
 }
 
 /// Shells started with [`IntegratedPtyLauncher`] mark their prompts and
@@ -1122,17 +1404,50 @@ mod integrated {
         let Some(bash) = bash() else {
             return;
         };
-        // Only a login shell reads .bash_profile; the user's prompt command
-        // still runs.
+        // A system profile can make PROMPT_COMMAND an array. Its first
+        // element alone cannot tell us whether the user's hook ran.
         let home = home_with(&[
             (
                 ".bash_profile",
-                "export FROM_RC=yes\nPROMPT_COMMAND='mine=1;'\n",
+                "export FROM_RC=yes\nPROMPT_COMMAND='mine=$?'\n",
             ),
             (".bashrc", "export FROM_RC=no\n"),
         ]);
-        let line = "echo \"pc=$PROMPT_COMMAND\"";
-        check(&bash, &["-l"], home.path(), &[], (line, "mine=1;")).await;
+        // check runs false immediately before this successful command.
+        let line = r#"printf 'hook=%s\n' "$mine""#;
+        check(&bash, &["-l"], home.path(), &[], (line, "hook=1")).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_prompt_hooks_follow_failed_and_successful_commands() {
+        let Some(bash) = bash() else {
+            return;
+        };
+        // Unset the system hook to force a scalar. Bash 5.1 added execution
+        // of every array element. Earlier versions run both actions together.
+        let scalar = "unset PROMPT_COMMAND\nPROMPT_COMMAND='mine=$?'\n";
+        let two_actions = r#"
+unset PROMPT_COMMAND
+if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    PROMPT_COMMAND=('saved=$?' 'mine=$saved')
+else
+    PROMPT_COMMAND='saved=$?; mine=$saved'
+fi
+"#;
+        for (case, rc) in [("scalar", scalar), ("two actions", two_actions)] {
+            let home = home_with(&[(".bashrc", rc)]);
+            let mut handle = start(&bash, &["-i"], home.path(), &[]).await;
+            // Erase the startup effect. Neither expected value occurs in
+            // the echoed command, and the second read must see a new prompt.
+            run(&mut handle, "unset mine saved; false", 1).await;
+            let line = r#"printf 'hook=%s\n' "$mine""#;
+            let failed = run(&mut handle, line, 0).await;
+            let succeeded = run(&mut handle, line, 0).await;
+            handle.terminator.kill();
+            assert!(find(&failed, b"hook=1").is_some(), "{case} after false");
+            assert!(find(&succeeded, b"hook=0").is_some(), "{case} after printf");
+        }
     }
 
     #[cfg(unix)]

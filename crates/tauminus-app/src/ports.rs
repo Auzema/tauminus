@@ -85,9 +85,28 @@ pub(crate) type ReportWrite = Box<dyn FnOnce(bool) + Send>;
 /// Receives whether the entire explicit send reached its transport.
 pub(crate) type ReportComplete = Box<dyn FnOnce(bool) + Send>;
 
+/// Runs a synchronous, nonblocking effect while the device and its view still
+/// hold authority. A transport that returns Pending has performed no effect.
+pub(crate) type ControllerCheck = Box<dyn Fn(&mut dyn FnMut()) -> bool + Send + Sync>;
+
+pub(crate) struct ControllerWrite {
+    pub authorize: ControllerCheck,
+    pub admitted: Box<dyn Fn() + Send + Sync>,
+    /// Trusted desktop reservations already participate in the handover fence.
+    pub counted_at_enqueue: bool,
+}
+
+enum WriteCheck {
+    Prompt {
+        check: std::sync::Mutex<Option<BeginWrite>>,
+        report: std::sync::Mutex<Option<ReportWrite>>,
+    },
+    Controller(ControllerWrite),
+}
+
 pub(crate) struct WriteDecision {
-    check: std::sync::Mutex<Option<BeginWrite>>,
-    report: std::sync::Mutex<Option<ReportWrite>>,
+    check: WriteCheck,
+    first_attempt: std::sync::Mutex<()>,
     allowed: std::sync::OnceLock<bool>,
 }
 
@@ -101,8 +120,10 @@ impl WriteDecision {
         if self.refused() {
             return;
         }
-        let report = self
-            .report
+        let WriteCheck::Prompt { report, .. } = &self.check else {
+            return;
+        };
+        let report = report
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
@@ -132,10 +153,21 @@ struct DeliveryState {
 }
 
 impl DeliveryState {
+    /// Whether the write holds a count in `pending`: a controller write that
+    /// was not counted when queued takes one only once it is admitted.
+    fn counted(&self) -> bool {
+        self.decision.as_ref().is_none_or(|d| match &d.check {
+            WriteCheck::Controller(peer) => {
+                peer.counted_at_enqueue || d.allowed.get() == Some(&true)
+            }
+            WriteCheck::Prompt { .. } => true,
+        })
+    }
+
     /// Gives the write's count in `pending` back, once.
     fn release(&self) {
         use std::sync::atomic::Ordering;
-        if !self.released.swap(true, Ordering::AcqRel) {
+        if self.counted() && !self.released.swap(true, Ordering::AcqRel) {
             self.pending.fetch_sub(1, Ordering::AcqRel);
         }
     }
@@ -178,12 +210,17 @@ impl PartialEq for InputDelivery {
 impl Eq for InputDelivery {}
 
 impl InputDelivery {
-    pub(crate) fn reserve(
+    pub(crate) fn queued(
         pending: &Arc<std::sync::atomic::AtomicUsize>,
-        nonblocking: bool,
-        check: Option<(BeginWrite, ReportWrite)>,
-    ) -> Option<Self> {
-        Self::reserve_with_completion(pending, nonblocking, check, None)
+        controller: Option<ControllerWrite>,
+    ) -> Self {
+        if controller
+            .as_ref()
+            .is_none_or(|peer| peer.counted_at_enqueue)
+        {
+            pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+        Self::new(pending, false, controller.map(WriteCheck::Controller), None)
     }
 
     pub(crate) fn reserve_with_completion(
@@ -202,22 +239,35 @@ impl InputDelivery {
         } else {
             pending.fetch_add(1, Ordering::AcqRel);
         }
-        Some(Self(
+        let check = check.map(|(check, report)| WriteCheck::Prompt {
+            check: std::sync::Mutex::new(Some(check)),
+            report: std::sync::Mutex::new(Some(report)),
+        });
+        Some(Self::new(pending, nonblocking, check, complete))
+    }
+
+    fn new(
+        pending: &Arc<std::sync::atomic::AtomicUsize>,
+        nonblocking: bool,
+        check: Option<WriteCheck>,
+        complete: Option<ReportComplete>,
+    ) -> Self {
+        Self(
             Arc::new(DeliveryState {
                 pending: Arc::clone(pending),
                 released: std::sync::atomic::AtomicBool::new(false),
                 nonblocking,
                 completion: std::sync::Mutex::new(complete.map(|report| (1, report))),
-                decision: check.map(|(check, report)| {
+                decision: check.map(|check| {
                     Arc::new(WriteDecision {
-                        check: std::sync::Mutex::new(Some(check)),
-                        report: std::sync::Mutex::new(Some(report)),
+                        check,
+                        first_attempt: std::sync::Mutex::new(()),
                         allowed: std::sync::OnceLock::new(),
                     })
                 }),
             }),
             None,
-        ))
+        )
     }
 
     /// A framed viewer admits the first complete protocol frame in its prompt decision.
@@ -235,7 +285,74 @@ impl InputDelivery {
 
     /// Whether the first transport handoff needs a fresh prompt decision.
     pub fn is_conditional(&self) -> bool {
-        self.0.decision.is_some()
+        self.0
+            .decision
+            .as_ref()
+            .is_some_and(|decision| matches!(decision.check, WriteCheck::Prompt { .. }))
+    }
+
+    /// Includes a live session or device grant that a queued operation can lose.
+    pub fn is_controller(&self) -> bool {
+        self.0
+            .decision
+            .as_ref()
+            .is_some_and(|d| matches!(d.check, WriteCheck::Controller(_)))
+    }
+
+    /// Applies an intermediate effect, such as a viewer display query, under
+    /// the current grant. The terminal writer still checks its own handoff.
+    pub fn with_controller(&self, mut effect: impl FnMut()) -> bool {
+        if let Some(decision) = &self.0.decision
+            && let WriteCheck::Controller(peer) = &decision.check
+        {
+            return (peer.authorize)(&mut effect);
+        }
+        effect();
+        true
+    }
+
+    /// Rechecks an intermediate effect on every poll without admitting
+    /// the eventual terminal write.
+    pub async fn effect_when_ready<T>(
+        &self,
+        mut effect: impl FnMut(&mut std::task::Context<'_>) -> std::task::Poll<T>,
+    ) -> Option<T> {
+        Self::wait_for_writer(|cx| {
+            let mut result = std::task::Poll::Pending;
+            if self.with_controller(|| result = effect(cx)) {
+                result.map(Some)
+            } else {
+                std::task::Poll::Ready(None)
+            }
+        })
+        .await
+    }
+
+    /// Fence the first real transport poll. Once a byte leaves, its tail stays ordered.
+    pub async fn start_when_ready<T>(
+        &self,
+        mut attempt: impl FnMut(&mut std::task::Context<'_>) -> std::task::Poll<T>,
+        sent: impl Fn(&T) -> bool,
+    ) -> Option<T> {
+        let poll = |cx: &mut std::task::Context<'_>| self.poll_start(|| attempt(cx), &sent);
+        if self.is_controller() {
+            Self::wait_for_writer(poll).await
+        } else {
+            std::future::poll_fn(poll).await
+        }
+    }
+
+    async fn wait_for_writer<T>(
+        mut attempt: impl FnMut(&mut std::task::Context<'_>) -> std::task::Poll<T>,
+    ) -> T {
+        loop {
+            tokio::select! {
+                biased;
+                result = std::future::poll_fn(&mut attempt) => return result,
+                // The device or its view can disappear while a transport stays full.
+                () = tokio::time::sleep(std::time::Duration::from_millis(25)) => {}
+            }
+        }
     }
 
     /// An interrupt: a writer shared by several targets skips it behind any
@@ -265,8 +382,46 @@ impl InputDelivery {
         let Some(decision) = &self.0.decision else {
             return write().map(Some);
         };
-        let mut check = decision
-            .check
+        let WriteCheck::Prompt { check, .. } = &decision.check else {
+            let WriteCheck::Controller(peer) = &decision.check else {
+                unreachable!()
+            };
+            let _first = decision
+                .first_attempt
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(&allowed) = decision.allowed.get() {
+                return if allowed {
+                    write().map(Some)
+                } else {
+                    Poll::Ready(None)
+                };
+            }
+            let mut step = Some((write, sent));
+            let mut outcome = Poll::Pending;
+            let authorized = (peer.authorize)(&mut || {
+                let (write, sent) = step.take().expect("one writer poll");
+                if let Poll::Ready(value) = write() {
+                    let accepted = sent(&value);
+                    if accepted && !peer.counted_at_enqueue {
+                        self.0
+                            .pending
+                            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
+                    let _ = decision.allowed.set(accepted);
+                    outcome = Poll::Ready(Some(value));
+                }
+            });
+            if !authorized {
+                let _ = decision.allowed.set(false);
+                return Poll::Ready(None);
+            }
+            if decision.allowed.get() == Some(&true) {
+                (peer.admitted)();
+            }
+            return outcome;
+        };
+        let mut check = check
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(allowed) = decision.allowed.get() {
@@ -325,8 +480,20 @@ impl InputDelivery {
         if let Some(allowed) = decision.allowed.get() {
             return *allowed;
         }
-        let mut check = decision
-            .check
+        let WriteCheck::Prompt { check, .. } = &decision.check else {
+            return matches!(
+                self.poll_start(
+                    || if ready {
+                        std::task::Poll::Ready(true)
+                    } else {
+                        std::task::Poll::Pending
+                    },
+                    |sent| *sent
+                ),
+                std::task::Poll::Ready(Some(true))
+            );
+        };
+        let mut check = check
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(allowed) = decision.allowed.get() {
@@ -365,6 +532,30 @@ impl InputDelivery {
         }
     }
 
+    /// A framed resize must reach the writer before its view changes geometry.
+    /// Dropping an unfinished delivery returns false, including on disconnect.
+    pub fn completion(&self) -> tokio::sync::oneshot::Receiver<bool> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let mut completion = self
+            .0
+            .completion
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (remaining, previous) = completion
+            .take()
+            .map_or((1, None), |(n, report)| (n, Some(report)));
+        *completion = Some((
+            remaining,
+            Box::new(move |accepted| {
+                if let Some(report) = previous {
+                    report(accepted);
+                }
+                let _ = send.send(accepted);
+            }),
+        ));
+        receive
+    }
+
     /// Report one complete native write. Tmux may require several. After the
     /// last one the write no longer counts as pending, before the caller is
     /// told: the writer and the reader of the replies may still hold clones
@@ -375,7 +566,7 @@ impl InputDelivery {
             .0
             .decision
             .as_ref()
-            .is_none_or(|decision| decision.allowed.get() != Some(&true))
+            .is_some_and(|decision| decision.allowed.get() != Some(&true))
         {
             return;
         }
@@ -473,9 +664,27 @@ impl InputDelivery {
             });
         });
         let pending = Arc::default();
-        let delivery = Self::reserve(&pending, nonblocking, Some((check, report)))
-            .expect("a fresh counter is idle");
+        let delivery =
+            Self::reserve_with_completion(&pending, nonblocking, Some((check, report)), None)
+                .expect("a fresh counter is idle");
         (delivery, outcome)
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl InputDelivery {
+    /// A device delivery using the normal writer fence, for transport tests.
+    pub fn controller_for_test(
+        authorize: impl Fn(&mut dyn FnMut()) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::queued(
+            &Arc::default(),
+            Some(ControllerWrite {
+                authorize: Box::new(authorize),
+                admitted: Box::new(|| {}),
+                counted_at_enqueue: false,
+            }),
+        )
     }
 }
 
@@ -496,7 +705,8 @@ impl TerminalInput {
     }
 
     /// Keep the returned lease until the native write completes. Report its
-    /// outcome with [`InputDelivery::finished`] or [`InputDelivery::failed`].
+    /// outcome with [`InputDelivery::finished`] or [`InputDelivery::failed`]. A writer
+    /// that can still block must split the delivery and use [`InputDelivery::poll_start`].
     pub fn at_writer(self) -> Option<(Self, Option<InputDelivery>)> {
         let (input, delivery) = self.split_delivery();
         if delivery.as_ref().is_some_and(|d| !d.begin()) {
@@ -509,6 +719,9 @@ impl TerminalInput {
 /// Messages from a terminal stream to the use case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
+    /// The native writer accepted these dimensions. This boundary is ordered
+    /// with output from the same stream.
+    Resized(TerminalSize),
     Output(Vec<u8>),
     /// The screen the session starts from is complete in the output before
     /// this; what follows is new output. A stream that draws a screen when it
@@ -656,6 +869,15 @@ pub trait OutputSink: Send + Sync + 'static {
     /// The session's first screen is complete in the output sent before
     /// this. A view that does not tell screens apart ignores it.
     fn send_drawn(&self) {}
+    /// Apply only after parsing preceding bytes, before the following bytes.
+    fn send_grid(&self, _size: TerminalSize) {}
+    /// The view has missed screen changes. The underlying process is still live.
+    fn send_screen(&self, _snapshot: crate::ScreenSnapshot) -> bool {
+        false
+    }
+    fn send_gap(&self) {
+        self.send_lost();
+    }
 }
 
 /// A future the adapter returns from an object-safe trait. SSH connects and
@@ -1122,7 +1344,7 @@ impl ExecChannelStream {
                     TerminalEvent::Exited { code } => ExecEvent::Exited { code },
                     TerminalEvent::Closed => break,
                     TerminalEvent::Lost => ExecEvent::Lost,
-                    TerminalEvent::Drawn => continue,
+                    TerminalEvent::Drawn | TerminalEvent::Resized(_) => continue,
                 };
                 ended |= matches!(event, ExecEvent::Exited { .. } | ExecEvent::Lost);
                 let _ = tx.send(event).await;
@@ -5167,7 +5389,12 @@ mod delivery_tests {
                 let heard = Arc::clone(&heard);
                 let next = Arc::clone(&next);
                 move |ok| {
-                    let again = InputDelivery::reserve(&pending, false, Some(check()));
+                    let again = InputDelivery::reserve_with_completion(
+                        &pending,
+                        false,
+                        Some(check()),
+                        None,
+                    );
                     *heard.lock().unwrap() = Some((ok, again.is_some()));
                     *next.lock().unwrap() = again;
                 }
@@ -5180,7 +5407,9 @@ mod delivery_tests {
             delivery.poll_start(|| Poll::Ready(()), |()| true),
             Poll::Ready(Some(()))
         );
-        assert!(InputDelivery::reserve(&pending, false, Some(check())).is_none());
+        assert!(
+            InputDelivery::reserve_with_completion(&pending, false, Some(check()), None).is_none()
+        );
         delivery.finished();
         assert_eq!(*heard.lock().unwrap(), None);
         delivery.finished();

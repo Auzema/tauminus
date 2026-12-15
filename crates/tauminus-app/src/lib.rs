@@ -32,6 +32,7 @@ pub mod history;
 mod host_access;
 pub mod host_install;
 pub mod host_links;
+pub mod host_settings;
 mod hosts;
 pub mod inventory;
 pub mod layout;
@@ -103,7 +104,9 @@ pub use projects::{
 };
 pub use serial::SerialSessions;
 pub use session::{
-    RECENT_OUTPUT, SessionConfig, SessionError, SessionManager, SessionSlot, TapKind, TapMaker,
+    DeviceAccess, DeviceAuthorizer, DeviceSession, DeviceSessionError, RECENT_OUTPUT, ScreenFrame,
+    ScreenSnapshot, SessionConfig, SessionError, SessionLease, SessionManager, SessionSlot,
+    TapKind, TapMaker,
 };
 pub use snippets::{Skipped, SnippetBook, SnippetBookError, startup_text};
 pub use ssh::{SshOpenError, SshSessions};

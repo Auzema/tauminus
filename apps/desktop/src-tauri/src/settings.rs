@@ -14,12 +14,14 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta::datatype::DataType;
+use tauminus_app::host_settings::{HostSettings, HostSettingsError};
 use tauminus_app::settings::{LegacyEntry, SettingEntry, SettingsBook, SettingsBookError};
 use tauminus_app::state::{QuarantineNotice, StateStore};
 use tauminus_app::{Files, vault::Vault};
 use tauminus_domain::HostId;
 use tauminus_domain::settings::{
-    ApplyMode, Definition, Kind, Scope, SettingsError, Value, ValueSource,
+    ApplyMode, Definition, Kind, STORED_ON_HOST, Scope, SettingsError, Value, ValueSource,
+    stored_on_host,
 };
 use tauri::State;
 
@@ -57,9 +59,38 @@ impl Settings {
     }
 }
 
-impl From<SettingsBookError> for CommandError {
-    fn from(error: SettingsBookError) -> Self {
+/// The settings stored on saved hosts (spec 22.2), or `None` when the saved
+/// hosts could not be read, so no host can hold one.
+pub(crate) struct HostStored(pub(crate) Option<Arc<HostSettings>>);
+
+impl HostStored {
+    fn get(&self) -> Result<&HostSettings, CommandError> {
+        self.0.as_deref().ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::Unavailable,
+                "settings stored on a host are unavailable: the saved hosts could not be read",
+            )
+        })
+    }
+}
+
+impl From<HostSettingsError> for CommandError {
+    fn from(error: HostSettingsError) -> Self {
         let code = match &error {
+            HostSettingsError::Book(error) => return Self::from_book(error),
+            HostSettingsError::NotStoredOnHost(_) => ErrorCode::InvalidArgument,
+            HostSettingsError::Offline => ErrorCode::HostOffline,
+            HostSettingsError::Unreadable(_) | HostSettingsError::Unwritable(_) => {
+                ErrorCode::Unavailable
+            }
+        };
+        Self::new(code, error.to_string())
+    }
+}
+
+impl CommandError {
+    fn from_book(error: &SettingsBookError) -> Self {
+        let code = match error {
             SettingsBookError::Settings(
                 SettingsError::Unknown(_) | SettingsError::UnknownGroup(_),
             ) => ErrorCode::NotFound,
@@ -72,6 +103,12 @@ impl From<SettingsBookError> for CommandError {
             SettingsBookError::Changed(_) => ErrorCode::Stale,
         };
         Self::new(code, error.to_string())
+    }
+}
+
+impl From<SettingsBookError> for CommandError {
+    fn from(error: SettingsBookError) -> Self {
+        Self::from_book(&error)
     }
 }
 
@@ -132,6 +169,10 @@ pub(crate) enum SettingSourceSpec {
 /// scope asked for, and where that value comes from.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a wire record: each flag is a separate fact Settings reads"
+)]
 pub(crate) struct SettingView {
     pub(crate) id: String,
     pub(crate) group: String,
@@ -144,6 +185,10 @@ pub(crate) struct SettingView {
     /// A device-specific value may also live in the per-host settings file.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) local_only: bool,
+    /// A host's own value lives on that host, shared by every device that
+    /// connects to it, and changes only while the host is connected.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stored_on_host: bool,
     pub(crate) default: SettingValueSpec,
     pub(crate) value: SettingValueSpec,
     pub(crate) source: SettingSourceSpec,
@@ -198,6 +243,10 @@ pub(crate) struct LegacyReportView {
     pub(crate) delete: Vec<String>,
     pub(crate) kept: Vec<LegacyKeptView>,
 }
+
+/// How long listing a host's settings waits for the host's own values. A
+/// slower host shows the values this device read last.
+const HOST_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How long one `settings_settled` call waits for a change in flight.
 const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -283,6 +332,7 @@ pub(crate) fn view_of(entry: &SettingEntry) -> SettingView {
         host,
         device,
         local_only: sync == tauminus_domain::settings::SyncPolicy::Local,
+        stored_on_host: stored_on_host(id),
         default: to_spec(&default.value()),
         value: to_spec(&entry.value),
         source: match entry.source {
@@ -303,15 +353,23 @@ fn list_for(book: &SettingsBook, host: Option<&HostId>) -> Vec<SettingView> {
 }
 
 /// Every setting with its value for the App scope, or for the host `host`
-/// names (its override, else the App value, else the default).
+/// names (its override, else the App value, else the default). For a host
+/// that is connected, the settings stored on it are read from the host
+/// first, so this device shows what another device saved there; otherwise
+/// they are the values this device read last.
 #[tauri::command]
 #[specta::specta]
 pub(crate) async fn settings_list(
     settings: State<'_, Settings>,
+    stored: State<'_, HostStored>,
     host: Option<String>,
 ) -> Result<Vec<SettingView>, CommandError> {
     let book = settings.book()?;
     let host = host.as_deref().map(host_id).transpose()?;
+    if let (Some(host), Some(stored)) = (&host, &stored.0) {
+        // Not connected, or slow: the list still answers, with the last values read.
+        let _ = tokio::time::timeout(HOST_READ_WAIT, stored.refresh(book, host)).await;
+    }
     Ok(list_for(book, host.as_ref()))
 }
 
@@ -436,6 +494,7 @@ pub(crate) async fn settings_reset(
 pub(crate) async fn settings_override(
     settings: State<'_, Settings>,
     hosts: State<'_, crate::hosts::Hosts>,
+    stored: State<'_, HostStored>,
     host: String,
     id: String,
     value: SettingValueSpec,
@@ -449,8 +508,13 @@ pub(crate) async fn settings_override(
             format!("no saved host {host}"),
         ));
     }
-    book.write(&Scope::Host(host.clone()), &id, from_spec(value)?)
-        .await?;
+    let value = from_spec(value)?;
+    if stored_on_host(&id) {
+        // The host saves it first; refused when it is not connected.
+        stored.get()?.write(book, &host, &id, Some(value)).await?;
+    } else {
+        book.write(&Scope::Host(host.clone()), &id, value).await?;
+    }
     Ok(list_for(book, Some(&host)))
 }
 
@@ -459,12 +523,17 @@ pub(crate) async fn settings_override(
 #[specta::specta]
 pub(crate) async fn settings_clear_override(
     settings: State<'_, Settings>,
+    stored: State<'_, HostStored>,
     host: String,
     id: String,
 ) -> Result<Vec<SettingView>, CommandError> {
     let book = settings.book()?;
     let host = host_id(&host)?;
-    book.clear_override(&host, &id).await?;
+    if stored_on_host(&id) {
+        stored.get()?.write(book, &host, &id, None).await?;
+    } else {
+        book.clear_override(&host, &id).await?;
+    }
     Ok(list_for(book, Some(&host)))
 }
 
@@ -477,11 +546,23 @@ pub(crate) async fn settings_reset_group(
     files: State<'_, Arc<Files>>,
     vault: State<'_, Arc<Vault>>,
     history: State<'_, Arc<tauminus_app::history::History>>,
+    stored: State<'_, HostStored>,
     host: Option<String>,
     group: String,
 ) -> Result<Vec<SettingView>, CommandError> {
     let book = settings.book()?;
     let host = host.as_deref().map(host_id).transpose()?;
+    if let Some(host) = &host
+        && STORED_ON_HOST.iter().any(|id| {
+            book.registry()
+                .get(id)
+                .is_some_and(|def| def.group == group)
+        })
+    {
+        // The values stored on the host go first: an offline host refuses
+        // the whole reset, and nothing changes on this device either.
+        stored.get()?.reset_group(book, host, &group).await?;
+    }
     let scope = host.clone().map_or(Scope::App, Scope::Host);
     book.reset_group(&scope, &group).await?;
     apply_runtime_settings(book, &files, &vault, &history).await?;

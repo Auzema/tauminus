@@ -35,15 +35,25 @@ export function PhoneDictation({
   const active = useRef<{ engine: Recognition; stopRequested: boolean } | null>(null);
   const [error, setError] = useState(false);
 
-  useLayoutEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    const release = () => {
       const session = active.current;
+      if (!session) return;
       active.current = null;
-      session?.engine.abort();
+      session.engine.abort();
       setListening(false);
-    },
-    [setListening],
-  );
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") release();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", release);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", release);
+      release();
+    };
+  }, [setListening]);
 
   if (!speech || !("processLocally" in speech.prototype)) return null;
   const toggle = () => {
@@ -52,6 +62,7 @@ export function PhoneDictation({
       active.current.engine.stop();
       return;
     }
+    if (document.visibilityState === "hidden") return;
     setError(false);
     try {
       const engine = new speech();
