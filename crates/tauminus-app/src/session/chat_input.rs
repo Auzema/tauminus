@@ -620,8 +620,13 @@ mod tests {
 
     #[test]
     fn clearing_both_wide_rows_keeps_the_idle_lease_and_any_real_pending_stop() {
-        // The accented glyph starts the second row at either of its widths.
-        let drafts = ["界".repeat(59), format!("{}é", "界".repeat(58))];
+        // The accented glyph starts the second row at either of its widths
+        // in the second draft. In the third, only its wide form wraps.
+        let drafts = [
+            "界".repeat(59),
+            format!("{}é", "界".repeat(58)),
+            format!("x{}é", "界".repeat(57)),
+        ];
         for draft in &drafts {
             for (edits, submits) in [("\x15\r", true), ("\x15\x15\r", false)] {
                 let input = ChatInput::new(TerminalSize::new(120, 38).unwrap());
