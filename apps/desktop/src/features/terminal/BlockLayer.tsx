@@ -3,7 +3,7 @@
 
 import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { Check, Copy, ScrollMark } from "@/design/icons.tsx";
+import { Check, Copy, FileText, ScrollMark } from "@/design/icons.tsx";
 
 import type { BlockView, TerminalController } from "./controller.ts";
 import "./blocks.css";
@@ -11,7 +11,8 @@ import "./blocks.css";
 /**
  * Hovering a finished command shows it as one block: a quiet tint over its
  * rows and, in the space beside its text, its folder, run time and status
- * with Copy command and Copy output. A block chosen by a jump between
+ * with Copy command and Copy output, and Open output when the command's
+ * full output was kept with its history. A block chosen by a jump between
  * commands shows the same way until the pointer moves over another. When a
  * block's command line has scrolled above the view while its output still
  * fills it, a header at the top keeps the command in sight; a click scrolls
@@ -230,6 +231,17 @@ export function BlockLayer({
               {done === "output" ? <Check aria-hidden /> : <ScrollMark aria-hidden />}
             </button>
           )}
+          {block.fullOutput && (
+            <button
+              type="button"
+              aria-label="Open output"
+              data-tip={gutter && block.exit ? "Open output" + failed(block) : undefined}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => controller.openBlockOutput(block.id)}
+            >
+              <FileText aria-hidden />
+            </button>
+          )}
         </div>
       )}
       {sticky && (
@@ -318,8 +330,9 @@ function placeActions(
   const { terminal } = controller;
   const buffer = terminal.buffer.active;
   const cell = buffer.getNullCell();
-  // 22 px per copy button, 2 px gaps, padding and room for a failed exit code.
-  const minimum = (block.hasOutput ? 62 : 38) + (block.exit ? 7 * `exit ${block.exit}`.length : 0);
+  // 22 px per button, 2 px gaps, padding and room for a failed exit code.
+  const buttons = 1 + Number(block.hasOutput) + Number(block.fullOutput !== undefined);
+  const minimum = 14 + 24 * buttons + (block.exit ? 7 * `exit ${block.exit}`.length : 0);
   const gutter = Math.max(0, pane.right - grid.right);
   // A recording badge and the pane controls can sit on different rows.
   const reserved = (row: number, rows = 1) => {
@@ -362,11 +375,11 @@ function placeActions(
     if (gap.width >= minimum) return gap;
     if (gap.width >= best.width) best = gap;
   }
-  // Keep the exit status beside both buttons when the full header won't fit.
-  const compact = (block.hasOutput ? 44 : 22) + (block.exit ? 7 * `exit ${block.exit}`.length : 0);
+  // Keep the exit status beside the buttons when the full header won't fit.
+  const compact = 22 * buttons + (block.exit ? 7 * `exit ${block.exit}`.length : 0);
   if (best.width >= compact) return { ...best, compact: true };
   // A dense block leaves only the gutter beside its last visible rows.
-  const gutterRows = Math.min(block.hasOutput ? 2 : 1, last - block.firstRow + 1);
+  const gutterRows = Math.min(buttons, last - block.firstRow + 1);
   const row = last + 1 - gutterRows;
   // When the pane controls cover the right gutter, use the left padding.
   if (reserved(row, gutterRows) > 0) {
@@ -382,7 +395,8 @@ function sameBlock(a: BlockView | undefined, b: BlockView | undefined): boolean 
     a.firstRow === b.firstRow &&
     a.rows === b.rows &&
     a.exit === b.exit &&
-    a.hasOutput === b.hasOutput
+    a.hasOutput === b.hasOutput &&
+    a.fullOutput?.id === b.fullOutput?.id
   );
 }
 

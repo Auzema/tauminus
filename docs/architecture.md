@@ -549,6 +549,7 @@ On disk today, in the app's config directory, all written by the backend:
 | `vault.json` | identities, encrypted (see Vault) |
 | `history.db`, `history.pending` | encrypted history and entries recorded while locked (see History) |
 | `recordings/` | session recordings |
+| `outputs/` | each command's full output, sealed, in the local data folder (see History) |
 | `known_hosts` | host keys Tauminus recorded, hashed, mode 0600 |
 | `sync-review.json` | sync review state |
 | `transfers/` | what an upload needs to resume |
@@ -876,7 +877,8 @@ every session.
 
 `tauminus-agents` reads an agent pane's output for screen rules and OSC
 reports ([ADR 0037](adr/0037-agent-status-from-events.md)). It plugs into the
-pump as a second tap next to the recording tap (`TapKind::Agent`), behind the
+pump as a second tap next to the recording tap (`TapKind::Agent`; the third,
+`TapKind::Outputs`, keeps commands' full output, see History), behind the
 `ScreenModel` port. The desktop installs it when an agent stream is attached.
 
 ```
@@ -1077,6 +1079,27 @@ encrypted by SQLCipher). With it locked, each is sealed to the history's
 X25519 public key and appended to `history.pending`; the next unlock
 imports them. Searching needs the vault open. Details in
 [ADR 0008](adr/0008-history.md).
+
+A command's full output, from its C mark to its D, is kept by the backend
+in `outputs/<id>.out.sealed`, sealed to the vault's recordings key, and the
+history entry names it ([ADR 0048](adr/0048-full-command-output.md)). A
+third tap on the pump, `TapKind::Outputs`, put on each shell pane as its
+session attaches, reads the OSC 133 marks, numbers commands from the first
+byte as the view does, and, while the pane is watched, hands each command's
+output to one writer thread for every pane:
+
+```
+Pump ─tap─► Archiver (never waits) ─bounded queue (8 MiB a session, 32 MiB in all, 4096 jobs)─► outputs-writer
+               │ MarkScanner, CommandCounter                                                       │ seals 64 KiB, flushes ≤ 1 s
+               ▼                                                                                   ▼
+        table of finished outputs ◄── claim(session, number, status) from history_record     outputs/<id>.out.sealed
+```
+
+The view claims an output when it records the command; a status that
+differs from the backend's turns the pane's keeping off. Outputs not claimed
+in a minute are deleted, and forgetting history deletes the outputs its
+deleted rows name. Retention (30 days, 2 GiB, 20,000 files) is applied on a
+thread of its own, never on the writer.
 
 Costs: a search is an FTS5 match read newest first, so it stops at the
 result limit: each of 13 queries has a 95th percentile under 3 ms over a

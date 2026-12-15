@@ -6,7 +6,7 @@ import {
   type HistoryHitSpec,
   type HistoryQuerySpec,
   type HistoryRecordSpec,
-  type RecordedSpec,
+  type RecordResultSpec,
   commands,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
@@ -16,7 +16,8 @@ export type { ExitFilterSpec, HistoryHitSpec };
 /** The command history. Searching needs the vault open (`vault_locked`). */
 export interface HistoryClient {
   recentCommands?(host: string): Promise<readonly string[]>;
-  record(entry: HistoryRecordSpec): Promise<RecordedSpec>;
+  /** Records a command, with its full output when it was kept. */
+  record(entry: HistoryRecordSpec): Promise<RecordResultSpec>;
   search(query: HistoryQuerySpec): Promise<HistoryHitSpec[]>;
   output(id: number): Promise<string | null>;
   clear(host: string | null): Promise<number>;

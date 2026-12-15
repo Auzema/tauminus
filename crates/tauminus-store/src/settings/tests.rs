@@ -63,7 +63,8 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
         workspace.agentsRegion workspace.closeButton workspace.minimizeButton input.keymap
         files.hidden files.open files.preview files.wrap files.tabSize files.confirmDuplicate
         files.destination files.concurrent files.historyKeep files.autoSave
-        history.enabled history.retentionDays layout.sidebarOpen start.hintShown
+        history.enabled history.retentionDays history.keepFullOutput history.fullOutputDays
+        history.fullOutputMiB layout.sidebarOpen start.hintShown
         updates.auto updates.lastCheck vault.idleMinutes
         terminal.font terminal.size terminal.lineHeight terminal.ligatures terminal.scheme
         terminal.cursor terminal.cursorBlink terminal.scrollback terminal.copyOnSelect

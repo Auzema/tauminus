@@ -12,6 +12,8 @@ import type {
   AnswerSpec,
   FilesClient,
   ForwardsClient,
+  CommandOutputsClient,
+  FullOutputSpec,
   HistoryClient,
   HostLinkClient,
   SessionInventoryClient,
@@ -121,6 +123,8 @@ export interface WindowState {
   inspectorWidth: number;
   deviceViewOpen?: boolean;
   capturesOpen: boolean;
+  /** A command's full output, shown over the window (ADR 0048). */
+  outputViewer?: { output: FullOutputSpec; title: string } | undefined;
   /** The layout the frame is in; a narrow window shows the rail and the tree as a sheet. */
   frameMode: FrameMode;
   /** Whether the narrow window's tree sheet is open. Never saved. */
@@ -275,6 +279,8 @@ export interface WorkbenchOptions {
   clipboardGate?: ClipboardGateClient | undefined;
   /** Where commands are recorded; none keeps no history. */
   history?: HistoryClient;
+  /** Commands' full output, kept with the history; none keeps none. */
+  commandOutputs?: CommandOutputsClient;
   /** The projects; without them a new local terminal takes its tab's project as it is. */
   projects?: ProjectsClient;
   /** The device layout; without it the host tree's open branches are not kept. */

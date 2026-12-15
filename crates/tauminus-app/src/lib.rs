@@ -13,6 +13,7 @@ pub mod agents;
 pub mod avatars;
 pub mod clipboard;
 pub mod cloud;
+pub mod command_outputs;
 mod connections;
 pub mod copy;
 pub mod diff_notes;
@@ -102,7 +103,7 @@ pub use projects::{
 };
 pub use serial::SerialSessions;
 pub use session::{
-    RECENT_OUTPUT, SessionConfig, SessionError, SessionManager, SessionSlot, TapKind,
+    RECENT_OUTPUT, SessionConfig, SessionError, SessionManager, SessionSlot, TapKind, TapMaker,
 };
 pub use snippets::{Skipped, SnippetBook, SnippetBookError, startup_text};
 pub use ssh::{SshOpenError, SshSessions};

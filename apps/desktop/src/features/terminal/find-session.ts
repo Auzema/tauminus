@@ -225,8 +225,8 @@ const CLOSED: FindState = {
   focusRequest: 0,
 };
 
-/** The worker the app searches in. */
-const workerRunner: MakeRunner = (reply, fail) => {
+/** The worker the app searches in: a pane's find's, and the output viewer's. */
+export const workerRunner: MakeRunner = (reply, fail) => {
   const worker = new Worker(new URL("./find.worker.ts", import.meta.url), { type: "module" });
   worker.addEventListener("message", (event: MessageEvent<FromFinder>) => reply(event.data));
   // A script that does not load, an error thrown in it, or a reply that cannot be read.

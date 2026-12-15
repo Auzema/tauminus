@@ -14,6 +14,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use tauminus_domain::agent_status::Evidence;
+use tauminus_domain::command_output::OutputId;
 use tauminus_domain::{
     BindAddress, Destination, Forward, HostRef, LocalShell, ProcessName, SessionOptions, SshTarget,
     TerminalSize,
@@ -1446,6 +1447,55 @@ pub trait OutputTap: Send + Sync + 'static {
     /// from now on and keeps what it has seen. Never waits. Taps that do not
     /// read an agent ignore it.
     fn set_agent(&self, _agent: &str) {}
+}
+
+/// A command's full output being written, sealed (ADR 0048). Every call
+/// is on the outputs writer thread.
+pub trait OutputFileSink: Send + 'static {
+    /// Appends encoded records.
+    fn write(&mut self, records: &[u8]) -> Result<(), String>;
+    /// Makes what was written so far survive a crash.
+    fn flush(&mut self) -> Result<(), String>;
+    /// Seals the end. Dropped without it, the file reads as cut short.
+    fn finish(self: Box<Self>) -> Result<(), String>;
+}
+
+/// One kept output on disk, as listed: no more than its name, size and
+/// age, which are not secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFile {
+    pub id: OutputId,
+    pub bytes: u64,
+    /// When it was last written, in milliseconds since the Unix epoch.
+    pub modified_ms: i64,
+}
+
+/// Where commands' full outputs are kept, each sealed to the vault's
+/// recordings key, so keeping works with the vault locked and reading
+/// needs it open. Calls block on the disk: callers run them off the async
+/// workers.
+pub trait OutputFileStore: Send + Sync + 'static {
+    /// A new, random id.
+    fn new_id(&self) -> OutputId;
+    /// Starts the file for `id`, sealed to `public`; refuses one that is
+    /// there already.
+    fn create(&self, id: &OutputId, public: &[u8; 32]) -> Result<Box<dyn OutputFileSink>, String>;
+    /// Hands the records to `each`, piece by piece, until it returns
+    /// `false`. `Ok(Some(false))`: the file ends early, as after a crash;
+    /// `Ok(None)`: there is no file of `id`.
+    fn read(
+        &self,
+        id: &OutputId,
+        secret: &[u8; 32],
+        each: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<Option<bool>, String>;
+    /// Removes the files of `ids` that are there; how many were. Tries
+    /// them all before it reports a failure.
+    fn delete(&self, ids: &[OutputId]) -> Result<usize, String>;
+    /// Every file of an output in the folder. O(files).
+    fn list(&self) -> Result<Vec<OutputFile>, String>;
+    /// Which of `ids` have a file. O(ids), not O(files).
+    fn present(&self, ids: &[OutputId]) -> Result<Vec<OutputId>, String>;
 }
 
 /// Keeps a headless screen per agent pane and turns what the pane shows

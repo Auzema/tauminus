@@ -18,10 +18,15 @@ use crate::ipc::{
 /// remote shell's own prompt.
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects independent state and terminal channels into the IPC command"
+)]
 pub(crate) async fn telnet_connect(
     telnet: State<'_, TelnetSessions>,
     hosts: State<'_, Hosts>,
     gate: State<'_, crate::sync::Gate>,
+    outputs: State<'_, crate::command_outputs::Outputs>,
     id: String,
     size: GridSize,
     on_output: Channel<OutputChunk>,
@@ -37,5 +42,8 @@ pub(crate) async fn telnet_connect(
     gate.check(&hosts, &id).await?;
     let sink = ChannelSink::new(on_output, on_exit);
     let session = telnet.open(&target, size.try_into()?, sink).await?;
+    // Its session does not carry the host; keeping full output follows
+    // the host's history rules all the same.
+    outputs.telnet_opened(session, id);
     SessionHandle::try_from(session)
 }

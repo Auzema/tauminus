@@ -13,7 +13,8 @@ use tauminus_app::history::{History, HistoryError, Recorded};
 use tauminus_domain::{ExitFilter, HistoryEntry, HistoryHit, HistoryQuery};
 use tauri::State;
 
-use crate::ipc::{CommandError, ErrorCode};
+use crate::command_outputs::{FullOutputSpec, MarkSpec, Outputs};
+use crate::ipc::{CommandError, ErrorCode, SessionHandle};
 
 impl From<HistoryError> for CommandError {
     fn from(error: HistoryError) -> Self {
@@ -50,14 +51,29 @@ pub(crate) struct HistoryRecordSpec {
     /// or now.
     #[serde(default)]
     pub(crate) started: Option<u32>,
+    /// The pane's session, and the command's number from its marks: its
+    /// full output, when it was kept, goes with the entry (ADR 0048).
+    #[serde(default)]
+    pub(crate) terminal: Option<SessionHandle>,
+    #[serde(default)]
+    pub(crate) mark: Option<MarkSpec>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum RecordedSpec {
     Stored,
     Sealed,
     Dropped,
+}
+
+/// What became of a recorded command, and the full output its entry
+/// names.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecordResultSpec {
+    pub(crate) recorded: RecordedSpec,
+    pub(crate) full_output: Option<FullOutputSpec>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, Type)]
@@ -105,6 +121,8 @@ pub(crate) struct HistoryHitSpec {
     pub(crate) command: String,
     /// Matched output, with matches between U+0001 and U+0002.
     pub(crate) snippet: String,
+    /// The command's whole output, when it was kept.
+    pub(crate) full_output: Option<FullOutputSpec>,
 }
 
 impl From<HistoryHit> for HistoryHitSpec {
@@ -121,6 +139,7 @@ impl From<HistoryHit> for HistoryHitSpec {
             exit: hit.exit,
             command: hit.command,
             snippet: hit.snippet,
+            full_output: hit.full_output.map(FullOutputSpec::from),
         }
     }
 }
@@ -161,33 +180,71 @@ pub(crate) fn retention(book: &tauminus_app::settings::SettingsBook) -> tauminus
     policy
 }
 
-/// Keeps a command, unless its host has history turned off.
+/// Keeps a command, unless its host has history turned off, with its full
+/// output when that was kept. An output the history does not keep goes.
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn history_record(
+pub(crate) async fn history_record<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     history: HistoryState<'_>,
     hosts: State<'_, crate::hosts::Hosts>,
     settings: State<'_, crate::settings::Settings>,
     gate: State<'_, crate::sync::Gate>,
     entry: HistoryRecordSpec,
-) -> Result<RecordedSpec, CommandError> {
+) -> Result<RecordResultSpec, CommandError> {
+    let marked = entry
+        .terminal
+        .zip(entry.mark)
+        .map(|(terminal, mark)| (tauminus_domain::SessionId::from(terminal), mark));
+    let dropped = || {
+        if let Some((session, mark)) = marked {
+            crate::command_outputs::discard(&app, session, mark);
+        }
+        Ok::<_, CommandError>(RecordResultSpec {
+            recorded: RecordedSpec::Dropped,
+            full_output: None,
+        })
+    };
+    // Whatever stops the entry, its marked output goes with it.
+    let failed = |error: CommandError| {
+        let _ = dropped();
+        Err(error)
+    };
+    let book = match settings.book() {
+        Ok(book) => book,
+        Err(error) => return failed(error),
+    };
     if !matches!(
-        settings.book()?.get("history.enabled", None),
+        book.get("history.enabled", None),
         Ok((tauminus_domain::settings::Value::Bool(true), _))
     ) {
-        return Ok(RecordedSpec::Dropped);
+        return dropped();
     }
     if let Some(host) = &entry.host {
-        let id = tauminus_domain::HostId::parse(host)
-            .map_err(|e| CommandError::new(ErrorCode::InvalidArgument, e.to_string()))?;
+        let id = match tauminus_domain::HostId::parse(host) {
+            Ok(id) => id,
+            Err(e) => {
+                return failed(CommandError::new(ErrorCode::InvalidArgument, e.to_string()));
+            }
+        };
+        let book = match hosts.book() {
+            Ok(book) => book,
+            Err(error) => return failed(error),
+        };
         // A host deleted since the session opened records nothing.
-        let records = hosts.book()?.records_history(&id).await.unwrap_or(false)
+        let records = book.records_history(&id).await.unwrap_or(false)
             // A host another device changed, unseen, records nothing.
             && gate.passes(&hosts, &id).await;
         if !records {
-            return Ok(RecordedSpec::Dropped);
+            return dropped();
         }
     }
+    let full_output = match marked {
+        Some((session, mark)) => {
+            crate::command_outputs::claim(&app, session, mark, entry.host.as_deref()).await
+        }
+        None => None,
+    };
     let now = now_ms();
     let at_ms = started_at(entry.started, now);
     let recorded = history
@@ -200,12 +257,19 @@ pub(crate) async fn history_record(
             command: entry.command,
             output: entry.output,
             exit: entry.exit,
+            full_output: full_output.clone(),
         })
-        .await?;
-    Ok(match recorded {
-        Recorded::Stored => RecordedSpec::Stored,
-        Recorded::Sealed => RecordedSpec::Sealed,
-        Recorded::Dropped => RecordedSpec::Dropped,
+        .await;
+    let recorded = match recorded {
+        Ok(Recorded::Stored) => RecordedSpec::Stored,
+        Ok(Recorded::Sealed) => RecordedSpec::Sealed,
+        Ok(Recorded::Dropped) => return dropped(),
+        // An entry that is not kept names nothing: its output goes.
+        Err(error) => return failed(error.into()),
+    };
+    Ok(RecordResultSpec {
+        recorded,
+        full_output: full_output.map(FullOutputSpec::from),
     })
 }
 
@@ -224,6 +288,7 @@ pub(crate) async fn history_recent_commands(
 #[specta::specta]
 pub(crate) async fn history_search(
     history: HistoryState<'_>,
+    outputs: State<'_, Outputs>,
     query: HistoryQuerySpec,
 ) -> Result<Vec<HistoryHitSpec>, CommandError> {
     let query = HistoryQuery {
@@ -240,11 +305,26 @@ pub(crate) async fn history_search(
         },
         limit: query.limit,
     };
-    Ok(history
-        .search(query)
-        .await?
+    let hits = history.search(query).await?;
+    let named: Vec<_> = hits
+        .iter()
+        .filter_map(|hit| hit.full_output.as_ref().map(|output| output.id.clone()))
+        .collect();
+    // One look per output on the page, so a row can say its output is gone.
+    let present = crate::command_outputs::present(&outputs, named).await;
+    Ok(hits
         .into_iter()
-        .map(HistoryHitSpec::from)
+        .map(|hit| {
+            let kept = hit
+                .full_output
+                .as_ref()
+                .is_some_and(|output| present.contains(&output.id));
+            let mut spec = HistoryHitSpec::from(hit);
+            if let Some(output) = spec.full_output.as_mut() {
+                output.kept = kept;
+            }
+            spec
+        })
         .collect())
 }
 

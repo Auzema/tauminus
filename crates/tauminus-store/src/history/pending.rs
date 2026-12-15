@@ -22,6 +22,7 @@ use curve25519_dalek::montgomery::MontgomeryPoint;
 use rand::TryRng;
 use serde::{Deserialize, Serialize};
 use tauminus_domain::HistoryEntry;
+use tauminus_domain::command_output::{FullOutput, OutputId};
 use zeroize::Zeroizing;
 
 use super::HistoryError;
@@ -85,6 +86,29 @@ struct EntryRecord {
     command: String,
     output: String,
     exit: Option<i32>,
+    /// Absent from records written before full output was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    full_output: Option<FullRecord>,
+}
+
+/// The full output a pending command names (ADR 0048).
+#[derive(Serialize, Deserialize)]
+struct FullRecord {
+    id: String,
+    bytes: u64,
+    cut: bool,
+}
+
+impl FullRecord {
+    /// The output, when the record names a valid id; any other is dropped,
+    /// so a pending file never names a path.
+    fn read(self) -> Option<FullOutput> {
+        Some(FullOutput {
+            id: OutputId::parse(&self.id).ok()?,
+            bytes: self.bytes,
+            cut: self.cut,
+        })
+    }
 }
 
 /// What reading found: the entries, how many frames would not open, and how
@@ -148,6 +172,11 @@ impl PendingLog {
             command: entry.command,
             output: entry.output,
             exit: entry.exit,
+            full_output: entry.full_output.map(|f| FullRecord {
+                id: f.id.as_str().to_owned(),
+                bytes: f.bytes,
+                cut: f.cut,
+            }),
         };
         let plain = Zeroizing::new(
             serde_json::to_vec(&record).map_err(|e| HistoryError::Corrupt(e.to_string()))?,
@@ -411,6 +440,7 @@ fn open_frames(bytes: &[u8], keys: &[&HistoryKeyPair]) -> Pending {
                 command: r.command,
                 output: r.output,
                 exit: r.exit,
+                full_output: r.full_output.and_then(FullRecord::read),
             }),
             Err(_) => unreadable += 1,
         }

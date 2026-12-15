@@ -86,3 +86,100 @@ export class ShellMarks {
     this.#input = undefined;
   }
 }
+
+/** One OSC 133 mark, as `MarkCounter` reads it. */
+type Mark =
+  | { kind: "prompt"; secondary: boolean }
+  | { kind: "input" }
+  | { kind: "output" }
+  | { kind: "done"; exit: number | undefined };
+
+/** A numbered command whose output starts, or that ended. */
+export type MarkSegment =
+  | { kind: "begin"; ordinal: number }
+  | { kind: "end"; ordinal: number; exit: number | undefined };
+
+/**
+ * One OSC 133 payload (after `133;`): the first character says the mark,
+ * `;k=s` ending a field makes a prompt secondary, and `D;` then up to nine
+ * digits, with an optional `-`, is the exit status, as the recorder reads
+ * it. `undefined` for anything else. The backend's `parse_mark` reads the
+ * same.
+ */
+export function parseMark(data: string): Mark | undefined {
+  switch (data.charAt(0)) {
+    case "A":
+      return { kind: "prompt", secondary: /;k=s(?:;|$)/u.test(data) };
+    case "B":
+      return { kind: "input" };
+    case "C":
+      return { kind: "output" };
+    case "D": {
+      const code = /^D;(-?\d{1,9})/u.exec(data)?.[1];
+      // `Number("-0")` is -0; the status is 0.
+      return { kind: "done", exit: code === undefined ? undefined : Number(code) || 0 };
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Numbers commands from their marks, as the backend's `CommandCounter`
+ * does, so a recorded command and the output the backend kept for it carry
+ * the same number. A prompt (`A`, not secondary) lets a `B` follow; a `B`
+ * lets one `C` follow; each `C` so allowed starts the next command, and its
+ * `D`, or the next prompt, ends it. Both are tested against
+ * `crates/tauminus-domain/tests/shell_marks/vectors.json`. O(1) per mark.
+ */
+export class MarkCounter {
+  #prompted = false;
+  #inputOpen = false;
+  #capturing = false;
+  #ordinal = 0;
+
+  /** The last command numbered; 0 before the first. */
+  get ordinal(): number {
+    return this.#ordinal;
+  }
+
+  /** Whether a numbered command's output is running. */
+  get capturing(): boolean {
+    return this.#capturing;
+  }
+
+  /** One OSC 133 payload. */
+  handle(data: string): MarkSegment | undefined {
+    const mark = parseMark(data);
+    if (!mark) return undefined;
+    switch (mark.kind) {
+      case "prompt":
+        if (mark.secondary) return undefined;
+        this.#prompted = true;
+        this.#inputOpen = false;
+        return this.#end(undefined);
+      case "input":
+        if (this.#prompted) {
+          this.#prompted = false;
+          this.#inputOpen = true;
+        }
+        return undefined;
+      case "output":
+        if (!this.#inputOpen) return undefined;
+        this.#inputOpen = false;
+        this.#capturing = true;
+        this.#ordinal += 1;
+        return { kind: "begin", ordinal: this.#ordinal };
+      case "done":
+        break;
+    }
+    this.#inputOpen = false;
+    return this.#end(mark.exit);
+  }
+
+  #end(exit: number | undefined): MarkSegment | undefined {
+    if (!this.#capturing) return undefined;
+    this.#capturing = false;
+    return { kind: "end", ordinal: this.#ordinal, exit };
+  }
+}

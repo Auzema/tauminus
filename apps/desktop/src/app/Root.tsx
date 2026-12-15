@@ -100,6 +100,10 @@ const SerialPortDialog = lazy(async () => ({
   default: (await import("@/features/serial/SerialPortDialog.tsx")).SerialPortDialog,
 }));
 
+const OutputViewer = lazy(async () => ({
+  default: (await import("@/features/command-output/OutputViewer.tsx")).OutputViewer,
+}));
+
 /**
  * The window's content: the frame, its sidebar, the tab bar and panes in the
  * work area, the palette and the feature dialogs. The shell and every terminal
@@ -172,6 +176,7 @@ export function Root({
     lastConfirmedRuntimes,
     windowMaximized,
     deviceViewOpen,
+    outputViewer,
     lifecycleStatus,
     closeBehavior,
     minimizeBehavior,
@@ -925,6 +930,20 @@ export function Root({
           <DeviceViewDialog
             client={shell.deviceView}
             onClose={() => shell.setState({ ...shell.getState(), deviceViewOpen: false })}
+          />
+        </Suspense>
+      )}
+      {outputViewer && shell.terminalTools.outputsClient && (
+        <Suspense fallback={null}>
+          <OutputViewer
+            key={outputViewer.output.id}
+            client={shell.terminalTools.outputsClient}
+            output={outputViewer.output}
+            title={outputViewer.title}
+            config={shell.settings.terminalFeed(null).current()}
+            copy={(text) => shell.terminalTools.writeClipboardText(text)}
+            onUnlock={() => shell.terminalTools.unlockForOutput()}
+            onClose={() => shell.terminalTools.closeOutput()}
           />
         </Suspense>
       )}

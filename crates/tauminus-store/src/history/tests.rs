@@ -48,6 +48,7 @@ fn entry(
         command: command.into(),
         output: output.into(),
         exit,
+        full_output: None,
     }
 }
 
@@ -119,7 +120,7 @@ fn version_one_history_keeps_rows_and_search_index_on_upgrade() {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, SCHEMA_VERSION);
         let scope: (Option<String>, Option<String>) = conn
             .query_row(
                 "SELECT project, session FROM entries WHERE id = 1",
@@ -129,6 +130,135 @@ fn version_one_history_keeps_rows_and_search_index_on_upgrade() {
             .unwrap();
         assert_eq!(scope, (None, None));
     }
+}
+
+#[test]
+fn version_two_history_keeps_rows_and_gains_full_outputs_on_upgrade() {
+    let dir = Dir::new("migration-v2");
+    let key = SecretKey::random().unwrap();
+    std::fs::create_dir(&dir.0).unwrap();
+    {
+        // The schema as version 2 left it.
+        let old = connect(&dir.db(), &key).unwrap();
+        create_entries(&old).unwrap();
+        old.execute_batch(
+            "ALTER TABLE entries ADD COLUMN project TEXT;
+             ALTER TABLE entries ADD COLUMN session TEXT;
+             CREATE INDEX entries_session ON entries(session) WHERE session IS NOT NULL;
+             PRAGMA user_version = 2;
+             INSERT INTO entries (host,label,at,exit,command,output,size,meta,recorded,project,session)
+             VALUES ('web','Web',1,0,'echo before','retained output',26,'h776562 xok',1,'p1','s1');",
+        )
+        .unwrap();
+    }
+    let kept = FullOutput {
+        id: OutputId::from_random([3; 16]),
+        bytes: 99,
+        cut: true,
+    };
+    for round in 0..2 {
+        let db = HistoryDb::open(&dir.db(), &key).unwrap();
+        let hits = db.search(&query("retained")).unwrap();
+        assert_eq!(commands(&hits), ["echo before"]);
+        assert_eq!(hits[0].session.as_deref(), Some("s1"));
+        assert_eq!(hits[0].full_output, None);
+        let version: i64 = db
+            .lock()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        if round == 0 {
+            let mut after = entry(Some("web"), 2, "echo after", "new output", Some(0));
+            after.full_output = Some(kept.clone());
+            db.insert(&[after], NOW).unwrap();
+        }
+        let hits = db.search(&query("after")).unwrap();
+        assert_eq!(hits[0].full_output.as_ref(), Some(&kept));
+        assert_eq!(
+            db.named_outputs().unwrap(),
+            HashSet::from([kept.id.clone()])
+        );
+    }
+}
+
+#[test]
+fn forgetting_rows_says_the_full_outputs_they_named() {
+    let dir = Dir::new("full-outputs");
+    let key = SecretKey::random().unwrap();
+    let db = HistoryDb::open(&dir.db(), &key).unwrap();
+    let full = |n: u8| FullOutput {
+        id: OutputId::from_random([n; 16]),
+        bytes: u64::from(n),
+        cut: false,
+    };
+    let mut rows = Vec::new();
+    for (n, host, session) in [
+        (1, Some("web"), "s1"),
+        (2, Some("web"), "s2"),
+        (3, None, "s3"),
+    ] {
+        let mut row = entry(host, i64::from(n), &format!("cmd{n}"), "out", Some(0));
+        row.session = Some(session.into());
+        row.full_output = Some(full(n));
+        rows.push(row);
+    }
+    rows.push(entry(Some("web"), 4, "plain", "out", Some(0)));
+    db.insert(&rows, NOW).unwrap();
+    // A name that is not an id, written by hand, names nothing.
+    db.lock()
+        .execute(
+            "UPDATE entries SET full_output = '../x', full_bytes = 1 WHERE command = 'plain'",
+            [],
+        )
+        .unwrap();
+
+    assert_eq!(
+        db.named_outputs().unwrap(),
+        HashSet::from([full(1).id, full(2).id, full(3).id])
+    );
+    // The hit reads back what was kept; the bad name reads as none.
+    let hits = db.search(&query("")).unwrap();
+    assert_eq!(hits[0].command, "plain");
+    assert_eq!(hits[0].full_output, None);
+    assert_eq!(hits[1].full_output, Some(full(3)));
+
+    // A forget says what the rows it deleted named, and no more.
+    assert_eq!(
+        db.forget_session("s2").unwrap(),
+        Forgotten {
+            removed: 1,
+            outputs: vec![full(2).id]
+        }
+    );
+    assert_eq!(
+        db.forget(Some("")).unwrap(),
+        Forgotten {
+            removed: 1,
+            outputs: vec![full(3).id]
+        }
+    );
+    assert_eq!(db.named_outputs().unwrap(), HashSet::from([full(1).id]));
+
+    // The row with the bad name is unlinked too.
+    assert_eq!(db.unlink_outputs().unwrap(), 2);
+    assert!(db.named_outputs().unwrap().is_empty());
+    assert!(
+        db.search(&query(""))
+            .unwrap()
+            .iter()
+            .all(|h| h.full_output.is_none())
+    );
+
+    let mut row = entry(Some("db"), 5, "cmd5", "out", Some(0));
+    row.full_output = Some(full(5));
+    db.insert(&[row], NOW).unwrap();
+    assert_eq!(
+        db.forget(None).unwrap(),
+        Forgotten {
+            removed: 3,
+            outputs: vec![full(5).id]
+        }
+    );
 }
 
 #[test]

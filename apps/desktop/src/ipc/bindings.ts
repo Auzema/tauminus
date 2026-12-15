@@ -992,8 +992,11 @@ export const commands = {
 	agentTokenCopy: (review: string, host: string | null, agent: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_token_copy", { review, host, agent })),
 	/**  Drops a review, writing nothing. `false` when no such review waits. */
 	agentTokenCancel: (review: string) => typedError<boolean, CommandError>(__TAURI_INVOKE("agent_token_cancel", { review })),
-	/**  Keeps a command, unless its host has history turned off. */
-	historyRecord: (entry: HistoryRecordSpec) => typedError<RecordedSpec, CommandError>(__TAURI_INVOKE("history_record", { entry })),
+	/**
+	 *  Keeps a command, unless its host has history turned off, with its full
+	 *  output when that was kept. An output the history does not keep goes.
+	 */
+	historyRecord: (entry: HistoryRecordSpec) => typedError<RecordResultSpec, CommandError>(__TAURI_INVOKE("history_record", { entry })),
 	/**  Commands only, newest first. Local shell history excludes ad hoc connections. */
 	historyRecentCommands: (host: string) => typedError<string[], CommandError>(__TAURI_INVOKE("history_recent_commands", { host })),
 	/**  Newest first. Needs the vault open. */
@@ -1009,6 +1012,25 @@ export const commands = {
 	historyClearSession: (session: string) => typedError<number, CommandError>(__TAURI_INVOKE("history_clear_session", { session })),
 	/**  Directory on this device containing history.db and the recordings directory. */
 	historyStorage: () => __TAURI_INVOKE<string>("history_storage"),
+	/**
+	 *  Keeps the full output of `session`'s commands from the next one that
+	 *  starts, when its pane may; `size` is the terminal's. Asked once a pane
+	 *  opens; the backend asks again when a setting or a saved host changes.
+	 */
+	commandOutputWatch: (session: SessionHandle, size: GridSize) => typedError<OutputWatchSpec, CommandError>(__TAURI_INVOKE("command_output_watch", { session, size })),
+	/**
+	 *  Sends output `id` on `on_chunk` as `format`, in order, then an empty
+	 *  chunk. Needs the vault open.
+	 */
+	commandOutputRead: (id: string, format: OutputFormatSpec, onChunk: Channel<ArrayBuffer>) => typedError<OutputReadDone, CommandError>(__TAURI_INVOKE("command_output_read", { id, format, onChunk })),
+	/**  How much full output is on this computer. Needs no unlock. */
+	commandOutputsUsage: () => typedError<OutputUsageSpec, CommandError>(__TAURI_INVOKE("command_outputs_usage")),
+	/**
+	 *  Deletes every full output: the history stops naming them first, so a
+	 *  failure leaves files for the next sweep rather than entries naming
+	 *  nothing. Needs the vault open. Returns how many files went.
+	 */
+	commandOutputsClear: () => typedError<number, CommandError>(__TAURI_INVOKE("command_outputs_clear")),
 	syncStatus: () => typedError<SyncStatusView, CommandError>(__TAURI_INVOKE("sync_status")),
 	/**  Where each scheduled run's status goes; called once. */
 	syncListen: (onStatus: Channel<SyncStatusView>) => __TAURI_INVOKE<void>("sync_listen", { onStatus }),
@@ -2392,6 +2414,17 @@ export type FsWriteView = {
 	bytesWritten: number | null,
 };
 
+/**  A command's kept output, as a history entry names it. */
+export type FullOutputSpec = {
+	id: string,
+	/**  Bytes of output kept. */
+	bytes: number | null,
+	/**  Some output was left out for size or because the disk fell behind. */
+	cut: boolean,
+	/**  The file is still there; `false` once the retention took it. */
+	kept: boolean,
+};
+
 export type GceScope = {
 	project: string,
 	zone: string,
@@ -2662,6 +2695,8 @@ export type HistoryHitSpec = {
 	command: string,
 	/**  Matched output, with matches between U+0001 and U+0002. */
 	snippet: string,
+	/**  The command's whole output, when it was kept. */
+	fullOutput: FullOutputSpec | null,
 };
 
 export type HistoryQuerySpec = {
@@ -2692,6 +2727,12 @@ export type HistoryRecordSpec = {
 	 *  or now.
 	 */
 	started?: number | null,
+	/**
+	 *  The pane's session, and the command's number from its marks: its
+	 *  full output, when it was kept, goes with the entry (ADR 0048).
+	 */
+	terminal?: SessionHandle | null,
+	mark?: MarkSpec | null,
 };
 
 /**
@@ -3360,12 +3401,35 @@ export type ManagedStartupInventory = {
 
 export type ManagedStatus = "pending" | "unverified" | "active" | "terminating";
 
+/**  A command's number from its marks, and the status its `D` carried. */
+export type MarkSpec = {
+	ordinal: number,
+	exit?: number | null,
+};
+
 export type MetadataReasonSpec = "tooLarge" | "binary" | "privateKey" | "notRegularFile";
 
 export type NamedWorkspaceView = {
 	id: string,
 	name: string,
 };
+
+/**  Why a pane keeps no full output. */
+export type NotKeptSpec = 
+/**  A serial line, Mosh, a tmux client, or an agent's pane. */
+"pane" | 
+/**  History, keeping full output, or shell integration is off. */
+"disabled" | "hostHistoryOff" | 
+/**  A prod host keeps none unless its own history is on. */
+"prod" | "noVault" | 
+/**  The vault must be unlocked once first. */
+"noKey" | 
+/**  The pane opened before full output was kept. */
+"untapped" | 
+/**  The pane's commands could no longer be told apart. */
+"parted" | 
+/**  A later change to the pane came first. */
+"superseded";
 
 /**
  *  Which notice a dismissal is for: the identity and generation of the reply
@@ -3445,6 +3509,33 @@ export type OutcomeView = {
 	retry: boolean,
 	exit: number | null,
 	version: string | null,
+};
+
+/**  How a read hands out an output. */
+export type OutputFormatSpec = 
+/**  Its records, checked and encoded again: the viewer plays them. */
+"records" | 
+/**  Its text, without escapes: for copying and saving as text. */
+"text" | 
+/**  What the shell printed, escapes and all: a terminal log. */
+"raw";
+
+export type OutputReadDone = {
+	/**
+	 *  The output ended as it was kept; `false`: it stops where a crash
+	 *  cut it.
+	 */
+	complete: boolean,
+};
+
+export type OutputUsageSpec = {
+	files: number,
+	bytes: number | null,
+};
+
+export type OutputWatchSpec = {
+	on: boolean,
+	why: NotKeptSpec | null,
 };
 
 /**  One override a host holds. */
@@ -3765,6 +3856,15 @@ export type ReadyUpdateView = {
 	current: string,
 	postponed: boolean,
 	error: string | null,
+};
+
+/**
+ *  What became of a recorded command, and the full output its entry
+ *  names.
+ */
+export type RecordResultSpec = {
+	recorded: RecordedSpec,
+	fullOutput: FullOutputSpec | null,
 };
 
 export type RecordedSpec = "stored" | "sealed" | "dropped";

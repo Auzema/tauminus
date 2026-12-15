@@ -10,6 +10,7 @@ import {
   isPasswordPrompt,
   readLine,
 } from "./screen-line.ts";
+import type { MarkSegment } from "./shell-marks.ts";
 
 /** One command as it ran, for the history. */
 export interface RecordedCommand {
@@ -18,6 +19,11 @@ export interface RecordedCommand {
   exit: number | null;
   /** When it was run, in milliseconds since the Unix epoch. */
   startedMs: number;
+  /**
+   * The command's number from the shell's marks, and the status its end
+   * carried, when both are known: its full output is claimed by them.
+   */
+  mark?: { ordinal: number; exit: number | null };
 }
 
 interface RecorderHost {
@@ -140,6 +146,11 @@ interface Running {
       partial?: { rows: number; x: number };
     };
   };
+  /**
+   * The first command the marks numbered after this one started, and how
+   * it ended; `null` when two were numbered, so which ran is unclear.
+   */
+  numbered?: { ordinal: number; ended: boolean; exit: number | null } | null;
 }
 
 /**
@@ -243,9 +254,13 @@ export class CommandRecorder {
     return this.#integrated ? this.#atPrompt : undefined;
   }
 
-  /** Shell integration, OSC 133: `A` prompt, `B` input, `C` output, `D;n` done. */
-  shellMark(data: string): void {
+  /**
+   * Shell integration, OSC 133: `A` prompt, `B` input, `C` output, `D;n`
+   * done; with what the mark did to the commands' numbering.
+   */
+  shellMark(data: string, segment?: MarkSegment): void {
     if (this.#disposed) return;
+    this.#numbered(segment);
     const screen = this.#host.screen();
     switch (data.charAt(0)) {
       case "A":
@@ -294,6 +309,20 @@ export class CommandRecorder {
       }
       default:
         break;
+    }
+  }
+
+  /** Notes the command the marks numbered while one runs. */
+  #numbered(segment: MarkSegment | undefined): void {
+    const running = this.#running;
+    if (!running || !segment || running.numbered === null) return;
+    if (segment.kind === "begin") {
+      running.numbered =
+        running.numbered === undefined
+          ? { ordinal: segment.ordinal, ended: false, exit: null }
+          : null;
+    } else if (running.numbered?.ordinal === segment.ordinal) {
+      running.numbered = { ...running.numbered, ended: true, exit: segment.exit ?? null };
     }
   }
 
@@ -498,9 +527,18 @@ export class CommandRecorder {
         : undefined;
   }
 
-  /** Only a real exit, not a disconnect or tab close, finishes an unmarked line. */
-  flush(reason: "exit" | "disconnect" | "dispose" = "dispose"): void {
+  /**
+   * Only a real exit, not a disconnect or tab close, finishes an unmarked
+   * line. `parsed: false` when the session's output was left unread: a
+   * command whose end was not seen claims no full output, as its status
+   * may be unread.
+   */
+  flush(reason: "exit" | "disconnect" | "dispose" = "dispose", parsed = true): void {
     if (this.#disposed) return;
+    const running = this.#running;
+    // The backend ends a command the session ended in with no status.
+    if (running?.numbered && !running.numbered.ended)
+      running.numbered = parsed ? { ...running.numbered, ended: true } : null;
     const screen = this.#host.screen();
     if (screen.type === "normal") {
       const completed = this.#running?.completed;
@@ -854,6 +892,7 @@ export class CommandRecorder {
       output: output.trimEnd(),
       exit: running.exit,
       startedMs: running.startedMs,
+      ...markOf(running),
     });
   }
 
@@ -1334,6 +1373,15 @@ function hiddenAnswerEnded(answer: Answer, screen: Screen): boolean {
     text += line.translateToString(true);
   }
   return !echo.contains(withContinuation(screen, text, end + 1));
+}
+
+/**
+ * The number a recorded command claims its full output by: only one that
+ * the marks ended, so its status is the one the backend read.
+ */
+function markOf(running: Running): Pick<RecordedCommand, "mark"> {
+  const numbered = running.numbered;
+  return numbered?.ended ? { mark: { ordinal: numbered.ordinal, exit: numbered.exit } } : {};
 }
 
 /**

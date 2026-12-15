@@ -493,6 +493,17 @@ export function registerCommands(shell: Workbench): void {
     // Not into a pane out of sight under the editor.
     () => (shell.workAreaCovered() ? COVERED : needTerminal()),
   );
+  registry.register({
+    id: "terminal.openOutput",
+    label: "Open command output",
+    group: "Terminal & agents",
+    keywords: ["block", "full", "output", "log", "scrollback", "result"],
+    available: () =>
+      shell.activeController()?.outputTarget ? undefined : "No command here kept its full output",
+    run: () => {
+      shell.terminalTools.openLastOutput();
+    },
+  });
   for (const [id, label, step] of [
     ["terminal.zoomIn", "Increase terminal font size", 1],
     ["terminal.zoomOut", "Decrease terminal font size", -1],

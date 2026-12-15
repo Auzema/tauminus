@@ -48,6 +48,15 @@ const PROMPT = "$ ";
 /** What fake sessions print, by session, for the fake recordings. */
 export const fakeOutputTaps = new Map<number, (text: string) => void>();
 
+/**
+ * Each marked command's output as the fake shell printed it, from its `C`
+ * to its `D` or the next prompt, numbered as the backend numbers them:
+ * for the fake full outputs.
+ */
+export const fakeCommandEnds: {
+  ended?: (session: number, ordinal: number, exit: number | null, output: string) => void;
+} = {};
+
 /** The Zmodem handler, and each fake shell waiting in `sz` or `rz`. */
 let receiveHandler: ((event: ZmodemView) => void) | undefined;
 const offers = new Map<number, { name: string; protocol: "zmodem" | "trzsz"; done: () => void }>();
@@ -157,6 +166,10 @@ class FakeShell implements TerminalSession {
   #ended = false;
   /** After `integrate`: prompts carry OSC 133 marks, as bash's integration. */
   #marked = false;
+  /** Commands numbered by their marks, as the backend counts them. */
+  #ordinal = 0;
+  /** The marked command running, and what it printed so far. */
+  #command: { ordinal: number; output: string } | undefined;
 
   get #prompt(): string {
     if (!this.#marked) return PROMPT;
@@ -252,6 +265,10 @@ class FakeShell implements TerminalSession {
         this.#line = "";
       } else if (char === "\r") {
         this.#print(this.#marked ? "\r\n\u001b]133;C\u0007" : "\r\n");
+        if (this.#marked) {
+          this.#ordinal += 1;
+          this.#command = { ordinal: this.#ordinal, output: "" };
+        }
         this.#run(this.#line.trim());
         this.#line = "";
       } else if (char === "\u0003") {
@@ -412,6 +429,14 @@ class FakeShell implements TerminalSession {
 
   #print(text: string) {
     fakeOutputTaps.get(this.id)?.(text);
+    const command = this.#command;
+    if (command) {
+      // The command ends at its D, or at the next prompt's A.
+      // oxlint-disable-next-line no-control-regex -- the marks start with ESC
+      const end = /\u001b\]133;(?:A|D(?:;(-?\d+))?)/u.exec(text);
+      command.output += end ? text.slice(0, end.index) : text;
+      if (end) this.#endCommand(end[1] === undefined ? null : Number(end[1]));
+    }
     const bytes = encoder.encode(text);
     this.#emitted += bytes.length;
     this.#events.onOutput(bytes);
@@ -436,8 +461,15 @@ class FakeShell implements TerminalSession {
     await this.write(FAKE_IDENTITY_PASSWORD);
   }
 
+  #endCommand(exit: number | null) {
+    const command = this.#command;
+    this.#command = undefined;
+    if (command) fakeCommandEnds.ended?.(this.id, command.ordinal, exit, command.output);
+  }
+
   #exit(code: number | null, lost = false) {
     if (this.#ended) return;
+    this.#endCommand(null);
     this.#ended = true;
     queueMicrotask(() => this.#events.onExit(code, lost));
   }
