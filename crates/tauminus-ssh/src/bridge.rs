@@ -301,6 +301,7 @@ async fn run(
         Arc::clone(&writer),
         input,
         Transcoder::new(encoding),
+        events.clone(),
     ));
     let mut code: Option<u32> = None;
     // The server reported the exit status or a signal. Only this is a confirmed
@@ -381,6 +382,7 @@ async fn forward_input(
     writer: Arc<ChannelWriteHalf<Msg>>,
     mut input: mpsc::Receiver<TerminalInput>,
     codec: Transcoder,
+    events: mpsc::Sender<TerminalEvent>,
 ) {
     while let Some(message) = input.recv().await {
         let (message, delivery) = message.split_delivery();
@@ -393,24 +395,44 @@ async fn forward_input(
             TerminalInput::Data(bytes) => bytes,
             TerminalInput::SecretBytes(bytes) => bytes.to_vec(),
             TerminalInput::Resize(size) => {
-                if writer
-                    .window_change(u32::from(size.cols()), u32::from(size.rows()), 0, 0)
-                    .await
-                    .is_err()
-                {
+                let resize =
+                    writer.window_change(u32::from(size.cols()), u32::from(size.rows()), 0, 0);
+                let result = if let Some(guard) = &delivery {
+                    let mut resize = std::pin::pin!(resize);
+                    guard
+                        .start_when_ready(|cx| resize.as_mut().poll(cx), Result::is_ok)
+                        .await
+                } else {
+                    Some(resize.await)
+                };
+                let Some(result) = result else {
+                    continue;
+                };
+                if result.is_err() || events.send(TerminalEvent::Resized(size)).await.is_err() {
                     break;
                 }
                 continue;
             }
             TerminalInput::Pending(..) => unreachable!("delivery split above"),
         };
-        if let Some(delivery) = delivery.as_ref().filter(|d| d.is_conditional()) {
+        if let Some(delivery) = delivery
+            .as_ref()
+            .filter(|d| d.is_conditional() || d.is_controller())
+        {
             match hand_off(writer.as_ref(), delivery, &bytes, whole).await {
                 Handed::Sent | Handed::Refused => {}
                 Handed::Broken => break,
             }
-        } else if writer.data_bytes(bytes).await.is_err() {
-            break;
+        } else {
+            if writer.data_bytes(bytes).await.is_err() {
+                if let Some(delivery) = &delivery {
+                    delivery.failed_tail();
+                }
+                break;
+            }
+            if let Some(delivery) = &delivery {
+                delivery.finished();
+            }
         }
     }
 }
@@ -421,7 +443,7 @@ trait Link {
     fn packet(&self) -> usize;
     /// Queue `bytes` as one packet now, or queue nothing and spend no
     /// window; `WouldBlock` when the channel cannot take it now.
-    fn try_send(&self, bytes: Vec<u8>) -> Result<(), russh::Error>;
+    fn try_send(&self, bytes: bytes::Bytes) -> Result<(), russh::Error>;
     fn send(&self, bytes: Vec<u8>) -> impl Future<Output = Result<(), russh::Error>> + Send;
 }
 
@@ -430,7 +452,7 @@ impl Link for ChannelWriteHalf<Msg> {
         self.max_packet_size()
     }
 
-    fn try_send(&self, bytes: Vec<u8>) -> Result<(), russh::Error> {
+    fn try_send(&self, bytes: bytes::Bytes) -> Result<(), russh::Error> {
         self.try_data_bytes(bytes)
     }
 
@@ -492,29 +514,49 @@ async fn hand_off<L: Link>(
         delivery.finished();
         return Handed::Sent;
     }
-    let first = match delivery.first_frame() {
-        Some(len) => (len > 0 && len <= link.packet() && len <= bytes.len()).then_some(len),
-        None => first_packet(bytes, whole, link.packet()),
+    let first = if delivery.is_controller() {
+        (link.packet() > 0).then(|| bytes.len().min(link.packet()))
+    } else {
+        match delivery.first_frame() {
+            Some(len) => (len > 0 && len <= link.packet() && len <= bytes.len()).then_some(len),
+            None => first_packet(bytes, whole, link.packet()),
+        }
     };
     let Some(first) = first else {
         let _ = delivery.poll_start(|| Poll::Ready(()), |()| false);
         return Handed::Refused;
     };
-    let head = bytes[..first].to_vec();
-    let started = delivery.poll_start(
-        || match link.try_send(head) {
+    let head = bytes::Bytes::copy_from_slice(&bytes[..first]);
+    let send_first = || {
+        let queued = match link.try_send(head.clone()) {
+            // A peer may advertise less credit than a tmux line or viewer frame.
+            // The first byte reserves this controller's handoff through its tail.
+            Err(error) if delivery.is_controller() && first > 1 && would_block(&error) => {
+                link.try_send(head.slice(..1)).map(|()| 1)
+            }
+            queued => queued.map(|()| first),
+        };
+        match queued {
             Err(error) if would_block(&error) => Poll::Pending,
             queued => Poll::Ready(queued),
-        },
-        Result::is_ok,
-    );
-    match started {
-        Poll::Ready(Some(Ok(()))) => {}
-        Poll::Ready(Some(Err(_))) => return Handed::Broken,
-        // The check refused, or the channel was busy; either is answered.
-        Poll::Ready(None) | Poll::Pending => return Handed::Refused,
-    }
-    if first < bytes.len() && link.send(bytes[first..].to_vec()).await.is_err() {
+        }
+    };
+    let started = if delivery.is_controller() {
+        delivery
+            .start_when_ready(|_| send_first(), Result::is_ok)
+            .await
+    } else {
+        match delivery.poll_start(send_first, Result::is_ok) {
+            Poll::Ready(value) => value,
+            Poll::Pending => None,
+        }
+    };
+    let sent = match started {
+        Some(Ok(sent)) => sent,
+        Some(Err(_)) => return Handed::Broken,
+        None => return Handed::Refused,
+    };
+    if sent < bytes.len() && link.send(bytes[sent..].to_vec()).await.is_err() {
         delivery.failed_tail();
         return Handed::Broken;
     }
@@ -639,10 +681,16 @@ mod tests {
     }
 
     async fn exec_test_channel() -> (client::Handle<Client>, Channel<Msg>) {
+        exec_test_channel_with_config(server::Config::default()).await
+    }
+
+    async fn exec_test_channel_with_config(
+        config: server::Config,
+    ) -> (client::Handle<Client>, Channel<Msg>) {
         let (left, right) = tokio::io::duplex(64 * 1024);
         let config = Arc::new(server::Config {
             keys: vec![PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()],
-            ..server::Config::default()
+            ..config
         });
         tokio::spawn(async move {
             let server = server::run_stream(config, right, Server::default())
@@ -868,7 +916,7 @@ mod tests {
             PACKET
         }
 
-        fn try_send(&self, bytes: Vec<u8>) -> Result<(), russh::Error> {
+        fn try_send(&self, bytes: bytes::Bytes) -> Result<(), russh::Error> {
             let would_block = || russh::Error::IO(std::io::ErrorKind::WouldBlock.into());
             if self.fail.load(Ordering::SeqCst) {
                 return Err(russh::Error::SendError);
@@ -880,7 +928,7 @@ mod tests {
             }
             slot.forget();
             self.window.fetch_sub(bytes.len(), Ordering::SeqCst);
-            self.sent.lock().unwrap().push(bytes);
+            self.sent.lock().unwrap().push(bytes.to_vec());
             Ok(())
         }
 
@@ -894,6 +942,27 @@ mod tests {
             self.sent.lock().unwrap().push(bytes);
             Ok(())
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_revoked_controller_cannot_use_a_reopened_ssh_window() {
+        let rights = Arc::new(std::sync::Mutex::new(true));
+        let current = Arc::clone(&rights);
+        let guard = InputDelivery::controller_for_test(move |effect| {
+            let rights = current.lock().unwrap();
+            if *rights {
+                effect();
+            }
+            *rights
+        });
+        let link = FakeLink::with_room(0);
+        let mut pending = std::pin::pin!(hand_off(&link, &guard, b"peer", false));
+        tokio::select! { biased; _ = &mut pending => panic!("empty window accepted bytes"), () = ready(()) => {} }
+        *rights.lock().unwrap() = false;
+        link.window.store(16, Ordering::SeqCst);
+        assert_eq!(pending.await, Handed::Refused);
+        assert_eq!(link.sent(), Vec::<Vec<u8>>::new());
+        assert_eq!(link.window(), 16);
     }
 
     #[tokio::test(start_paused = true)]
@@ -911,6 +980,44 @@ mod tests {
         );
         assert_eq!(result.recv().unwrap(), TestOutcome::Busy);
         assert_eq!(link.sent(), Vec::<Vec<u8>>::new());
+    }
+
+    #[tokio::test]
+    async fn controller_frames_larger_than_the_ssh_window_arrive_in_order() {
+        let (_client, channel) = exec_test_channel_with_config(server::Config {
+            window_size: 8,
+            ..server::Config::default()
+        })
+        .await;
+        channel.exec(true, "echo").await.unwrap();
+        let (mut reader, writer) = channel.split();
+        let resize = b"refresh-client -C 100,40\n";
+        let frame = b"\x03\0\0\0\0\x03\0\0\0abc";
+        let grant = || {
+            InputDelivery::controller_for_test(|effect| {
+                effect();
+                true
+            })
+        };
+        let echoed = tokio::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(
+                hand_off(&writer, &grant(), resize, true).await,
+                Handed::Sent
+            );
+            let viewer = grant().with_first_frame(frame.len());
+            assert_eq!(hand_off(&writer, &viewer, frame, false).await, Handed::Sent);
+            writer.eof().await.unwrap();
+            loop {
+                match reader.wait().await {
+                    Some(ChannelMsg::Data { data }) => break data.to_vec(),
+                    Some(_) => {}
+                    None => panic!("closed before the echo"),
+                }
+            }
+        })
+        .await
+        .expect("the server replenishes its eight-byte receive window");
+        assert_eq!(echoed, [resize.as_slice(), frame].concat());
     }
 
     #[tokio::test(start_paused = true)]

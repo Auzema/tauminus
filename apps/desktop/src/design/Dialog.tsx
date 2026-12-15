@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useUiText } from "@/app/language.ts";
 import {
   type MouseEvent,
   type ReactNode,
@@ -135,6 +136,7 @@ export function Dialog({
     };
   });
   const backReason = backBlocked ?? dismissBlocked;
+  const t = useUiText();
   // A pointer press on Back or Close leaves focus where it is until the click
   // is handled, so a field is not left, and does not save on blur, by an exit
   // that may still ask Keep editing or Discard. Tab still reaches both.
@@ -270,7 +272,7 @@ export function Dialog({
               </div>
               <IconButton
                 className="tm-dialog-close"
-                label="Close"
+                label={t("Close")}
                 icon={<Close />}
                 disabled={!dirty && Boolean(dismissBlocked)}
                 {...(dismissBlocked && { reason: dismissBlocked })}

@@ -621,6 +621,60 @@ describe("phone terminal with a saved host", () => {
     }
   });
 
+  it("recovers the phone pane on its original session after a screen gap", async () => {
+    const wide = { cols: 120, rows: 40 };
+    let phone: SessionEvents | undefined;
+    const requested: number[] = [];
+    const { app, api, web } = await setup({
+      tabs: false,
+      sessions: (client) => ({
+        ...client,
+        async open(spec, size, events) {
+          if (spec.kind !== "telnet") return client.open(spec, size, events);
+          phone = events;
+          return {
+            id: 42,
+            async write() {},
+            async writeBytes() {},
+            async acknowledge() {},
+            async resize() {},
+            async close() {},
+            async recoverScreen() {
+              requested.push(42);
+            },
+          };
+        },
+      }),
+    });
+    app.workspace.newTab(
+      { host: web.id, project: api.id, kind: "terminal" },
+      { kind: "telnet", hostId: web.id, label: web.label },
+    );
+    const pane = app.workspace.terminal(app.workspace.activeTab!.focused)!;
+    try {
+      await page.viewport(390, 844);
+      const view = await render(<Root shell={app} />);
+      await expect.poll(() => pane.status.kind).toBe("running");
+      phone!.onScreenGap?.();
+      await expect.element(view.getByText(/Screen out of sync/)).toBeVisible();
+      expect(requested).toEqual([42]);
+      phone!.onScreenSnapshot?.(wide, "\x1b[HPRIMARY\x1b[?1049h\x1b[HOLD-ALT\x1b[3;110H", []);
+      phone!.onGrid?.({ cols: 80, rows: 40 });
+      phone!.onGrid?.(wide);
+      phone!.onOutput(new TextEncoder().encode("X"));
+      await expect
+        .poll(() => pane.terminal.buffer.active.getLine(2)?.getCell(79)?.getChars())
+        .toBe("X");
+      expect(pane.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("OLD-ALT");
+      expect(pane.terminal.buffer.active.getLine(2)?.getCell(109)?.getChars()).toBe("");
+      expect(pane.terminal.buffer.active.type).toBe("alternate");
+      expect(pane.sessionId).toBe(42);
+      await expect.element(view.getByText(/Screen out of sync/)).not.toBeInTheDocument();
+    } finally {
+      await page.viewport(1200, 760);
+    }
+  });
+
   it("drops phone typing during the first saved-host open and preserves the terminal's startup reply", async () => {
     const writes: string[] = [];
     let startup: SessionEvents | undefined;

@@ -17,7 +17,7 @@ use tauri::{Manager as _, State};
 
 use super::{AgentKeyView, AgentStartView, AgentsState, PreflightInventory};
 use crate::ipc::{
-    ChannelSink, CommandError, ErrorCode, GridSize, OutputChunk, SessionExit, SessionHandle,
+    ChannelSink, CommandError, ErrorCode, GridSize, SessionExit, SessionHandle, TerminalFrame,
 };
 
 mod windows;
@@ -206,7 +206,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     links: State<'_, Arc<crate::host_links::SavedLinks>>,
     request: AgentStartView,
     size: GridSize,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
 ) -> Result<PlainAgentOpened, CommandError> {
     let shells = app.state::<LocalShells>();
@@ -382,7 +382,7 @@ impl Foreground {
         meta.agent = true;
         let (sink, handle) = agents.sessions.sink(sink);
         let session = sessions.attach_with_chat_input(
-            session_slot,
+            session_slot.with_size(size),
             stream,
             sink,
             meta,
@@ -560,7 +560,7 @@ mod tests {
                     assert_eq!(refused["code"], "unsupported_codex_approval", "{refused}");
                     assert_eq!(refused["message"], reason.to_string(), "{version} {argv:?}");
                     assert_eq!(sessions.open_count(), 0);
-                    assert!(app.state::<AgentsState>().sessions.rows().is_empty());
+                    assert_eq!(app.state::<AgentsState>().sessions.rows(), Vec::new());
                     assert!(output.try_recv().is_err());
                 }
             }

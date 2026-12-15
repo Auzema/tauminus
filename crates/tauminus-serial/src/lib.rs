@@ -66,7 +66,7 @@ impl SerialPorts for NativeSerialPorts {
             source,
         };
         check_device(settings.path(), self.pseudo_terminals).map_err(failed)?;
-        let port = serialport::new(settings.path(), settings.baud())
+        let builder = serialport::new(settings.path(), settings.baud())
             .data_bits(data_bits(settings.data_bits()))
             .parity(match settings.parity {
                 Parity::None => serialport::Parity::None,
@@ -82,12 +82,32 @@ impl SerialPorts for NativeSerialPorts {
                 SerialFlow::Software => serialport::FlowControl::Software,
                 SerialFlow::Hardware => serialport::FlowControl::Hardware,
             })
-            .timeout(POLL)
-            .open()
+            .timeout(POLL);
+        let port = builder
+            .open_native()
             .map_err(|e| failed(std::io::Error::other(e)))?;
         let writer = port
-            .try_clone()
+            .try_clone_native()
             .map_err(|e| failed(std::io::Error::other(e)))?;
+        #[cfg(unix)]
+        let writer = {
+            use nix::fcntl::{FcntlArg, OFlag, fcntl};
+            use serialport::SerialPort as _;
+            use std::os::fd::AsRawFd as _;
+            let mut writer = writer;
+            let fd = writer.as_raw_fd();
+            let flags = fcntl(fd, FcntlArg::F_GETFL).map_err(|e| failed(e.into()))?;
+            fcntl(
+                fd,
+                FcntlArg::F_SETFL(OFlag::from_bits_retain(flags) | OFlag::O_NONBLOCK),
+            )
+            .map_err(|e| failed(e.into()))?;
+            writer
+                .set_timeout(Duration::ZERO)
+                .map_err(|e| failed(e.into()))?;
+            writer
+        };
+        let writer: Box<dyn serialport::SerialPort> = Box::new(writer);
         let (events_tx, events_rx) = mpsc::channel(EVENT_QUEUE);
         let (input_tx, input_rx) = mpsc::channel(INPUT_QUEUE);
         let closed = Arc::new(AtomicBool::new(false));
@@ -95,15 +115,31 @@ impl SerialPorts for NativeSerialPorts {
         // other, and the port is let go.
         let terminator = SerialTerminator(Arc::clone(&closed));
         let encoding = settings.encoding;
+        let writer_events = events_tx.clone();
         let reading = Arc::clone(&closed);
         thread::Builder::new()
             .name("serial-reader".into())
-            .spawn(move || read_loop(port, &events_tx, &reading, Transcoder::new(encoding)))
+            .spawn(move || {
+                read_loop(
+                    Box::new(port),
+                    &events_tx,
+                    &reading,
+                    Transcoder::new(encoding),
+                );
+            })
             .map_err(failed)?;
         let writing = Arc::clone(&closed);
         thread::Builder::new()
             .name("serial-writer".into())
-            .spawn(move || write_loop(writer, input_rx, &writing, &Transcoder::new(encoding)))
+            .spawn(move || {
+                write_loop(
+                    writer,
+                    input_rx,
+                    &writing,
+                    &Transcoder::new(encoding),
+                    &writer_events,
+                );
+            })
             .map_err(failed)?;
         Ok(TerminalStream {
             input: input_tx,
@@ -174,7 +210,11 @@ fn read_loop(
                     return;
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) => {}
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             // A hangup with bytes still waiting: what the device sent last
             // is shown before the session ends.
@@ -210,9 +250,12 @@ trait Line {
     fn queued(&self) -> std::io::Result<u32>;
     /// Whether the device lets the line send now, before anything is queued:
     /// under RTS/CTS, whether CTS is up. Under XON/XOFF no signal says it,
-    /// so never; the gate refuses those sessions before they get here.
-    fn clear(&mut self) -> std::io::Result<bool>;
+    /// so None. A prompt-gated write requires a positive signal.
+    fn clear(&mut self) -> std::io::Result<Option<bool>>;
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize>;
+    fn write_first(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.write(bytes)
+    }
 }
 
 impl Line for Box<dyn serialport::SerialPort> {
@@ -220,16 +263,31 @@ impl Line for Box<dyn serialport::SerialPort> {
         Ok(self.bytes_to_write()?)
     }
 
-    fn clear(&mut self) -> std::io::Result<bool> {
+    fn clear(&mut self) -> std::io::Result<Option<bool>> {
         Ok(match self.flow_control()? {
-            serialport::FlowControl::None => true,
-            serialport::FlowControl::Hardware => self.read_clear_to_send()?,
-            serialport::FlowControl::Software => false,
+            serialport::FlowControl::None => Some(true),
+            serialport::FlowControl::Hardware => Some(self.read_clear_to_send()?),
+            serialport::FlowControl::Software => None,
         })
     }
 
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         std::io::Write::write(self.as_mut(), bytes)
+    }
+    #[cfg(windows)]
+    fn write_first(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // The cloned handles share COMMTIMEOUTS. Keep the reader's normal
+        // timeout between attempts; zero means an unlimited Windows write.
+        let timeout = self.timeout();
+        self.set_timeout(Duration::from_millis(1))?;
+        let sent = Line::write(self, bytes);
+        if let Err(e) = self.set_timeout(timeout) {
+            if !matches!(sent, Ok(n) if n > 0) {
+                return Err(e.into());
+            }
+            debug!(error = %e, "serial timeout could not be restored after a write");
+        }
+        sent
     }
 }
 
@@ -238,8 +296,9 @@ fn write_loop<L: Line>(
     mut input: mpsc::Receiver<TerminalInput>,
     closed: &AtomicBool,
     codec: &Transcoder,
+    events: &mpsc::Sender<TerminalEvent>,
 ) {
-    while let Some(message) = input.blocking_recv() {
+    'input: while let Some(message) = input.blocking_recv() {
         let (message, delivery) = message.split_delivery();
         let bytes = match message {
             TerminalInput::Pending(..) => unreachable!("delivery split above"),
@@ -249,32 +308,50 @@ fn write_loop<L: Line>(
             }
             TerminalInput::Data(bytes) => zeroize::Zeroizing::new(bytes),
             TerminalInput::SecretBytes(bytes) => bytes,
-            // A serial line carries no window size.
-            TerminalInput::Resize(_) => continue,
+            // A serial line carries no PTY size. Only its terminal renderer resizes.
+            TerminalInput::Resize(size) => {
+                if let Some(guard) = &delivery {
+                    if !guard.begin() {
+                        continue;
+                    }
+                    guard.finished();
+                }
+                if events.blocking_send(TerminalEvent::Resized(size)).is_err() {
+                    return;
+                }
+                continue;
+            }
         };
         let mut rest: &[u8] = &bytes;
-        if let Some(delivery) = delivery.as_ref().filter(|d| d.is_conditional()) {
+        if let Some(delivery) = delivery
+            .as_ref()
+            .filter(|d| d.is_conditional() || d.is_controller())
+        {
             if rest.is_empty() {
-                delivery.begin();
                 delivery.finished();
                 continue;
             }
-            // Decided as the line takes the first bytes. A line still
-            // holding earlier bytes, a device holding the line (CTS low), or
-            // a line taking none now makes the write busy: it is refused,
-            // never kept to go out once the line frees, into whatever
-            // prompt shows by then.
-            let first = delivery.poll_start(
-                || first_write(&mut port, rest),
-                |written| matches!(written, Ok(n) if *n > 0),
-            );
-            match first {
-                std::task::Poll::Ready(Some(Ok(n))) => rest = &rest[n..],
-                std::task::Poll::Ready(Some(Err(e))) => {
-                    debug!(error = %e, "serial write failed");
-                    return;
+            loop {
+                let first = delivery.poll_start(
+                    || first_write(&mut port, rest, delivery.is_controller()),
+                    |written| matches!(written, Ok(n) if *n > 0),
+                );
+                match first {
+                    std::task::Poll::Ready(Some(Ok(n))) => {
+                        rest = &rest[n..];
+                        break;
+                    }
+                    std::task::Poll::Ready(Some(Err(e))) => {
+                        debug!(error = %e, "serial write failed");
+                        return;
+                    }
+                    std::task::Poll::Pending
+                        if delivery.is_controller() && !closed.load(Ordering::Acquire) =>
+                    {
+                        thread::park_timeout(Duration::from_millis(4));
+                    }
+                    std::task::Poll::Ready(None) | std::task::Poll::Pending => continue 'input,
                 }
-                std::task::Poll::Ready(None) | std::task::Poll::Pending => continue,
             }
         }
         if let Err(e) = write_held(&mut port, rest, closed) {
@@ -290,14 +367,21 @@ fn write_loop<L: Line>(
     }
 }
 
-/// One write, only if the line holds nothing written before and the device
-/// lets it send.
-fn first_write<L: Line>(port: &mut L, bytes: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+/// Prompt input needs an empty queue and a positive flow signal. Some drivers
+/// cannot report queue depth or CTS; a controller can use its bounded first
+/// write to determine readiness while the grant is held.
+fn first_write<L: Line>(
+    port: &mut L,
+    bytes: &[u8],
+    controller: bool,
+) -> std::task::Poll<std::io::Result<usize>> {
     use std::task::Poll;
-    if !matches!(port.queued(), Ok(0)) || !matches!(port.clear(), Ok(true)) {
+    let queue_empty = port.queued().map_or(controller, |bytes| bytes == 0);
+    if !queue_empty || !port.clear().ok().flatten().unwrap_or(controller) {
         return Poll::Pending;
     }
-    match port.write(bytes) {
+    let first = if controller { &bytes[..1] } else { bytes };
+    match port.write_first(first) {
         Ok(0) => Poll::Pending,
         Err(e) if is_held(&e) => Poll::Pending,
         written => Poll::Ready(written),
@@ -323,9 +407,9 @@ fn write_held<L: Line>(port: &mut L, mut bytes: &[u8], closed: &AtomicBool) -> s
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         match port.write(bytes) {
-            Ok(0) => {}
+            Ok(0) => thread::park_timeout(Duration::from_millis(4)),
             Ok(n) => bytes = &bytes[n..],
-            Err(e) if is_held(&e) => {}
+            Err(e) if is_held(&e) => thread::park_timeout(Duration::from_millis(4)),
             Err(e) => return Err(e),
         }
     }
@@ -390,6 +474,7 @@ fn is_com_name(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
 
@@ -400,28 +485,37 @@ mod tests {
 
     use super::{Line, is_com_name, write_loop};
 
-    /// A line that holds `queued` earlier bytes, is held by its device
-    /// (`paused`), or times out every write.
-    #[derive(Default)]
+    /// Readiness reports and the result of each write can vary independently.
     struct FakeLine {
-        queued: u32,
-        paused: bool,
-        timed_out: bool,
+        queued: Result<u32, ErrorKind>,
+        clear: Result<Option<bool>, ErrorKind>,
+        write_error: Option<ErrorKind>,
         sent: std::sync::Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Default for FakeLine {
+        fn default() -> Self {
+            Self {
+                queued: Ok(0),
+                clear: Ok(Some(true)),
+                write_error: None,
+                sent: std::sync::Arc::default(),
+            }
+        }
     }
 
     impl Line for FakeLine {
         fn queued(&self) -> std::io::Result<u32> {
-            Ok(self.queued)
+            self.queued.map_err(Into::into)
         }
 
-        fn clear(&mut self) -> std::io::Result<bool> {
-            Ok(!self.paused)
+        fn clear(&mut self) -> std::io::Result<Option<bool>> {
+            self.clear.map_err(Into::into)
         }
 
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if self.timed_out {
-                return Err(std::io::ErrorKind::TimedOut.into());
+            if let Some(error) = self.write_error {
+                return Err(error.into());
             }
             self.sent.lock().unwrap().extend_from_slice(bytes);
             Ok(bytes.len())
@@ -445,6 +539,7 @@ mod tests {
             rx,
             &AtomicBool::new(false),
             &Transcoder::new(Encoding::default()),
+            &mpsc::channel(1).0,
         );
         let seen = outcome.try_recv().ok();
         let bytes = sent.lock().unwrap().clone();
@@ -452,10 +547,127 @@ mod tests {
     }
 
     #[test]
+    fn only_the_current_controller_resizes_both_serial_output_taps() {
+        use std::sync::Arc;
+        use tauminus_app::ports::{OutputSink, OutputTap, SinkClosed, TerminalStream};
+        use tauminus_app::{SessionConfig, SessionManager, TapKind};
+        use tauminus_domain::{SessionKind, SessionMeta, TerminalSize};
+
+        #[derive(Default)]
+        struct Sizes(Mutex<Vec<TerminalSize>>);
+        impl OutputTap for Sizes {
+            fn output(&self, _: &[u8]) {}
+            fn resize(&self, size: TerminalSize) {
+                self.0.lock().unwrap().push(size);
+            }
+            fn end(&self) {}
+        }
+        struct Sink(mpsc::Sender<()>);
+        impl OutputSink for Sink {
+            fn send_output(&self, _: Vec<u8>) -> Result<(), SinkClosed> {
+                Ok(())
+            }
+            fn send_exit(&self, _: Option<u32>) {
+                self.0.try_send(()).unwrap();
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let sessions = SessionManager::new(SessionConfig::default());
+        let (input, mut queued) = mpsc::channel(2);
+        let (events_tx, events) = mpsc::channel(2);
+        let (finished, mut drained) = mpsc::channel(1);
+        let closed = Arc::new(AtomicBool::new(false));
+        let recorder = Arc::new(Sizes::default());
+        let screen = Arc::new(Sizes::default());
+        let size = TerminalSize::new(110, 37).unwrap();
+        rt.block_on(async {
+            let stream = TerminalStream {
+                input,
+                events,
+                terminator: Box::new(super::SerialTerminator(Arc::clone(&closed))),
+            };
+            let id = sessions.attach(
+                sessions.reserve().unwrap(),
+                stream,
+                Sink(finished),
+                SessionMeta::of(SessionKind::Serial),
+            );
+            sessions
+                .set_tap(id, TapKind::Recording, Some(recorder.clone()))
+                .unwrap();
+            sessions
+                .set_tap(id, TapKind::Agent, Some(screen.clone()))
+                .unwrap();
+            let former = sessions.take_control(id).unwrap();
+            sessions
+                .resize_from_peer(id, Some(&former), TerminalSize::default())
+                .await
+                .unwrap();
+            let current = sessions.take_control(id).unwrap();
+            sessions
+                .resize_from_peer(id, Some(&current), size)
+                .await
+                .unwrap();
+        });
+        queued.close();
+        let line = FakeLine::default();
+        let sent = Arc::clone(&line.sent);
+        write_loop(
+            line,
+            queued,
+            &closed,
+            &Transcoder::new(Encoding::default()),
+            &events_tx,
+        );
+        drop(events_tx);
+        assert_eq!(rt.block_on(drained.recv()), Some(()));
+        assert_eq!(*recorder.0.lock().unwrap(), [size]);
+        assert_eq!(*screen.0.lock().unwrap(), [size]);
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_held_serial_line_rechecks_control_before_delivering_peer_bytes() {
+        let first = AtomicBool::new(true);
+        let guard = InputDelivery::controller_for_test(move |effect| {
+            let granted = first.swap(false, std::sync::atomic::Ordering::AcqRel);
+            if granted {
+                effect();
+            }
+            granted
+        });
+        let line = FakeLine {
+            clear: Ok(Some(false)),
+            ..FakeLine::default()
+        };
+        let sent = std::sync::Arc::clone(&line.sent);
+        let (tx, rx) = mpsc::channel(2);
+        tx.try_send(TerminalInput::Pending(
+            Box::new(TerminalInput::Data(b"peer".to_vec())),
+            guard,
+        ))
+        .unwrap();
+        tx.try_send(TerminalInput::Data(b"local".to_vec())).unwrap();
+        drop(tx);
+        write_loop(
+            line,
+            rx,
+            &AtomicBool::new(false),
+            &Transcoder::new(Encoding::default()),
+            &mpsc::channel(1).0,
+        );
+        assert_eq!(*sent.lock().unwrap(), b"local");
+    }
+
+    #[test]
     fn a_held_line_makes_the_write_busy_and_keeps_nothing_for_later() {
         let (outcome, sent) = write_one(
             FakeLine {
-                queued: 3,
+                queued: Ok(3),
                 ..FakeLine::default()
             },
             true,
@@ -464,7 +676,7 @@ mod tests {
         assert_eq!(sent, b"");
         let (outcome, sent) = write_one(
             FakeLine {
-                timed_out: true,
+                write_error: Some(ErrorKind::TimedOut),
                 ..FakeLine::default()
             },
             true,
@@ -479,7 +691,7 @@ mod tests {
         // for whatever prompt shows when the device lets the line go.
         let (outcome, sent) = write_one(
             FakeLine {
-                paused: true,
+                clear: Ok(Some(false)),
                 ..FakeLine::default()
             },
             true,
@@ -495,6 +707,85 @@ mod tests {
         let (outcome, sent) = write_one(FakeLine::default(), false);
         assert_eq!(outcome, Some(TestOutcome::Refused));
         assert_eq!(sent, b"");
+    }
+
+    #[test]
+    fn unavailable_serial_status_preserves_prompt_checks_and_reports_the_controller_write() {
+        use std::task::Poll;
+
+        for (queued, clear) in [
+            (Err(ErrorKind::Unsupported), Ok(Some(true))),
+            (Ok(0), Err(ErrorKind::Other)),
+        ] {
+            let line = || FakeLine {
+                queued,
+                clear,
+                ..FakeLine::default()
+            };
+            let (outcome, sent) = write_one(line(), true);
+            assert_eq!(outcome, Some(TestOutcome::Busy));
+            assert_eq!(sent, b"");
+
+            let mut line = line();
+            assert!(matches!(
+                super::first_write(&mut line, b"ab", true),
+                Poll::Ready(Ok(1))
+            ));
+            assert_eq!(*line.sent.lock().unwrap(), b"a");
+            line.write_error = Some(ErrorKind::WouldBlock);
+            assert!(super::first_write(&mut line, b"b", true).is_pending());
+            line.write_error = Some(ErrorKind::BrokenPipe);
+            assert!(matches!(super::first_write(&mut line, b"b", true),
+                Poll::Ready(Err(e)) if e.kind() == ErrorKind::BrokenPipe));
+        }
+        let mut held = FakeLine {
+            queued: Err(ErrorKind::Unsupported),
+            clear: Ok(Some(false)),
+            ..FakeLine::default()
+        };
+        assert!(super::first_write(&mut held, b"x", true).is_pending());
+        assert_eq!(*held.sent.lock().unwrap(), b"");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unavailable_serial_status_on_a_pty_allows_controller_and_following_input() {
+        use std::io::Read as _;
+        use std::time::Duration;
+
+        use serialport::{FlowControl, SerialPort as _, TTYPort};
+        use tauminus_app::ports::SerialPorts as _;
+        use tauminus_domain::{SerialFlow, SerialSettings};
+
+        let (mut master, mut slave) = TTYPort::pair().unwrap();
+        slave.set_flow_control(FlowControl::Hardware).unwrap();
+        assert_eq!(slave.flow_control().unwrap(), FlowControl::Hardware);
+        assert!(slave.read_clear_to_send().is_err());
+        let mut settings = SerialSettings::new(&slave.name().unwrap(), 9600, 8).unwrap();
+        settings.flow = SerialFlow::Hardware;
+        drop(slave);
+        master.set_timeout(Duration::from_secs(2)).unwrap();
+        let stream = super::NativeSerialPorts::allowing_pseudo_terminals()
+            .open(&settings)
+            .unwrap();
+        let granted = InputDelivery::controller_for_test(|write| {
+            write();
+            true
+        });
+        stream
+            .input
+            .try_send(TerminalInput::Pending(
+                Box::new(TerminalInput::Data(b"peer".to_vec())),
+                granted,
+            ))
+            .unwrap();
+        stream
+            .input
+            .try_send(TerminalInput::Data(b"next".to_vec()))
+            .unwrap();
+        let mut bytes = [0; 8];
+        master.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"peernext");
     }
 
     #[test]

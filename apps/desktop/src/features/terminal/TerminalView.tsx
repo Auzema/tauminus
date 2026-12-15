@@ -70,6 +70,12 @@ export function TerminalView({
   const rootRef = useRef<HTMLDivElement>(null);
   const status = useSyncExternalStore(controller.subscribe, controller.getStatus);
   const [confirmResume, setConfirmResume] = useState<() => void>();
+  const control = useSyncExternalStore(controller.subscribe, controller.getDesktopControl);
+  const screenGap = useSyncExternalStore(controller.subscribe, controller.getScreenGap);
+  const checkpointUnavailable = useSyncExternalStore(
+    controller.subscribe,
+    controller.getCheckpointUnavailable,
+  );
   const conversation = useSyncExternalStore(
     controller.subscribeSpec,
     () => controller.lostConversation,
@@ -158,6 +164,42 @@ export function TerminalView({
         data-testid="terminal-host"
         {...{ [PRESS_FOCUS_ATTR]: "" }}
       />
+      {screenGap && (status.kind === "running" || status.kind === "cached") && (
+        <p role="alert" className="border-t border-line px-3 py-1 text-sm text-warn">
+          {checkpointUnavailable ? (
+            <>
+              The host could not restore this screen. The session is still running.{" "}
+              <button
+                type="button"
+                className="tm-btn tm-btn-sm"
+                onClick={() => controller.resumeLiveOutput()}
+              >
+                Resume with a blank screen
+              </button>
+            </>
+          ) : (
+            "Screen out of sync. Input is locked until a fresh screen is attached."
+          )}
+        </p>
+      )}
+      {!screenGap && status.kind === "running" && control?.local === false && (
+        <div
+          data-block-obstacle
+          className="absolute right-2 bottom-2 flex items-center gap-2 rounded-md border border-line bg-surface-1 px-3 py-1 text-sm shadow"
+        >
+          <output className="min-w-0 flex-1">
+            {control.error ?? "Watching. Another device controls this terminal."}
+          </output>
+          <button
+            type="button"
+            className="tm-btn tm-btn-sm"
+            disabled={control.pending}
+            onClick={() => void controller.takeControl()}
+          >
+            Take control
+          </button>
+        </div>
+      )}
       <BlockLayer controller={controller} area={rootRef} />
       <FindBar controller={controller} />
       {explainResume && controller.resumeConversation && (

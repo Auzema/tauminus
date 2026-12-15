@@ -24,6 +24,8 @@ const commands = vi.hoisted(() => ({
   sessionWriteReply: vi
     .fn<typeof wireCommands.sessionWriteReply>()
     .mockResolvedValue({ status: "ok", data: null }),
+  sessionWatchControl: vi.fn<typeof wireCommands.sessionWatchControl>(),
+  sessionTakeControl: vi.fn<typeof wireCommands.sessionTakeControl>(),
   hostOpenBegin: vi.fn<typeof wireCommands.hostOpenBegin>(),
   hostOpenCancel: vi.fn<typeof wireCommands.hostOpenCancel>().mockResolvedValue(true),
   hostConnect: vi
@@ -46,6 +48,7 @@ const commands = vi.hoisted(() => ({
     .mockResolvedValue({ status: "ok", data: null }),
 }));
 const shells = vi.hoisted(() => [] as [string, string | null][]);
+const localFrames = vi.hoisted(() => [] as Parameters<typeof wireCommands.sessionOpen>[4][]);
 
 const markClock = vi.hoisted(() => vi.fn<() => Promise<void>>());
 
@@ -63,7 +66,14 @@ vi.mock("./bindings.ts", () => ({
       replies.push([id, answer]);
       return Promise.resolve(true);
     },
-    sessionOpen: (project: string, _size: unknown, shell: string | null) => {
+    sessionOpen: (
+      project: string,
+      _size: unknown,
+      shell: string | null,
+      _folder: unknown,
+      channel: Parameters<typeof wireCommands.sessionOpen>[4],
+    ) => {
+      localFrames.push(channel);
       shells.push([project, shell]);
       return Promise.resolve({ status: "ok", data: 1 });
     },
@@ -72,6 +82,58 @@ vi.mock("./bindings.ts", () => ({
 
 const { calibrateBenchmarkEcho, promptChannel, SessionCommandError, tauriRuntime, tauriSessions } =
   await import("./sessions.ts");
+
+it("delivers committed grids on the same channel as the surrounding terminal bytes", async () => {
+  const frames: unknown[] = [];
+  const size = { cols: 120, rows: 40 };
+  await tauriSessions.open({ kind: "local", project: "home" }, size, {
+    onOutput: (data) => frames.push(new TextDecoder().decode(data)),
+    onExit: () => {},
+    onGrid: (grid) => frames.push(grid),
+    onScreenGap: () => frames.push("gap"),
+    onScreenSnapshot: (grid, contents, prefix) => frames.push([grid, contents, prefix]),
+  });
+  const channel = localFrames.at(-1)!;
+  channel.onmessage(new TextEncoder().encode("A").buffer);
+  channel.onmessage({ cols: 80, rows: 40 });
+  channel.onmessage(new TextEncoder().encode("B").buffer);
+  channel.onmessage(size);
+  channel.onmessage(new TextEncoder().encode("C").buffer);
+  channel.onmessage({ screenGap: true });
+  channel.onmessage({ screenSnapshot: "checkpoint", size, utf8Prefix: [0xe2] });
+  expect(frames).toEqual([
+    size,
+    "A",
+    { cols: 80, rows: 40 },
+    "B",
+    size,
+    "C",
+    "gap",
+    [size, "checkpoint", [0xe2]],
+  ]);
+});
+
+it("watches and claims only the opened handle at the revision the user saw", async () => {
+  const onControl = vi.fn<NonNullable<SessionEvents["onControl"]>>();
+  commands.sessionWatchControl.mockImplementationOnce(async (id, changes) => {
+    expect(id).toBe(1);
+    changes.onmessage([false, 1, { cols: 120, rows: 40 }]);
+    return { status: "ok", data: [true, 0, { cols: 80, rows: 24 }] };
+  });
+  commands.sessionTakeControl.mockResolvedValueOnce({ status: "ok", data: null });
+  const session = await tauriSessions.open(
+    { kind: "local", project: "home" },
+    { cols: 80, rows: 24 },
+    {
+      onOutput: () => {},
+      onExit: () => {},
+      onControl,
+    },
+  );
+  expect(onControl.mock.calls).toEqual([[false, 1, { cols: 120, rows: 40 }]]);
+  await session.takeControl?.(1);
+  expect(commands.sessionTakeControl).toHaveBeenCalledWith(1, 1);
+});
 
 it("brackets the native echo sample and leaves a failed calibration unknown", async () => {
   markClock.mockResolvedValueOnce(undefined);

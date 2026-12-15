@@ -33,6 +33,38 @@ impl Type for OutputChunk {
     }
 }
 
+/// Terminal screen events share one ordered channel. Output remains binary.
+pub(crate) enum TerminalFrame {
+    Bytes(Vec<u8>),
+    Grid(GridSize),
+    Gap,
+    Snapshot(tauminus_app::ScreenSnapshot),
+}
+
+impl IpcResponse for TerminalFrame {
+    fn body(self) -> tauri::Result<InvokeResponseBody> {
+        match self {
+            Self::Bytes(bytes) => Ok(InvokeResponseBody::Raw(bytes)),
+            Self::Grid(grid) => grid.body(),
+            Self::Snapshot(snapshot) => serde_json::json!({
+                "screenSnapshot": snapshot.contents,
+                "size": {"cols": snapshot.size.cols(), "rows": snapshot.size.rows()},
+                "utf8Prefix": snapshot.utf8_prefix,
+            })
+            .body(),
+            Self::Gap => Ok(InvokeResponseBody::Json(r#"{"screenGap":true}"#.into())),
+        }
+    }
+}
+
+impl Type for TerminalFrame {
+    fn definition(_: &mut specta::Types) -> DataType {
+        DataType::Reference(specta_typescript::define(
+            "ArrayBuffer | GridSize | { screenGap: true } | { screenSnapshot: string, size: GridSize, utf8Prefix: number[] }",
+        ))
+    }
+}
+
 /// Sent once when a session ends.
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -72,7 +104,7 @@ impl From<SessionHandle> for SessionId {
 }
 
 /// Grid size from the webview, validated before it reaches the use case.
-#[derive(Debug, Clone, Copy, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Type)]
 pub(crate) struct GridSize {
     pub(crate) cols: u16,
     pub(crate) rows: u16,
@@ -183,6 +215,9 @@ pub(crate) enum ErrorCode {
     FolderUnavailable,
     // Local Windows planning refused supervised Codex before any process started.
     UnsupportedCodexApproval,
+    /// No connection to the host is open, so a setting stored on the host
+    /// cannot change. Nothing was saved.
+    HostOffline,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -216,12 +251,16 @@ impl From<SessionError> for CommandError {
     fn from(error: SessionError) -> Self {
         let code = match &error {
             SessionError::NotFound(_) => ErrorCode::NotFound,
+            SessionError::ControlChanged => ErrorCode::SessionChanged,
+            SessionError::ScreenCheckpointUnavailable => ErrorCode::Unavailable,
             SessionError::LimitReached { .. } => ErrorCode::LimitReached,
             SessionError::Launch(LaunchError::FolderUnavailable { .. }) => {
                 ErrorCode::FolderUnavailable
             }
             SessionError::Launch(_) => ErrorCode::LaunchFailed,
-            SessionError::Transferring => ErrorCode::NotAllowed,
+            SessionError::Transferring | SessionError::Watching | SessionError::ControlBusy => {
+                ErrorCode::NotAllowed
+            }
         };
         // Include the source chain: "failed to start session: failed to start
         // /bin/zsh: No such file or directory".
@@ -238,13 +277,13 @@ impl From<SessionError> for CommandError {
 
 /// Delivers a session's output and exit to the webview over two IPC channels.
 pub(crate) struct ChannelSink {
-    output: Channel<OutputChunk>,
+    output: Channel<TerminalFrame>,
     exit: Channel<SessionExit>,
     sent: AtomicU64,
 }
 
 impl ChannelSink {
-    pub(crate) fn new(output: Channel<OutputChunk>, exit: Channel<SessionExit>) -> Self {
+    pub(crate) fn new(output: Channel<TerminalFrame>, exit: Channel<SessionExit>) -> Self {
         Self {
             output,
             exit,
@@ -266,6 +305,7 @@ impl std::fmt::Debug for ChannelSink {
         f.debug_struct("ChannelSink")
             .field("output", &self.output.id())
             .field("exit", &self.exit.id())
+            .field("sent", &self.sent)
             .finish()
     }
 }
@@ -274,7 +314,7 @@ impl OutputSink for ChannelSink {
     fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
         let bytes = batch.len() as u64;
         self.output
-            .send(OutputChunk(batch))
+            .send(TerminalFrame::Bytes(batch))
             .map_err(|_| SinkClosed)?;
         // The pump calls output and exit sequentially for each sink.
         self.sent.fetch_add(bytes, Ordering::Relaxed);
@@ -289,10 +329,25 @@ impl OutputSink for ChannelSink {
         self.report_exit(None, true);
     }
 
+    fn send_screen(&self, snapshot: tauminus_app::ScreenSnapshot) -> bool {
+        self.output.send(TerminalFrame::Snapshot(snapshot)).is_ok()
+    }
+
+    fn send_gap(&self) {
+        let _ = self.output.send(TerminalFrame::Gap);
+    }
+
+    fn send_grid(&self, size: TerminalSize) {
+        let _ = self.output.send(TerminalFrame::Grid(GridSize {
+            cols: size.cols(),
+            rows: size.rows(),
+        }));
+    }
+
     /// An empty chunk on the output channel, in order with the output: the
     /// session's first screen is complete in what came before it.
     fn send_drawn(&self) {
-        let _ = self.output.send(OutputChunk(Vec::new()));
+        let _ = self.output.send(TerminalFrame::Bytes(Vec::new()));
     }
 }
 

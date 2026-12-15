@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Tauminus contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "tauri-plugin-picked-document"
+description = "Android provider stream for the file selected for an agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+links = "tauri-plugin-picked-document"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+serde.workspace = true
+tauri.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

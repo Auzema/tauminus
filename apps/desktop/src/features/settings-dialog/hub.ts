@@ -420,6 +420,10 @@ export class SettingsHub {
     return () => this.#appChanged.delete(changed);
   }
 
+  get language(): ReturnType<typeof readAppearance>["language"] {
+    return readAppearance(this.#views).language;
+  }
+
   /** The theme the person chose, for the code that follows the OS under System. */
   get theme(): ReturnType<typeof readAppearance>["theme"] {
     return readAppearance(this.#views).theme;

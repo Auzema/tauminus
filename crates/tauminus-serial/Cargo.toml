@@ -22,6 +22,11 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Use the same nix already shipped with the PTY to make the cloned serial
+# descriptor nonblocking for revocable input.
+nix = { version = "=0.28.0", default-features = false, features = ["fs"] }
+
 [dev-dependencies]
 tauminus-app = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "process", "rt", "rt-multi-thread", "sync", "time"] }

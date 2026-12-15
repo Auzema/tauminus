@@ -117,6 +117,8 @@ pub(super) struct State {
     bracket_paste: bool,
     /// Hold a managed write at the transport, after all control queues.
     hold_write: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// Hold the next client-size reply after tmux has received that command.
+    resize_reply: Option<oneshot::Receiver<bool>>,
     pub(super) commands: Vec<String>,
     /// Printed just before a capture's reply: output the capture holds.
     pub(super) before_capture: Vec<u8>,
@@ -232,7 +234,18 @@ impl FakeTmux {
             for line in text.lines().flat_map(|l| self.expand(l)) {
                 let line = line.as_str();
                 number += 1;
-                let (lines, ok, after) = self.answer(line);
+                let (lines, mut ok, after) = self.answer(line);
+                if line.starts_with("refresh-client -C ") {
+                    let reply = self.state().resize_reply.take();
+                    if let Some(reply) = reply {
+                        let Ok(accepted) = reply.await else {
+                            self.emit(b"%exit\n").await;
+                            self.state().to_app = None;
+                            return;
+                        };
+                        ok = accepted;
+                    }
+                }
                 let held = ((line.starts_with("capture-pane") || line.starts_with(REFUSAL))
                     && std::mem::take(&mut self.state().hold_capture))
                     || (line.starts_with("list-panes")
@@ -740,6 +753,159 @@ async fn a_shown_pane_draws_its_screen_then_streams_and_takes_keys() {
     // The meta is the saved host's, so the guard applies as on SSH.
     assert_eq!(world.sessions.meta(id).unwrap().kind, SessionKind::Ssh);
     assert!(world.sessions.meta(id).unwrap().host.is_some());
+}
+
+#[tokio::test]
+async fn a_tmux_resize_holds_control_through_the_writer_and_the_server_reply() {
+    for answer in [Some(true), Some(false), None] {
+        let world = world("3.4", &["@1 %1 1 shell"]);
+        let opened = world.open().await.unwrap();
+        let sink = Sink::default();
+        let id = world
+            .tmuxes
+            .attach_pane(
+                opened.control,
+                PaneId(1),
+                TerminalSize::new(100, 30).unwrap(),
+                sink.clone(),
+            )
+            .await
+            .unwrap();
+        until("pane confirmed", || !sink.text().is_empty()).await;
+        let lease = world.sessions.take_control(id).unwrap();
+        let (at_writer, waiting) = oneshot::channel();
+        let (write, ready) = oneshot::channel();
+        let (reply, response) = oneshot::channel();
+        {
+            let mut state = world.tmux.state();
+            state.hold_write = Some((at_writer, ready));
+            state.resize_reply = Some(response);
+        }
+        let size = TerminalSize::new(120, 41).unwrap();
+        world
+            .sessions
+            .resize_from_peer(id, Some(&lease), size)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !world
+                .tmux
+                .commands()
+                .contains(&"refresh-client -C 120x41".to_owned())
+        );
+        write.send(()).unwrap();
+        until("tmux received the peer size", || {
+            world
+                .tmux
+                .commands()
+                .contains(&"refresh-client -C 120x41".to_owned())
+        })
+        .await;
+        assert!(matches!(
+            world.sessions.take_local_control(id),
+            Err(SessionError::ControlBusy)
+        ));
+        if let Some(ok) = answer {
+            reply.send(ok).unwrap();
+            until("local control after the tmux reply", || {
+                world.sessions.take_local_control(id).is_ok()
+            })
+            .await;
+            world
+                .sessions
+                .resize(id, TerminalSize::new(84, 24).unwrap())
+                .await
+                .unwrap();
+            until("tmux received the new controller's size", || {
+                world
+                    .tmux
+                    .commands()
+                    .contains(&"refresh-client -C 84x24".to_owned())
+            })
+            .await;
+            let resizes: Vec<_> = world
+                .tmux
+                .commands()
+                .into_iter()
+                .filter(|cmd| cmd == "refresh-client -C 120x41" || cmd == "refresh-client -C 84x24")
+                .collect();
+            assert_eq!(
+                resizes,
+                ["refresh-client -C 120x41", "refresh-client -C 84x24"]
+            );
+        } else {
+            drop(reply);
+            until("session removed on control exit", || {
+                world.sessions.open_count() == 0
+            })
+            .await;
+            assert!(matches!(
+                world.sessions.take_local_control(id),
+                Err(SessionError::NotFound(_))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_closed_tmux_view_cannot_resize_the_remaining_client() {
+    let world = two_windows();
+    let opened = world.open().await.unwrap();
+    let first = Sink::default();
+    let second = Sink::default();
+    let size = TerminalSize::new(80, 24).unwrap();
+    let closing = world
+        .tmuxes
+        .attach_pane(opened.control, PaneId(1), size, first.clone())
+        .await
+        .unwrap();
+    let live = world
+        .tmuxes
+        .attach_pane(opened.control, PaneId(2), size, second.clone())
+        .await
+        .unwrap();
+    until("both panes confirmed", || {
+        !first.text().is_empty() && !second.text().is_empty()
+    })
+    .await;
+    let (at_writer, waiting) = oneshot::channel();
+    let (resume, ready) = oneshot::channel();
+    world.tmux.state().hold_write = Some((at_writer, ready));
+    world
+        .sessions
+        .resize(closing, TerminalSize::new(121, 41).unwrap())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    world.sessions.close(closing).unwrap();
+    resume.send(()).unwrap();
+    world
+        .sessions
+        .resize(live, TerminalSize::new(84, 24).unwrap())
+        .await
+        .unwrap();
+    until("surviving pane resized", || {
+        world
+            .tmux
+            .commands()
+            .iter()
+            .any(|c| c == "refresh-client -C 84x24")
+    })
+    .await;
+    assert!(
+        !world
+            .tmux
+            .commands()
+            .iter()
+            .any(|c| c == "refresh-client -C 121x41")
+    );
 }
 
 #[tokio::test]

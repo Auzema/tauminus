@@ -9,6 +9,7 @@
 //! host's login, with the deadline and the output bound.
 
 mod tmux;
+pub mod watch;
 
 pub use tmux::{
     FORMAT_PANE_STARTS, FORMAT_PANES, FORMAT_SESSION_PATHS, FORMAT_SESSIONS, FORMAT_WINDOWS,

@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(new URL("../apps/desktop/package.json", import.meta.url));
 const { Unicode11Addon } = require("@xterm/addon-unicode11");
-const file = new URL("../crates/tauminus-agents/src/screen/unicode11_delta.rs", import.meta.url);
+const files = [
+  new URL("../crates/tauminus-agents/src/screen/unicode11_delta.rs", import.meta.url),
+  new URL("../vendor/avt/src/unicode11_delta.rs", import.meta.url),
+];
 const args = process.argv.slice(2);
 if (args.length > 1 || (args.length === 1 && args[0] !== "--write")) {
   throw new Error("Usage: node ci/agent-widths.mjs [--write]");
@@ -68,8 +71,12 @@ const table = [
   "];",
   "",
 ].join("\n");
-if (args[0] === "--write") writeFileSync(file, table);
-else if (readFileSync(file, "utf8").replaceAll("\r\n", "\n") !== table || mismatches) {
+if (args[0] === "--write") {
+  for (const file of files) writeFileSync(file, table);
+} else if (
+  files.some((file) => readFileSync(file, "utf8").replaceAll("\r\n", "\n") !== table) ||
+  mismatches
+) {
   throw new Error(
     `Widths are out of date (${mismatches} runtime mismatches); regenerate with --write`,
   );

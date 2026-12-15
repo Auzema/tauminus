@@ -95,6 +95,12 @@ that crate to keep control, bidi and zero-width characters out of session
 names. `cargo xtask deps` checks the edge `tauminus-runtime` to
 `tauminus-cli` with the other listed edges.
 
+`tauri-plugin-picked-document` is the adapter for Android document
+providers. It stages the selected URI into an open file for the upload
+service. The plugin has no dependencies on other workspace crates. No shell
+registers it yet: the Android entry point (#990) will own its registration
+and pass the upload size limit.
+
 ### The guard helper is a host binary, outside the adapters
 
 Amended 2026-12-03, when issue #165 added `tauminus-guard`

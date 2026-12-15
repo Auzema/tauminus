@@ -1,0 +1,20 @@
+[
+  {
+    "cols": 400,
+    "rows": 300,
+    "before": "SECRET\rSHELL!",
+    "editor": "\u001b[1;7H\u001b[?1049h\u001b[2J\u001b[HSTALE!\u001b[HEDITOR\u001b[150;200H\u001b[32m\u754c\u0301\u001b[0m\u001b[300;395HSTATUS\u001b[2;3H\u001b[?1;1004;2004h",
+    "checkpoint": "\u001b[1;1HSHELL!\u001b[1;7H\u001b[0m\u001b7\u001b[1;7H\u001b[0m\u001b[?1047h\u001b[1;1H\u001b[1;1HEDITOR\u001b[150;200H\u001b[32m\u754c\u0301\u001b[300;395H\u001b[39mSTATUS\u001b[2;3H\u001b[0m\u001b[?1h\u001b[?1004h\u001b[?2004h",
+    "next": "\u001b[32mX \u001b[0m",
+    "leave": "\u001b[?1049l!"
+  },
+  {
+    "cols": 2000,
+    "rows": 2000,
+    "before": "SECRET\rSHELL!",
+    "editor": "\u001b[1;7H\u001b[?1049h\u001b[2J\u001b[HSTALE!\u001b[HEDITOR\u001b[1000;1000H\u001b[32m\u754c\u0301\u001b[0m\u001b[2000;1995HSTATUS\u001b[2;3H\u001b[?1;1004;2004h",
+    "checkpoint": "\u001b[1;1HSHELL!\u001b[1;7H\u001b[0m\u001b7\u001b[1;7H\u001b[0m\u001b[?1047h\u001b[1;1H\u001b[1;1HEDITOR\u001b[1000;1000H\u001b[32m\u754c\u0301\u001b[2000;1995H\u001b[39mSTATUS\u001b[2;3H\u001b[0m\u001b[?1h\u001b[?1004h\u001b[?2004h",
+    "next": "\u001b[32mX \u001b[0m",
+    "leave": "\u001b[?1049l!"
+  }
+]

@@ -3012,6 +3012,9 @@ async fn a_stale_or_missing_unix_socket_never_delivers_bytes() {
         let ended = tokio::time::timeout(Duration::from_secs(10), async {
             match stream.events.recv().await {
                 Some(TerminalEvent::Output(chunk)) => panic!("a dead socket sent {chunk:?}"),
+                Some(TerminalEvent::Resized(size)) => {
+                    panic!("a streamlocal socket resized to {size:?}")
+                }
                 Some(
                     TerminalEvent::Exited { .. }
                     | TerminalEvent::Closed

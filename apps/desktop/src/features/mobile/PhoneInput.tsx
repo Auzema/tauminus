@@ -150,14 +150,16 @@ export function PhoneInput({
   );
   const status = useSyncExternalStore(terminal.subscribe, terminal.getStatus);
   const fresh = useSyncExternalStore(terminal.subscribe, () => !terminal.awaitingFreshScreen);
-  const disabled = !fresh || status.kind !== "running" || session === undefined;
+  const locked = useSyncExternalStore(terminal.subscribe, () => terminal.inputLocked);
+  const disabled = locked || !fresh || status.kind !== "running" || session === undefined;
   const live = () =>
     !disabled &&
     shell.workspace.activeTab?.focused === tab.focused &&
     shell.workspace.terminal(tab.focused) === terminal &&
     terminal.sessionId === session &&
     terminal.getStatus().kind === "running" &&
-    !terminal.awaitingFreshScreen;
+    !terminal.awaitingFreshScreen &&
+    !terminal.inputLocked;
   const send = (data: string, paste = false) => {
     if (live()) terminal.inputToPane(data, paste);
   };
@@ -171,6 +173,7 @@ export function PhoneInput({
     beforeComposition.current = null;
   };
   const key = (data: string) => {
+    if (!live()) return;
     if (!secret && (data === "\u001b" || data === "\u0003")) clearDraft();
     send(data);
     release();

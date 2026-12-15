@@ -1,0 +1,9 @@
+{
+  "cols": 2000,
+  "rows": 2000,
+  "pair": "ab",
+  "pairs": 125000,
+  "paintPairs": 124999,
+  "paintTail": "a\r\n\u001b[0m\u001b[125;2000H\u001b[0mb",
+  "following": "́Z"
+}

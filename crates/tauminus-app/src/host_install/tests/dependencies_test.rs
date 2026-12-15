@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::fmt::Write as _;
+
 use super::*;
 use crate::host_install::dependencies::{DependencyAction, DependencyStatus, dependencies};
 use crate::inventory::{
@@ -637,9 +639,10 @@ fn codex_from(layout: &str) -> String {
 fn facts_inspecting(clis: &[&str]) -> String {
     let mut text = facts("3.4-1", "3.4-1", "equal");
     for cli in clis {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "inspected\t{cli}\t/usr/local/bin/{cli}\ntarget\t{cli}\t/opt/{cli}/bin/{cli}\n"
-        ));
+        );
     }
     text
 }

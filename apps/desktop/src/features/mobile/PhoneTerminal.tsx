@@ -156,8 +156,13 @@ function usePhoneTerminalPlace(shell: Workbench) {
     : tabHost === null || (target?.id === tabHost && status?.kind === "running")
       ? "Connected"
       : "Connection unknown";
+  const watching = useSyncExternalStore(
+    terminal?.subscribe ?? noSubscribe,
+    () => terminal?.getDesktopControl()?.local === false,
+  );
   let lockReason: string | undefined;
-  if (target && inputLocked) {
+  if (watching) lockReason = "Watching. Take control to send input.";
+  else if (target && inputLocked) {
     if (inputLink?.kind !== "connected") lockReason = `Input locked: ${inputHost} is not connected`;
     else if (terminal?.awaitingFreshScreen)
       lockReason = `Input locked: waiting for a fresh screen from ${inputHost}`;
@@ -172,6 +177,7 @@ function usePhoneTerminalPlace(shell: Workbench) {
     tabHost,
     state,
     lockReason,
+    watching,
     inputHost,
     terminal,
     chatOwnsInput,
@@ -347,7 +353,7 @@ export function PhoneTerminalHeader({
 
 /** A composer belongs to the pane and live session that opened it. */
 export function usePhoneComposer(shell: Workbench, visible: boolean) {
-  const { active, terminal, lockReason, chatOwnsInput } = usePhoneTerminalPlace(shell);
+  const { active, terminal, lockReason, watching, chatOwnsInput } = usePhoneTerminalPlace(shell);
   const session = useSyncExternalStore(
     terminal?.subscribe ?? noSubscribe,
     () => terminal?.sessionId,
@@ -355,7 +361,7 @@ export function usePhoneComposer(shell: Workbench, visible: boolean) {
   const input =
     visible &&
     !chatOwnsInput &&
-    !lockReason &&
+    (!lockReason || watching) &&
     (active?.kind === "terminal" || active?.kind === "agent")
       ? terminal
       : undefined;
@@ -367,13 +373,17 @@ export function usePhoneComposer(shell: Workbench, visible: boolean) {
     [input],
   );
   const secret = useSyncExternalStore(subscribe, () => input?.atSecretPrompt ?? false);
+  const secretGrant = useSyncExternalStore(terminal?.subscribe ?? noSubscribe, () =>
+    secret ? terminal?.getDesktopControl()?.revision : undefined,
+  );
   const recipient =
-    session === undefined || !input || secret
+    session === undefined || !input || secret || !!lockReason
       ? undefined
       : JSON.stringify([active?.focused, session]);
   const [open, setOpen] = useState<string>();
   return {
     composing: !!recipient && open === recipient,
+    secretGrant,
     secret,
     session,
     compose: (show: boolean) => setOpen(show ? recipient : undefined),
@@ -391,7 +401,7 @@ export function PhoneTerminalBody({
   git?: GitClient | undefined;
   composer: ReturnType<typeof usePhoneComposer>;
 }) {
-  const { active, lockReason, inputHost, projects, terminal, chatOwnsInput } =
+  const { active, lockReason, watching, inputHost, projects, terminal, chatOwnsInput } =
     usePhoneTerminalPlace(shell);
   const spec = terminal?.spec;
   const hostId = sessionHost(spec)?.id ?? null;
@@ -421,10 +431,15 @@ export function PhoneTerminalBody({
       {terminal &&
         !chatOwnsInput &&
         active &&
-        !lockReason &&
+        (!lockReason || (watching && composer.session !== undefined && !composer.secret)) &&
         (active.kind === "terminal" || active.kind === "agent") && (
           <PhoneInput
-            key={JSON.stringify([active.focused, composer.session, composer.secret])}
+            key={JSON.stringify([
+              active.focused,
+              composer.session,
+              composer.secret,
+              composer.secretGrant,
+            ])}
             shell={shell}
             terminal={terminal}
             tab={active}
@@ -437,7 +452,7 @@ export function PhoneTerminalBody({
             compose={composer.compose}
           />
         )}
-      {lockReason && !chatOwnsInput && (
+      {lockReason && !chatOwnsInput && (!watching || composer.secret) && (
         <input
           aria-label={lockReason}
           className="tm-phone-input-locked"

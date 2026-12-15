@@ -19,6 +19,7 @@ import { SettingsDialog } from "./SettingsDialog.tsx";
 
 const root = document.documentElement;
 const BASE: Appearance = {
+  language: "en",
   theme: "system",
   uiFont: "Geist",
   uiSize: "default",

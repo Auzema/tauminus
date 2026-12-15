@@ -383,6 +383,13 @@ async fn forward_keys(
     let mut asking = None;
     while let Some(key) = keys.recv().await {
         let (key, delivery) = key.split_delivery();
+        let resize = if let TerminalInput::Resize(size) = &key {
+            delivery
+                .as_ref()
+                .map(|receipt| (*size, receipt.completion()))
+        } else {
+            None
+        };
         let sensitive = matches!(
             key,
             TerminalInput::Secret(_)
@@ -396,10 +403,26 @@ async fn forward_keys(
                 &[size.cols().to_le_bytes(), size.rows().to_le_bytes()].concat(),
             ),
             TerminalInput::Data(data) => {
-                viewer_input(channel, &data, chord, &mut asking, &display).await
+                viewer_input(
+                    channel,
+                    &data,
+                    chord,
+                    &mut asking,
+                    &display,
+                    delivery.as_ref(),
+                )
+                .await
             }
             TerminalInput::Text(text) => {
-                viewer_input(channel, &codec.encode(&text), chord, &mut asking, &display).await
+                viewer_input(
+                    channel,
+                    &codec.encode(&text),
+                    chord,
+                    &mut asking,
+                    &display,
+                    delivery.as_ref(),
+                )
+                .await
             }
             TerminalInput::Secret(secret) | TerminalInput::ControlLine(secret) => {
                 frame(channel, 0, &zeroize::Zeroizing::new(codec.encode(&secret)))
@@ -428,6 +451,12 @@ async fn forward_keys(
         } else if wire.send(data.with_delivery(delivery)).await.is_err() {
             break;
         }
+        if let Some((size, receipt)) = resize
+            && receipt.await == Ok(true)
+            && display.send(TerminalEvent::Resized(size)).await.is_err()
+        {
+            break;
+        }
     }
 }
 
@@ -439,6 +468,7 @@ async fn viewer_input(
     chord: u8,
     asking: &mut Option<Instant>,
     output: &mpsc::Sender<TerminalEvent>,
+    delivery: Option<&InputDelivery>,
 ) -> Vec<u8> {
     let mut data = Vec::new();
     let mut at = 0;
@@ -451,6 +481,10 @@ async fn viewer_input(
             data.extend(encode_keys(channel, &bytes[start..at], chord));
             if let Some(facts) = facts {
                 data.extend(frame(channel, FACTS, facts.to_string().as_bytes()));
+            } else if let Some(guard) = delivery {
+                if !guard.with_controller(|| *asking = None) {
+                    return Vec::new();
+                }
             } else {
                 *asking = None;
             }
@@ -459,10 +493,22 @@ async fn viewer_input(
             continue;
         }
         if tail.starts_with(b"\x1b[I") {
-            *asking = Some(Instant::now());
-            let _ = output
-                .send(TerminalEvent::Output(ASK_DISPLAY.to_vec()))
-                .await;
+            let mut slot = std::pin::pin!(output.reserve());
+            let query = |cx: &mut std::task::Context<'_>| {
+                slot.as_mut().poll(cx).map(|permit| {
+                    if let Ok(permit) = permit {
+                        *asking = Some(Instant::now());
+                        permit.send(TerminalEvent::Output(ASK_DISPLAY.to_vec()));
+                    }
+                })
+            };
+            if let Some(guard) = delivery {
+                if guard.effect_when_ready(query).await.is_none() {
+                    return Vec::new();
+                }
+            } else {
+                std::future::poll_fn(query).await;
+            }
         }
         at += 1;
     }
@@ -764,6 +810,48 @@ mod tests {
         let value = input.recv().await.unwrap();
         assert_eq!(format!("{value:?}"), "Secret(..)");
         assert!(matches!(value, TerminalInput::SecretBytes(b) if *b == frame(3, 0, b"sensitive")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn herdr_focus_query_waiting_for_display_capacity_observes_revocation() {
+        let granted = std::sync::Mutex::new(true);
+        let granted = std::sync::Arc::new(granted);
+        let rights = std::sync::Arc::clone(&granted);
+        let guard = InputDelivery::controller_for_test(move |effect| {
+            let allowed = rights.lock().unwrap();
+            if *allowed {
+                effect();
+            }
+            *allowed
+        });
+        let (display, mut received) = mpsc::channel(1);
+        display.send(TerminalEvent::Drawn).await.unwrap();
+        let mut asking = None;
+        {
+            let mut focus = std::pin::pin!(viewer_input(
+                3,
+                b"\x1b[I",
+                b']',
+                &mut asking,
+                &display,
+                Some(&guard)
+            ));
+            tokio::select! { biased; result = &mut focus => panic!("unexpected query: {result:?}"), () = std::future::ready(()) => {} }
+            *granted.lock().unwrap() = false;
+            assert_eq!(received.recv().await, Some(TerminalEvent::Drawn));
+            assert_eq!(focus.await, [] as [u8; 0]);
+        }
+        assert!(asking.is_none());
+        assert!(received.try_recv().is_err());
+        *granted.lock().unwrap() = true;
+        assert_eq!(
+            viewer_input(3, b"\x1b[I", b']', &mut asking, &display, Some(&guard)).await,
+            frame(3, FOCUS, &[1])
+        );
+        assert_eq!(
+            received.recv().await,
+            Some(TerminalEvent::Output(ASK_DISPLAY.to_vec()))
+        );
     }
 
     #[test]

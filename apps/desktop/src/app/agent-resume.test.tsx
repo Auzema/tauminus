@@ -11,6 +11,7 @@ import { fakeAgents } from "@/ipc/fake-agents.ts";
 import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeRuntimeClient, fakeRuntimeControls } from "@/ipc/fake-runtime.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeWorkspace } from "@/ipc/fake-workspace.ts";
@@ -51,6 +52,7 @@ async function restored({
   launchGate,
   plainRemote,
   chat,
+  sleepAfter,
   id: conversationId = ID,
 }: {
   local?: boolean;
@@ -64,6 +66,8 @@ async function restored({
   launchGate?: Promise<void>;
   plainRemote?: "plainAgent" | "plainAgentExited";
   chat?: AgentChatClient;
+  /** Turns agent sleep on (spec 10-R10). */
+  sleepAfter?: "15" | "30" | "60";
   id?: string;
 } = {}) {
   const hosts = fakeHosts();
@@ -96,8 +100,11 @@ async function restored({
     }
     return sessions.open(spec, size, events);
   });
+  const settings = sleepAfter ? fakeSettings() : undefined;
+  if (settings && sleepAfter) await settings.set("agents.sleepAfter", sleepAfter);
   const options = {
     ...(windows ? { preflight: new FakeInventory() } : {}),
+    ...(settings ? { settings } : {}),
     sessions: { ...sessions, open },
     ...(chat ? { chat } : {}),
     agentSessions: fakeAgents,
@@ -148,6 +155,7 @@ async function restored({
   if (transient) fakeRuntimeControls.failNextCheck("The host is temporarily unreachable.");
   const mount = async () => {
     app = new Workbench(options);
+    if (settings) await app.settings.load();
     await app.hosts.load();
     await app.projects.load();
     await app.savedWorkspaces.restoreWorkspace(store);
@@ -635,6 +643,76 @@ it.each(["typed input", "agent prompt"] as const)(
     });
   },
 );
+
+it("sleeps a finished agent off screen and resumes its conversation when shown", async () => {
+  const { resume, tab, opened } = await restored({ local: true, cli: "codex", sleepAfter: "15" });
+  await resume.click();
+  await vi.waitFor(() => expect(terminal().getStatus().kind).toBe("running"));
+  const agent = terminal();
+  const spec = agent.spec;
+  if (spec.kind !== "plain-agent" || !spec.key) throw new Error("Expected the resumed agent key");
+  const key = spec.key;
+  fakeAgents.report(key, { source: "hook", activity: "idle", result: "completed" });
+  const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    // On screen it stays awake, however long it is quiet.
+    await minutes(16);
+    expect(agent.getStatus().kind).toBe("running");
+    // Off screen while it waits for input, it stays awake.
+    fakeAgents.report(key, { activity: "needsInput", result: null });
+    app.workspace.deactivate();
+    await minutes(16);
+    expect(agent.watched).toBe(false);
+    expect(agent.getStatus().kind).toBe("running");
+    // Finished and off screen: the interval counts from the last change.
+    fakeAgents.report(key, { activity: "idle", result: "completed" });
+    await minutes(14);
+    expect(agent.getStatus().kind).toBe("running");
+    await minutes(2);
+    await vi.waitFor(() => expect(agent.getStatus().kind).toBe("exited"));
+    expect(agent.sleeping).toBe(true);
+    expect(agent.lostConversation).toEqual({ cli: "codex", id: ID, hostId: null });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(opened()).toEqual(["unavailable", "plain-agent"]);
+  // Opening the tab resumes the same conversation in the same place.
+  app.workspace.activateTab(tab);
+  await vi.waitFor(() => expect(terminal()).not.toBe(agent));
+  await vi.waitFor(() => expect(terminal().getStatus().kind).toBe("running"));
+  expect(terminal().spec).toMatchObject({
+    kind: "plain-agent",
+    conversation: { cli: "codex", id: ID, hostId: null },
+  });
+  expect(opened()).toEqual(["unavailable", "plain-agent", "plain-agent"]);
+  expect(fakeAgents.starts.map((start) => start.args)).toEqual([
+    ["resume", ID],
+    ["resume", ID],
+  ]);
+  expect(app.workspace.activeTab?.id).toBe(tab);
+  expect(app.workspace.paneCount).toBe(1);
+});
+
+it("keeps every agent awake while agent sleep is off", async () => {
+  const { resume } = await restored({ local: true, cli: "codex" });
+  await resume.click();
+  await vi.waitFor(() => expect(terminal().getStatus().kind).toBe("running"));
+  const agent = terminal();
+  const spec = agent.spec;
+  if (spec.kind !== "plain-agent" || !spec.key) throw new Error("Expected the resumed agent key");
+  fakeAgents.report(spec.key, { source: "hook", activity: "idle", result: "completed" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    app.workspace.deactivate();
+    await vi.advanceTimersByTimeAsync(61 * 60_000);
+    expect(agent.watched).toBe(false);
+    expect(agent.getStatus().kind).toBe("running");
+    expect(agent.sleeping).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each(["codex", "claude-code"] as const)(
   "retains an explicit %s rejection that arrives after a banner and typed input",

@@ -306,6 +306,11 @@ export interface SessionEvents {
    * away first: the remote shell may still be there to connect to again.
    */
   onExit(exitCode: number | null, lost?: boolean, outputBytes?: number): void;
+  /** This desktop's host-verified right to write and resize this session. */
+  onGrid?: (size: GridSize) => void;
+  onScreenGap?: () => void;
+  onScreenSnapshot?: (size: GridSize, contents: string, utf8Prefix: number[]) => void;
+  onControl?: (local: boolean, revision: number, size?: GridSize) => void;
   /** Called for each question an SSH connect raises. Without it, every prompt is declined. */
   onPrompt?: PromptHandler;
   /** Stops a pending saved-host open. An opened session is closed separately. */
@@ -322,6 +327,8 @@ export interface TerminalSession {
   readonly id: number;
   /** Raw output callback used to correlate the native terminal benchmark. */
   readonly benchmarkChannel?: number;
+  recoverScreen?(): Promise<void>;
+  takeControl?(revision: number): Promise<void>;
   write(data: string): Promise<void>;
   /** One emulator-generated reply to a query from this session. */
   writeReply?(data: string): Promise<void>;
@@ -453,7 +460,15 @@ async function attachWindowPane(
   window: number,
   pane: number,
   size: GridSize,
-  channels: () => readonly [Channel<ArrayBuffer>, Channel<SessionExit>],
+  channels: () => readonly [
+    Channel<
+      | ArrayBuffer
+      | GridSize
+      | { screenGap: true }
+      | { screenSnapshot: string; size: GridSize; utf8Prefix: number[] }
+    >,
+    Channel<SessionExit>,
+  ],
 ): CommandResult<OpenedSession> {
   const attach = async (target: number): CommandResult<OpenedSession> => {
     const result = await commands.runtimePaneAttach(control, window, target, size, ...channels());
@@ -472,17 +487,33 @@ export const tauriSessions: SessionClient = {
     if (spec.kind === "unavailable") {
       throw new SessionCommandError({ code: "not_found", message: spec.message });
     }
+    events.onGrid?.(size);
     let benchmarkChannel: number | undefined;
+    let ended = false;
     const channels = () => {
-      const output = new Channel<ArrayBuffer>();
-      if (import.meta.env.VITE_TAUMINUS_BENCH === "1" && spec.kind === "local") {
-        benchmarkChannel = output.id;
-        let index = 0;
-        // Tauri calls onmessage in index order, including empty messages.
-        output.onmessage = (buffer) => events.onOutput(new Uint8Array(buffer), index++);
-      } else output.onmessage = (buffer) => events.onOutput(new Uint8Array(buffer));
+      const output = new Channel<
+        | ArrayBuffer
+        | GridSize
+        | { screenGap: true }
+        | { screenSnapshot: string; size: GridSize; utf8Prefix: number[] }
+      >();
+      const benchmark = import.meta.env.VITE_TAUMINUS_BENCH === "1" && spec.kind === "local";
+      if (benchmark) benchmarkChannel = output.id;
+      let index = 0;
+      output.onmessage = (frame) => {
+        const sequence = index++;
+        if (frame instanceof ArrayBuffer)
+          events.onOutput(new Uint8Array(frame), benchmark ? sequence : undefined);
+        else if ("screenSnapshot" in frame)
+          events.onScreenSnapshot?.(frame.size, frame.screenSnapshot, frame.utf8Prefix);
+        else if ("screenGap" in frame) events.onScreenGap?.();
+        else events.onGrid?.(frame);
+      };
       const exit = new Channel<SessionExit>();
-      exit.onmessage = (event) => events.onExit(event.exitCode, event.lost, event.outputBytes);
+      exit.onmessage = (event) => {
+        ended = true;
+        events.onExit(event.exitCode, event.lost, event.outputBytes);
+      };
       return [output, exit] as const;
     };
     const prompts = () => promptChannel(events.onPrompt);
@@ -560,8 +591,29 @@ export const tauriSessions: SessionClient = {
       await commands.sessionClose(id).catch(openCleanupFailed);
       throw openCancelled();
     }
+    const report = events.onControl;
+    if (report && !ended) {
+      const changes = new Channel<[boolean, number, GridSize]>();
+      let streamed = false;
+      changes.onmessage = ([local, revision, grid]) => {
+        streamed = true;
+        report(local, revision, grid);
+      };
+      try {
+        const [local, revision, grid] = await unwrap(commands.sessionWatchControl(id, changes));
+        if (!streamed) report(local, revision, grid);
+      } catch (error) {
+        // A short-lived command can exit between open and watch registration.
+        if (!(error instanceof SessionCommandError && error.code === "not_found")) {
+          await commands.sessionClose(id).catch(openCleanupFailed);
+          throw error;
+        }
+      }
+    }
     return {
       ...session,
+      recoverScreen: () => done(commands.sessionRecoverScreen(id)),
+      takeControl: (revision) => done(commands.sessionTakeControl(id, revision)),
       ...(benchmarkChannel === undefined ? {} : { benchmarkChannel }),
       write: (data) => done(commands.sessionWrite(id, data)),
       writeReply: (data) => done(commands.sessionWriteReply(id, data)),
@@ -605,7 +657,15 @@ export const tauriSessions: SessionClient = {
 async function openRuntime(
   spec: Extract<SessionSpec, { kind: "runtime" | "runtime-new" }>,
   size: GridSize,
-  channels: () => readonly [Channel<ArrayBuffer>, Channel<SessionExit>],
+  channels: () => readonly [
+    Channel<
+      | ArrayBuffer
+      | GridSize
+      | { screenGap: true }
+      | { screenSnapshot: string; size: GridSize; utf8Prefix: number[] }
+    >,
+    Channel<SessionExit>,
+  ],
   { onPrompt, signal, runtime }: SessionEvents,
 ): CommandResult<OpenedSession> {
   const publish = (event: TopologyView) => runtime?.topology(event);

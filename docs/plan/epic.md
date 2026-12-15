@@ -50,7 +50,7 @@ Spec sections 0 to 18 and 20 to 25 and 27 as far as the UI reference shows them 
 Each item below is deferred to a later epic (section 5) or stated as satisfied without it (section 6, Coverage).
 
 - Worktrees, fan-out, the `tauminus` command, forge integrations, agent-run replay (26, 29 forge part, 16-R5, 12-R7).
-- The host daemon, the relay, pairing, push, native phone apps, several devices in one session, agent sleep, settings stored on the host (10-R3 to 10-R6, 10-R10, 22.2-R2, 23-R7 to 23-R10, 31).
+- The host daemon, the relay, pairing, push, native phone apps, several devices in one session, settings stored on the host (10-R3 to 10-R6, 22.2-R2, 23-R7 to 23-R10, 31). Agent sleep (10-R10) shipped with #810 work in PR #772.
 - Chat view, Design Mode, emulator view, PDF preview (28, 14.3-R3, 14.3-R4).
 - Hub, team vaults, live sharing, admin log, automations, export, vault backup, private key export (19, 29, 20-R4, 18.2-R7, 18.1-R2 private part).
 - Cloud machines and the hosted offering (30, 31).
@@ -222,9 +222,9 @@ Each row gives the conflict or gap, the resolution, and the issue that carries i
 | D20 | UI: typed confirmation matches one regex. | The domain lexer and `Policy` decide. See D31. | `M6-03` |
 | D21 | UI: a file opened on the phone shows under the title Changes. | The editor screen is titled with the file name and goes back to Files. | `M10-08` |
 | D22 | UI: phone layout applies under 760 px wide, or under 500 px high on a coarse pointer. `docs/design.md` says 640 px. | The reference rule is adopted. Dialogs still go full screen under 640 px container width or 560 px height. | `M10-01`, `M10-02` |
-| D23 | Review 33, UI: Share session dialog needs a relay. | Deferred. The tab menu row and the phone row show disabled with the reason "Sharing needs a relay, which this build does not have". 2026-12-14: release 0.1.0 ships **Share Session Preview…** in the tab menu. It opens the share dialog, and the share lives in the window only (spec 23). The phone row stays disabled with that reason. Live sharing waits for the relay of #810. | `M2-09`, `M10-08` |
+| D23 | Review 33, UI: Share session dialog needs a relay. | Deferred. The tab menu row and the phone row show disabled with the reason "Sharing needs a relay, which this build does not have". 2026-12-14: release 0.1.0 ships **Share Session Preview…** in the tab menu. It opens the share dialog, and the share lives in the window only (spec 23). The phone row stays disabled with that reason. Live sharing waits for #988. | `M2-09`, `M10-08` |
 | D24 | UI: Start row reads "Resume session". | The label is Restore session (3-R10). | `M2-15` |
-| D25 | UI: the language setting has no translations behind it. | Deferred. English only. No setting ships. | section 6 |
+| D25 | UI: selecting an interface language needs translated screens. | Appearance offers English and Vietnamese for the settings catalog and main navigation. Other screens use English. | section 6 |
 | D26 | UI: "Reveal in File Explorer" is always disabled. | It works on This computer through the backend. On a remote host it stays visible with its reason. | `M7-03` |
 | D27 | UI: the mock host record has no port, jump host, keepalive or auth fields, and a second host list exists for Host tools. | One host list from `hosts.json`. The Hosts page edits the real fields. | `M3-09` |
 | D28 | Review 22, UI: Agents group colours. Spec names attention, accent, aqua, grey; the desktop mock colours only amber and red; the phone uses separate tones. | Four status tokens (`--status-attention`, `--status-progress`, `--status-completed`, `--status-idle`) colour the headings on both layouts. Rows also carry an icon and a name. | `M1-07`, `M5-08` |
@@ -727,8 +727,8 @@ Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 d
 | Requirement | Reason | Where it goes | Owner on 2026-12-14 |
 |---|---|---|---|
 | 1-R8, 26-R1 to 26-R9 | Worktrees and orchestration are a separate product step. | Worktrees and the task loop | Shipped in 0.1.0: 1-R8, 26-R4 to 26-R9 (#689). Open in #689: 26-R1 to 26-R3, with fan-out and the compare view in #851. Issues as a worktree source (26-R2) and checks and review comments (26-R6): #809. Worker limit: #807. |
-| 10-R3 to 10-R6 | Several devices in one session need the relay and a runtime with client roles. One desktop is the only client in this EPIC. | Daemon, relay and phone apps | #810 |
-| 10-R10 | Agent sleep is scheduled with the daemon work. Off by default, so its absence changes nothing. | Daemon, relay and phone apps | #810 |
+| 10-R3 to 10-R6 | Several devices in one session need the relay and a runtime with client roles. One desktop is the only client in this EPIC. | Daemon, relay and phone apps | #987 (split from #810) |
+| 10-R10 | Agent sleep is scheduled with the daemon work. Off by default, so its absence changes nothing. | Daemon, relay and phone apps | #810: shipped by PR #772 for plain agents of this device (**Agent sleep** in Agents settings, off by default). tmux and Herdr agents keep running on their host. The remote-controller exclusion is verified with #987. |
 | 12-R7 | Merge, push and conflict resolution need the review flow. Conflicted files show in Changes with an alert (`M7-09`, `M7-10`). | Worktrees and the task loop | Shipped in 0.1.0 (#689) |
 | 14.3-R3, 14.3-R4 | Design Mode and the emulator view. | Chat view and browser | #811 |
 | 14.3-R5 (PDF part) | Images and Markdown ship in `M7-07`. PDF needs a renderer decision. | Chat view and browser | Shipped in 0.1.0 (#811 records the check) |
@@ -737,21 +737,21 @@ Issue [#233](https://github.com/KKloudTarus/tauminus/issues/233) tracks the 73 d
 | 16-R5 | The sealed events exist after `M6-09`. The timeline view is part of agent-run replay. | Worktrees and the task loop | Tool calls on the timeline shipped in 0.1.0 (#689). Approvals and denials: #814, since PR #818 removed their markers. |
 | 16-R6 | No team log exists before the Hub. | Hub, teams and automations | #692 |
 | 18.1-R2 (private key part), 18.2-R7, 18.2-R1 (lock by policy) | Not in the UI reference and without a roadmap version. | Hub, teams and automations | #692 |
-| 19-R1 to 19-R11 | All need the Hub or the relay. Share session shows disabled with its reason. | Hub, teams and automations | #692: 19-R1 to 19-R3, 19-R10, 19-R11. #810: 19-R4 to 19-R9 (live terminal sharing). |
+| 19-R1 to 19-R11 | All need the Hub or the relay. Share session shows disabled with its reason. | Hub, teams and automations | #692: 19-R1 to 19-R3, 19-R10, 19-R11. #988: 19-R4 to 19-R9 (live terminal sharing, split from #810). |
 | 19-R12 | Admin-enforced guard rules come back with the prod guard. | Moved to #814 | #814 |
 | 20-R2 (field mapping for file imports), 20-R4 | SSH config import has a preview (`M3-08`). Other imports keep their report. Export is unscheduled before the Hub. | Hub, teams and automations | #692 |
-| 22.1-R3 (language) | The interface is English only. The language setting in Appearance waits for translations (D25). | Daemon, relay and phone apps | #810 |
-| 22.2-R2 | Needs a process on the host. Default runtime and rule overrides are host-scope settings on the device here. | Daemon, relay and phone apps | #810 |
-| 23-R7 (voice, device file picker), 23-R8, 23-R9, 23-R10 | Need the native apps. | Daemon, relay and phone apps | #810 |
+| 22.1-R3 (language) | Appearance switches the settings catalog and main navigation between English and Vietnamese. Additional screens still use English (D25). | Daemon, relay and phone apps | #810: shipped by PR #772 |
+| 22.2-R2 | The default runtime of a saved host lives in `~/.config/tauminus/host-settings.json` on that host, read and replaced over an open connection only; an offline change is refused (`host_offline`). Screen-rule overrides have no editor or store yet, so they join the file when one exists. | Daemon, relay and phone apps | #810: default runtime shipped by PR #772. Screen-rule overrides: #986. |
+| 23-R7 (voice, device file picker), 23-R8, 23-R9, 23-R10 | Need the native apps. | Daemon, relay and phone apps | #990: 23-R7, 23-R8. #991: 23-R9. #987: 23-R10. |
 | 27-R9 | Tauminus stores and copies no agent token in this EPIC, so the rule holds by absence. | Worktrees and the task loop | Shipped in 0.1.0 (#689) |
-| 8-R9 (production paste), 11-R13 (guarded and production save), 25.4, 25.8 (guard clause), 27-R3 to 27-R6, 27-R10 | Issue #815 takes the prod guard out of the first release. | #814 | #814. The phone approval of 27-R4 also needs the relay (31-R10, #810). |
+| 8-R9 (production paste), 11-R13 (guarded and production save), 25.4, 25.8 (guard clause), 27-R3 to 27-R6, 27-R10 | Issue #815 takes the prod guard out of the first release. | #814 | #814. The phone approval of 27-R4 also needs the relay (31-R10, #987). |
 | 28-R1 to 28-R5 | Structured chat and its diff-note delivery need the second agent view. | Chat view and browser | #811 |
 | 29-R1 | Forge issues, worktrees and pull requests share the task review flow. | Worktrees and the task loop | #809 |
 | 29-R2 to 29-R7 | Event- and schedule-driven runs need the automation service and its authority checks. | Hub, teams and automations | #808 |
 | 30-R1 to 30-R4, 31-R5 | On-demand and managed VMs need a provisioner, quotas and cleanup. | Cloud machines and the hosted offering | #694, closed by PR #766 |
-| 31-R2, 31-R8 to 31-R10 | The relay, device pairing, wake-up push and signed phone approvals ship together. | Daemon, relay and phone apps | #810 |
+| 31-R2, 31-R8 to 31-R10 | The relay, device pairing, wake-up push and signed phone approvals ship together. | Daemon, relay and phone apps | #987: 31-R2 (reaching hosts), 31-R9, 31-R10. #991: 31-R2 (push keys), 31-R8. |
 | 31-R3, 31-R4 | The Hub handles team access and unattended webhook intake. | Hub, teams and automations | #692: 31-R3. #808: 31-R4. |
-| 31-R6, 31-R7, 31-R11 | Hosted and self-hosted services share the encryption, data-disclosure and interoperability requirements. | Cloud machines and the hosted offering, together with the relay and Hub epics | 31-R6: relay part #810, Hub part #692. 31-R7: webhook and automation part #808, managed VM part #694 (closed). 31-R11: #694 (closed). |
+| 31-R6, 31-R7, 31-R11 | Hosted and self-hosted services share the encryption, data-disclosure and interoperability requirements. | Cloud machines and the hosted offering, together with the relay and Hub epics | 31-R6: relay part #989, Hub part #692. 31-R7: webhook and automation part #808, managed VM part #694 (closed). 31-R11: #694 (closed). |
 
 ### Requirements satisfied without a later epic
 

@@ -107,7 +107,7 @@ impl LocalShells {
             .map_err(SessionError::Launch)?;
         Ok(self
             .sessions
-            .attach(slot, stream, sink, SessionMeta::local()))
+            .attach(slot.with_size(size), stream, sink, SessionMeta::local()))
     }
 }
 

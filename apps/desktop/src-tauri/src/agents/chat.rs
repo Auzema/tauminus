@@ -24,7 +24,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::plain::{Foreground, PlainAgentOpened};
 use super::{AgentKeyView, AgentsState};
-use crate::ipc::{CommandError, ErrorCode, GridSize, OutputChunk, SessionExit};
+use crate::ipc::{CommandError, ErrorCode, GridSize, SessionExit, TerminalFrame};
 use crate::projects::ProjectsState;
 
 mod delivery;
@@ -980,7 +980,7 @@ pub(crate) async fn agent_chat_resume_raw(
     key: AgentKeyView,
     generation: String,
     size: GridSize,
-    on_output: Channel<OutputChunk>,
+    on_output: Channel<TerminalFrame>,
     on_exit: Channel<SessionExit>,
     agents: State<'_, AgentsState>,
     sessions: State<'_, Arc<SessionManager>>,

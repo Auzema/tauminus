@@ -3,6 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
+import inputModes from "../../../../../ci/fixtures/terminal/input-modes-checkpoint.json";
 import { render } from "vitest-browser-react";
 
 import {
@@ -134,6 +135,459 @@ afterEach(() => {
 });
 
 describe("TerminalController with TerminalView", () => {
+  it("keeps a watching terminal read-only until the host confirms Take control", async () => {
+    const { sessions, controller } = setup();
+    const view = await mount(controller);
+    const other = await running("other");
+    const grant = deferred();
+    const takeControl = vi
+      .fn<NonNullable<TerminalSession["takeControl"]>>()
+      .mockRejectedValueOnce(new Error("Input is still in flight"))
+      .mockImplementation(() => grant.promise);
+    sessions.events.onControl?.(false, 1);
+    sessions.resolveOpen({ ...sessions.session, takeControl });
+    const button = view.getByRole("button", { name: "Take control" });
+    await expect.element(button).toBeVisible();
+    expect(button.element().parentElement?.hasAttribute("data-block-obstacle")).toBe(true);
+    controller.type("watcher");
+    expect(sessions.session.write).not.toHaveBeenCalled();
+    await button.click();
+    await expect.element(view.getByText("Input is still in flight")).toBeVisible();
+    await button.click();
+    await expect.element(button).toBeDisabled();
+    expect(takeControl.mock.calls).toEqual([[1], [1]]);
+    // A different peer obtains the grant while the previous click is pending.
+    sessions.events.onControl?.(false, 2);
+    grant.resolve();
+    await expect.element(button).toBeEnabled();
+    expect(controller.inputLocked).toBe(true);
+    sessions.session.resize.mockClear();
+    await button.click();
+    other.controller.focus();
+    sessions.events.onControl?.(true, 3);
+    sessions.events.onControl?.(false, 2);
+    await expect.element(button).not.toBeInTheDocument();
+    expect(other.controller.terminal.textarea).toBe(document.activeElement);
+    expect(sessions.session.resize.mock.calls).toEqual([
+      [{ cols: controller.terminal.cols, rows: controller.terminal.rows }],
+    ]);
+    controller.type("ours");
+    await expect.poll(() => sessions.session.write.mock.calls).toEqual([["ours"]]);
+    expect(other.sessions.session.write).not.toHaveBeenCalled();
+  });
+
+  it("keeps cursor-addressed output in the host grid when a watching viewport refits", async () => {
+    const { sessions, controller } = setup();
+    const view = await mount(controller);
+    const control = sessions.events.onControl!;
+    control(false, 1, { cols: 120, rows: 40 });
+    sessions.resolveOpen();
+    await expect.element(view.getByRole("button", { name: "Take control" })).toBeVisible();
+    // A remount and a layout resize both normally fit the view to the local screen.
+    const host = view.getByTestId("terminal-host").element();
+    if (!(host instanceof HTMLElement)) throw new Error("Expected the terminal host");
+    controller.detach();
+    host.style.width = "320px";
+    controller.attach(host);
+    await new Promise<void>((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done())),
+    );
+    expect([controller.terminal.cols, controller.terminal.rows]).toEqual([120, 40]);
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[30;90HA\x1b[35;110HB"));
+    const cell = (row: number, col: number) =>
+      controller.terminal.buffer.active
+        .getLine(row - 1)
+        ?.getCell(col - 1)
+        ?.getChars();
+    await expect.poll(() => [cell(30, 90), cell(35, 110)]).toEqual(["A", "B"]);
+    control(false, 1, { cols: 130, rows: 45 });
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[44;129HC"));
+    await expect.poll(() => cell(44, 129)).toBe("C");
+    expect(sessions.session.resize).not.toHaveBeenCalled();
+  });
+
+  it("parses bytes between 120, 80 and 120-column writer acknowledgements in order", async () => {
+    const { sessions, controller } = setup();
+    await mount(controller);
+    const events = sessions.events;
+    const { onGrid, onControl } = events;
+    onGrid?.({ cols: 120, rows: 40 });
+    onControl?.(false, 1, { cols: 120, rows: 40 });
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const encoder = new TextEncoder();
+    events.onOutput(encoder.encode("\x1b[1;99HA"));
+    onGrid?.({ cols: 80, rows: 40 });
+    events.onOutput(encoder.encode("\x1b[2;100HB"));
+    onGrid?.({ cols: 120, rows: 40 });
+    // A coalesced role snapshot cannot overtake either batch of VT data.
+    onControl?.(false, 1, { cols: 120, rows: 40 });
+    events.onOutput(encoder.encode("\x1b[3;100HC"));
+    const cell = (line: number, col: number) =>
+      controller.terminal.buffer.active
+        .getLine(line - 1)
+        ?.getCell(col - 1)
+        ?.getChars();
+    await expect.poll(() => [cell(2, 80), cell(2, 100), cell(3, 100)]).toEqual(["B", "", "C"]);
+    expect(sessions.session.resize).not.toHaveBeenCalled();
+  });
+
+  it("clamps the alternate screen cursor through adjacent shrink and grow frames", async () => {
+    const { sessions, controller } = setup();
+    await mount(controller);
+    const events = sessions.events;
+    const wide = { cols: 120, rows: 40 };
+    events.onGrid?.(wide);
+    events.onControl?.(false, 1, wide);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const encoder = new TextEncoder();
+    events.onOutput(encoder.encode("\x1b[?1049h\x1b[1;110H"));
+    events.onGrid?.({ cols: 80, rows: 40 });
+    events.onGrid?.(wide);
+    events.onOutput(encoder.encode("X"));
+    const line = () => controller.terminal.buffer.active.getLine(0);
+    await expect.poll(() => line()?.getCell(79)?.getChars()).toBe("X");
+    expect(line()?.getCell(109)?.getChars()).toBe("");
+    expect(controller.terminal.buffer.active.type).toBe("alternate");
+    expect(controller.terminal.cols).toBe(120);
+  });
+
+  it("locks input on a grid backlog gap and accepts a fresh connection after exit", async () => {
+    const { sessions, controller } = setup({ spec: { kind: "telnet", hostId: "a", label: "a" } });
+    const view = await mount(controller);
+    const old = sessions.events;
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    old.onOutput(new TextEncoder().encode("A"));
+    old.onGrid?.({ cols: 110, rows: 40 });
+    old.onOutput(bytes(ACK_THRESHOLD_BYTES));
+    for (let i = 0; i < 256; i++) old.onGrid?.({ cols: i % 2 ? 80 : 120, rows: 40 });
+    old.onOutput(new TextEncoder().encode("DISCARDED"));
+    expect(sessions.session.acknowledge).toHaveBeenCalledWith(ACK_THRESHOLD_BYTES);
+    old.onOutput(bytes(ACK_THRESHOLD_BYTES));
+    await expect.poll(() => sessions.session.acknowledge.mock.calls.length).toBe(2);
+    const gap = view.getByRole("alert");
+    await expect.element(gap).toBeVisible();
+    expect(gap.element().textContent).toContain("Screen out of sync");
+    controller.type("blocked");
+    expect(sessions.session.write).not.toHaveBeenCalled();
+    expect(sessions.session.close).not.toHaveBeenCalled();
+    expect(controller.sessionId).toBe(1);
+    expect(controller.terminal.buffer.active.getLine(0)?.translateToString(true)).not.toContain(
+      "DISCARDED",
+    );
+    old.onExit(null, true);
+    controller.retry({ focus: false });
+    await vi.waitFor(() => expect(sessions.opened).toHaveLength(2));
+    sessions.events.onGrid?.({ cols: 100, rows: 35 });
+    sessions.resolveOpen({ ...sessions.session, id: 2 });
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    old.onScreenGap?.();
+    await expect.element(gap).not.toBeInTheDocument();
+    expect(controller.sessionId).toBe(2);
+    expect(controller.terminal.cols).toBe(100);
+    controller.type("fresh");
+    await expect.poll(() => sessions.session.write.mock.calls).toEqual([["fresh"]]);
+  });
+
+  it("finishes a recorded exit whose byte count includes output a screen gap discarded", async () => {
+    const record = vi.fn<(entry: RecordedCommand) => void>();
+    const { sessions, controller } = setup({ beginRecord: () => record });
+    const view = await mount(controller);
+    const events = sessions.events;
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const first = bytesOf("A");
+    const queued = bytes(ACK_THRESHOLD_BYTES);
+    events.onOutput(first);
+    events.onGrid?.({ cols: 110, rows: 40 });
+    events.onOutput(queued);
+    for (let i = 0; i < 256; i++) events.onGrid?.({ cols: i % 2 ? 80 : 120, rows: 40 });
+    const discarded = bytesOf("DISCARDED");
+    events.onOutput(discarded);
+    await expect.element(view.getByRole("alert")).toBeVisible();
+    // The host counts every byte it sent, including those the gap dropped.
+    events.onExit(0, false, first.length + queued.length + discarded.length);
+    await vi.waitFor(() => expect(controller.status).toMatchObject({ kind: "exited", code: 0 }));
+  });
+
+  it("can resume new output on the original session when the host cannot restore a lost screen", async () => {
+    const { sessions, controller } = setup();
+    const view = await mount(controller);
+    const recoverScreen = vi.fn<() => Promise<void>>(async () => {
+      throw new SessionCommandError({ code: "unavailable", message: "checkpoint unavailable" });
+    });
+    sessions.resolveOpen({ ...sessions.session, recoverScreen });
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    sessions.events.onScreenGap?.();
+    const resume = view.getByRole("button", { name: "Resume with a blank screen" });
+    await expect.element(resume).toBeVisible();
+    controller.type("blocked");
+    expect(sessions.session.write).not.toHaveBeenCalled();
+    sessions.events.onGrid?.({ cols: 100, rows: 28 });
+    await resume.click();
+    sessions.events.onOutput(new TextEncoder().encode("NEW"));
+    await vi.waitFor(() =>
+      expect(controller.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("NEW"),
+    );
+    expect([controller.terminal.cols, controller.terminal.rows]).toEqual([100, 28]);
+    controller.type("ok");
+    await expect.poll(() => sessions.session.write.mock.calls).toEqual([["ok"]]);
+    expect(recoverScreen).toHaveBeenCalledOnce();
+  });
+
+  it("restores the same live alternate screen after a gap and follows adjacent committed resizes", async () => {
+    const { sessions, controller } = setup();
+    const view = await mount(controller);
+    const events = sessions.events;
+    const wide = { cols: 120, rows: 40 };
+    const recoverScreen = vi.fn<() => Promise<void>>(async () => {});
+    events.onGrid?.(wide);
+    sessions.resolveOpen({ ...sessions.session, recoverScreen });
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const encoder = new TextEncoder();
+    events.onOutput(encoder.encode("partial old render"));
+    events.onScreenGap?.();
+    expect(recoverScreen).toHaveBeenCalledOnce();
+    controller.type("blocked");
+    // The host paints the primary buffer before restoring its alternate screen.
+    events.onScreenSnapshot?.(wide, "\x1b[HPRIMARY\x1b[?1049h\x1b[1;1HOLD-ALT\x1b[3;110H", []);
+    events.onGrid?.({ cols: 80, rows: 40 });
+    events.onGrid?.(wide);
+    events.onOutput(encoder.encode("X"));
+    const cell = (row: number, col: number) =>
+      controller.terminal.buffer.active
+        .getLine(row - 1)
+        ?.getCell(col - 1)
+        ?.getChars();
+    await expect.poll(() => cell(3, 80)).toBe("X");
+    expect(cell(3, 110)).toBe("");
+    expect(controller.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("OLD-ALT");
+    expect(controller.terminal.buffer.active.type).toBe("alternate");
+    expect(controller.terminal.cols).toBe(120);
+    events.onOutput(encoder.encode("\x1b[?1049l"));
+    await expect
+      .poll(() => controller.terminal.buffer.active.getLine(0)?.translateToString(true))
+      .toBe("PRIMARY");
+    expect(controller.sessionId).toBe(1);
+    expect(sessions.opened).toHaveLength(1);
+    expect(sessions.session.close).not.toHaveBeenCalled();
+    await expect.element(view.getByText(/Screen out of sync/)).not.toBeInTheDocument();
+    controller.type("restored");
+    await expect.poll(() => sessions.session.write.mock.calls).toEqual([["restored"]]);
+  });
+
+  it.each([
+    { prefix: [0xe5, 0x80], frames: [[0x8d, 0x5a]], glyph: "倍" },
+    { prefix: [0xf0, 0xa0], frames: [[0x80], [0x80, 0x5a]], glyph: "𠀀" },
+  ])(
+    "renders a split checkpoint scalar $glyph before the following byte",
+    async ({ prefix, frames, glyph }) => {
+      const { sessions, controller } = setup();
+      await mount(controller);
+      const events = sessions.events;
+      sessions.resolveOpen();
+      await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+      events.onScreenSnapshot?.({ cols: 24, rows: 3 }, "P", prefix);
+      for (const frame of frames) events.onOutput(Uint8Array.from(frame));
+      const line = () => controller.terminal.buffer.active.getLine(0)?.translateToString(true);
+      await expect.poll(line).toBe("P" + glyph + "Z");
+      expect(controller.terminal.buffer.active.cursorX).toBe(4);
+      events.onOutput(Uint8Array.of(0x21));
+      await expect.poll(line).toBe("P" + glyph + "Z!");
+      expect(controller.terminal.buffer.active.cursorX).toBe(5);
+    },
+  );
+
+  it("discards a checkpoint scalar when a replacement screen or session starts", async () => {
+    const { sessions, controller } = setup({ spec: { kind: "telnet", hostId: "a", label: "a" } });
+    await mount(controller);
+    const old = sessions.events;
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const grid = { cols: 24, rows: 3 };
+    const line = () => controller.terminal.buffer.active.getLine(0)?.translateToString(true);
+    old.onScreenSnapshot?.(grid, "P", [0xe5, 0x81]);
+    await expect.poll(line).toBe("P");
+    old.onScreenSnapshot?.(grid, "Q", []);
+    old.onOutput(Uint8Array.of(0x8d, 0x5a));
+    await expect.poll(line).toBe("QZ");
+    expect(controller.terminal.buffer.active.cursorX).toBe(2);
+    old.onScreenSnapshot?.(grid, "R", [0xe5, 0x81]);
+    await expect.poll(line).toBe("R");
+    old.onExit(null, true);
+    controller.retry({ focus: false });
+    await vi.waitFor(() => expect(sessions.opened).toHaveLength(2));
+    const current = sessions.events;
+    sessions.resolveOpen({ ...sessions.session, id: 2 });
+    await vi.waitFor(() => expect(controller.sessionId).toBe(2));
+    old.onOutput(Uint8Array.of(0x8d));
+    current.onOutput(Uint8Array.of(0x8d, 0x21));
+    const buffer = controller.terminal.buffer.active;
+    await expect
+      .poll(() => buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(true))
+      .toBe("!");
+    expect(buffer.cursorX).toBe(1);
+  });
+
+  it("keeps malformed continuations and old decoder state out of the recovered screen", async () => {
+    const { sessions, controller } = setup();
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const events = sessions.events;
+    const grid = { cols: 24, rows: 3 };
+    const line = () => controller.terminal.buffer.active.getLine(0)?.translateToString(true);
+    events.onOutput(Uint8Array.of(0xe5, 0x81));
+    events.onScreenSnapshot?.(grid, "S", []);
+    events.onOutput(Uint8Array.of(0x8d, 0x21));
+    await expect.poll(line).toBe("S!");
+    events.onScreenSnapshot?.(grid, "T", [0xf0, 0xa0]);
+    events.onOutput(Uint8Array.of(0x80, 0x41, 0x21));
+    await expect.poll(line).toBe("TA!");
+    expect(controller.terminal.buffer.active.cursorX).toBe(3);
+  });
+
+  it("restores a replacement checkpoint before its first live bytes", async () => {
+    const { sessions, controller } = setup({ spec: { kind: "telnet", hostId: "a", label: "a" } });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const line = () => controller.terminal.buffer.active.getLine(0)?.translateToString(true);
+    const old = sessions.events;
+    old.onOutput(Uint8Array.of(0x50));
+    await expect.poll(line).toBe("P");
+    old.onExit(null, true);
+    controller.retry({ focus: false });
+    await vi.waitFor(() => expect(sessions.opened).toHaveLength(2));
+    const next = sessions.events;
+    sessions.resolveOpen({ ...sessions.session, id: 2 });
+    await vi.waitFor(() => expect(controller.sessionId).toBe(2));
+    next.onScreenSnapshot?.({ cols: 24, rows: 3 }, "S\x1b[31", []);
+    next.onOutput(Uint8Array.of(0x6d, 0x21));
+    await expect.poll(line).toBe("S!");
+    const screen = controller.terminal.buffer.active;
+    expect(screen.getLine(0)?.getCell(1)?.getFgColor()).toBe(1);
+    expect(screen.cursorX).toBe(2);
+  });
+
+  it("uses the restored paste and mouse modes when input reopens", async () => {
+    const { sessions, controller } = setup();
+    await mount(controller);
+    sessions.events.onScreenSnapshot?.({ cols: 80, rows: 24 }, inputModes.checkpoint, []);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    await expect.poll(() => controller.getScreenGap()).toBe(false);
+    expect(controller.terminal.modes.mouseTrackingMode).toBe("vt200");
+    expect(controller.agentPasteProblem(false)).toBeUndefined();
+    controller.terminal.paste("PASTE");
+    await expect
+      .poll(() => sessions.session.write.mock.calls)
+      .toEqual([["\x1b[200~PASTE\x1b[201~"]]);
+  });
+
+  it("accepts an initial remote checkpoint and split Unicode before open resolves", async () => {
+    const { sessions, controller } = setup();
+    await mount(controller);
+    const recoverScreen = vi.fn<() => Promise<void>>(async () => {});
+    const events = sessions.events;
+    events.onScreenSnapshot?.({ cols: 120, rows: 40 }, "\x1b[?1049h\x1b[HOLD\x1b[3;80H", [0xe2]);
+    events.onOutput(Uint8Array.from([0x82, 0xac]));
+    sessions.resolveOpen({ ...sessions.session, recoverScreen });
+    await expect
+      .poll(() => controller.terminal.buffer.active.getLine(2)?.getCell(79)?.getChars())
+      .toBe("\u20ac");
+    expect(controller.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe("OLD");
+    expect(controller.getScreenGap()).toBe(false);
+    expect(controller.terminal.cols).toBe(120);
+    expect(sessions.opened).toHaveLength(1);
+    expect(recoverScreen).not.toHaveBeenCalled();
+  });
+
+  it("holds the committed size when the shared PTY refuses the local resize", async () => {
+    const { sessions, controller } = setup();
+    await mount(controller);
+    const { onGrid, onControl } = sessions.events;
+    onGrid?.({ cols: 120, rows: 40 });
+    onControl?.(false, 1, { cols: 120, rows: 40 });
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    onControl?.(true, 2, { cols: 120, rows: 40 });
+    await vi.waitFor(() => expect(sessions.session.resize).toHaveBeenCalled());
+    expect([controller.terminal.cols, controller.terminal.rows]).toEqual([120, 40]);
+    onGrid?.({ cols: 100, rows: 35 });
+    expect([controller.terminal.cols, controller.terminal.rows]).toEqual([100, 35]);
+  });
+
+  it.each([
+    { gap: true, expected: [["after"]] },
+    { gap: false, expected: [["before"], ["after"]] },
+  ])(
+    "delivers startup input only from the current screen with grant 0 (gap: $gap)",
+    async ({ gap, expected }) => {
+      const { sessions, controller } = setup();
+      await mount(controller);
+      const events = sessions.events;
+      events.onControl?.(true, 0);
+      controller.type("before");
+      if (gap) events.onScreenGap?.();
+      expect(controller.getScreenGap()).toBe(gap);
+      if (gap) {
+        controller.type("during");
+        events.onScreenSnapshot?.({ cols: 80, rows: 24 }, "fresh", []);
+      }
+      await expect.poll(() => controller.getScreenGap()).toBe(false);
+      controller.type("after");
+      expect(sessions.session.write).not.toHaveBeenCalled();
+      sessions.resolveOpen();
+      await expect.poll(() => sessions.session.write.mock.calls).toEqual(expected);
+    },
+  );
+
+  it("drops an in-flight startup write from an earlier grant after local control returns", async () => {
+    const { sessions, controller } = setup();
+    await mount(controller);
+    const control = sessions.events.onControl!;
+    controller.type("before");
+    control(false, 1, { cols: 100, rows: 30 });
+    control(true, 2, { cols: 100, rows: 30 });
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    controller.type("after");
+    await expect.poll(() => sessions.session.write.mock.calls).toEqual([["after"]]);
+  });
+
+  it("ignores old control changes and replies after reopening a terminal", async () => {
+    const { controller, sessions } = setup({ spec: { kind: "telnet", hostId: "a", label: "a" } });
+    const view = await mount(controller);
+    const old = sessions.events;
+    let fail!: (error: Error) => void;
+    sessions.resolveOpen({
+      ...sessions.session,
+      takeControl: () =>
+        new Promise<void>((_, reject) => {
+          fail = reject;
+        }),
+    });
+    old.onControl?.(false, 1);
+    const button = view.getByRole("button", { name: "Take control" });
+    await button.click();
+    old.onExit(null, true);
+    controller.retry({ focus: false });
+    await vi.waitFor(() => expect(sessions.opened).toHaveLength(2));
+    const takeControl = vi.fn<NonNullable<TerminalSession["takeControl"]>>(async () => {});
+    sessions.events.onControl?.(false, 1);
+    sessions.resolveOpen({ ...sessions.session, id: 2, takeControl });
+    old.onControl?.(true, 9);
+    fail(new Error("old request"));
+    await expect.element(button).toBeEnabled();
+    expect(controller.sessionId).toBe(2);
+    expect(controller.inputLocked).toBe(true);
+    await button.click();
+    expect(takeControl.mock.calls).toEqual([[1]]);
+  });
+
   const recordingSessions = [
     { kind: "local", project: "work" },
     sshTo("box"),
@@ -381,7 +835,10 @@ describe("TerminalController with TerminalView", () => {
     await controller.setChatInputLocked(false);
     controller.type("new input");
     await vi.waitFor(() => expect(replacement.write.mock.calls).toEqual([["new input"]]));
+    // The queue merges what is typed while a write is in flight. Let Enter
+    // go out alone first.
     controller.type("\r");
+    await vi.waitFor(() => expect(replacement.write.mock.calls).toEqual([["new input"], ["\r"]]));
     controller.type("next input\r");
     await vi.waitFor(() =>
       expect(replacement.write.mock.calls).toEqual([["new input"], ["\r"], ["next input\r"]]),
@@ -1066,6 +1523,42 @@ describe("TerminalController with TerminalView", () => {
     controller.setWatched(false);
     sessions.events.onOutput(new TextEncoder().encode(`\u001b]133;${mark}\u0007`));
     await vi.waitFor(() => expect(controller.getActivity()).toBe(expected));
+  });
+
+  it("retires task markers on a checkpoint and diagnoses only fresh commands", async () => {
+    const { sessions, controller } = setup({
+      spec: { kind: "local", project: "notes" },
+      taskPortChecker: () => ({
+        branch: "task/db",
+        identity: "checkout",
+        verify: async () => false,
+      }),
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const send = async (text: string) => {
+      sessions.events.onOutput(new TextEncoder().encode(text));
+      await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    };
+    const checkpoint = async () => {
+      sessions.events.onScreenSnapshot?.({ cols: 80, rows: 24 }, "fresh\r\n", []);
+      await expect.poll(() => controller.getScreenGap()).toBe(false);
+    };
+    const start =
+      "\x1b]7;file://localhost/task\x07\x1b]133;A\x07$ \x1b]133;B\x07run\r\n\x1b]133;C\x07";
+    const failure = "Error in 2nd command line argument: database is locked\r\n\x1b]133;D;1\x07";
+    await send(start);
+    const markers = [...controller.terminal.markers];
+    expect(markers.length).toBeGreaterThan(0);
+    await checkpoint();
+    expect(markers.every((marker) => marker.isDisposed)).toBe(true);
+    await send(failure);
+    expect(controller.getTaskPortConflict()).toBeUndefined();
+    await send(start + failure);
+    expect(controller.getTaskPortConflict()).toContain("SQLite database lock");
+    await checkpoint();
+    expect(controller.getTaskPortConflict()).toBeUndefined();
   });
 
   it("reports database and service contention from failed task output without exposing identifiers", async () => {
@@ -3449,6 +3942,23 @@ describe("a cached runtime pane on a host link", () => {
     await view.getByTestId("terminal-host").click();
     return { links, sessions, controller, view };
   }
+
+  it("bounds grid frames held before a cached pane reattaches", async () => {
+    const { sessions, controller, links, view } = await cachedPane("cached top");
+    links.publish(FRESH);
+    const reconnect = sessions.events;
+    for (let i = 0; i < 256; i++) reconnect.onGrid?.({ cols: i % 2 ? 80 : 120, rows: 40 });
+    expect(controller.getScreenGap()).toBe(false);
+    reconnect.onGrid?.({ cols: 100, rows: 40 });
+    reconnect.onOutput(bytesOf("DISCARDED"));
+    sessions.resolveOpen();
+    await expect.element(view.getByText(/Screen out of sync/)).toBeVisible();
+    expect(controller.sessionId).toBe(1);
+    expect(controller.inputLocked).toBe(true);
+    expect(viewportText(controller)).toContain("cached top");
+    expect(viewportText(controller)).not.toContain("DISCARDED");
+    expect(sessions.session.close).not.toHaveBeenCalled();
+  });
 
   it("says when the screen was cached as Host tools does", async () => {
     const { controller, view } = await cachedPane();

@@ -9,7 +9,7 @@ commit `0ac58f0`.
 - "about" in a timing is the spec's own word; the number is quoted as written.
 - Where the spec and an ADR disagree, the ADR records the decision and the spec is corrected.
 - Part 2 lists the rules every change must respect, with ids such as `H3` and `S1`.
-- "Deferred to #N" marks a requirement, or the named part of one, that is out of release 0.1.0 and tracked by that issue: #807 worker limits, #808 automations, #809 GitHub and Linear workflows, #810 relay, phone and several devices, #811 chat view, Design Mode and the emulator view, #814 the prod guard.
+- "Deferred to #N" marks a requirement, or the named part of one, that is out of release 0.1.0 and tracked by that issue: #807 worker limits, #808 automations, #809 GitHub and Linear workflows, #810 relay, phone and several devices (split on 2026-12-15 into #986 to #991), #811 chat view, Design Mode and the emulator view, #814 the prod guard.
 
 # Part 1. Spec requirements by section
 
@@ -318,10 +318,10 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 - 10-R1 tmux and Herdr sessions keep running on the host when the client detaches or loses its connection. A local shell and a plain SSH session live as long as their process or connection.
 - 10-R2 After reconnecting, verify the stored runtime instance and session ID before attaching. If either differs or the session is gone, keep the old tab and offer an explicit action to open a new session. If verification fails, keep the cached tab and show the error so the user can retry.
-- 10-R3 A session can continue from another device, as rights and the runtime's multi-client support allow. Restoring a layout is separate from checking, attaching or starting processes. Deferred to #810.
-- 10-R4 One user, several devices, one session: one device **controls** (sends input, sets size); the others **watch** until control moves. Deferred to #810.
-- 10-R5 A watching device takes control with **Take control**. Once control transfers, the runtime accepts input and resize only from the new holder. Deferred to #810.
-- 10-R6 Moving focus on one device never changes another device's view. Deferred to #810.
+- 10-R3 A session can continue from another device, as rights and the runtime's multi-client support allow. Restoring a layout is separate from checking, attaching or starting processes. Deferred to #987.
+- 10-R4 One user, several devices, one session: one device **controls** (sends input, sets size); the others **watch** until control moves. Deferred to #987.
+- 10-R5 A watching device takes control with **Take control**. Once control transfers, the runtime accepts input and resize only from the new holder. Deferred to #987.
+- 10-R6 Moving focus on one device never changes another device's view. Deferred to #987.
 - 10-R7 Survival table (expected defaults; Session info shows what the runtime reports):
 
 | Event | Plain local terminal | Plain SSH | tmux | Herdr |
@@ -335,7 +335,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 
 - 10-R8 Every "lost" case keeps layout, tabs and metadata. The tab shows that the connection or session was lost and why, and offers a new session or Resume conversation when a reference exists. The process is Unverifiable until its host confirms what happened.
 - 10-R9 A tab whose folder no longer exists when restored stays in place with an error; it never moves to the home folder by itself.
-- 10-R10 **Agent sleep** (optional, off by default): stops an agent session that finished and saw no interaction for a user-set time, when the agent can be resumed. Opening the tab again resumes the conversation. Never applied to a session on screen, in Needs input, or controlled from another device. Deferred to #810.
+- 10-R10 **Agent sleep** (optional, off by default): stops an agent session that finished and saw no interaction for a user-set time, when the agent can be resumed. Opening the tab again resumes the conversation. Never applied to a session on screen, in Needs input, or controlled from another device. Ships for plain agents of this device (#810); tmux and Herdr agents keep running on their host. The exclusion of a session controlled from another device is verified with #987.
 - 10-R11 Window buttons: **Minimize** goes to the taskbar (or the tray, by setting). **Close** goes to the tray by default; it can be set to quit with a confirmation. **Quit** exits for good, as its own action.
 - 10-R12 In the tray, connections, agents, transfers and forwarding keep running. Restoring the window keeps tabs and panes.
 - 10-R13 **Quit** lists what it affects: local terminals and agents, forwarding, transfers, plain SSH sessions. Hosts with tmux or Herdr are listed as keeping their sessions only when connected and confirmed; an offline host is shown as last seen, state unknown.
@@ -492,12 +492,12 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 19-R1 Several team vaults; invite, grant, change and revoke rights. Roles per vault: admin, edit, use or view.
 - 19-R2 Share hosts, settings and snippets with or without credentials, as the policy allows.
 - 19-R3 Revoking blocks new use and handles live shares; it never promises to take back data already copied out.
-- 19-R4 Live terminal sharing: invite a person, or share a link with an expiry; a link is view-only by default. Deferred to #810.
-- 19-R5 One controller at a time: request, grant, hand over and revoke input. A participant with the control role sends input only after the owner grants it. Deferred to #810.
-- 19-R6 Participants, their connection, and who holds input are shown. Deferred to #810.
-- 19-R7 The owner takes control back, removes a participant, ends the share. Deferred to #810.
-- 19-R8 A viewer sends no input and runs no snippet or broadcast. Deferred to #810.
-- 19-R9 A lost connection or reconnect updates control and participant state. Deferred to #810.
+- 19-R4 Live terminal sharing: invite a person, or share a link with an expiry; a link is view-only by default. Deferred to #988.
+- 19-R5 One controller at a time: request, grant, hand over and revoke input. A participant with the control role sends input only after the owner grants it. Deferred to #988.
+- 19-R6 Participants, their connection, and who holds input are shown. Deferred to #988.
+- 19-R7 The owner takes control back, removes a participant, ends the share. Deferred to #988.
+- 19-R8 A viewer sends no input and runs no snippet or broadcast. Deferred to #988.
+- 19-R9 A lost connection or reconnect updates control and participant state. Deferred to #988.
 - 19-R10 Team logs: viewing and export rights, retention. Team sign-in policy, 2FA, SSO, member lifecycle.
 - 19-R11 An admin log (rights changes, shares) is searchable by those allowed and holds no secret.
 - 19-R12 Admins can enforce prod guard rules for the team, and they apply to agents too. Moved to #814.
@@ -525,7 +525,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 22.1-R1 Opens from the app menu, the command palette, a shortcut, the end of the sidebar or rail, or **Host settings** in the launcher (the Terminal group, scoped to the current host). One Settings dialog.
 - 22.1-R2 Search by name, keyword or group.
 - 22.1-R3 Groups and contents:
-  - Appearance: theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language (deferred to #810). Interface font is separate from the terminal font.
+  - Appearance: theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language (English or Vietnamese for the settings catalog and main navigation, #810). Interface font is separate from the terminal font.
   - Workspace & navigation: restore last workspace or new local terminal at launch, layout and reset, tree state, rail, Agents, Close and Minimize behaviour.
   - Terminal: monospace font, size, line height, ligatures, colour scheme, cursor, scrollback, copy and paste, bell, shell integration, default shell per host, clipboard access.
   - Connections & hosts: defaults for reconnect, timeout, keepalive, jump host or proxy, inherited identity; links to a host's settings and to running preflight again.
@@ -541,7 +541,7 @@ The sets are independent; one never stands in for another. An agent session alwa
 ### 22.2 Scope and when a change applies
 
 - 22.2-R1 **App** holds shared values. **Host** inherits App or **Overrides** it; removing the override brings back the App value. A change in Host scope never changes the App value.
-- 22.2-R2 **Stored on the host**: some settings belong to the host itself (default runtime, overridden agent screen rules) and are shared by every device that connects. Settings says which ones are stored on the host; they can be changed only while the host is connected. Deferred to #810.
+- 22.2-R2 **Stored on the host**: some settings belong to the host itself (default runtime, overridden agent screen rules) and are shared by every device that connects. Settings says which ones are stored on the host; they can be changed only while the host is connected. The default runtime is stored on the host (#810); screen-rule overrides are deferred to #986.
 - 22.2-R3 Settings shows where each value comes from and which settings apply to the whole app or to one device. A font missing on a device uses its fallback and says so.
 - 22.2-R4 Reset per group within the selected scope, keeping settings outside it.
 - 22.2-R5 Each setting says when it takes effect: now, after **Apply**, in new sessions, after a reconnect, after a restart. Instant settings preview; settings that need Apply show an unsaved state; cancelling with pending changes asks whether to keep or drop them.
@@ -569,11 +569,11 @@ The sets are independent; one never stands in for another. An agent session alwa
 - 23-R3 Terminal tab: the open session; its header names the tab, opens a sheet of the project's tabs and panes, swipes to the previous or next tab, and has a New tab button that opens the launcher (7.2).
 - 23-R4 Agents tab: the same groups as on desktop, with a badge counting agents in Needs input.
 - 23-R5 Hosts tab: hosts with their connection state, projects as cards with their markers and tabs; a project's menu opens its Files and Changes; Add host at the end.
-- 23-R6 More tab: Files, Changes, Ports and forwarding, transfers, preview, Host tools, Settings, session sharing (deferred to #810), Start.
-- 23-R7 Extra terminal keys and an area for writing long prompts; that area shows the target host and project before sending to the selected pane. Copy and paste, picking files and images, voice input where the device supports them. Picking files from the device and voice input are deferred to #810.
-- 23-R8 When the OS suspends the app: state is kept, and the app reconnects and reattaches on return. Processes on a host are told apart from tasks that need the client running (a transfer from the device, a local forward). Deferred to #810.
-- 23-R9 A push message carries only a wake-up (31). By setting, the notification shown can hold no details, only "a session needs you", so project names and agent output never show on the lock screen. Deferred to #810.
-- 23-R10 Opening a session also open on the desktop follows the control and watch rules of section 10. Deferred to #810.
+- 23-R6 More tab: Files, Changes, Ports and forwarding, transfers, preview, Host tools, Settings, session sharing (deferred to #988), Start.
+- 23-R7 Extra terminal keys and an area for writing long prompts; that area shows the target host and project before sending to the selected pane. Copy and paste, picking files and images, voice input where the device supports them. Picking files from the device and voice input are deferred to #990.
+- 23-R8 When the OS suspends the app: state is kept, and the app reconnects and reattaches on return. Processes on a host are told apart from tasks that need the client running (a transfer from the device, a local forward). Deferred to #990.
+- 23-R9 A push message carries only a wake-up (31). By setting, the notification shown can hold no details, only "a session needs you", so project names and agent output never show on the lock screen. Deferred to #991.
+- 23-R10 Opening a session also open on the desktop follows the control and watch rules of section 10. Deferred to #987.
 - 23-R11 Nothing works only on hover. Landscape works; the on-screen keyboard never covers an input or the continue button.
 
 ## 24 Interaction and accessibility (spec:1136-1151)
@@ -655,15 +655,15 @@ Deferred to #811.
 ## 31 Hosted and self-hosted services (spec:1286-1316, ADR 0039)
 
 - 31-R1 The desktop app works fully with no service.
-- 31-R2 The relay lets phones and devices reach hosts behind NAT: self-hosted or hosted. Push notifications for the official phone apps go through keys the publisher holds, so they come from the hosted relay only. With a self-hosted relay the official apps fetch updates when opened; a self-built app can use its own push keys. Deferred to #810.
+- 31-R2 The relay lets phones and devices reach hosts behind NAT: self-hosted or hosted. Push notifications for the official phone apps go through keys the publisher holds, so they come from the hosted relay only. With a self-hosted relay the official apps fetch updates when opened; a self-built app can use its own push keys. Deferred to #987 (reaching hosts) and #991 (push keys).
 - 31-R3 The Hub for teams (section 19): self-hosted or hosted.
 - 31-R4 Webhook intake and automations that run while the laptop is closed: on a self-hosted Hub or hosted; without either, the app polls through the user's own CLIs. Deferred to #808.
 - 31-R5 Cloud VMs: through the user's own cloud CLI for free, or managed VMs in the hosted offering.
-- 31-R6 The relay and the Hub keep end-to-end encryption: they store and log only ciphertext and wrapped keys; their operator cannot read vault contents, terminal output or agent transcripts. The relay part is deferred to #810.
+- 31-R6 The relay and the Hub keep end-to-end encryption: they store and log only ciphertext and wrapped keys; their operator cannot read vault contents, terminal output or agent transcripts. The relay part is deferred to #989.
 - 31-R7 Webhook intake and automations necessarily read event payloads and hold the tokens the user grants; a managed VM runs the user's code on the operator's machines. Each says so where the user turns it on, and keeps only what it needs. The webhook intake and automation part is deferred to #808.
-- 31-R8 Push payloads carry only a wake-up; content is fetched over the encrypted channel. Deferred to #810.
-- 31-R9 Pairing a device uses a QR code with a short code to compare; each device can be revoked. Deferred to #810.
-- 31-R10 A phone's approval is signed by its device key and bound to the exact action, with a nonce and a short expiry; approving on a guarded host needs biometrics on the phone. Deferred to #810.
+- 31-R8 Push payloads carry only a wake-up; content is fetched over the encrypted channel. Deferred to #991.
+- 31-R9 Pairing a device uses a QR code with a short code to compare; each device can be revoked. Deferred to #987.
+- 31-R10 A phone's approval is signed by its device key and bound to the exact action, with a nonce and a short expiry; approving on a guarded host needs biometrics on the phone. Deferred to #987.
 - 31-R11 A self-hosted deployment and the hosted one speak the same protocol; moving between them is a setting.
 
 # Part 2. Cross-cutting rules every feature must respect
@@ -740,7 +740,7 @@ Issue #815 takes the prod guard out of the first release, and #814 brings it bac
 - X3 Never synced: agent modes, automation settings, agent tokens, cloud settings, the identity share flag (18.2, ADR 0030, 0038). Credentials are not exported in clear by default (20).
 - X4 A changed or revoked host key blocks; a trusted key is never replaced automatically (4.2, ADR 0004). A VM's host key is pinned from console output (30). Identity is never switched by itself (18.1).
 - X5 Clipboard: no session may read or write the system clipboard by default (8).
-- X6 Hosted relay and Hub store and log only ciphertext and wrapped keys; push carries only a wake-up; each hosted part has a canary test (31, ADR 0039). The relay and push parts are deferred to #810. The app works fully with no service (31, ADR 0002).
+- X6 Hosted relay and Hub store and log only ciphertext and wrapped keys; push carries only a wake-up; each hosted part has a canary test (31, ADR 0039). The relay part is deferred to #989 and the push part to #991. The app works fully with no service (31, ADR 0002).
 - X7 Host-written content is hostile input: names from servers are sanitised before becoming local paths; no transfer starts before the user agrees; nothing sent to a host can run as a shell line (ADR 0010, 0025, 0026, 0031). Marks and prompts a host prints gate convenience, never a secret (ADR 0023).
 - X8 The backend, not the view, makes security decisions: presence check, password fill, file dialogs, updater, full access (ADR 0009, 0021, 0026, 0033, 0038). The AI leave decision left with the AI assistant (ADR 0022). The guard policy decision returns with #814.
 - X9 A tunnel never binds every interface when only this device needs access; non-loopback binds are marked (14.1, ADR 0010).

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ReactNode } from "react";
+import { useUiText } from "@/app/language.ts";
 import { ArrowLeft, Plus } from "@/design/icons.tsx";
 import type { AgentGroupRows } from "@/features/agents/agents-list.ts";
 import type { MainScreen, SubScreen } from "./phone-routes.ts";
@@ -58,6 +59,7 @@ function AgentSummary({ groups }: { groups: readonly AgentGroupRows[] }) {
 
 /** Content of the phone frame's header landmark. */
 export function PhoneHeader(props: HeaderProps) {
+  const t = useUiText();
   if (props.screen === "Terminal") {
     return (
       <div className="tm-screen-head terminal">
@@ -76,13 +78,13 @@ export function PhoneHeader(props: HeaderProps) {
         <button
           type="button"
           className="tm-screen-back"
-          aria-label={`Back to ${label}`}
+          aria-label={`${t("Back to")} ${t(label)}`}
           onClick={() => props.onBack(parent)}
         >
           <ArrowLeft />
-          {label}
+          {t(label)}
         </button>
-        <h1 tabIndex={-1}>{props.title ?? props.screen}</h1>
+        <h1 tabIndex={-1}>{props.title ?? t(props.screen)}</h1>
         <div className="tm-screen-trailing">{props.trailing}</div>
       </div>
     );
@@ -96,14 +98,14 @@ export function PhoneHeader(props: HeaderProps) {
   return (
     <div className="tm-screen-head large">
       <div className="tm-screen-titles">
-        <h1>{props.screen}</h1>
+        <h1>{t(props.screen)}</h1>
         {summary && <p>{summary}</p>}
       </div>
       {props.screen === "Hosts" && (
         <button
           type="button"
           className="tm-screen-action"
-          aria-label="Add host"
+          aria-label={t("Add host")}
           onClick={props.onAdd}
         >
           <Plus size={18} />

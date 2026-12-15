@@ -174,7 +174,7 @@ impl std::fmt::Debug for Core {
 }
 
 /// Checks the setting's storage representation at the application boundary.
-fn check_value(def: &Definition, value: &Value) -> Result<(), SettingsError> {
+pub(crate) fn check_value(def: &Definition, value: &Value) -> Result<(), SettingsError> {
     def.kind.check(def.id, value)?;
     if def.id == "agents.customExecutable"
         && let Value::Text(path) = value

@@ -15,6 +15,7 @@ import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeSnippets } from "@/ipc/fake-snippets.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { fakeLayout } from "@/ipc/fake-layout.ts";
+import { fakeSettings } from "@/ipc/fake-settings.ts";
 import type { SessionClient, TerminalSession } from "@/ipc/index.ts";
 import type { LayoutClient } from "@/ipc/layout.ts";
 
@@ -65,6 +66,43 @@ function shell(
 }
 
 describe("Root", () => {
+  it("reopens phone navigation in the saved language and preserves user-supplied titles", async () => {
+    const tabTitle = "Settings";
+    const storage = sessionStorage;
+    const client = fakeSettings(storage);
+    await client.set("appearance.language", "vi");
+    try {
+      await page.viewport(390, 844);
+      const app = new Workbench({
+        sessions: fakeSessions,
+        hosts: fakeHosts(),
+        settings: fakeSettings(storage),
+        vault: fakeVault(),
+        userAgent: "test",
+        storage,
+        root: document.documentElement,
+        clipboard: undefined,
+      });
+      shells.push(app);
+      app.workspace.newTab(HOME_TERMINAL);
+      app.workspace.renameTab(app.workspace.activeTab!.id, tabTitle);
+      await app.settings.load();
+      const view = await render(<Root shell={app} />);
+      const nav = view.getByRole("navigation", { name: "Các màn hình làm việc" });
+      await expect.element(nav.getByRole("button", { name: "Dòng lệnh" })).toBeVisible();
+      await expect
+        .element(view.getByRole("banner").getByRole("heading", { name: tabTitle, exact: true }))
+        .toBeVisible();
+      await nav.getByRole("button", { name: "Thêm" }).click();
+      await view.getByRole("button", { name: "Cài đặt", exact: true }).click();
+      await expect.element(view.getByRole("dialog", { name: "Cài đặt" })).toBeVisible();
+    } finally {
+      await client.resetGroup("appearance");
+      document.documentElement.lang = "en";
+      await page.viewport(1200, 760);
+    }
+  });
+
   it("updates the phone header when a different already-named tab gains focus", async () => {
     const app = shell();
     app.workspace.newTab(HOME_TERMINAL);
