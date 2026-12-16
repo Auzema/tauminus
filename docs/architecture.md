@@ -173,7 +173,7 @@ The comparison starts at `0ac58f03`, the parent of the commit introducing the re
 
 The tray uses Tauri's `tray-icon` feature. The `tray-icon` driver remains behind `tauri`, the `rfd` dialog driver behind `tauri-plugin-dialog`, and agent screen parsing through `vte` behind `tauminus-agents`. The direct callers of banned drivers are checked by `cargo deny check bans`. Phosphor supplies the interface icons. CodeMirror and Lezer supply editor state, views, language services, highlighting and merge views. The headless xterm parser replays saved terminal frames.
 
-Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. Lefthook, its 11 platform binaries and react-resizable-panels were checked on 2026-12-14, and the X11 entries on 2026-12-15. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. The **Last activity** date is the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
+Sizes measure the compressed Cargo archive or the unpacked npm release, including documentation and platform binaries. Maintenance was checked on 2026-12-08, with the GCE YAML, ECDSA, elliptic-curve, Serde and managed HTTP entries checked on 2026-12-10. The X11 entries were checked on 2026-12-15. Lefthook, its 11 platform binaries, react-resizable-panels, the Geist and JetBrains Mono fonts, oxfmt, oxlint and their platform binaries, Rolldown and its platform binaries, the Oxc AST types and Vite were checked on 2026-12-16. For upstream GitHub repositories, **Active** means a push within the preceding year, **Quiet** means an older last push, and **Archived** uses the repository flag. The **Last activity** date is the last upstream push, including monorepo activity. For other or unavailable repositories, **Listed** means an unyanked crate or undeprecated npm release; the date is the latest stable crate release or the pinned npm release. Existing advisory exceptions are documented in `deny.toml`.
 
 Cargo licences follow the allowlist and scoped exceptions in `deny.toml`. The pnpm production graph uses MIT, the MIT option of Apache-2.0 OR MIT, and OFL-1.1 for bundled fonts. New tooling packages also use Apache-2.0. Run `cargo deny --locked check advisories bans licenses sources`, `pnpm audit --prod --audit-level high` and `reuse lint` to repeat the policy checks. Refresh the affected rows when a lockfile changes a package or version, or a manifest changes a direct dependency or feature. Use the same baseline, registry size units and maintenance sources, then rerun the policy checks.
 
@@ -324,7 +324,7 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 </details>
 
 <details>
-<summary>JavaScript packages (173)</summary>
+<summary>JavaScript packages (174)</summary>
 
 | Package and resolved version | Purpose | Declared SPDX licence | Maintenance | Last activity | Bytes |
 | --- | --- | --- | --- | --- | ---: |
@@ -351,7 +351,8 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `@emnapi/core@2.0.0-beta.2` | emnapi core | MIT | Active | 2026-12-07 | 948,301 |
 | `@emnapi/runtime@2.0.0-beta.2` | emnapi runtime | MIT | Active | 2026-12-07 | 312,178 |
 | `@emnapi/wasi-threads@2.2.0` | WASI threads proposal implementation in JavaScript | MIT | Active | 2026-12-07 | 55,330 |
-| `@fontsource-variable/geist@5.3.0` | Self-host the Geist font in a neatly bundled NPM package | OFL-1.1 | Active | 2026-12-07 | 180,843 |
+| `@fontsource-variable/geist@5.3.1` | Self-host the Geist font in a neatly bundled NPM package | OFL-1.1 | Active | 2026-12-16 | 180,891 |
+| `@fontsource-variable/jetbrains-mono@5.3.1` | Self-host the JetBrains Mono font in a neatly bundled NPM package | OFL-1.1 | Active | 2026-12-16 | 203,914 |
 | `@lezer/common@1.5.7` | Syntax tree data structure and parser interfaces for the lezer parser | MIT | Listed | 2026-11-25 | 251,974 |
 | `@lezer/css@1.3.9` | Syntax tree parser for css | MIT | Listed | 2026-10-07 | 96,316 |
 | `@lezer/go@1.0.1` | Syntax tree parser for go | MIT | Archived | 2026-04-15 | 100,572 |
@@ -366,69 +367,69 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `@lezer/yaml@1.0.4` | Syntax tree parser for yaml | MIT | Archived | 2026-04-15 | 97,975 |
 | `@marijn/find-cluster-break@1.0.4` | Find the position of grapheme cluster breaks in a string | MIT | Listed | 2026-08-21 | 15,261 |
 | `@napi-rs/wasm-runtime@1.2.6` | Runtime and polyfill for wasm targets | MIT | Active | 2026-12-07 | 763,319 |
-| `@oxc-project/types@0.156.0` | Types for Oxc AST nodes | MIT | Active | 2026-12-08 | 44,596 |
-| `@oxfmt/binding-android-arm-eabi@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 5,623,330 |
-| `@oxfmt/binding-android-arm64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,600,170 |
-| `@oxfmt/binding-darwin-arm64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,526,860 |
-| `@oxfmt/binding-darwin-x64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,606,753 |
-| `@oxfmt/binding-freebsd-x64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 9,354,761 |
-| `@oxfmt/binding-linux-arm-gnueabihf@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,973,342 |
-| `@oxfmt/binding-linux-arm-musleabihf@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,954,383 |
-| `@oxfmt/binding-linux-arm64-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,564,777 |
-| `@oxfmt/binding-linux-arm64-musl@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,548,693 |
-| `@oxfmt/binding-linux-ppc64-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 11,034,789 |
-| `@oxfmt/binding-linux-riscv64-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,842,661 |
-| `@oxfmt/binding-linux-riscv64-musl@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,855,161 |
-| `@oxfmt/binding-linux-s390x-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 10,600,575 |
-| `@oxfmt/binding-linux-x64-gnu@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 9,785,662 |
-| `@oxfmt/binding-linux-x64-musl@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 9,761,514 |
-| `@oxfmt/binding-openharmony-arm64@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,649,507 |
-| `@oxfmt/binding-win32-arm64-msvc@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,387,998 |
-| `@oxfmt/binding-win32-ia32-msvc@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 7,482,710 |
-| `@oxfmt/binding-win32-x64-msvc@0.80.0` | Formatter binary | MIT | Active | 2026-12-08 | 8,469,331 |
+| `@oxc-project/types@0.161.0` | Types for Oxc AST nodes | MIT | Active | 2026-12-16 | 44,935 |
+| `@oxfmt/binding-android-arm-eabi@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 5,659,634 |
+| `@oxfmt/binding-android-arm64@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 8,660,586 |
+| `@oxfmt/binding-darwin-arm64@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 7,576,620 |
+| `@oxfmt/binding-darwin-x64@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 8,639,809 |
+| `@oxfmt/binding-freebsd-x64@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 9,400,441 |
+| `@oxfmt/binding-linux-arm-gnueabihf@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 8,030,686 |
+| `@oxfmt/binding-linux-arm-musleabihf@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 8,010,287 |
+| `@oxfmt/binding-linux-arm64-gnu@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 8,626,209 |
+| `@oxfmt/binding-linux-arm64-musl@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 8,610,045 |
+| `@oxfmt/binding-linux-ppc64-gnu@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 11,108,509 |
+| `@oxfmt/binding-linux-riscv64-gnu@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 7,904,061 |
+| `@oxfmt/binding-linux-riscv64-musl@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 7,917,793 |
+| `@oxfmt/binding-linux-s390x-gnu@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 10,694,791 |
+| `@oxfmt/binding-linux-x64-gnu@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 9,826,678 |
+| `@oxfmt/binding-linux-x64-musl@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 9,807,394 |
+| `@oxfmt/binding-openharmony-arm64@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 8,715,043 |
+| `@oxfmt/binding-win32-arm64-msvc@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 7,439,198 |
+| `@oxfmt/binding-win32-ia32-msvc@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 7,553,878 |
+| `@oxfmt/binding-win32-x64-msvc@0.82.0` | Formatter binary | MIT | Active | 2026-12-16 | 8,510,291 |
 | `@oxlint-tsgolint/darwin-arm64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 22,602,967 |
 | `@oxlint-tsgolint/darwin-x64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 23,439,889 |
 | `@oxlint-tsgolint/linux-arm64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 22,087,621 |
 | `@oxlint-tsgolint/linux-x64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 23,037,889 |
 | `@oxlint-tsgolint/win32-arm64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 22,367,019 |
 | `@oxlint-tsgolint/win32-x64@7.0.2008` | Type-aware lint engine | MIT | Active | 2026-12-07 | 23,538,471 |
-| `@oxlint/binding-android-arm-eabi@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 9,252,822 |
-| `@oxlint/binding-android-arm64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,588,366 |
-| `@oxlint/binding-darwin-arm64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 12,960,392 |
-| `@oxlint/binding-darwin-x64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,397,453 |
-| `@oxlint/binding-freebsd-x64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 15,726,829 |
-| `@oxlint/binding-linux-arm-gnueabihf@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 13,261,386 |
-| `@oxlint/binding-linux-arm-musleabihf@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 13,235,627 |
-| `@oxlint/binding-linux-arm64-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,541,101 |
-| `@oxlint/binding-linux-arm64-musl@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,523,865 |
-| `@oxlint/binding-linux-ppc64-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 19,424,249 |
-| `@oxlint/binding-linux-riscv64-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 13,933,633 |
-| `@oxlint/binding-linux-riscv64-musl@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 13,946,061 |
-| `@oxlint/binding-linux-s390x-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 17,854,859 |
-| `@oxlint/binding-linux-x64-gnu@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 16,400,906 |
-| `@oxlint/binding-linux-x64-musl@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 16,375,094 |
-| `@oxlint/binding-openharmony-arm64@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,654,239 |
-| `@oxlint/binding-win32-arm64-msvc@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 12,849,498 |
-| `@oxlint/binding-win32-ia32-msvc@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 12,625,234 |
-| `@oxlint/binding-win32-x64-msvc@1.95.0` | Linter binary | MIT | Active | 2026-12-08 | 14,372,175 |
+| `@oxlint/binding-android-arm-eabi@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 9,544,582 |
+| `@oxlint/binding-android-arm64@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 15,056,494 |
+| `@oxlint/binding-darwin-arm64@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 13,390,984 |
+| `@oxlint/binding-darwin-x64@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 14,829,741 |
+| `@oxlint/binding-freebsd-x64@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 16,141,965 |
+| `@oxlint/binding-linux-arm-gnueabihf@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 13,695,602 |
+| `@oxlint/binding-linux-arm-musleabihf@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 13,670,467 |
+| `@oxlint/binding-linux-arm64-gnu@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 15,016,229 |
+| `@oxlint/binding-linux-arm64-musl@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 14,988,161 |
+| `@oxlint/binding-linux-ppc64-gnu@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 19,825,065 |
+| `@oxlint/binding-linux-riscv64-gnu@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 14,355,521 |
+| `@oxlint/binding-linux-riscv64-musl@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 14,370,917 |
+| `@oxlint/binding-linux-s390x-gnu@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 18,432,403 |
+| `@oxlint/binding-linux-x64-gnu@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 16,884,234 |
+| `@oxlint/binding-linux-x64-musl@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 16,865,590 |
+| `@oxlint/binding-openharmony-arm64@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 15,125,279 |
+| `@oxlint/binding-win32-arm64-msvc@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 13,282,650 |
+| `@oxlint/binding-win32-ia32-msvc@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 13,057,362 |
+| `@oxlint/binding-win32-x64-msvc@1.97.0` | Linter binary | MIT | Active | 2026-12-16 | 14,815,567 |
 | `@phosphor-icons/react@2.1.10` | A clean and friendly icon family for React | MIT | Active | 2026-01-06 | 33,027,417 |
 | `@playwright/test@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active | 2026-12-08 | 28,542 |
-| `@rolldown/binding-android-arm-eabi@1.2.19` | Rolldown bundler binary for android-arm-eabi | MIT | Active | 2026-12-08 | 12,578,521 |
-| `@rolldown/binding-android-arm64@1.2.19` | Rolldown bundler binary for android-arm64 | MIT | Active | 2026-12-08 | 19,057,781 |
-| `@rolldown/binding-darwin-arm64@1.2.19` | Rolldown bundler binary for darwin-arm64 | MIT | Active | 2026-12-08 | 18,177,423 |
-| `@rolldown/binding-darwin-x64@1.2.19` | Rolldown bundler binary for darwin-x64 | MIT | Active | 2026-12-08 | 19,220,876 |
-| `@rolldown/binding-freebsd-x64@1.2.19` | Rolldown bundler binary for freebsd-x64 | MIT | Active | 2026-12-08 | 21,176,060 |
-| `@rolldown/binding-linux-arm-gnueabihf@1.2.19` | Rolldown bundler binary for linux-arm-gnueabihf | MIT | Active | 2026-12-08 | 17,515,245 |
-| `@rolldown/binding-linux-arm64-gnu@1.2.19` | Rolldown bundler binary for linux-arm64-gnu | MIT | Active | 2026-12-08 | 18,951,020 |
-| `@rolldown/binding-linux-arm64-musl@1.2.19` | Rolldown bundler binary for linux-arm64-musl | MIT | Active | 2026-12-08 | 18,960,336 |
-| `@rolldown/binding-linux-ppc64-gnu@1.2.19` | Rolldown bundler binary for linux-ppc64-gnu | MIT | Active | 2026-12-08 | 23,871,112 |
-| `@rolldown/binding-linux-s390x-gnu@1.2.19` | Rolldown bundler binary for linux-s390x-gnu | MIT | Active | 2026-12-08 | 22,580,106 |
-| `@rolldown/binding-linux-x64-gnu@1.2.19` | Rolldown bundler binary for linux-x64-gnu | MIT | Active | 2026-12-08 | 21,118,337 |
-| `@rolldown/binding-linux-x64-musl@1.2.19` | Rolldown bundler binary for linux-x64-musl | MIT | Active | 2026-12-08 | 21,198,261 |
-| `@rolldown/binding-openharmony-arm64@1.2.19` | Rolldown bundler binary for openharmony-arm64 | MIT | Active | 2026-12-08 | 18,996,118 |
-| `@rolldown/binding-wasm32-wasi@1.2.19` | Rolldown bundler binary for wasm32-wasi | MIT | Active | 2026-12-08 | 12,362,210 |
-| `@rolldown/binding-win32-arm64-msvc@1.2.19` | Rolldown bundler binary for win32-arm64-msvc | MIT | Active | 2026-12-08 | 19,853,777 |
-| `@rolldown/binding-win32-x64-msvc@1.2.19` | Rolldown bundler binary for win32-x64-msvc | MIT | Active | 2026-12-08 | 23,151,046 |
+| `@rolldown/binding-android-arm-eabi@1.4.0` | Rolldown bundler binary for android-arm-eabi | MIT | Active | 2026-12-16 | 13,957,520 |
+| `@rolldown/binding-android-arm64@1.4.0` | Rolldown bundler binary for android-arm64 | MIT | Active | 2026-12-16 | 21,116,188 |
+| `@rolldown/binding-darwin-arm64@1.4.0` | Rolldown bundler binary for darwin-arm64 | MIT | Active | 2026-12-16 | 20,262,126 |
+| `@rolldown/binding-darwin-x64@1.4.0` | Rolldown bundler binary for darwin-x64 | MIT | Active | 2026-12-16 | 21,414,355 |
+| `@rolldown/binding-freebsd-x64@1.4.0` | Rolldown bundler binary for freebsd-x64 | MIT | Active | 2026-12-16 | 23,509,131 |
+| `@rolldown/binding-linux-arm-gnueabihf@1.4.0` | Rolldown bundler binary for linux-arm-gnueabihf | MIT | Active | 2026-12-16 | 19,563,636 |
+| `@rolldown/binding-linux-arm64-gnu@1.4.0` | Rolldown bundler binary for linux-arm64-gnu | MIT | Active | 2026-12-16 | 20,983,275 |
+| `@rolldown/binding-linux-arm64-musl@1.4.0` | Rolldown bundler binary for linux-arm64-musl | MIT | Active | 2026-12-16 | 21,005,839 |
+| `@rolldown/binding-linux-ppc64-gnu@1.4.0` | Rolldown bundler binary for linux-ppc64-gnu | MIT | Active | 2026-12-16 | 26,435,759 |
+| `@rolldown/binding-linux-s390x-gnu@1.4.0` | Rolldown bundler binary for linux-s390x-gnu | MIT | Active | 2026-12-16 | 25,296,465 |
+| `@rolldown/binding-linux-x64-gnu@1.4.0` | Rolldown bundler binary for linux-x64-gnu | MIT | Active | 2026-12-16 | 23,445,576 |
+| `@rolldown/binding-linux-x64-musl@1.4.0` | Rolldown bundler binary for linux-x64-musl | MIT | Active | 2026-12-16 | 23,521,596 |
+| `@rolldown/binding-openharmony-arm64@1.4.0` | Rolldown bundler binary for openharmony-arm64 | MIT | Active | 2026-12-16 | 20,994,965 |
+| `@rolldown/binding-wasm32-wasi@1.4.0` | Rolldown bundler binary for wasm32-wasi | MIT | Active | 2026-12-16 | 16,984,318 |
+| `@rolldown/binding-win32-arm64-msvc@1.4.0` | Rolldown bundler binary for win32-arm64-msvc | MIT | Active | 2026-12-16 | 21,963,728 |
+| `@rolldown/binding-win32-x64-msvc@1.4.0` | Rolldown bundler binary for win32-x64-msvc | MIT | Active | 2026-12-16 | 25,584,581 |
 | `@rolldown/plugin-babel@0.3.1` | Rolldown plugin for Babel | MIT | Active | 2026-12-07 | 37,590 |
 | `@tailwindcss/node@4.3.5` | Tailwind CSS Node integration | MIT | Active | 2026-12-07 | 130,749 |
 | `@tailwindcss/oxide-android-arm64@4.3.5` | Tailwind CSS scanner for android-arm64 | MIT | Active | 2026-12-07 | 2,705,547 |
@@ -472,32 +473,32 @@ The agent's text-only screen uses the desktop terminal's xterm Unicode 11 cell w
 | `@xterm/headless@6.0.0` | A headless terminal component that runs in Node.js | MIT | Active | 2026-12-07 | 1,957,834 |
 | `artichokie@0.4.5` | Mutual callable worker thread pool with fallback | MIT | Active | 2026-12-04 | 16,757 |
 | `crelt@1.0.7` | Tiny DOM-element-creation utility | MIT | Listed | 2026-06-27 | 6,020 |
-| `lefthook-android-arm64@2.3.1` | The Android ARM64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,034,117 |
-| `lefthook-darwin-arm64@2.3.1` | The macOS ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,042,990 |
-| `lefthook-darwin-x64@2.3.1` | The macOS 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,027,732 |
-| `lefthook-freebsd-arm64@2.3.1` | The FreeBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,274 |
-| `lefthook-freebsd-x64@2.3.1` | The FreeBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,702,210 |
-| `lefthook-linux-arm64@2.3.1` | The Linux ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,258 |
-| `lefthook-linux-x64@2.3.1` | The Linux 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,767,730 |
-| `lefthook-openbsd-arm64@2.3.1` | The OpenBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,723,387 |
-| `lefthook-openbsd-x64@2.3.1` | The OpenBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 13,718,707 |
-| `lefthook-windows-arm64@2.3.1` | The Windows ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 12,965,790 |
-| `lefthook-windows-x64@2.3.1` | The Windows 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-11 | 14,221,718 |
-| `lefthook@2.3.1` | Simple git hooks manager | MIT | Active | 2026-12-11 | 28,637 |
+| `lefthook-android-arm64@2.3.2` | The Android ARM64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 14,230,725 |
+| `lefthook-darwin-arm64@2.3.2` | The macOS ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 13,242,542 |
+| `lefthook-darwin-x64@2.3.2` | The macOS 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 14,266,692 |
+| `lefthook-freebsd-arm64@2.3.2` | The FreeBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 12,854,346 |
+| `lefthook-freebsd-x64@2.3.2` | The FreeBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 13,939,778 |
+| `lefthook-linux-arm64@2.3.2` | The Linux ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 12,919,866 |
+| `lefthook-linux-x64@2.3.2` | The Linux 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 14,001,202 |
+| `lefthook-openbsd-arm64@2.3.2` | The OpenBSD ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 12,854,459 |
+| `lefthook-openbsd-x64@2.3.2` | The OpenBSD 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 13,952,179 |
+| `lefthook-windows-arm64@2.3.2` | The Windows ARM 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 13,162,398 |
+| `lefthook-windows-x64@2.3.2` | The Windows 64-bit binary for lefthook, git hooks manager | MIT | Active | 2026-12-15 | 14,462,358 |
+| `lefthook@2.3.2` | Simple git hooks manager | MIT | Active | 2026-12-15 | 28,637 |
 | `magic-string@1.4.5` | Modify strings, generate sourcemaps | MIT | Active | 2026-10-27 | 104,305 |
 | `marked@17.0.4` | A markdown parser built for speed | MIT | Active | 2026-12-07 | 444,469 |
-| `oxfmt@0.80.0` | Formatter for the JavaScript Oxidation Compiler | MIT | Active | 2026-12-08 | 9,721,355 |
+| `oxfmt@0.82.0` | Formatter for the JavaScript Oxidation Compiler | MIT | Active | 2026-12-16 | 9,722,001 |
 | `oxlint-tsgolint@7.0.2008` | High-performance type-aware TypeScript linter powered by typescript-go, for use with oxlint | MIT | Active | 2026-12-07 | 16,124 |
-| `oxlint@1.95.0` | Linter for the JavaScript Oxidation Compiler | MIT | Active | 2026-12-08 | 2,461,446 |
+| `oxlint@1.97.0` | Linter for the JavaScript Oxidation Compiler | MIT | Active | 2026-12-16 | 2,474,494 |
 | `playwright-core@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active | 2026-12-08 | 13,971,424 |
 | `playwright@1.65.1` | A high-level API to automate web browsers | Apache-2.0 | Active | 2026-12-08 | 5,064,151 |
 | `postcss@8.5.33` | Tool for transforming styles with JS plugins | MIT | Active | 2026-12-06 | 221,284 |
-| `react-resizable-panels@4.27.1` | React components for resizable panel groups and layouts | MIT | Active | 2026-12-12 | 2,946,881 |
-| `rolldown@1.2.19` | Fast JavaScript/TypeScript bundler in Rust with Rollup-compatible API | MIT | Active | 2026-12-08 | 884,684 |
+| `react-resizable-panels@4.27.2` | React components for resizable panel groups and layouts | MIT | Active | 2026-12-15 | 2,948,085 |
+| `rolldown@1.4.0` | Fast JavaScript/TypeScript bundler in Rust with Rollup-compatible API | MIT | Active | 2026-12-16 | 1,048,768 |
 | `style-mod@4.1.5` | A minimal CSS module shim | MIT | Listed | 2026-11-17 | 23,260 |
 | `tailwindcss@4.3.5` | A utility-first CSS framework for rapidly building custom user interfaces | MIT | Active | 2026-12-07 | 787,200 |
 | `tinybench@6.2.5` | A simple, tiny and lightweight benchmarking library | MIT | Listed | 2026-11-23 | 94,597 |
-| `vite@8.3.8` | Native-ESM powered web dev build tool | MIT | Active | 2026-12-07 | 2,405,422 |
+| `vite@8.4.2` | Native-ESM powered web dev build tool | MIT | Active | 2026-12-16 | 2,579,201 |
 | `vitest@5.1.1` | Next generation testing framework powered by Vite | MIT | Active | 2026-12-08 | 2,899,804 |
 | `w3c-keyname@2.2.8` | Get a KeyboardEvent.key-style string from an event | MIT | Archived | 2026-03-18 | 8,381 |
 | `ws@8.23.0` | Simple to use, blazing fast and thoroughly tested websocket client and server for Node.js | MIT | Active | 2026-12-03 | 153,954 |
