@@ -105,8 +105,8 @@ pub use projects::{
 pub use serial::SerialSessions;
 pub use session::{
     CHAT_TURN_LIMIT, ChatInput, DeviceAccess, DeviceAuthorizer, DeviceSession, DeviceSessionError,
-    RECENT_OUTPUT, ScreenFrame, ScreenSnapshot, SessionConfig, SessionError, SessionLease,
-    SessionManager, SessionSlot, SubmittedPrompt, TapKind, TapMaker,
+    QUEUE_SETTLE, RECENT_OUTPUT, ScreenFrame, ScreenSnapshot, SessionConfig, SessionError,
+    SessionLease, SessionManager, SessionSlot, SubmittedPrompt, TapKind, TapMaker,
 };
 pub use snippets::{Skipped, SnippetBook, SnippetBookError, startup_text};
 pub use ssh::{SshOpenError, SshSessions};

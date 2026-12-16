@@ -38,7 +38,7 @@ struct Start {
     transcript: PathBuf,
 }
 
-// A start report whose content was too large or late to read is still a start.
+// A start report whose content could not be read in time is still a start.
 enum Hook {
     Start(Option<Start>),
     Stop(Receipt),
@@ -50,7 +50,8 @@ struct Receipts {
     latest: Option<Receipt>,
     // A replay may arrive during any later submission on this socket.
     seen: HashMap<String, [u8; 32]>,
-    // Prompts the CLI reported starting, and the latest of them.
+    // Prompts the CLI reported starting, and the latest of them while it
+    // runs. Only its own Stop or a later start ends an identified turn.
     started: HashSet<String>,
     current: Option<String>,
 }
@@ -58,8 +59,8 @@ struct Receipts {
 impl Receipts {
     fn start(&mut self, value: Option<Start>, expected: &str, input: &tauminus_app::ChatInput) {
         let Some(value) = value else {
-            // An unread start is the latest start: a Stop for any earlier
-            // prompt cannot end it.
+            // An unread start is the latest start. Only a Stop for a prompt
+            // the CLI never identified can end it.
             self.current = None;
             input.prompt_started();
             return;
@@ -123,15 +124,20 @@ impl Receipts {
         if self.handoff.len() <= tauminus_app::CHAT_TURN_LIMIT {
             self.handoff.push(value.clone());
         }
-        // The CLI runs one turn at a time. A Stop for a prompt that started
-        // before the latest start ends that earlier turn only.
-        let earlier =
-            self.started.contains(&value.prompt) && self.current.as_ref() != Some(&value.prompt);
+        // The CLI runs one turn at a time. A Stop ends the latest turn only
+        // when it names that turn's prompt, or when neither that turn nor
+        // this Stop's prompt was identified. Otherwise it ends an earlier
+        // turn, whose Stop arrived after a later start.
+        let latest = match &self.current {
+            Some(current) => current == &value.prompt,
+            None => !self.started.contains(&value.prompt),
+        };
         self.latest = Some(value);
-        if earlier {
-            input.acknowledge_earlier();
-        } else {
+        if latest {
+            self.current = None;
             input.acknowledge();
+        } else {
+            input.acknowledge_earlier();
         }
     }
 }
@@ -241,6 +247,50 @@ struct Event {
     last_assistant_message: Option<String>,
 }
 
+const BODY_LIMIT: usize = 128 * 1024;
+
+// Copies a JSON document, leaving out the content of every string longer than
+// `LONG` bytes. The document stays valid, at most `BODY_LIMIT` bytes.
+#[derive(Default)]
+struct ShortStrings {
+    json: Vec<u8>,
+    // Where the open string's content starts, and whether it is left out.
+    string: Option<(usize, bool)>,
+    escaped: bool,
+}
+
+impl ShortStrings {
+    const LONG: usize = 8 * 1024;
+
+    fn push(&mut self, bytes: &[u8]) -> Option<()> {
+        for &byte in bytes {
+            let Some((start, left_out)) = &mut self.string else {
+                if byte == b'"' {
+                    self.string = Some((self.json.len() + 1, false));
+                }
+                self.json.push(byte);
+                continue;
+            };
+            let closes = !self.escaped && byte == b'"';
+            self.escaped = !self.escaped && byte == b'\\';
+            if closes {
+                self.string = None;
+                self.json.push(byte);
+            } else if !*left_out {
+                self.json.push(byte);
+                if self.json.len() - *start > Self::LONG {
+                    self.json.truncate(*start);
+                    *left_out = true;
+                }
+            }
+            if self.json.len() > BODY_LIMIT {
+                return None;
+            }
+        }
+        (self.json.len() <= BODY_LIMIT).then_some(())
+    }
+}
+
 // Sets `start` once an authenticated helper has begun a start report.
 async fn receive(stream: &mut UnixStream, curl: &File, start: &mut bool) -> Option<Hook> {
     let pid = u32::try_from(stream.peer_cred().ok()?.pid()?).ok()?;
@@ -291,19 +341,29 @@ async fn receive(stream: &mut UnixStream, curl: &File, start: &mut bool) -> Opti
     if head != "\r\n" {
         return None;
     }
-    if length > 128 * 1024 {
-        // A long prompt is only drained: its start needs no content.
-        if !*start {
+    let bytes = if *start {
+        // The prompt can be any size. Its start needs only the short fields.
+        let mut body = (&mut io).take(u64::try_from(length).ok()?);
+        let mut short = ShortStrings::default();
+        let mut chunk = vec![0; 16 * 1024];
+        let mut read = 0;
+        while read < length {
+            let count = body.read(&mut chunk).await.ok()?;
+            if count == 0 {
+                return None;
+            }
+            short.push(&chunk[..count])?;
+            read += count;
+        }
+        short.json
+    } else {
+        if length > BODY_LIMIT {
             return None;
         }
-        let mut body = (&mut io).take(u64::try_from(length).ok()?);
-        tokio::io::copy(&mut body, &mut tokio::io::sink())
-            .await
-            .ok()?;
-        return Some(Hook::Start(None));
-    }
-    let mut bytes = vec![0; length];
-    io.read_exact(&mut bytes).await.ok()?;
+        let mut bytes = vec![0; length];
+        io.read_exact(&mut bytes).await.ok()?;
+        bytes
+    };
     let e: Event = serde_json::from_slice(&bytes).ok()?;
     if !tauminus_agents::launch::is_conversation_uuid(&e.session_id)
         || (e.hook_event_name == "Stop") == *start
@@ -365,19 +425,65 @@ mod tests {
 
     #[test]
     fn a_late_stop_never_ends_a_later_turn() {
-        // The later start is read, has no prompt id, or could not be read.
-        for later in [Some(start(Some(SECOND))), Some(start(None)), None] {
-            let input = tauminus_app::ChatInput::default();
-            let mut receipts = Receipts::default();
-            receipts.start(Some(start(Some(FIRST))), CONVERSATION, &input);
-            receipts.start(later, CONVERSATION, &input);
-            receipts.record(stop(FIRST), CONVERSATION, &input);
-            assert!(input.raw_turn().is_none());
-            // A replayed start for the first prompt reports no new turn.
-            receipts.start(Some(start(Some(FIRST))), CONVERSATION, &input);
-            receipts.record(stop(SECOND), CONVERSATION, &input);
-            assert!(input.raw_turn().is_some());
+        // Either start may have no prompt id. The later one may also be
+        // unread. Two starts without ids cannot be told apart.
+        let later = || [Some(start(Some(SECOND))), Some(start(None)), None];
+        for first in [Some(FIRST), None] {
+            for (index, later) in later().into_iter().enumerate() {
+                if first.is_none() && index > 0 {
+                    continue;
+                }
+                let input = tauminus_app::ChatInput::default();
+                let mut receipts = Receipts::default();
+                receipts.start(Some(start(first)), CONVERSATION, &input);
+                receipts.start(later, CONVERSATION, &input);
+                receipts.record(stop(FIRST), CONVERSATION, &input);
+                assert!(input.raw_turn().is_none(), "{first:?} {index}");
+                // A replayed start for the first prompt reports no new turn.
+                if first.is_some() {
+                    receipts.start(Some(start(first)), CONVERSATION, &input);
+                }
+                receipts.record(stop(SECOND), CONVERSATION, &input);
+                assert!(input.raw_turn().is_some(), "{first:?} {index}");
+            }
         }
+    }
+
+    #[test]
+    fn a_late_stop_for_an_unread_prompt_never_ends_an_identified_turn() {
+        let input = tauminus_app::ChatInput::default();
+        let mut receipts = Receipts::default();
+        receipts.start(None, CONVERSATION, &input);
+        receipts.start(Some(start(Some(SECOND))), CONVERSATION, &input);
+        receipts.record(stop(FIRST), CONVERSATION, &input);
+        assert!(input.raw_turn().is_none());
+        receipts.record(stop(SECOND), CONVERSATION, &input);
+        assert!(input.raw_turn().is_some());
+    }
+
+    #[test]
+    fn a_long_prompt_keeps_the_start_fields() {
+        let prompt = format!("{}\\\"{}", "x".repeat(200_000), "\\u00e9".repeat(5_000));
+        let event = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": CONVERSATION,
+            "prompt_id": FIRST,
+            "cwd": "/project",
+            "transcript_path": "/transcript.jsonl",
+            "prompt": prompt,
+        })
+        .to_string();
+        let mut short = ShortStrings::default();
+        for chunk in event.as_bytes().chunks(4093) {
+            short.push(chunk).unwrap();
+        }
+        assert!(short.json.len() < 1024);
+        let event: Event = serde_json::from_slice(&short.json).unwrap();
+        assert_eq!(event.prompt_id.as_deref(), Some(FIRST));
+        assert_eq!(event.cwd, PathBuf::from("/project"));
+        // Too many short strings still exceed the limit.
+        let many = serde_json::to_string(&vec!["y".repeat(1024); 256]).unwrap();
+        assert!(ShortStrings::default().push(many.as_bytes()).is_none());
     }
 
     #[test]

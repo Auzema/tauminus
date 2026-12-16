@@ -736,13 +736,19 @@ impl Handoff<'_> {
         };
         let mut receipt = self.raw_receipt(raw, &fresh);
         if self.scenario == "idle-ctrl-u-utf8-guess" {
-            // The guessed Enter holds notes until the CLI reports a turn: the
-            // next ordinary prompt's start and Stop settle it.
+            // The guessed Enter holds notes past the next ordinary turn,
+            // whose start may have been the guessed prompt's, until the CLI
+            // reports no further start for QUEUE_SETTLE after its Stop.
             assert!(receipt.is_err());
             assert_eq!(fs::read_to_string(&stops).unwrap(), before);
             self.acknowledge(session, "ordinary after a guessed Enter");
             before = fs::read_to_string(&stops).unwrap();
             assert_eq!(self.prepare_notes(), fresh);
+            assert!(self.raw_receipt(raw, &fresh).is_err());
+            let quiet = std::time::Instant::now() + tauminus_app::QUEUE_SETTLE;
+            while std::time::Instant::now() < quiet {
+                std::thread::yield_now();
+            }
             receipt = self.raw_receipt(raw, &fresh);
         }
         if receipt.is_err() {

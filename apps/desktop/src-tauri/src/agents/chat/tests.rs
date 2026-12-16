@@ -425,8 +425,6 @@ def hold_stop():
     while not pathlib.Path("release-note-stop").exists():
         if time.monotonic()>=deadline: raise TimeoutError("waiting for note check")
         time.sleep(.01)
-# The CLI reports the start of each submitted prompt before running its turn.
-notify(dict(hook_event_name="UserPromptSubmit",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),prompt=body))
 wrapped_prompt={
     "wrapped-ctrl-u-overlap":"x"*116,
     "wrapped-ctrl-e-overlap":"x"*115+"\\q",
@@ -434,6 +432,11 @@ wrapped_prompt={
     "wrapped-ctrl-a-e-utf8-overlap":"x"*115+"\\é",
     "wrapped-ctrl-a-left-e-utf8-overlap":"x"*115+"\\é",
 }.get(case)
+# The CLI reports the start of each submitted prompt before running its turn.
+# The held turn's start has no prompt id, so its late Stop matches no start.
+start=dict(hook_event_name="UserPromptSubmit",session_id=sid,prompt_id=prompt,cwd=cwd,transcript_path=str(transcript),prompt=body)
+if body==wrapped_prompt: del start["prompt_id"]
+notify(start)
 if wrapped_prompt is not None and body=="wait for note check":
     held=json.loads(pathlib.Path("held-stop.json").read_text())
     notify(held)
