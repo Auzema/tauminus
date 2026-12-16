@@ -379,15 +379,11 @@ it("keeps the recovered Claude CLI usable and explains when to choose Chat again
   await chat.click();
   await expect.element(page.getByText("Reply from the structured process.")).toBeVisible();
   f.chatOpen.mock.calls[0]![1]({ generation: "receiver-a", kind: "closed", text: "" });
-  await page.getByRole("button", { name: "Retry connection" }).click();
+  await expect.element(page.getByText(/complete a turn before opening Chat again/)).toBeVisible();
+  await page.getByRole("button", { name: "Return to raw CLI" }).click();
 
   const raw = page.getByRole("textbox", { name: "Command", exact: true });
   await expect.element(raw).toBeEnabled();
-  await expect
-    .element(
-      page.getByText("Send a message in the raw CLI. When Claude finishes its reply, choose Chat."),
-    )
-    .toBeVisible();
   await raw.fill("Continue the review");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await vi.waitFor(() => expect(f.rawWrites.join("")).toContain("Continue the review"));
@@ -1182,7 +1178,7 @@ it.each(["same", "different"])(
     expect(fakeAgents.starts.at(-1)?.args).toEqual(["--resume", id]);
     f.chatOpen.mockImplementationOnce(async () => {
       await f.exitOriginal();
-      return { generation: "receiver-b", conversation: id };
+      return { generation: "receiver-b", conversation: id, cli: "claude-code", history: null };
     });
     await page.getByRole("button", { name: "Chat", exact: true }).click();
     await vi.waitFor(() =>

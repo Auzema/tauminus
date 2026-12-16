@@ -5,6 +5,7 @@ import {
   createContext,
   lazy,
   type ReactNode,
+  type RefObject,
   Suspense,
   useContext,
   useEffect,
@@ -31,6 +32,12 @@ const Chat = lazy(async () => ({
 }));
 const noSubscribe = () => () => {};
 
+/** Return keyboard focus to Raw once the Raw choice settles. */
+interface RawFocus {
+  controller: TerminalController;
+  trigger: HTMLButtonElement | undefined;
+}
+
 interface Props {
   paneId: PaneId;
   controller: TerminalController;
@@ -54,9 +61,57 @@ function WorkspacePane({ shell, paneId, controller, children }: Props & { shell:
   const state = useSyncExternalStore(agent ? shell.chat.subscribe : noSubscribe, () =>
     agent ? shell.chat.snapshot(paneId) : undefined,
   );
+  // The terminal is a sibling of the agent controls. This parent's effect runs
+  // after TerminalView attaches in its own effect.
+  const rawFocusRef = useRef<RawFocus | null>(null);
+  useEffect(() => {
+    const intent = rawFocusRef.current;
+    if (intent?.controller !== controller) return undefined;
+    const cancel = (event?: Event) => {
+      // Repeating the pending Raw choice, including its text, is not a new selection.
+      if (event?.target instanceof Node && intent.trigger?.contains(event.target)) return;
+      rawFocusRef.current = null;
+    };
+    if (state?.pending) {
+      // A later choice wins even if the chosen control disappears with Chat.
+      const stop = shell.workspace.subscribe(() => {
+        if (shell.activeController() !== controller) cancel();
+      });
+      document.addEventListener("focusin", cancel, true);
+      document.addEventListener("pointerdown", cancel, true);
+      return () => {
+        stop();
+        document.removeEventListener("focusin", cancel, true);
+        document.removeEventListener("pointerdown", cancel, true);
+      };
+    }
+    cancel();
+    // The pane selection itself need not change when the Raw button leaves
+    // the keyboard on the page.
+    if (
+      state?.view === "cli" &&
+      !state.recovery &&
+      shell.activeController() === controller &&
+      controller.getStatus().kind === "running" &&
+      controller.terminal.textarea?.isConnected &&
+      focusFellBack() &&
+      !layerOpen() &&
+      !document.querySelector("dialog[open]")
+    )
+      controller.focus();
+    return undefined;
+  }, [controller, shell, state?.pending, state?.recovery, state?.view]);
   return (
     <>
-      {agent && <AgentPane shell={shell} paneId={paneId} controller={controller} state={state} />}
+      {agent && (
+        <AgentPane
+          shell={shell}
+          paneId={paneId}
+          controller={controller}
+          state={state}
+          rawFocusRef={rawFocusRef}
+        />
+      )}
       {/* Keep the terminal mounted when discovery adds the agent controls to a running pane. */}
       {(state?.view !== "chat" || state.recovery) && children}
     </>
@@ -68,9 +123,11 @@ function AgentPane({
   paneId,
   controller,
   state,
+  rawFocusRef,
 }: Omit<Props, "children"> & {
   shell: Workbench;
   state: ReturnType<Workbench["chat"]["snapshot"]>;
+  rawFocusRef: RefObject<RawFocus | null>;
 }) {
   const spec = useSyncExternalStore(controller.subscribe, () => controller.spec);
   const status = useSyncExternalStore(controller.subscribe, () => controller.getStatus().kind);
@@ -88,52 +145,11 @@ function AgentPane({
   }>();
   const [refresh, setRefresh] = useState(0);
   const view = state?.view ?? "cli";
-  const focusRaw = useRef<{
-    controller: TerminalController;
-    trigger: HTMLButtonElement | undefined;
-  } | null>(null);
   const returnToRaw = (trigger?: HTMLButtonElement) => {
-    focusRaw.current = shell.activeController() === controller ? { controller, trigger } : null;
+    rawFocusRef.current = shell.activeController() === controller ? { controller, trigger } : null;
     void shell.chat.raw(paneId);
-    if (!shell.chat.snapshot(paneId)?.pending) focusRaw.current = null;
+    if (!shell.chat.snapshot(paneId)?.pending) rawFocusRef.current = null;
   };
-  useEffect(() => {
-    const intent = focusRaw.current;
-    if (intent?.controller !== controller) return undefined;
-    const cancel = (event?: Event) => {
-      // Repeating the pending Raw choice, including its text, is not a new selection.
-      if (event?.target instanceof Node && intent.trigger?.contains(event.target)) return;
-      focusRaw.current = null;
-    };
-    if (state?.pending) {
-      // A later choice wins even if the chosen control disappears with Chat.
-      const stop = shell.workspace.subscribe(() => {
-        if (shell.activeController() !== controller) cancel();
-      });
-      document.addEventListener("focusin", cancel, true);
-      document.addEventListener("pointerdown", cancel, true);
-      return () => {
-        stop();
-        document.removeEventListener("focusin", cancel, true);
-        document.removeEventListener("pointerdown", cancel, true);
-      };
-    }
-    cancel();
-    // TerminalView attaches in its child effect. The pane selection itself
-    // need not change when the Raw button leaves the keyboard on the page.
-    if (
-      state?.view === "cli" &&
-      !state.recovery &&
-      shell.activeController() === controller &&
-      controller.getStatus().kind === "running" &&
-      controller.terminal.textarea?.isConnected &&
-      focusFellBack() &&
-      !layerOpen() &&
-      !document.querySelector("dialog[open]")
-    )
-      controller.focus();
-    return undefined;
-  }, [controller, shell, state?.pending, state?.recovery, state?.view]);
   useEffect(() => {
     if (view === "chat" || state?.recovery || unverified) return undefined;
     let active = true;

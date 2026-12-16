@@ -484,10 +484,10 @@ export class AgentChatStore {
       spec.kind === "plain-agent" &&
       spec.hostId === null &&
       spec.key &&
-      spec.conversation?.cli === "claude-code" &&
+      spec.conversation?.cli !== "opencode" &&
       this.#client?.rawNoteReceipt
     )
-      return spec.conversation.id;
+      return spec.conversation?.id;
     return undefined;
   }
 
@@ -510,10 +510,10 @@ export class AgentChatStore {
       !spec.conversation
     )
       throw new Error(changed);
-    // Only Claude Code keeps a Chat delivery journal for a later Raw receipt.
+    // OpenCode keeps no Chat delivery journal for a later Raw receipt.
     if (
       spec.hostId !== null ||
-      spec.conversation.cli !== "claude-code" ||
+      spec.conversation.cli === "opencode" ||
       !this.#client?.rawNoteReceipt
     )
       return null;
@@ -585,7 +585,10 @@ export class AgentChatStore {
         this.#event(entry, "user", text, messageId, batch);
       return undefined;
     } catch (error) {
-      if (error instanceof SessionCommandError && error.code) throw error;
+      // Claude Code's delivery journal reconciles a retry. OpenCode keeps none.
+      const spec = entry.controller.spec;
+      const journal = spec.kind !== "plain-agent" || spec.conversation?.cli !== "opencode";
+      if (journal || (error instanceof SessionCommandError && error.code)) throw error;
       throw new SessionCommandError({
         code: "unconfirmed",
         message: `The agent may have received the message. Check the conversation. ${detail(error)}`,
