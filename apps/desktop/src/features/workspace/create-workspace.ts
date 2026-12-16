@@ -164,6 +164,7 @@ export function createWorkspace(
           },
         }),
         ...(options.renderer ? { renderer: options.renderer } : {}),
+        ...(options.findRunner ? { findRunner: options.findRunner } : {}),
         // The Terminal settings for this pane's host, and what they act through.
         config: app.settings.terminalFeed(savedHostId(spec) ?? null),
         copy: (text: string) => app.terminalTools.copyText(text),

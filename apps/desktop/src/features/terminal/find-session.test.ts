@@ -34,6 +34,8 @@ interface Behaviour {
   neverStarts?: boolean;
   /** Fails as its script loads, as a worker that cannot be made. */
   broken?: boolean;
+  /** Runs once a search has begun and before it ends, as the search's own work. */
+  searching?: () => void;
 }
 
 /** The worker's code in this thread, answering after the current task as a worker would. */
@@ -65,6 +67,7 @@ function inThread(behaviour: Behaviour = {}) {
             if (behaviour.silent && answer.type === "found") return;
             if (holding && answer.type === "found") held.push(() => alive && reply(answer));
             else reply(answer);
+            if (answer.type === "started") behaviour.searching?.();
           });
         }, wait);
       },
@@ -706,6 +709,51 @@ describe("a terminal's find", () => {
     await vi.waitFor(() => expect(find.state.count).toBe(300));
     const searches = runner.searches();
     await write("\r\nhit 300");
+    // A search for output waits four times what the last one cost.
+    await pause(400);
+    expect(runner.searches()).toBe(searches);
+  });
+
+  it("does not count its worker's loading in what a search costs (#910)", async () => {
+    // A worker that begins 300 ms late: output would wait 1.2 s if that counted.
+    const runner = inThread({ startMs: 300 });
+    const { find, write } = setup({ runner });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const initial = write("hit\r\n");
+      await vi.runAllTimersAsync();
+      await initial;
+      find.open("hit");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(find.state.count).toBe(1);
+      const searches = runner.searches();
+      const more = write("hit\r\n");
+      // The output refresh waits only its 100 ms floor.
+      await vi.advanceTimersByTimeAsync(50);
+      await more;
+      expect(runner.searches()).toBe(searches);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(runner.searches()).toBe(searches + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts the worker's own search in what a search costs", async () => {
+    // A search of 300 ms in the worker, on a page clock only the search moves.
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const runner = inThread({
+      searching: () => {
+        clock += 300;
+      },
+    });
+    const { find, write } = setup({ runner });
+    await write("hit\r\n");
+    find.open("hit");
+    await vi.waitFor(() => expect(find.state.count).toBe(1));
+    const searches = runner.searches();
+    await write("hit\r\n");
     // A search for output waits four times what the last one cost.
     await pause(400);
     expect(runner.searches()).toBe(searches);

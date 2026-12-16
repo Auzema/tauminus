@@ -9,6 +9,8 @@ import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
+import type { MakeRunner } from "@/features/terminal/find-session.ts";
+import { FinderCore } from "@/features/terminal/find-worker-core.ts";
 import { fakeSessionsOver } from "@/ipc/fake.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
 import { fakeProjects } from "@/ipc/fake-projects.ts";
@@ -55,6 +57,30 @@ function recording(base: SessionClient) {
   return { client, sizes, writes };
 }
 
+/** How many finds `findHere` has run for. */
+let findsHere = 0;
+/**
+ * Find's worker code, run in this thread after the current task as a worker
+ * answers. These tests check where Find draws and what it says; a real
+ * worker loads from the dev server, which a busy machine can hold up past
+ * the tests' waits.
+ */
+const findHere: MakeRunner = (reply) => {
+  findsHere += 1;
+  const core = new FinderCore();
+  let alive = true;
+  return {
+    post(message) {
+      setTimeout(() => {
+        if (alive) core.handle(message, (answer) => alive && reply(answer));
+      }, 0);
+    },
+    terminate() {
+      alive = false;
+    },
+  };
+};
+
 function setup(hosts = fakeHosts(), folders: string[] = []) {
   const projects = fakeProjects({
     home: "/home/me",
@@ -70,6 +96,7 @@ function setup(hosts = fakeHosts(), folders: string[] = []) {
     storage: localStorage,
     root: document.documentElement,
     clipboard: undefined,
+    findRunner: findHere,
   });
   shells.push(app);
   return { app, projects, sessions };
@@ -1755,6 +1782,7 @@ describe("a project with no tab", () => {
 describe("panes under a view", () => {
   it("stop their find while covered, and find again when shown", async () => {
     const { app } = setup();
+    const made = findsHere;
     await app.projects.load();
     const home = app.projects.getSnapshot().projects.find((p) => p.id === "home")!;
     expect(app.tabs.newTerminalIn(home).ok).toBe(true);
@@ -1771,6 +1799,8 @@ describe("panes under a view", () => {
     await write("hit\r\n");
     controller.find.open("hit");
     await expect.poll(() => controller.find.state.count).toBe(1);
+    // The workbench's runner searched, not a worker of the pane's own.
+    expect(findsHere).toBeGreaterThan(made);
     await expect.poll(() => controller.find.held).toBe(1);
     await view.rerender(shown(true));
     expect(controller.find.held).toBe(0);

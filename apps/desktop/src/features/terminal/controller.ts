@@ -64,7 +64,7 @@ import {
   runTime,
 } from "./command-blocks.ts";
 import { escapeTerm } from "./find.ts";
-import { type FindColours, TerminalFind } from "./find-session.ts";
+import { type FindColours, type MakeRunner, TerminalFind } from "./find-session.ts";
 
 import { MarkCounter, ShellMarks } from "./shell-marks.ts";
 import type { FullOutputSpec } from "@/ipc/command-outputs.ts";
@@ -1000,6 +1000,8 @@ export class TerminalController {
       markWaitMs?: number;
       /** The first wait for a screen check's mark; `CHECK_RETRY_MS` by default. */
       checkRetryMs?: number;
+      /** Where Find searches; a worker of its own by default. */
+      findRunner?: MakeRunner;
       /** Called after a per-host clipboard allow persists updated host settings. */
       onClipboardHostAllowed?: (hostId: string, settings: readonly SettingView[]) => void;
     } = {},
@@ -1222,24 +1224,28 @@ export class TerminalController {
       commandText: (command, x, until) =>
         this.#bufferText(command.line, x, until ? until.line : command.line + 1),
     });
-    this.find = new TerminalFind(this.terminal, {
-      hasStickyHeader: () => this.stickyBlock() !== undefined,
-      pickBlock: () => this.#findBlock(),
-      // From the typed command to where the shell said it ended, as Copy takes them.
-      blockRange: (id) => {
-        if (this.terminal.buffer.active.type !== "normal") return undefined;
-        const block = this.#blocks.blocks.find((b) => b.id === id);
-        return (
-          block && {
-            from: block.command.line,
-            fromX: block.commandX,
-            to: lastLine(block),
-            toX: block.endX > 0 ? block.endX : undefined,
-          }
-        );
+    this.find = new TerminalFind(
+      this.terminal,
+      {
+        hasStickyHeader: () => this.stickyBlock() !== undefined,
+        pickBlock: () => this.#findBlock(),
+        // From the typed command to where the shell said it ended, as Copy takes them.
+        blockRange: (id) => {
+          if (this.terminal.buffer.active.type !== "normal") return undefined;
+          const block = this.#blocks.blocks.find((b) => b.id === id);
+          return (
+            block && {
+              from: block.command.line,
+              fromX: block.commandX,
+              to: lastLine(block),
+              toX: block.endX > 0 ? block.endX : undefined,
+            }
+          );
+        },
+        colours: () => findColours(this.terminal.element),
       },
-      colours: () => findColours(this.terminal.element),
-    });
+      options.findRunner ? { runner: options.findRunner } : {},
+    );
     // Clearing the screen takes the blocks it blanked. ED 2 blanks the shown
     // lines and xterm drops their markers after this handler, which would
     // leave a block begun in the scrollback ending nowhere: every block that

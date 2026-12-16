@@ -201,10 +201,14 @@ interface Inflight {
   readonly around: number | undefined;
   /** The steps taken among the matches held when it was asked for. */
   readonly steps: number;
-  /** When the search began on this side: reading the rows counts in its cost. */
-  readonly posted: number;
-  /** The worker has begun it: a worker that never begins failed to load. */
-  started: boolean;
+  /** How long this side took to read the rows and post them: it counts in the search's cost. */
+  readonly readMs: number;
+  /**
+   * When the worker began it, on this side's clock: a worker that never
+   * begins failed to load. Its search costs from here, not from the post,
+   * so the time a new worker takes to load is not paid again by output.
+   */
+  startedAt: number | undefined;
 }
 
 const CLOSED: FindState = {
@@ -735,7 +739,6 @@ export class TerminalFind {
     // A pattern too slow, or a worker that failed, is not tried again for output: only
     // when the query changes.
     if (!announce && mode === "keep" && (this.#state.slow || this.#state.unavailable)) return;
-    const posted = performance.now();
     const fresh = this.#runner === undefined;
     const runner =
       this.#runner ??
@@ -744,6 +747,7 @@ export class TerminalFind {
         () => this.#failed(runner),
       );
     this.#runner = runner;
+    const reading = performance.now();
     runner.post(this.#index.refresh(fresh));
     if (this.#runner !== runner) return;
     const trimmed = this.#index.trimmed() ?? 0;
@@ -773,8 +777,8 @@ export class TerminalFind {
       trimmed,
       around,
       steps: this.#steps,
-      posted,
-      started: false,
+      readMs: performance.now() - reading,
+      startedAt: undefined,
     };
     runner.post({
       type: "search",
@@ -843,7 +847,7 @@ export class TerminalFind {
     const inflight = this.#inflight;
     if (!inflight || reply.id !== inflight.id) return;
     if (reply.type === "started") {
-      inflight.started = true;
+      inflight.startedAt = performance.now();
       clearTimeout(this.#deadline);
       this.#deadline = setTimeout(() => this.#timeout(reply.id), this.#deadlineMs);
       return;
@@ -851,7 +855,9 @@ export class TerminalFind {
     clearTimeout(this.#deadline);
     this.#inflight = undefined;
     this.#lastSearch = performance.now();
-    this.#searchCost = this.#lastSearch - inflight.posted;
+    // Reading and searching, as the deadline times it: never the worker's loading.
+    this.#searchCost =
+      inflight.readMs + (this.#lastSearch - (inflight.startedAt ?? this.#lastSearch));
     if (inflight.gen === this.#gen && this.#state.open && !inflight.resized) {
       if (
         this.#stale(reply.currentHit) ||
@@ -878,7 +884,7 @@ export class TerminalFind {
   #timeout(id: number): void {
     const inflight = this.#inflight;
     if (!inflight || inflight.id !== id) return;
-    this.#stopped(inflight.started ? "slow" : "unavailable", inflight);
+    this.#stopped(inflight.startedAt === undefined ? "unavailable" : "slow", inflight);
   }
 
   /** The worker failed to load, threw, or sent what cannot be read. */
