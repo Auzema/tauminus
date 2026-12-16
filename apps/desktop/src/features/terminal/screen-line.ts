@@ -55,6 +55,12 @@ const SUDO_PROMPT =
 const SSH_PROMPT =
   /^(?:[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9.\-:[\]%]+'s password|\([A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9.\-:[\]%]+\) password)\s?:\s*$/iu;
 
+/**
+ * How the last row of every line `SECRET_PROMPT` takes ends: as the prompt
+ * does, or with nothing but `*` echoes that wrapped past the prompt's row.
+ */
+const PROMPT_END = /(?:[:>?)]|^)[\s*•●]*$/u;
+
 /** Whether `line`, the end of the cursor's line, asks for a login password. */
 export function isPasswordPrompt(line: string): boolean {
   const text = line.trimStart();
@@ -66,6 +72,30 @@ export function atSecretPrompt(screen: Screen): boolean {
   // The pattern ends the line and spans at most about 140 characters, so
   // the tail decides it, however long the wrapped line.
   return SECRET_PROMPT.test(readLine(screen, undefined).whole.slice(-256));
+}
+
+/**
+ * Whether the line that ends on the row above the cursor asked for a
+ * secret. Read on a line feed, it is the line the feed just left: a prompt
+ * answered by keys typed ahead of it can be drawn and left in one chunk of
+ * output, and the cursor's line then shows only what came after. O(r·c)
+ * for the r ≤ `MAX_ROWS` rows of that line.
+ */
+export function leftSecretPrompt(screen: Screen): boolean {
+  const row = screen.baseY + screen.cursorY - 1;
+  if (row < 0) return false;
+  // Called on every line feed while keys are held, in floods too: a row
+  // that cannot end a prompt is let go before its line is read whole.
+  if (!PROMPT_END.test(screen.getLine(row)?.translateToString(true) ?? "")) return false;
+  // The line as the feed left it: the rows below it are not part of it.
+  return atSecretPrompt({
+    type: screen.type,
+    cursorX: 0,
+    cursorY: screen.cursorY - 1,
+    baseY: screen.baseY,
+    length: row + 1,
+    getLine: (y) => (y <= row ? screen.getLine(y) : undefined),
+  });
 }
 
 /** Most rows read for one line. */

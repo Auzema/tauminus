@@ -36,6 +36,20 @@ function shell(hosts = fakeHosts(), sessions: SessionClient = fakeSessions): Wor
   return made;
 }
 
+/**
+ * Sessions whose shells never get a key, so only what a test writes speaks
+ * for the host. The fake shell answers `sudo` and a password by itself, and
+ * its output reaches the screen on its own schedule, racing the test's writes.
+ */
+const deaf: SessionClient = {
+  ...fakeSessions,
+  async open(spec, size, events) {
+    const session = await fakeSessions.open(spec, size, events);
+    vi.spyOn(session, "write").mockResolvedValue();
+    return session;
+  },
+};
+
 /** Shows the active tab, so its panes open their sessions. */
 async function show(app: Workbench) {
   const tab = app.workspace.activeTab;
@@ -52,7 +66,9 @@ async function show(app: Workbench) {
  * recorded and its prompt plain. Timers are fake: call inside try/finally.
  */
 async function heldSplit() {
-  const app = shell();
+  // Only the screen speaks for the host, as sudo would: the fake shell
+  // must not run a password as a command.
+  const app = shell(undefined, deaf);
   app.workspace.newTab(HOME_TERMINAL);
   app.commands.run("pane.splitRight");
   const [left, right] = paneIds(app.workspace.activeTab!.root);
@@ -62,9 +78,6 @@ async function heldSplit() {
   await vi.waitFor(() => expect(two.getStatus().kind).toBe("running"));
   const typed = vi.spyOn(two, "typeShared").mockImplementation(() => {});
   vi.spyOn(two, "atSecretPrompt", "get").mockReturnValue(false);
-  // Only the screen speaks for the host, as sudo would: the fake shell
-  // must not run a password as a command.
-  vi.spyOn(one, "type").mockImplementation(() => {});
   app.workspace.focusPane(left!);
   // xterm drains writes on timers, which are fake: step them 1 ms at a time.
   const write = async (text: string) => {
@@ -219,7 +232,7 @@ describe("Workbench broadcast", () => {
   it("keeps a whole secret local even when another pane asks and the source echoes *", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const app = shell();
+      const app = shell(undefined, deaf);
       app.workspace.newTab(HOME_TERMINAL);
       app.commands.run("pane.splitRight");
       const [left, right] = paneIds(app.workspace.activeTab!.root);
@@ -263,7 +276,7 @@ describe("Workbench broadcast", () => {
   it("keeps a held password local when its prompt came and went within the hold", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const app = shell();
+      const app = shell(undefined, deaf);
       app.workspace.newTab(HOME_TERMINAL);
       app.commands.run("pane.splitRight");
       const [left, right] = paneIds(app.workspace.activeTab!.root);
@@ -371,7 +384,7 @@ describe("Workbench broadcast", () => {
   it("holds the keys after a line sent while maximised, so a password typed after restore stays local", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const app = shell();
+      const app = shell(undefined, deaf);
       app.workspace.newTab(HOME_TERMINAL);
       app.commands.run("pane.splitRight");
       const [left, right] = paneIds(app.workspace.activeTab!.root);
@@ -437,6 +450,40 @@ describe("Workbench broadcast", () => {
       await write("\r\n[sudo] password for me: ");
       await vi.advanceTimersByTimeAsync(600);
       expect(sent()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a password typed ahead local when its prompt and the reply after it come in one chunk", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { one, write, on, sent } = await heldSplit();
+      on();
+      one.terminal.input("sudo -v\r");
+      one.terminal.input("s3cret\r");
+      // sudo reads the password already typed and goes on at once: the
+      // screen after this one parse shows only the shell's next prompt.
+      await write("\r\n[sudo] password for me: \r\n$ ");
+      expect(one.atSecretPrompt).toBe(false);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent()).toEqual(["sudo -v\r"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a password local when other output moved its prompt off the cursor's line first", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { one, write, on, sent } = await heldSplit();
+      on();
+      one.terminal.input("sudo -v\r");
+      // A background job prints in the same chunk as the prompt, before any key.
+      await write("\r\n[sudo] password for me: \r\n[job] rebuilt\r\n");
+      one.terminal.input("s3cret\r");
+      await vi.advanceTimersByTimeAsync(600);
+      expect(sent()).toEqual(["sudo -v\r"]);
     } finally {
       vi.useRealTimers();
     }

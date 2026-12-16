@@ -48,7 +48,7 @@ import {
   startOptions,
   takeConfig,
 } from "./config.ts";
-import { atSecretPrompt, isPasswordPrompt } from "./screen-line.ts";
+import { atSecretPrompt, isPasswordPrompt, leftSecretPrompt } from "./screen-line.ts";
 import type { AutomaticAdmission } from "./auto-input.ts";
 import { CommandRecorder, type RecordedCommand } from "./recorder.ts";
 import type { ZmodemHub, ZmodemState } from "./zmodem.ts";
@@ -2162,6 +2162,11 @@ export class TerminalController {
   /** Whether the shell is asking for a password or another secret now. */
   get atSecretPrompt(): boolean {
     return atSecretPrompt(this.terminal.buffer.active);
+  }
+
+  /** Whether the line a line feed just left asked for a secret: read it from `terminal.onLineFeed`. */
+  get leftSecretPrompt(): boolean {
+    return leftSecretPrompt(this.terminal.buffer.active);
   }
 
   /**

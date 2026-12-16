@@ -312,8 +312,9 @@ export class BroadcastInput {
   /**
    * Holds `from`'s keys for {@link HOLD_MS}. They are sent only if the source
    * showed no authentication prompt while they were held: checked as each key
-   * arrives, on every screen update, and at release. A batch that met a prompt
-   * stays in its pane whole, and its secret latch follows its last key.
+   * arrives, on every screen update, at each line feed, and at release. A
+   * batch that met a prompt stays in its pane whole, and its secret latch
+   * follows its last key.
    */
   #hold(from: PaneId): void {
     const prev = this.#held.get(from);
@@ -325,10 +326,20 @@ export class BroadcastInput {
     const watch = source?.terminal.onWriteParsed(() => {
       if (source.atSecretPrompt) held.secret = true;
     });
+    // sudo reads a password typed ahead of its prompt at once and goes on:
+    // the prompt, its line feed and the next shell prompt can come in one
+    // chunk, parsed in one go, and the screen after it shows no prompt. So
+    // the line each line feed leaves is judged too.
+    const ended = source?.terminal.onLineFeed(() => {
+      if (source.leftSecretPrompt) held.secret = true;
+    });
     const held = {
       keys: prev?.keys ?? ([] as HeldKey[]),
       secret: prev?.secret ?? false,
-      stop: () => watch?.dispose(),
+      stop: () => {
+        watch?.dispose();
+        ended?.dispose();
+      },
       timer: setTimeout(() => {
         this.#held.delete(from);
         held.stop();

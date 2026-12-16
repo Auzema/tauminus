@@ -46,7 +46,10 @@ its keys wait for the next prompt before any of them reach a peer: broadcast
 can come on, or a maximised tab be restored, before that prompt shows. A line
 released from a hold starts its own. Keys always reach their own pane at once.
 The app checks each key on arrival, every screen update during the hold, and
-again before release.
+again before release. It also checks the line each line feed leaves: sudo
+reads a password typed ahead of its prompt at once, so the prompt and the
+shell's next one can come in one chunk, and the screen after that update
+shows no prompt.
 If any check sees an authentication prompt, the whole batch stays local even
 if the prompt disappears before release. The app reports skipped input and
 leaves ordinary panes in the broadcast group. See [spec 15](../spec.md#15-snippets-autocomplete-broadcast).

@@ -10,7 +10,9 @@ import {
   SECRET_PROMPT,
   type Screen,
   afterPrompts,
+  atSecretPrompt,
   isPasswordPrompt,
+  leftSecretPrompt,
   readLine,
 } from "./screen-line.ts";
 
@@ -66,23 +68,20 @@ class FakeScreen implements Screen {
   }
 }
 
-describe("SECRET_PROMPT", () => {
-  // The lines the domain's `secret_prompt` is tested on too, so the two
-  // rules cannot drift apart: `yes|<line>|` or `no|<line>|`.
-  const lines = readFileSync(
-    join(
-      import.meta.dirname,
-      "../../../../../crates/tauminus-domain/tests/secret_prompt/lines.txt",
-    ),
-    "utf8",
-  )
-    .split("\n")
-    .filter((entry) => entry && !entry.startsWith("#"))
-    .map((entry) => {
-      const [expected, ...rest] = entry.split("|");
-      return [rest.join("|").slice(0, -1), expected === "yes"] as const;
-    });
+// The lines the domain's `secret_prompt` is tested on too, so the two
+// rules cannot drift apart: `yes|<line>|` or `no|<line>|`.
+const lines = readFileSync(
+  join(import.meta.dirname, "../../../../../crates/tauminus-domain/tests/secret_prompt/lines.txt"),
+  "utf8",
+)
+  .split("\n")
+  .filter((entry) => entry && !entry.startsWith("#"))
+  .map((entry) => {
+    const [expected, ...rest] = entry.split("|");
+    return [rest.join("|").slice(0, -1), expected === "yes"] as const;
+  });
 
+describe("SECRET_PROMPT", () => {
   it("reads the shared lines", () => expect(lines.length).toBeGreaterThanOrEqual(30));
 
   it.each(lines)("decides %j as the domain does (%s)", (line, secret) =>
@@ -124,6 +123,45 @@ describe("readLine below the cursor", () => {
     screen.rows.push({ text: "rm -rf /", wrapped: false }, { text: "", wrapped: false });
     screen.rows.push({ text: "unrelated", wrapped: false });
     expect(readLine(screen, anchor).below).toBe("echo a\nrm -rf /");
+  });
+});
+
+describe("leftSecretPrompt", () => {
+  it("reads the wrapped line a line feed left, not the one the cursor is on", () => {
+    const screen = new FakeScreen(10);
+    screen.echo("[sudo] password for me: ");
+    screen.newline();
+    expect(atSecretPrompt(screen)).toBe(false);
+    expect(leftSecretPrompt(screen)).toBe(true);
+    screen.echo("$ ");
+    expect(leftSecretPrompt(screen)).toBe(true);
+    screen.newline();
+    expect(leftSecretPrompt(screen)).toBe(false);
+  });
+
+  it("reads a prompt whose * echoes wrapped onto a row of their own", () => {
+    const screen = new FakeScreen(10);
+    screen.echo("Password: *****");
+    screen.newline();
+    expect(screen.rows[1]).toEqual({ text: "*****", wrapped: true });
+    expect(leftSecretPrompt(screen)).toBe(true);
+  });
+
+  // Its check on the last row must let through every line the rule takes.
+  it.each(
+    lines.flatMap(([line, secret]) => [8, 13, 40].map((cols) => [line, cols, secret] as const)),
+  )("decides %j left at %i columns as the domain does (%s)", (line, cols, secret) => {
+    const screen = new FakeScreen(cols);
+    screen.echo(line);
+    screen.newline();
+    expect(leftSecretPrompt(screen)).toBe(secret);
+  });
+
+  it("finds no line left on the first row", () => {
+    const screen = new FakeScreen(20);
+    screen.echo("Password: ");
+    expect(atSecretPrompt(screen)).toBe(true);
+    expect(leftSecretPrompt(screen)).toBe(false);
   });
 });
 
