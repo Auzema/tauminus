@@ -359,6 +359,15 @@ async function copyAddressOfWeb() {
   await page.getByRole("menuitem", { name: "Copy address" }).click();
 }
 
+/**
+ * As the backend lists a host whose user only a vault identity supplies:
+ * no display target, the port it connects on all the same.
+ */
+const identityPending = (view: HostsView): HostsView => ({
+  ...view,
+  hosts: view.hosts.map((h) => (h.settings.identity ? { ...h, target: null } : h)),
+});
+
 /** The link status mark of the host web. */
 const webStatus = () => item("web").element().querySelector("[data-status]");
 const names = () =>
@@ -1417,19 +1426,13 @@ describe("HostsPanel", () => {
         return Promise.resolve();
       },
     };
-    // As the backend lists a host whose user only a vault identity supplies:
-    // no display target, the port it connects on all the same.
-    const pending = (view: HostsView): HostsView => ({
-      ...view,
-      hosts: view.hosts.map((h) => (h.settings.identity ? { ...h, target: null } : h)),
-    });
     const { app, web } = await setup({
       clipboard,
       hostsClient: (client) => ({
         ...client,
-        list: async () => pending(await client.list()),
-        saveHost: async (host) => pending(await client.saveHost(host)),
-        saveGroup: async (group) => pending(await client.saveGroup(group)),
+        list: async () => identityPending(await client.list()),
+        saveHost: async (host) => identityPending(await client.saveHost(host)),
+        saveGroup: async (group) => identityPending(await client.saveGroup(group)),
       }),
     });
     await show(app);

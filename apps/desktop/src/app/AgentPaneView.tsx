@@ -8,12 +8,16 @@ import {
   Suspense,
   useContext,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
 import { Button } from "@/design/Button.tsx";
+import { Textarea } from "@/design/Field.tsx";
+import { focusFellBack, layerOpen } from "@/design/focus.ts";
 import { paneAgent } from "@/features/agents/pane-agent.ts";
 import type { TerminalController } from "@/features/terminal/controller.ts";
+import { visibleText } from "@/features/terminal/visible-text.ts";
 import type { PaneId } from "@/features/workspace/layout.ts";
 import type { Workbench } from "./workbench.ts";
 
@@ -54,7 +58,7 @@ function WorkspacePane({ shell, paneId, controller, children }: Props & { shell:
     <>
       {agent && <AgentPane shell={shell} paneId={paneId} controller={controller} state={state} />}
       {/* Keep the terminal mounted when discovery adds the agent controls to a running pane. */}
-      {state?.view !== "chat" && children}
+      {(state?.view !== "chat" || state.recovery) && children}
     </>
   );
 }
@@ -70,6 +74,11 @@ function AgentPane({
 }) {
   const spec = useSyncExternalStore(controller.subscribe, () => controller.spec);
   const status = useSyncExternalStore(controller.subscribe, () => controller.getStatus().kind);
+  const projectsReady = useSyncExternalStore(
+    shell.projects.subscribe,
+    () => shell.projects.getSnapshot().status === "ready",
+  );
+  const unverified = spec.kind === "plain-agent" && !projectsReady;
   const [checked, setChecked] = useState<{
     spec: typeof spec;
     status: typeof status;
@@ -79,8 +88,54 @@ function AgentPane({
   }>();
   const [refresh, setRefresh] = useState(0);
   const view = state?.view ?? "cli";
+  const focusRaw = useRef<{
+    controller: TerminalController;
+    trigger: HTMLButtonElement | undefined;
+  } | null>(null);
+  const returnToRaw = (trigger?: HTMLButtonElement) => {
+    focusRaw.current = shell.activeController() === controller ? { controller, trigger } : null;
+    void shell.chat.raw(paneId);
+    if (!shell.chat.snapshot(paneId)?.pending) focusRaw.current = null;
+  };
   useEffect(() => {
-    if (view === "chat") return undefined;
+    const intent = focusRaw.current;
+    if (intent?.controller !== controller) return undefined;
+    const cancel = (event?: Event) => {
+      // Repeating the pending Raw choice, including its text, is not a new selection.
+      if (event?.target instanceof Node && intent.trigger?.contains(event.target)) return;
+      focusRaw.current = null;
+    };
+    if (state?.pending) {
+      // A later choice wins even if the chosen control disappears with Chat.
+      const stop = shell.workspace.subscribe(() => {
+        if (shell.activeController() !== controller) cancel();
+      });
+      document.addEventListener("focusin", cancel, true);
+      document.addEventListener("pointerdown", cancel, true);
+      return () => {
+        stop();
+        document.removeEventListener("focusin", cancel, true);
+        document.removeEventListener("pointerdown", cancel, true);
+      };
+    }
+    cancel();
+    // TerminalView attaches in its child effect. The pane selection itself
+    // need not change when the Raw button leaves the keyboard on the page.
+    if (
+      state?.view === "cli" &&
+      !state.recovery &&
+      shell.activeController() === controller &&
+      controller.getStatus().kind === "running" &&
+      controller.terminal.textarea?.isConnected &&
+      focusFellBack() &&
+      !layerOpen() &&
+      !document.querySelector("dialog[open]")
+    )
+      controller.focus();
+    return undefined;
+  }, [controller, shell, state?.pending, state?.recovery, state?.view]);
+  useEffect(() => {
+    if (view === "chat" || state?.recovery || unverified) return undefined;
     let active = true;
     const request = { spec, status, refresh };
     void shell.chat.availability(controller).then(
@@ -103,7 +158,20 @@ function AgentPane({
     return () => {
       active = false;
     };
-  }, [controller, shell, spec, status, view, refresh]);
+  }, [controller, shell, spec, state?.recovery, status, unverified, view, refresh]);
+  if (state?.recovery) {
+    const { folder, conversation } = state.recovery;
+    return (
+      <div className="min-w-0 px-3 py-2 text-sm">
+        <p role="alert" className="max-h-24 overflow-auto break-all">
+          The project folder changed. Copy this draft before closing the pane. Conversation{" "}
+          {visibleText(conversation)}
+          {folder && " in " + visibleText(folder)}.
+        </p>
+        <Textarea aria-label="Unsent chat draft" rows={3} value={state.draft} readOnly />
+      </div>
+    );
+  }
   const capability =
     checked?.spec === spec && checked.status === status && checked.refresh === refresh
       ? checked
@@ -112,21 +180,23 @@ function AgentPane({
   return (
     <>
       <Suspense fallback={null}>
-        {capability || view === "chat" ? (
+        {unverified ? (
+          <output>Reload projects to switch views or send messages.</output>
+        ) : capability || view === "chat" ? (
           <Choice
             view={view}
             pending={pending}
             cliOnlyReason={view === "cli" ? (capability?.reason ?? undefined) : undefined}
-            onChange={(next) => {
+            onChange={(next, rawTrigger) => {
               if (next === "chat") void shell.chat.open(paneId);
-              else void shell.chat.raw(paneId);
+              else returnToRaw(rawTrigger);
             }}
           />
         ) : (
           <output>Checking chat availability…</output>
         )}
       </Suspense>
-      {view === "cli" && capability?.retryable && (
+      {view === "cli" && !unverified && capability?.retryable && (
         <Button size="sm" onClick={() => setRefresh((count) => count + 1)}>
           Check chat availability
         </Button>
@@ -139,7 +209,7 @@ function AgentPane({
           <Suspense fallback={<output>Loading chat…</output>}>
             <Chat
               conversationKey={state.identity}
-              status={pending ? "pending" : state.status}
+              status={pending || unverified ? "pending" : state.status}
               error={state.error}
               events={state.events}
               draft={state.draft}
@@ -153,7 +223,7 @@ function AgentPane({
                   : undefined
               }
               onDraftChange={(value) => shell.chat.draft(paneId, value)}
-              onRetry={() => void shell.chat.retry(paneId)}
+              onRecoverRaw={() => returnToRaw()}
               onSend={(text) => shell.chat.submit(paneId, text)}
               onOpenLink={(url) => {
                 if (!shell.preview.links) throw new Error("External links are unavailable.");
@@ -163,14 +233,26 @@ function AgentPane({
           </Suspense>
         </div>
       ) : (
-        state?.status === "failed" && (
-          <div>
-            <p role="alert">{state.error || "Could not switch agent views."}</p>
-            <Button size="sm" disabled={pending} onClick={() => void shell.chat.retry(paneId)}>
-              Retry chat
-            </Button>
-          </div>
-        )
+        <>
+          {status === "exited" && state?.draft && (
+            <div className="min-w-0 px-3 py-2 text-sm">
+              <p>Copy your unsent chat draft before resuming this conversation.</p>
+              <Textarea aria-label="Unsent chat draft" rows={3} value={state.draft} readOnly />
+            </div>
+          )}
+          {state?.status === "failed" && (
+            <div>
+              <p role="alert">{state.error || "Could not switch agent views."}</p>
+              <Button
+                size="sm"
+                disabled={pending || unverified}
+                onClick={() => void shell.chat.open(paneId)}
+              >
+                Retry chat
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </>
   );

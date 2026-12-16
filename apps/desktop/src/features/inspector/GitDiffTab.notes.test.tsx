@@ -505,13 +505,21 @@ async function previewChatNotes(initialKind: DiffNoteReceiver["kind"] = "chat") 
     quoted: "  if (!token) return false;",
     body: "Original review.",
   });
-  let receiver: DiffNoteReceiver = { kind: initialKind, token: "original" };
+  let receiver: DiffNoteReceiver = {
+    kind: initialKind,
+    token: "original",
+    rawNoteConversation: initialKind === "cli" ? "preview-conversation" : undefined,
+  };
   const send = vi.fn<DiffNoteChatDelivery["send"]>();
+  const rawNoteReceipt = vi
+    .fn<NonNullable<DiffNoteChatDelivery["rawNoteReceipt"]>>()
+    .mockResolvedValue(null);
   const delivery = new DiffNoteDelivery(
     shell,
     { diffNotes },
     {
       current: (pid, pane) => (pid === project && pane === agent.paneId ? receiver : undefined),
+      rawNoteReceipt,
       send,
     },
   );
@@ -536,6 +544,7 @@ async function previewChatNotes(initialKind: DiffNoteReceiver["kind"] = "chat") 
     view,
     dialog,
     send,
+    rawNoteReceipt,
     project,
     agent,
     original,
@@ -546,63 +555,196 @@ async function previewChatNotes(initialKind: DiffNoteReceiver["kind"] = "chat") 
   };
 }
 
+async function mountedChatInspector() {
+  const open = vi.fn<AgentChatClient["open"]>();
+  const send = vi.fn<AgentChatClient["send"]>();
+  const harness = createHarness({
+    chat: {
+      state: async () => ({ available: true, reason: null }),
+      open,
+      send,
+      close: async () => {},
+    },
+  });
+  const { shell, projects, agents, git, diffNotes, writesBySession } = harness;
+  const project = (
+    await projects.add({
+      host: null,
+      path: "/home/me/app",
+      name: "app",
+      origin: "manual",
+    })
+  ).added;
+  await shell.projects.load();
+  mockPatch(git, SAMPLE_HUNKS);
+  const agent = harness.openAgent({
+    hostId: null,
+    hostLabel: "This computer",
+    projectId: project.id,
+    label: "Claude Code",
+  });
+  const controller = shell.workspace.terminal(agent.paneId)!;
+  const inspector = new InspectorStore({ ...tauriInspector, context: async () => "test" }, git);
+  const view = await render(<Root shell={shell} inspector={inspector} />);
+  await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
+  const rawSession = controller.sessionId!;
+  const key = agent.getKey();
+  const generation = "review-generation";
+  await vi.waitFor(() =>
+    expect(
+      shell.agentSessions?.getSnapshot().rows.some((row) => row.key.runtimeId === key.runtimeId),
+    ).toBe(true),
+  );
+  open.mockImplementationOnce(async () => {
+    await harness.sessionsById.get(rawSession)!.close();
+    agents.remove(key);
+    return { generation, conversation: "review-thread", cli: "claude-code", history: null };
+  });
+  await view.getByRole("button", { name: "Chat", exact: true }).click();
+  await vi.waitFor(() => {
+    expect(shell.chat.snapshot(agent.paneId)).toMatchObject({
+      view: "chat",
+      pending: false,
+      status: "ready",
+    });
+    expect(controller.getStatus().kind).toBe("exited");
+    expect(shell.agentSessions?.getSnapshot().rows).toEqual([]);
+  });
+  expect(open.mock.calls[0]?.[0]).toEqual(key);
+  return {
+    send,
+    shell,
+    project,
+    diffNotes,
+    view,
+    key,
+    generation,
+    writesBySession,
+    pane: agent.paneId,
+  };
+}
+
 describe("GitDiffTab diff line notes", () => {
-  it("sends the complete 17-note preview above 64 KiB to the selected chat after the raw session exits", async () => {
-    const open = vi.fn<AgentChatClient["open"]>();
-    const send = vi.fn<AgentChatClient["send"]>();
-    const harness = createHarness({
-      chat: {
-        state: async () => ({ available: true, reason: null }),
-        open,
-        send,
-        close: async () => {},
-      },
+  it("pins the preview conversation on every native Raw paste attempt", async () => {
+    const f = await previewChatNotes("cli");
+    const session = f.harness.sessionsById.get(
+      f.harness.shell.workspace.terminal(f.agent.paneId)!.sessionId!,
+    )!;
+    const write = vi.spyOn(session, "writeUserSend").mockResolvedValueOnce({
+      kind: "skipped",
+      reason: "Receiver busy",
+      confirmation: null,
+      busy: true,
     });
-    const { shell, projects, agents, git, diffNotes, writesBySession } = harness;
-    const project = (
-      await projects.add({
-        host: null,
-        path: "/home/me/app",
-        name: "app",
-        origin: "manual",
-      })
-    ).added;
-    await shell.projects.load();
-    mockPatch(git, SAMPLE_HUNKS);
-    const agent = harness.openAgent({
-      hostId: null,
-      hostLabel: "This computer",
-      projectId: project.id,
-      label: "Claude Code",
-    });
-    const controller = shell.workspace.terminal(agent.paneId)!;
-    const inspector = new InspectorStore({ ...tauriInspector, context: async () => "test" }, git);
-    const view = await render(<Root shell={shell} inspector={inspector} />);
-    await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
-    const rawSession = controller.sessionId!;
-    const key = agent.getKey();
-    const generation = "review-generation";
-    await vi.waitFor(() =>
-      expect(
-        shell.agentSessions?.getSnapshot().rows.some((row) => row.key.runtimeId === key.runtimeId),
-      ).toBe(true),
-    );
-    open.mockImplementationOnce(async () => {
-      await harness.sessionsById.get(rawSession)!.close();
-      agents.remove(key);
-      return { generation, conversation: "review-thread", cli: "claude-code", history: null };
-    });
-    await view.getByRole("button", { name: "Chat", exact: true }).click();
-    await vi.waitFor(() => {
-      expect(shell.chat.snapshot(agent.paneId)).toMatchObject({
-        view: "chat",
-        pending: false,
-        status: "ready",
+    await f.dialog.getByRole("button", { name: "Send notes" }).click();
+    await expect.element(f.dialog).not.toBeInTheDocument();
+    expect(write).toHaveBeenCalledTimes(2);
+    for (const [, guards] of write.mock.calls) {
+      expect(guards).toEqual([
+        expect.objectContaining({
+          session: session.id,
+          rawNoteConversation: "preview-conversation",
+        }),
+      ]);
+    }
+    expect(f.rawNoteReceipt).toHaveBeenCalledTimes(3);
+    expect(f.writes()).toHaveLength(1);
+  });
+
+  it("clears a recorded Chat batch in Raw without a paste", async () => {
+    const f = await previewChatNotes("cli");
+    const versions = [{ id: f.original.id, revision: f.original.revision }];
+    const consume = vi.spyOn(f.harness.diffNotes, "consume");
+    f.rawNoteReceipt.mockResolvedValue(versions);
+    await f.dialog.getByRole("button", { name: "Send notes" }).click();
+    await expect.element(f.dialog).not.toBeInTheDocument();
+    expect(consume).toHaveBeenCalledExactlyOnceWith(f.project, versions);
+    expect(f.writes() ?? []).toEqual([]);
+  });
+
+  it.each(["uncertain", "receiver replaced", "changed before write"] as const)(
+    "retains notes in Raw when the receipt is %s",
+    async (scenario) => {
+      const f = await previewChatNotes("cli");
+      const consume = vi.spyOn(f.harness.diffNotes, "consume");
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
       });
-      expect(controller.getStatus().kind).toBe("exited");
-      expect(shell.agentSessions?.getSnapshot().rows).toEqual([]);
+      f.rawNoteReceipt.mockImplementation(async () => {
+        await waiting;
+        if (scenario === "uncertain") throw new Error("The SDK may still save this batch.");
+        return scenario === "changed before write"
+          ? [{ id: f.original.id, revision: f.original.revision }]
+          : null;
+      });
+      if (scenario === "changed before write") f.rawNoteReceipt.mockResolvedValueOnce(null);
+      await f.dialog.getByRole("button", { name: "Send notes" }).click();
+      await vi.waitFor(() =>
+        expect(f.rawNoteReceipt).toHaveBeenCalledTimes(scenario === "changed before write" ? 2 : 1),
+      );
+      if (scenario === "receiver replaced") f.replace({ kind: "cli", token: "replacement" });
+      release();
+      const messages = {
+        uncertain: "The SDK may still save this batch.",
+        "receiver replaced":
+          "The selected agent session changed. Reopen Send notes to select the current session.",
+        "changed before write":
+          "The earlier delivery changed. Reopen Send notes to review the saved revisions.",
+      };
+      await expect.element(f.dialog.getByRole("alert")).toHaveTextContent(messages[scenario]);
+      expect(consume).not.toHaveBeenCalled();
+      expect(await f.harness.diffNotes.list(f.project)).toEqual([f.original]);
+      expect(f.writes() ?? []).toEqual([]);
+    },
+  );
+
+  it("keeps one Chat user bubble per revision batch after cleanup fails, including identical text", async () => {
+    // A version set is the receiver identity even when two saved notes render identically.
+    const f = await mountedChatInspector();
+    const note = await f.diffNotes.save({
+      id: null,
+      projectId: f.project.id,
+      path: "src/auth.ts",
+      side: "new",
+      startLine: 10,
+      endLine: 10,
+      quoted: "example",
+      body: "same",
     });
-    expect(open.mock.calls[0]?.[0]).toEqual(key);
+    const original = (await f.diffNotes.prepareSend(f.project.id))!;
+    const consume = vi
+      .spyOn(f.diffNotes, "consume")
+      .mockRejectedValueOnce(new Error("storage locked"));
+    const target = f.shell.diffNotes.noteTargets(f.project.id).find((t) => t.paneId === f.pane)!;
+    f.send
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(original.notes)
+      .mockResolvedValueOnce(undefined);
+    const send = (versions: typeof original.notes) =>
+      f.shell.diffNotes.sendNotes(f.project.id, target, original.payload, versions);
+    expect(await send(original.notes)).toMatchObject({
+      ok: true,
+      cleanupError: expect.stringContaining("storage locked"),
+    });
+    expect(await send(original.notes)).toEqual({ ok: true });
+    const same = await f.diffNotes.save({ ...note, id: null });
+    expect(same.id).not.toBe(note.id);
+    const next = (await f.diffNotes.prepareSend(f.project.id))!;
+    expect(next.payload).toBe(original.payload);
+    expect(await send(next.notes)).toEqual({ ok: true });
+    expect(consume.mock.calls.map((c) => c[1])).toEqual([
+      original.notes,
+      original.notes,
+      next.notes,
+    ]);
+    const events = f.shell.chat.snapshot(f.pane)!.events.filter((row) => row.kind === "user");
+    expect(events.map((row) => row.text)).toEqual([original.payload, original.payload]);
+    expect([...f.writesBySession.values()].flat()).toEqual([]);
+  });
+  it("sends the complete 17-note preview above 64 KiB to the selected chat after the raw session exits", async () => {
+    const { send, shell, project, diffNotes, view, key, generation, writesBySession } =
+      await mountedChatInspector();
     const bodies = Array.from({ length: 17 }, (_, i) =>
       `Review item ${String(i + 1)}. `.padEnd(3900, "x"),
     );
@@ -629,20 +771,37 @@ describe("GitDiffTab diff line notes", () => {
       .join("\n\n");
     expect(new TextEncoder().encode(reviewed).length).toBeGreaterThan(64 * 1024);
     const consume = vi.spyOn(diffNotes, "consume");
+    const versions = notes.map(({ id, revision }) => ({ id, revision }));
+    const recorded = new Map<string, string>();
     let acknowledge!: () => void;
-    send.mockReturnValueOnce(
-      new Promise((resolve) => {
+    send.mockImplementation(async (_receiver, text, noteVersions) => {
+      if (!noteVersions) throw new Error("Missing note revisions");
+      const batch = JSON.stringify(noteVersions);
+      if (!recorded.has(batch)) {
+        recorded.set(batch, text);
+        throw new Error("The receiver stopped before acknowledging the recorded message.");
+      }
+      expect(recorded.get(batch)).toBe(text);
+      await new Promise<void>((resolve) => {
         acknowledge = resolve;
-      }),
-    );
+      });
+    });
     await view.getByRole("button", { name: "Send notes" }).click();
     const dialog = view.getByRole("dialog", { name: "Send 17 notes" });
     await expect.element(dialog.getByText("Message preview (17 notes)")).toBeVisible();
     expect(dialog.getByTestId("send-notes-preview").element().textContent).toBe(reviewed);
     await dialog.getByRole("button", { name: "Send notes" }).click();
-    await vi.waitFor(() =>
-      expect(send).toHaveBeenCalledExactlyOnceWith({ key, generation }, reviewed),
-    );
+    await expect
+      .element(dialog.getByRole("alert"))
+      .toHaveTextContent("The receiver stopped before acknowledging the recorded message.");
+    expect(send).toHaveBeenCalledExactlyOnceWith({ key, generation }, reviewed, versions);
+    expect(consume).not.toHaveBeenCalled();
+    expect(recorded.size).toBe(1);
+    expect(await diffNotes.list(project.id)).toEqual(notes);
+    await dialog.getByRole("button", { name: "Send notes" }).click();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send).toHaveBeenLastCalledWith({ key, generation }, reviewed, versions);
+    expect(recorded.size).toBe(1);
     expect(consume).not.toHaveBeenCalled();
     expect(await diffNotes.list(project.id)).toEqual(notes);
     const edited = await diffNotes.save({
@@ -658,6 +817,89 @@ describe("GitDiffTab diff line notes", () => {
     expect(await diffNotes.list(project.id)).toEqual([edited]);
     expect([...writesBySession.values()].flat()).toEqual([]);
   });
+
+  it.each(["add C1", "edit B2"] as const)(
+    "asks for a new preview after reconciling A1+B1 when the user chooses to %s",
+    async (change) => {
+      const { send, shell, project, diffNotes, view, pane, writesBySession } =
+        await mountedChatInspector();
+      const save = (body: string, startLine: number) =>
+        diffNotes.save({
+          id: null,
+          projectId: project.id,
+          path: "src/auth.ts",
+          side: "new",
+          startLine,
+          endLine: startLine,
+          quoted: "example",
+          body,
+        });
+      await save("A1", 10);
+      const b1 = await save("B1", 11);
+      const prior = (await diffNotes.prepareSend(project.id))!;
+      const consume = vi.spyOn(diffNotes, "consume");
+      const received: string[] = [];
+      // Simulate a peer that records the first payload, then exits before its replay arrives.
+      send.mockImplementationOnce(async (_receiver, text, versions) => {
+        expect(versions).toEqual(prior.notes);
+        received.push(text);
+        throw new Error("Replay was lost.");
+      });
+      shell.workspace.openDiff(project, "src/auth.ts");
+      await view.getByRole("button", { name: "Send notes" }).click();
+      const dialog = view.getByRole("dialog");
+      const confirm = dialog.getByRole("button", { name: "Send notes" });
+      await confirm.click();
+      await expect.element(dialog.getByRole("alert")).toHaveTextContent("Replay was lost.");
+      expect(consume).not.toHaveBeenCalled();
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+
+      const keep =
+        change === "add C1" ? await save("C1", 12) : await diffNotes.save({ ...b1, body: "B2" });
+      const mixed = (await diffNotes.prepareSend(project.id))!;
+      send.mockImplementationOnce(async (_receiver, text, versions) => {
+        expect(text).toBe(mixed.payload);
+        expect(versions).toEqual(mixed.notes);
+        return prior.notes;
+      });
+      await view.getByRole("button", { name: "Send notes" }).click();
+      expect(dialog.getByTestId("send-notes-preview").element().textContent).toBe(mixed.payload);
+      await confirm.click();
+      await expect
+        .element(dialog.getByRole("alert"))
+        .toHaveTextContent(
+          "The earlier notes reached Chat. Review the remaining notes before sending.",
+        );
+      const remaining = (await diffNotes.prepareSend(project.id))!;
+      expect(await diffNotes.list(project.id)).toEqual([keep]);
+      expect(dialog.getByTestId("send-notes-preview").element().textContent).toBe(
+        remaining.payload,
+      );
+      expect(consume).toHaveBeenCalledExactlyOnceWith(project.id, prior.notes);
+      expect(received).toEqual([prior.payload]);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(shell.chat.snapshot(pane)?.events.filter((event) => event.kind === "user")).toEqual(
+        [],
+      );
+
+      let acknowledge!: () => void;
+      send.mockImplementationOnce(async (_receiver, text, versions) => {
+        expect(versions).toEqual(remaining.notes);
+        received.push(text);
+        await new Promise<void>((resolve) => {
+          acknowledge = resolve;
+        });
+      });
+      await confirm.click();
+      await vi.waitFor(() => expect(received).toEqual([prior.payload, remaining.payload]));
+      const independent = await save("Independent note", 13);
+      acknowledge();
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(consume).toHaveBeenLastCalledWith(project.id, remaining.notes);
+      expect(await diffNotes.list(project.id)).toEqual([independent]);
+      expect([...writesBySession.values()].flat()).toEqual([]);
+    },
+  );
 
   it("sends the reviewed text as one chat message after an edit and consumes only its acknowledged revision", async () => {
     const { harness, dialog, send, original, project, agent, writes } = await previewChatNotes();
@@ -687,6 +929,7 @@ describe("GitDiffTab diff line notes", () => {
         agent.paneId,
         "original",
         "src/auth.ts:L10\n>   if (!token) return false;\nEdited before confirmation.",
+        [{ id: edited.id, revision: edited.revision }],
       ),
     );
     expect(await harness.diffNotes.list(project)).toEqual([edited]);
@@ -747,8 +990,12 @@ describe("GitDiffTab diff line notes", () => {
   });
 
   it("keeps an accepted OpenCode note revision after a lost acknowledgement without resending it", async () => {
-    const { harness, view, dialog, send, original, project, replace, writes } =
+    const { harness, view, dialog, send, original, project, replace, writes, agent } =
       await previewChatNotes();
+    // Only an OpenCode receiver relies on the pending reservation instead of a journal.
+    harness.shell.workspace
+      .terminal(agent.paneId)!
+      .rememberConversation({ cli: "opencode", id: "ses_review", hostId: null });
     const accepted: string[] = [];
     send.mockImplementation(async (_project, _pane, _token, text) => {
       accepted.push(text);

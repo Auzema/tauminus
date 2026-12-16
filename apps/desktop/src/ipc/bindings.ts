@@ -420,7 +420,9 @@ export const commands = {
 	agentOpenPlain: (request: AgentStartView, size: GridSize, onOutput: Channel<ArrayBuffer | GridSize | { screenGap: true } | { screenSnapshot: string, size: GridSize, utf8Prefix: number[] }>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_open_plain", { request, size, onOutput, onExit })),
 	agentChatState: (key: AgentKeyView) => typedError<ChatAvailability, CommandError>(__TAURI_INVOKE("agent_chat_state", { key })),
 	agentChatOpen: (key: AgentKeyView, onEvent: Channel<ChatEvent>) => typedError<ChatOpened, CommandError>(__TAURI_INVOKE("agent_chat_open", { key, onEvent })),
-	agentChatSend: (key: AgentKeyView, generation: string, text: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_chat_send", { key, generation, text })),
+	agentChatSend: (key: AgentKeyView, generation: string, text: string, noteVersions: DiffNoteVersionSpec[] | null) => typedError<DiffNoteVersionSpec[] | null, CommandError>(__TAURI_INVOKE("agent_chat_send", { key, generation, text, noteVersions })),
+	/**  A renderer can restart in Raw without ever having opened the preceding Chat. */
+	agentChatRawNoteReceipt: (target: RawNoteTarget, text: string, noteVersions: DiffNoteVersionSpec[]) => typedError<DiffNoteVersionSpec[] | null, CommandError>(__TAURI_INVOKE("agent_chat_raw_note_receipt", { target, text, noteVersions })),
 	agentChatClose: (key: AgentKeyView, generation: string) => typedError<null, CommandError>(__TAURI_INVOKE("agent_chat_close", { key, generation })),
 	agentChatResumeRaw: (key: AgentKeyView, generation: string, size: GridSize, onOutput: Channel<ArrayBuffer | GridSize | { screenGap: true } | { screenSnapshot: string, size: GridSize, utf8Prefix: number[] }>, onExit: Channel<SessionExit>) => typedError<PlainAgentOpened, CommandError>(__TAURI_INVOKE("agent_chat_resume_raw", { key, generation, size, onOutput, onExit })),
 	/**
@@ -1344,6 +1346,7 @@ export type AgentInputGateView_Serialize = ({ kind: "allowed" }) & { busy?: neve
  *  belongs to the line shown.
  */
 export type AgentInputGuardView = {
+	rawNoteConversation?: string | null,
 	session: SessionHandle,
 	epoch: number,
 	/**  Bytes of output parsed; a count below 2^53. */
@@ -3902,6 +3905,13 @@ export type ProtocolSpec = "ssh" |
 "mosh";
 
 export type RangeBom = "none" | "utf8" | "utf16Le" | "utf16Be";
+
+export type RawNoteTarget = {
+	key: AgentKeyView,
+	session: SessionHandle,
+	project: string,
+	conversation: string,
+};
 
 /**  How a playback read ended. */
 export type ReadDone = {

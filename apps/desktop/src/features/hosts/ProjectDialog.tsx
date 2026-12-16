@@ -382,7 +382,13 @@ function FolderDialog({
     setPending(true);
     try {
       if (changing) {
-        if (pathKey(okPath) !== pathKey(changing.path)) await store.setPath(changing.id, okPath);
+        if (pathKey(okPath) !== pathKey(changing.path)) {
+          if (shell.chat.protectsProject(changing.id))
+            throw new Error(
+              "Clear unsent drafts and switch to Raw CLI, or close this project's agent panes.",
+            );
+          await store.setPath(changing.id, okPath);
+        }
         if (mode.kind === "path" && mode.onPathConfirmed) {
           mode.onPathConfirmed();
           return;

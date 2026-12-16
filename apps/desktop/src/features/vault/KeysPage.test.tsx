@@ -136,6 +136,12 @@ it("keeps a record that held a copied agent token off sync in the editor", async
   }
 });
 
+/** Picks `label` in the host list Install on host uses. */
+async function choose(label: string) {
+  await page.getByRole("button", { name: "Host to install the key on" }).click();
+  await page.getByRole("option", { name: label }).click();
+}
+
 it("keeps Install off for a host that cannot take a key, and on for another", async () => {
   const hosts = fakeHosts();
   const vault = fakeVault();
@@ -160,10 +166,6 @@ it("keeps Install off for a host that cannot take a key, and on for another", as
     root: document.documentElement,
     clipboard: undefined,
   });
-  const choose = async (label: string) => {
-    await page.getByRole("button", { name: "Host to install the key on" }).click();
-    await page.getByRole("option", { name: label }).click();
-  };
   try {
     await shell.hosts.load();
     await render(<KeysPage shell={shell} host={undefined} />);

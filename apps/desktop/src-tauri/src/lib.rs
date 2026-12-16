@@ -215,6 +215,7 @@ macro_rules! registered_commands {
             agents::chat::agent_chat_state,
             agents::chat::agent_chat_open,
             agents::chat::agent_chat_send,
+            agents::chat::agent_chat_raw_note_receipt,
             agents::chat::agent_chat_close,
             agents::chat::agent_chat_resume_raw,
             agents::agent_list,
@@ -224,7 +225,7 @@ macro_rules! registered_commands {
             agents::agent_gate_input,
             agents::agent_write_input,
             agents::agent_gate_user_send,
-            agents::agent_write_user_send,
+            agents::agent_write_user_send::<tauri::Wry>,
             agents::agent_input_changed,
             agents::agent_seen,
             notices::agents::agent_notice_pane,
@@ -1180,6 +1181,18 @@ fn manage_agents<R: tauri::Runtime>(
             .with_consent(consent)
             .with_state_store(state_store),
     );
+}
+
+fn manage_chat_trust<R: tauri::Runtime>(app: &tauri::App<R>) {
+    if app
+        .try_state::<Arc<dyn agents::chat::ChatTrust>>()
+        .is_none()
+    {
+        app.manage(
+            Arc::new(agents::chat::NativeChatTrust(app.handle().clone()))
+                as Arc<dyn agents::chat::ChatTrust>,
+        );
+    }
 }
 
 fn manage_clipboard_gate<R: tauri::Runtime>(app: &tauri::App<R>, sessions: Arc<SessionManager>) {

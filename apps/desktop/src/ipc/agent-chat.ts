@@ -8,6 +8,7 @@ import {
   type ChatEvent as AgentChatEvent,
   type ChatOpened,
 } from "./bindings.ts";
+import type { DiffNoteVersionSpec } from "./diff-notes.ts";
 import { SessionCommandError } from "./sessions.ts";
 
 export type { AgentChatEvent };
@@ -22,7 +23,16 @@ export interface AgentChatClient {
     key: AgentKeyView,
   ): Promise<{ available: boolean; reason: string | null; retryable?: boolean }>;
   open(key: AgentKeyView, receive: (event: AgentChatEvent) => void): Promise<ChatOpened>;
-  send(receiver: ChatReceiver, text: string): Promise<void>;
+  send(
+    receiver: ChatReceiver,
+    text: string,
+    noteVersions: readonly DiffNoteVersionSpec[] | null,
+  ): Promise<void | DiffNoteVersionSpec[]>;
+  rawNoteReceipt?(
+    target: { key: AgentKeyView; session: number; project: string; conversation: string },
+    text: string,
+    versions: readonly DiffNoteVersionSpec[],
+  ): Promise<DiffNoteVersionSpec[] | null>;
   close(receiver: ChatReceiver): Promise<void>;
 }
 
@@ -44,9 +54,14 @@ export const tauriAgentChat: AgentChatClient = {
     channel.onmessage = receive;
     return unwrap(commands.agentChatOpen(key, channel));
   },
-  async send({ key, generation }, text) {
-    await unwrap(commands.agentChatSend(key, generation, text));
+  async send({ key, generation }, text, noteVersions) {
+    const previous = await unwrap(
+      commands.agentChatSend(key, generation, text, noteVersions ? [...noteVersions] : null),
+    );
+    return previous ?? undefined;
   },
+  rawNoteReceipt: (target, text, versions) =>
+    unwrap(commands.agentChatRawNoteReceipt(target, text, [...versions])),
   async close({ key, generation }) {
     await unwrap(commands.agentChatClose(key, generation));
   },

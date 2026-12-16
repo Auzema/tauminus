@@ -128,12 +128,29 @@ function rejectedReference(
   return undefined;
 }
 
-/** Replace only the lost pane. Split siblings, tab placement and focus survive the resume. */
-export function resumeLostPane(shell: Workbench, pane: PaneId): void {
+/** A pending discard belongs to the exact pane, conversation and draft shown when requested. */
+export function resumeLostPane(shell: Workbench, pane: PaneId): void | (() => void) {
   const original = shell.workspace.terminal(pane);
   const ref = original?.lostConversation;
+  if (!original || !ref) return;
+  const chat = shell.chat.snapshot(pane);
+  if (chat?.draft) {
+    return () => {
+      if (
+        shell.workspace.terminal(pane) === original &&
+        original.lostConversation === ref &&
+        shell.chat.snapshot(pane) === chat
+      )
+        replaceLostPane(shell, pane, ref);
+    };
+  }
+  replaceLostPane(shell, pane, ref);
+}
+
+/** Replace only the lost pane. Split siblings, tab placement and focus survive the resume. */
+function replaceLostPane(shell: Workbench, pane: PaneId, ref: ConversationSpec): void {
   const tab = shell.workspace.getSnapshot().tabs.find((item) => paneIds(item.root).includes(pane));
-  if (!original || !ref || !tab) return;
+  if (!tab) return;
   const host = shell.hosts.getSnapshot().view.hosts.find((item) => item.id === ref.hostId);
   const saved = host && plainSshSpec(host);
   if (ref.hostId !== null && !saved) {
@@ -217,7 +234,9 @@ export function resumeLostPane(shell: Workbench, pane: PaneId): void {
         ? state.message
         : (rejection ?? cliName(ref.cli) + " exited with code " + String(state.code));
     queueMicrotask(() => {
-      if (shell.workspace.terminal(resumed) === terminal) fallback(resumed, cause);
+      const chat = shell.chat.snapshot(resumed);
+      if (shell.workspace.terminal(resumed) === terminal && !chat?.draft && chat?.view !== "chat")
+        fallback(resumed, cause);
     });
   };
   const stop = terminal.subscribe(check);

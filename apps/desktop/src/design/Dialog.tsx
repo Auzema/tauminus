@@ -67,6 +67,13 @@ interface DialogProps {
 }
 
 /**
+ * A pointer press on Back or Close leaves focus where it is until the click
+ * is handled, so a field is not left, and does not save on blur, by an exit
+ * that may still ask Keep editing or Discard. Tab still reaches both.
+ */
+const keepFocus = (e: MouseEvent) => e.preventDefault();
+
+/**
  * The one modal. Focus goes to [data-autofocus], else the first field, else
  * the primary button; Tab wraps; closing returns focus to the opener. A dirty
  * dialog swaps its content for a Keep editing / Discard question instead of
@@ -137,10 +144,6 @@ export function Dialog({
   });
   const backReason = backBlocked ?? dismissBlocked;
   const t = useUiText();
-  // A pointer press on Back or Close leaves focus where it is until the click
-  // is handled, so a field is not left, and does not save on blur, by an exit
-  // that may still ask Keep editing or Discard. Tab still reaches both.
-  const keepFocus = (e: MouseEvent) => e.preventDefault();
   const tryClose = () => {
     if (dirty || !dismissBlocked) leave(onClose);
   };

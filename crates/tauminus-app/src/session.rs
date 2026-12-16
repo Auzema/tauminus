@@ -23,6 +23,7 @@ use crate::ports::{
 };
 
 mod chat_input;
+pub(crate) use chat_input::PasteDelivery;
 pub use chat_input::{CHAT_TURN_LIMIT, ChatInput, SubmittedPrompt};
 
 /// Limits and timings for terminal sessions.
@@ -204,9 +205,12 @@ struct SessionEntry {
 }
 
 /// A managed desktop send may wait for the agent gate after it reserves space.
+/// A conditional write never waits behind a tracked key or resize: it
+/// acquires admission before taking the agent book, just like queue capacity.
 pub(crate) struct DesktopInputPermit {
     permit: mpsc::OwnedPermit<TerminalInput>,
     generation: Arc<()>,
+    admission: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 #[derive(Debug, Default)]
@@ -782,14 +786,28 @@ impl SessionManager {
         &self,
         id: SessionId,
     ) -> Result<Option<DesktopInputPermit>, SessionError> {
-        let (sender, generation) = {
+        let (sender, generation, chat) = {
             let sessions = lock(&self.sessions);
             let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
             entry.check_controller(InputSource::Desktop)?;
-            (entry.input.clone(), Arc::clone(&entry.local_generation))
+            (
+                entry.input.clone(),
+                Arc::clone(&entry.local_generation),
+                entry.control.chat_input.clone(),
+            )
+        };
+        let Ok(admission) = chat
+            .map(|chat| Arc::clone(&chat.admission).try_lock_owned())
+            .transpose()
+        else {
+            return Ok(None);
         };
         match sender.try_reserve_owned() {
-            Ok(permit) => Ok(Some(DesktopInputPermit { permit, generation })),
+            Ok(permit) => Ok(Some(DesktopInputPermit {
+                permit,
+                generation,
+                admission,
+            })),
             Err(mpsc::error::TrySendError::Full(_)) => Ok(None),
             Err(mpsc::error::TrySendError::Closed(_)) => Err(SessionError::NotFound(id)),
         }
@@ -804,6 +822,22 @@ impl SessionManager {
         check: (crate::ports::BeginWrite, crate::ports::ReportWrite),
         complete: Option<crate::ports::ReportComplete>,
     ) -> Result<bool, SessionError> {
+        let (begin, report) = check;
+        self.admit_guarded_text(id, permit, text, nonblocking, (|_| begin, report), complete)
+    }
+
+    pub(crate) fn admit_guarded_text(
+        &self,
+        id: SessionId,
+        mut permit: DesktopInputPermit,
+        text: String,
+        nonblocking: bool,
+        check: (
+            impl FnOnce(Option<PasteDelivery>) -> crate::ports::BeginWrite,
+            crate::ports::ReportWrite,
+        ),
+        mut complete: Option<crate::ports::ReportComplete>,
+    ) -> Result<bool, SessionError> {
         let interrupt = text.contains(char::from(3));
         let sessions = lock(&self.sessions);
         let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
@@ -816,10 +850,14 @@ impl SessionManager {
                 return Err(SessionError::NotFound(id));
             }
             let control = &entry.control;
+            let paste = control.chat_input.as_ref().and_then(|_| {
+                ChatInput::paste_completion(&text, &mut complete, &mut permit.admission)
+            });
+            let (begin, report) = check;
             let Some(delivery) = InputDelivery::reserve_with_completion(
                 &control.pending_writes,
                 nonblocking,
-                Some(check),
+                Some((begin(paste.clone()), report)),
                 complete,
             ) else {
                 return Ok(false);
@@ -829,7 +867,7 @@ impl SessionManager {
             }
             let message = TerminalInput::Text(text);
             if let Some(chat) = &control.chat_input
-                && !chat.record(&message)
+                && !chat.record_delivery(&message, paste)
             {
                 return Err(SessionError::NotFound(id));
             }
@@ -932,7 +970,17 @@ impl SessionManager {
         {
             return Err(Refusal::SecretPrompt);
         }
-        match start() {
+        let raw = guards.iter().find_map(|guard| guard.raw_turn.as_deref());
+        let started = if let Some(turn) = raw {
+            sessions
+                .get(&target)
+                .and_then(|entry| entry.control.chat_input.as_ref())
+                .and_then(|input| input.with_raw_turn(turn.epoch, start))
+                .ok_or(Refusal::Retargeted)?
+        } else {
+            start()
+        };
+        match started {
             std::task::Poll::Ready(true) => Ok(()),
             std::task::Poll::Ready(false) => Err(Refusal::Failed),
             std::task::Poll::Pending => Err(Refusal::Busy),
@@ -1102,6 +1150,11 @@ impl SessionManager {
         Ok(Arc::clone(&self.control(id)?.pending_writes))
     }
 
+    /// This PTY was enrolled for conversation verification at launch.
+    pub fn tracks_chat_input(&self, id: SessionId) -> Result<bool, SessionError> {
+        Ok(self.control(id)?.chat_input.is_some())
+    }
+
     pub fn open_count(&self) -> usize {
         lock(&self.sessions).len()
     }
@@ -1138,7 +1191,7 @@ impl SessionManager {
         id: SessionId,
         source: InputSource<'_>,
         message: TerminalInput,
-        record: fn(&ChatInput, &TerminalInput) -> bool,
+        record: impl FnOnce(&ChatInput, &TerminalInput) -> bool,
     ) -> Result<(), SessionError> {
         // Keys typed together come in one write: a Ctrl+C among them counts.
         let interrupt = match &message {
@@ -1204,8 +1257,8 @@ impl SessionManager {
             };
             Ok(Some((
                 entry.input.clone(),
-                InputDelivery::queued(&entry.control.pending_writes, check),
                 Arc::clone(&entry.control),
+                InputDelivery::queued(&entry.control.pending_writes, check),
             )))
         };
         // An interrupt can cancel a transfer during admission, before a writer
@@ -1217,13 +1270,24 @@ impl SessionManager {
         } else {
             prepare()
         }?;
-        let Some((input, delivery, control)) = prepared else {
+        let Some((input, control, delivery)) = prepared else {
             return Ok(());
         };
-        if let Some(chat) = &control.chat_input
-            && !record(chat, &message)
-        {
-            return Err(SessionError::NotFound(id));
+        // Fence handoff even while waiting for admission or channel capacity.
+        if let Some(chat) = &control.chat_input {
+            let _admission = chat.admission.lock().await;
+            let slot = input
+                .reserve()
+                .await
+                .map_err(|_| SessionError::NotFound(id))?;
+            // The session may have closed while we waited. Release the table
+            // before recording, then send without yielding admission.
+            let live = lock(&self.sessions).contains_key(&id);
+            if !live || input.is_closed() || !record(chat, &message) {
+                return Err(SessionError::NotFound(id));
+            }
+            slot.send(message.with_delivery(Some(delivery)));
+            return Ok(());
         }
         input
             .send(message.with_delivery(Some(delivery)))

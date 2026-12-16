@@ -88,7 +88,9 @@ interface Scan {
 
 /** Splits records into parts as they are read. O(bytes) in all. */
 export class Parts {
-  readonly parts: Part[] = [{ cols: undefined, records: [], bytes: 0, rows: 0, column: 0 }];
+  /** The part output goes to now: always the last of `parts`. */
+  #last: Part = { cols: undefined, records: [], bytes: 0, rows: 0, column: 0 };
+  readonly parts: Part[] = [this.#last];
   #cols: number | undefined;
   /** The last part is full: output from now on starts the next. */
   #full = false;
@@ -102,13 +104,13 @@ export class Parts {
       this.#cols = record.cols;
       // Lines drawn reflow at a new width, past the rows they were counted
       // at: a part keeps one width, and the next starts at the new one.
-      if (record.kind === "resize" && changed && this.#last().bytes > 0) this.#full = true;
+      if (record.kind === "resize" && changed && this.#last.bytes > 0) this.#full = true;
       if (this.#full) this.#deferred.push(record);
-      else this.#last().records.push(record);
+      else this.#last.records.push(record);
       return;
     }
     if (record.kind !== "bytes") {
-      this.#last().records.push(record);
+      this.#last.records.push(record);
       return;
     }
     let bytes = record.bytes;
@@ -116,17 +118,18 @@ export class Parts {
       if (this.#full) {
         // The viewer draws the next part on from the state this one ends
         // in: the cursor stays in its column, past the last at a new width.
-        this.parts.push({
+        this.#last = {
           cols: this.#cols,
           records: this.#deferred,
           bytes: 0,
           rows: 0,
-          column: Math.min(this.#last().column, Math.max(1, this.#cols ?? 80)),
-        });
+          column: Math.min(this.#last.column, Math.max(1, this.#cols ?? 80)),
+        };
+        this.parts.push(this.#last);
         this.#deferred = [];
         this.#full = false;
       }
-      const part = this.#last();
+      const part = this.#last;
       const cut = cutAt(part, bytes, Math.max(1, this.#cols ?? 80), this.#scan);
       const piece = cut < 0 ? bytes : bytes.subarray(0, cut);
       if (piece.length > 0) {
@@ -137,11 +140,6 @@ export class Parts {
       this.#full = true;
       bytes = bytes.subarray(cut);
     }
-  }
-
-  #last(): Part {
-    // There is always one.
-    return this.parts[this.parts.length - 1] as Part;
   }
 }
 
@@ -181,7 +179,7 @@ function step(part: Part, scan: Scan, byte: number, width: number): boolean {
     case "c1":
       scan.mode = "ground";
       if (byte >= 0x80 && byte <= 0x9f) {
-        c1(part, scan, byte);
+        c1(part, scan, byte, width);
         return false;
       }
       // U+00A0 to U+00BF, or a lone lead byte xterm.js draws as one.
@@ -216,8 +214,7 @@ function step(part: Part, scan: Scan, byte: number, width: number): boolean {
 /** A byte outside any sequence. */
 function ground(part: Part, scan: Scan, byte: number, width: number): boolean {
   if (byte === NEWLINE || byte === VERTICAL_TAB || byte === FORM_FEED) {
-    // A line feed keeps the column, as the viewer's terminal does.
-    part.rows += 1;
+    lineFeed(part, width);
     return byte === NEWLINE;
   }
   if (byte === RETURN) part.column = 0;
@@ -234,9 +231,19 @@ function ground(part: Part, scan: Scan, byte: number, width: number): boolean {
 function control(part: Part, scan: Scan, byte: number, width: number): void {
   if (byte === CANCEL || byte === SUBSTITUTE) scan.mode = "ground";
   else if (byte === ESC) scan.mode = "escape";
-  else if (byte === NEWLINE || byte === VERTICAL_TAB || byte === FORM_FEED) part.rows += 1;
+  else if (byte === NEWLINE || byte === VERTICAL_TAB || byte === FORM_FEED) lineFeed(part, width);
   else if (byte === RETURN) part.column = 0;
   else if (byte === TAB) tab(part, scan, width);
+}
+
+/**
+ * A line feed or index: a row down, in the same column, as the viewer's
+ * terminal does. Past the last column, where the next character would
+ * wrap, the cursor comes back to the last one, so it does not.
+ */
+function lineFeed(part: Part, width: number): void {
+  part.rows += 1;
+  part.column = Math.min(part.column, width - 1);
 }
 
 /**
@@ -262,7 +269,7 @@ function escape(part: Part, scan: Scan, byte: number, width: number): void {
   else {
     scan.mode = "ground";
     // Index and next line scroll at the bottom.
-    if (byte === 0x44 || byte === 0x45) part.rows += 1;
+    if (byte === 0x44 || byte === 0x45) lineFeed(part, width);
     if (byte === 0x45) part.column = 0;
     // A saved cursor can be restored anywhere along its row.
     if (byte === 0x38) part.column = width;
@@ -272,12 +279,12 @@ function escape(part: Part, scan: Scan, byte: number, width: number): void {
 }
 
 /** A C1 control, from `C2 xx`. */
-function c1(part: Part, scan: Scan, code: number): void {
+function c1(part: Part, scan: Scan, code: number, width: number): void {
   if (code === 0x9b) startCsi(scan);
   else if (code === 0x9d || code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f)
     scan.mode = "string";
   else if (code === 0x84 || code === 0x85) {
-    part.rows += 1;
+    lineFeed(part, width);
     if (code === 0x85) part.column = 0;
   } else if (code === 0x88) scan.tabsSet = true;
 }

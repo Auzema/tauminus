@@ -201,6 +201,8 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "avt",
             // base64 encodes the Windows listener query in memory (ADR 0010).
             "base64",
+            // Classify Unicode editing symbols in memory without retaining prompt text (ADR 0003).
+            "icu_properties",
             // rand permits in-memory sampling from a caller-supplied generator (ADR 0003).
             "rand",
             "serde",
@@ -213,8 +215,10 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
             "tokio",
             "toml",
             "tracing",
+            // Locate grapheme boundaries in the bounded Raw draft in memory (ADR 0003).
+            "unicode-segmentation",
             "url",
-            // Parse terminal query bytes in memory before a CLI-to-chat handoff.
+            // Parse terminal queries in memory to distinguish their replies from user input.
             "vte",
             "zeroize",
         ],

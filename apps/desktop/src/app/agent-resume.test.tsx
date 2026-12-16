@@ -31,6 +31,8 @@ beforeEach(() => {
 afterEach(() => app?.dispose());
 
 const terminal = () => app.workspace.terminal(app.workspace.activeTab!.focused)!;
+/** Advances the fake clock by `n` minutes. */
+const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
 
 function screenText() {
   const buffer = terminal().terminal.buffer.active;
@@ -515,7 +517,11 @@ it("keeps the resumed CLI usable when chat cannot verify its conversation and re
   await region.getByRole("textbox", { name: "Message" }).fill("continue");
   await region.getByRole("button", { name: "Send", exact: true }).click();
   await vi.waitFor(() =>
-    expect(chat.send).toHaveBeenCalledExactlyOnceWith({ key: spec.key, generation }, "continue"),
+    expect(chat.send).toHaveBeenCalledExactlyOnceWith(
+      { key: spec.key, generation },
+      "continue",
+      null,
+    ),
   );
   expect(chat.open.mock.calls.map(([key]) => key)).toEqual([spec.key, spec.key]);
   expect(fakeAgents.starts).toHaveLength(1);
@@ -666,7 +672,6 @@ it("sleeps a finished agent off screen and resumes its conversation when shown",
   if (spec.kind !== "plain-agent" || !spec.key) throw new Error("Expected the resumed agent key");
   const key = spec.key;
   fakeAgents.report(key, { source: "hook", activity: "idle", result: "completed" });
-  const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
     // On screen it stays awake, however long it is quiet.

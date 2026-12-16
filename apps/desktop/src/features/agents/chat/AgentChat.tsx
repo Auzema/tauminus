@@ -10,6 +10,7 @@ import "./chat.css";
 
 export type ChatEvent = {
   id: string | number;
+  batch?: string;
   kind: "user" | "assistant" | "tool" | "status" | "error";
   text: string;
 };
@@ -22,7 +23,7 @@ export interface AgentChatProps {
   events: readonly ChatEvent[];
   status: "ready" | "pending" | "failed";
   error?: string | undefined;
-  onRetry: () => void;
+  onRecoverRaw: () => void;
   onSend: (text: string) => Promise<void>;
   onOpenLink: (url: string) => void | Promise<void>;
 }
@@ -32,7 +33,7 @@ interface AgentViewChoiceProps {
   view: AgentView;
   cliOnlyReason?: string | undefined;
   pending?: boolean;
-  onChange: (view: AgentView) => void;
+  onChange: (view: AgentView, rawTrigger?: HTMLButtonElement) => void;
 }
 
 export function AgentViewChoice({ view, cliOnlyReason, pending, onChange }: AgentViewChoiceProps) {
@@ -43,8 +44,8 @@ export function AgentViewChoice({ view, cliOnlyReason, pending, onChange }: Agen
         size="sm"
         aria-pressed={view === "cli"}
         disabled={!!pending}
-        onClick={() => {
-          if (view !== "cli") onChange("cli");
+        onClick={(event) => {
+          if (view !== "cli") onChange("cli", event.currentTarget);
         }}
       >
         Raw CLI
@@ -83,7 +84,7 @@ function Conversation({
   draft,
   previousDraft,
   onDraftChange,
-  onRetry,
+  onRecoverRaw,
   onSend,
   onOpenLink,
 }: AgentChatProps) {
@@ -142,7 +143,9 @@ function Conversation({
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the scrollable transcript must accept paging keys
         tabIndex={0}
       >
-        {!events.length && status === "ready" && <p className="text-muted">No messages yet.</p>}
+        {!events.length && status === "ready" && (
+          <p className="text-muted">Messages sent from this Chat view will appear here.</p>
+        )}
         {events.map((event) => (
           <article key={event.id} aria-label={sender[event.kind]}>
             <strong className="tm-chat-sender">{sender[event.kind]}</strong>
@@ -155,11 +158,13 @@ function Conversation({
         ))}
       </div>
       {status === "pending" && <output>Waiting for the agent…</output>}
+      {status === "ready" && error && <p role="alert">{visibleText(error)}</p>}
       {status === "failed" && (
         <div>
           <p role="alert">{visibleText(error || "The chat connection failed.")}</p>
-          <Button size="sm" onClick={onRetry}>
-            Retry connection
+          <p>Return to the raw CLI and complete a turn before opening Chat again.</p>
+          <Button size="sm" onClick={onRecoverRaw}>
+            Return to raw CLI
           </Button>
         </div>
       )}

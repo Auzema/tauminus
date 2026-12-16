@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use specta::Type;
-use tauminus_app::agents::{AgentError, StartRequest};
+use tauminus_app::agents::{AgentError, RawTurnGuard, StartRequest};
 use tauminus_app::ports::BoxFuture;
 use tauminus_app::{LocalShells, SessionManager};
 use tauminus_domain::agent_launch::{AgentCli, AgentMode};
@@ -27,6 +27,7 @@ use super::{AgentKeyView, AgentsState};
 use crate::ipc::{CommandError, ErrorCode, GridSize, SessionExit, TerminalFrame};
 use crate::projects::ProjectsState;
 
+mod delivery;
 mod evidence;
 #[cfg(target_os = "linux")]
 mod opencode;
@@ -35,8 +36,11 @@ mod stop;
 
 pub(super) struct RawProof {
     input: Arc<tauminus_app::ChatInput>,
+    /// Claude Code's launch-scoped Stop hook. `OpenCode` verifies its own turn.
     #[cfg(target_os = "linux")]
-    claude: Option<(stop::Stop, evidence::Baseline)>,
+    stop: Option<stop::Stop>,
+    #[cfg(target_os = "linux")]
+    baseline: Option<evidence::Baseline>,
 }
 
 impl RawProof {
@@ -44,27 +48,45 @@ impl RawProof {
         raw: &mut LocalShell,
         context: &Prepared,
         id: Option<&AgentRef>,
+        size: TerminalSize,
     ) -> Option<Arc<Self>> {
         #[cfg(target_os = "linux")]
         {
             if context.opencode.is_some() {
                 return Some(Arc::new(Self {
                     input: Arc::new(tauminus_app::ChatInput::externally_verified()),
-                    claude: None,
+                    stop: None,
+                    baseline: None,
                 }));
             }
-            let baseline = evidence::Baseline::capture(context, id?.as_str())?;
-            let input = Arc::new(tauminus_app::ChatInput::default());
-            let stop = stop::Stop::install(raw, Arc::clone(&input))?;
+            let id = id?.as_str();
+            let baseline = evidence::Baseline::capture(context, id);
+            let input = Arc::new(tauminus_app::ChatInput::new(size));
             Some(Arc::new(Self {
+                stop: Some(stop::Stop::install(
+                    raw,
+                    Arc::clone(&input),
+                    id.to_owned(),
+                )?),
                 input,
-                claude: Some((stop, baseline)),
+                baseline,
             }))
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (raw, context, id);
+            let _ = (raw, context, id, size);
             None
+        }
+    }
+    fn can_switch(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            (self.stop.is_none() || self.baseline.is_some())
+                && !self.input.permanently_unavailable()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
         }
     }
 
@@ -91,6 +113,8 @@ fn refused(reason: &'static str) -> CommandError {
 pub(super) struct Prepared {
     #[cfg(target_os = "linux")]
     config: Option<evidence::Config>,
+    #[cfg(target_os = "linux")]
+    history: Mutex<Option<evidence::Index>>,
     #[cfg(target_os = "linux")]
     opencode: Option<opencode::Bridge>,
     request: StartRequest,
@@ -167,6 +191,7 @@ impl Prepared {
         }
         Some(Arc::new(Self {
             config,
+            history: Mutex::default(),
             opencode,
             request: request.clone(),
             project,
@@ -215,6 +240,13 @@ impl Prepared {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            clippy::unused_self,
+            reason = "only Linux can capture a prepared executable"
+        )
+    )]
     fn program(&self) -> PathBuf {
         #[cfg(target_os = "linux")]
         {
@@ -402,11 +434,7 @@ impl OpenCodeChat {
         self.completed = loaded.turn.subscribe();
         let events = self.events.clone();
         events
-            .send(ChatEvent {
-                generation: generation.to_owned(),
-                kind: EventKind::Restored,
-                text: String::new(),
-            })
+            .send(ChatEvent::new(generation, EventKind::Restored, String::new()))
             .map_err(|_| refused("The chat event channel has closed."))?;
         Ok(
             loaded.start(generation.to_owned(), slot.live.clone(), move |event| {
@@ -428,16 +456,37 @@ enum View {
 }
 
 struct Slot {
+    #[cfg(test)]
+    before_raw_recheck: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     proof: Arc<RawProof>,
     child: Arc<dyn tauminus_app::ports::HandoffChild>,
     context: Arc<Prepared>,
     session: SessionId,
     raw_exit: Mutex<watch::Receiver<bool>>,
     view: AsyncMutex<View>,
+    raw_return: AsyncMutex<()>,
     live: watch::Receiver<()>,
 }
 
 impl Slot {
+    fn raw_live(&self) -> bool {
+        !*self
+            .raw_exit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .borrow()
+            && self.live.has_changed().is_ok()
+    }
+
+    fn registered_turn(&self, conversation: &str) -> Option<u64> {
+        let mut epoch = None;
+        let verified = self.child.inspect(&mut |pid| {
+            epoch = evidence::registered_turn(pid, &self.context, &self.proof, conversation);
+            epoch.is_some()
+        });
+        verified.then_some(epoch).flatten()
+    }
+
     fn check_owner(&self, projects: &ProjectsState) -> Result<(), CommandError> {
         self.context.check(projects)?;
         self.live
@@ -448,6 +497,14 @@ impl Slot {
 }
 
 type Entries = HashMap<SessionKey, (Arc<Slot>, watch::Sender<()>)>;
+
+pub(super) struct RawSession {
+    pub(super) session: SessionId,
+    pub(super) context: Arc<Prepared>,
+    pub(super) exit: watch::Receiver<bool>,
+    pub(super) child: Arc<dyn tauminus_app::ports::HandoffChild>,
+    pub(super) proof: Arc<RawProof>,
+}
 
 #[derive(Default)]
 pub(super) struct Registry(Arc<Mutex<Entries>>);
@@ -461,28 +518,24 @@ impl Registry {
             .ok_or_else(|| refused(UNAVAILABLE))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "register the session and its process receipts under the same owner"
-    )]
     pub(super) fn register(
         &self,
         key: SessionKey,
-        session: SessionId,
-        context: Arc<Prepared>,
-        raw_exit: watch::Receiver<bool>,
         from_chat: Option<&SessionKey>,
-        child: Arc<dyn tauminus_app::ports::HandoffChild>,
-        proof: Arc<RawProof>,
+        raw: RawSession,
     ) -> bool {
         let (owner, live) = watch::channel(());
+        let raw_exit = raw.exit;
         let slot = Arc::new(Slot {
-            proof,
-            child,
-            context,
-            session,
+            #[cfg(test)]
+            before_raw_recheck: Mutex::new(None),
+            proof: raw.proof,
+            child: raw.child,
+            context: raw.context,
+            session: raw.session,
             raw_exit: Mutex::new(raw_exit.clone()),
             view: AsyncMutex::new(View::Raw),
+            raw_return: AsyncMutex::new(()),
             live,
         });
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -579,13 +632,18 @@ pub(crate) struct ChatEvent {
     text: String,
 }
 
+impl ChatEvent {
+    fn new(generation: &str, kind: EventKind, text: String) -> Self {
+        Self {
+            generation: generation.into(),
+            kind,
+            text,
+        }
+    }
+}
+
 fn raw_is_current(agents: &AgentsState, key: &SessionKey, slot: &Slot) -> bool {
-    !*slot
-        .raw_exit
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .borrow()
-        && slot.live.has_changed().is_ok()
+    slot.raw_live()
         && agents.sessions.row(key).is_some_and(|row| {
             row.attached == Some(slot.session)
                 && row.launch_cli == Some(slot.context.request.cli)
@@ -610,7 +668,7 @@ pub(crate) async fn agent_chat_state(
         Ok(slot) if slot.context.check(&projects).is_err() => {
             Some("The project or agent configuration directory changed.")
         }
-        Ok(slot) if slot.proof.input.permanently_unavailable() => Some(INPUT_REQUIREMENT),
+        Ok(slot) if !slot.proof.can_switch() => Some(INPUT_REQUIREMENT),
         Ok(slot) if !slot.context.supports_chat().await => {
             Some(if slot.context.request.cli == AgentCli::OpenCode {
                 OPENCODE_UNSUPPORTED
@@ -667,6 +725,22 @@ pub(crate) trait ChatTrust: Send + Sync + 'static {
     fn confirm(&self, folder: String, cli: AgentCli) -> BoxFuture<'_, bool>;
 }
 
+async fn confirm_project(
+    trust: &dyn ChatTrust,
+    folder: &Path,
+    cli: AgentCli,
+) -> Result<(), CommandError> {
+    let displayed = folder.display().to_string().escape_debug().to_string();
+    if trust.confirm(displayed, cli).await {
+        Ok(())
+    } else {
+        Err(CommandError::new(
+            ErrorCode::Cancelled,
+            "Chat was not opened.",
+        ))
+    }
+}
+
 pub(crate) struct NativeChatTrust<R: Runtime>(pub(crate) AppHandle<R>);
 
 impl<R: Runtime> ChatTrust for NativeChatTrust<R> {
@@ -705,7 +779,7 @@ async fn confirm_raw_handoff(
             OPENCODE_UNSUPPORTED
         }));
     }
-    if claude && !slot.proof.input.has_submission() {
+    if !slot.proof.can_switch() || (claude && !slot.proof.input.has_submission()) {
         return Err(refused(INPUT_REQUIREMENT));
     }
     #[cfg(target_os = "linux")]
@@ -720,20 +794,7 @@ async fn confirm_raw_handoff(
     } else {
         None
     };
-    let folder = slot
-        .context
-        .folder
-        .display()
-        .to_string()
-        .escape_debug()
-        .to_string();
-    let agreed = consent.confirm(folder, slot.context.request.cli).await;
-    if !agreed {
-        return Err(CommandError::new(
-            ErrorCode::Cancelled,
-            "Chat was not opened.",
-        ));
-    }
+    confirm_project(consent, &slot.context.folder, slot.context.request.cli).await?;
     slot.context.check(projects)?;
     if !raw_is_current(agents, key, slot) {
         return Err(refused("This raw CLI is no longer active."));
@@ -855,7 +916,7 @@ pub(crate) async fn agent_chat_open(
             );
         }
         Peer::start(
-            &slot.context,
+            Arc::clone(&slot.context),
             &conversation,
             generation.clone(),
             slot.live.clone(),
@@ -867,11 +928,7 @@ pub(crate) async fn agent_chat_open(
     match started {
         Ok(peer) => *current(&mut view, &generation)? = Some(peer),
         Err(error) => {
-            let _ = on_event.send(ChatEvent {
-                generation: generation.clone(),
-                kind: EventKind::Error,
-                text: error.message,
-            });
+            let _ = on_event.send(ChatEvent::new(&generation, EventKind::Error, error.message));
         }
     }
     Ok(ChatOpened {
@@ -893,15 +950,213 @@ fn current<'a>(view: &'a mut View, generation: &str) -> Result<&'a mut Option<Pe
     }
 }
 
+async fn note_request(
+    project: &ProjectId,
+    conversation: &str,
+    mut versions: Vec<crate::diff_notes::DiffNoteVersionSpec>,
+    text: &str,
+    paths: &crate::Paths,
+    db: &crate::settings::StateDb,
+) -> Result<delivery::Request, CommandError> {
+    let id = peer::batch_id(project, conversation, &mut versions)?;
+    let saved = crate::diff_notes::service(db)?
+        .list(project.as_str().to_owned())
+        .await
+        .map_err(|e| crate::diff_notes::state_error_ref(&e))?;
+    Ok(delivery::Request {
+        directory: paths.local_data_dir.join("chat-note-deliveries"),
+        batch: delivery::Batch::new(id, versions, text),
+        saved: saved
+            .into_iter()
+            .map(|note| (note.id, note.revision))
+            .collect(),
+    })
+}
+
+#[derive(serde::Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawNoteTarget {
+    key: AgentKeyView,
+    session: crate::ipc::SessionHandle,
+    project: String,
+    conversation: String,
+}
+
+fn raw_note_slot(
+    agents: &AgentsState,
+    sessions: &SessionManager,
+    paths: &crate::Paths,
+    row: &tauminus_app::agents::AgentRow,
+    session: SessionId,
+    conversation: &str,
+) -> Result<Option<Arc<Slot>>, CommandError> {
+    if row.launch_cli != Some(tauminus_domain::agent_launch::AgentCli::ClaudeCode)
+        || row.key.host != HostRef::Local
+    {
+        return Ok(None);
+    }
+    // An enrolled PTY keeps this requirement across renderer reloads and
+    // registry loss. A cold, unenrolled PTY still cannot bypass a saved delivery.
+    if !sessions.tracks_chat_input(session)? {
+        let directory = paths.local_data_dir.join("chat-note-deliveries");
+        let project = row
+            .project
+            .as_ref()
+            .ok_or_else(|| refused("The selected note project changed."))?;
+        if !delivery::has_journal(&directory, project, conversation).map_err(refused)? {
+            return Ok(None);
+        }
+    }
+    agents.chats.slot(&row.key).map(Some)
+}
+
+pub(super) fn raw_write_turn(
+    agents: &AgentsState,
+    sessions: &SessionManager,
+    paths: &crate::Paths,
+    session: SessionId,
+    conversation: &str,
+) -> Result<Option<Arc<RawTurnGuard>>, CommandError> {
+    let changed = || refused("The selected raw conversation changed. Reopen Send notes.");
+    let row = agents.sessions.attached_row(session).ok_or_else(changed)?;
+    if row.attached != Some(session)
+        || row
+            .conversation
+            .as_ref()
+            .is_none_or(|id| id.as_str() != conversation)
+    {
+        return Err(changed());
+    }
+    let Some(slot) = raw_note_slot(agents, sessions, paths, &row, session, conversation)? else {
+        return Ok(None);
+    };
+    if slot.session != session || !raw_is_current(agents, &row.key, &slot) {
+        return Err(changed());
+    }
+    let epoch = slot.registered_turn(conversation).ok_or_else(changed)?;
+    let weak = Arc::downgrade(&slot);
+    Ok(Some(Arc::new(RawTurnGuard {
+        key: row.key,
+        project: slot.context.project.clone(),
+        conversation: row.conversation.ok_or_else(changed)?,
+        epoch,
+        registered_turn: Box::new(move |id| {
+            let slot = weak.upgrade()?;
+            #[cfg(test)]
+            if let Some(change) = slot.before_raw_recheck.lock().unwrap().take() {
+                change();
+            }
+            if !matches!(*slot.view.try_lock().ok()?, View::Raw) {
+                return None;
+            }
+            slot.registered_turn(id).filter(|_| slot.raw_live())
+        }),
+    })))
+}
+
+/// A renderer can restart in Raw without ever having opened the preceding Chat.
 #[tauri::command]
 #[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects session, project and note services"
+)]
+pub(crate) async fn agent_chat_raw_note_receipt(
+    target: RawNoteTarget,
+    text: String,
+    note_versions: Vec<crate::diff_notes::DiffNoteVersionSpec>,
+    paths: State<'_, crate::Paths>,
+    db: State<'_, crate::settings::StateDb>,
+    agents: State<'_, AgentsState>,
+    sessions: State<'_, Arc<SessionManager>>,
+    projects: State<'_, ProjectsState>,
+) -> Result<Option<Vec<crate::diff_notes::DiffNoteVersionSpec>>, CommandError> {
+    let key = target.key.try_into()?;
+    let changed = || refused("The selected raw conversation changed. Reopen Send notes.");
+    let check_row = || {
+        agents
+            .sessions
+            .row(&key)
+            .filter(|row| {
+                row.attached == Some(target.session.into())
+                    && row
+                        .project
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == target.project)
+                    && row
+                        .conversation
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == target.conversation)
+            })
+            .ok_or_else(changed)
+    };
+    let row = check_row()?;
+    let Some(slot) = raw_note_slot(
+        &agents,
+        &sessions,
+        &paths,
+        &row,
+        target.session.into(),
+        &target.conversation,
+    )?
+    else {
+        return Ok(None);
+    };
+    let project = row.project.ok_or_else(changed)?;
+    let view = slot.view.lock().await;
+    let check = || {
+        check_row()?;
+        slot.context.check(&projects)?;
+        if !matches!(*view, View::Raw)
+            || !raw_is_current(&agents, &key, &slot)
+            || slot.registered_turn(&target.conversation).is_none()
+        {
+            return Err(changed());
+        }
+        Ok(())
+    };
+    check()?;
+    let directory = paths.local_data_dir.join("chat-note-deliveries");
+    if !delivery::has_journal(&directory, &project, &target.conversation).map_err(refused)? {
+        return Ok(None);
+    }
+    let request = note_request(
+        &project,
+        &target.conversation,
+        note_versions,
+        &text,
+        &paths,
+        &db,
+    )
+    .await?;
+    let context = Arc::clone(&slot.context);
+    let conversation = target.conversation.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        delivery::raw_receipt(&context, &conversation, &request)
+    })
+    .await
+    .map_err(|_| changed())?
+    .map_err(refused)?;
+    check()?;
+    Ok(result)
+}
+
+#[tauri::command]
+#[specta::specta]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Tauri injects the session, note store and application paths"
+)]
 pub(crate) async fn agent_chat_send(
     key: AgentKeyView,
     generation: String,
     text: String,
+    note_versions: Option<Vec<crate::diff_notes::DiffNoteVersionSpec>>,
+    paths: State<'_, crate::Paths>,
+    db: State<'_, crate::settings::StateDb>,
     agents: State<'_, AgentsState>,
     projects: State<'_, ProjectsState>,
-) -> Result<(), CommandError> {
+) -> Result<Option<Vec<crate::diff_notes::DiffNoteVersionSpec>>, CommandError> {
     if !peer::valid_input(&text) {
         return Err(CommandError::new(
             ErrorCode::InvalidArgument,
@@ -911,10 +1166,41 @@ pub(crate) async fn agent_chat_send(
     let slot = agents.chats.slot(&key.try_into()?)?;
     let mut view = slot.view.lock().await;
     slot.context.check(&projects)?;
-    let receipt = current(&mut view, &generation)?
+    let View::Chat {
+        generation: active,
+        conversation,
+        peer,
+        ..
+    } = &mut *view
+    else {
+        return Err(refused("This chat view has been replaced."));
+    };
+    if active != &generation {
+        return Err(refused("This chat view has been replaced."));
+    }
+    // Only Claude Code keeps a transcript journal. OpenCode notes stay reserved
+    // as pending in the note store until the reply confirms them.
+    let batch = if let Some(versions) = note_versions
+        && slot.context.request.cli == AgentCli::ClaudeCode
+    {
+        Some(
+            note_request(
+                &slot.context.project,
+                conversation,
+                versions,
+                &text,
+                &paths,
+                &db,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let receipt = peer
         .as_ref()
         .ok_or_else(|| refused("The chat is closed."))?
-        .send(text)
+        .send(text, batch)
         .map_err(refused)?;
     drop(view);
     let unconfirmed = |reason: &str| CommandError::new(ErrorCode::Unconfirmed, reason);
@@ -1022,13 +1308,16 @@ pub(crate) async fn agent_chat_resume_raw(
 ) -> Result<PlainAgentOpened, CommandError> {
     let key = key.try_into()?;
     let slot = agents.chats.slot(&key)?;
+    let _returning = slot
+        .raw_return
+        .try_lock()
+        .map_err(|_| refused("Another view switch is in progress."))?;
     let mut view = slot.view.lock().await;
     let View::Chat {
         generation: active,
         conversation,
-        #[cfg(target_os = "linux")]
-        opencode,
         peer,
+        ..
     } = &mut *view
     else {
         return Err(refused("This chat view has been replaced."));
@@ -1038,11 +1327,6 @@ pub(crate) async fn agent_chat_resume_raw(
     }
     let conversation = conversation.clone();
     slot.context.check(&projects)?;
-    if peer.as_ref().is_some_and(Peer::busy) {
-        return Err(refused(
-            "Wait for the current reply before returning to the CLI.",
-        ));
-    }
     let size = TerminalSize::try_from(size)?;
     let token = tauminus_agents::runtime::plain_launch_token().map_err(AgentError::Runtime)?;
     let (new_key, agent_slot) = agents.sessions.reserve_plain(&HostRef::Local, &token)?;
@@ -1054,15 +1338,34 @@ pub(crate) async fn agent_chat_resume_raw(
     let mut process = context.resume_shell(conversation, token.to_string());
 
     raw_stopped(&slot).await?;
+    let finished = peer.as_ref().map(Peer::stop_for_raw);
+    drop(view);
+    if let Some(finished) = finished {
+        finished.await.map_err(refused)?;
+    }
+    // Close can interrupt the turn above. Serialize the actual launch with its retirement.
+    let mut view = slot.view.lock().await;
+    let View::Chat {
+        generation: active,
+        #[cfg(target_os = "linux")]
+        opencode,
+        peer,
+        ..
+    } = &mut *view
+    else {
+        return Err(refused("This chat view has been replaced."));
+    };
+    if active != &generation {
+        return Err(refused("This chat view has been replaced."));
+    }
+    slot.check_owner(&projects)?;
+    // The finished peer has published its last completed turn.
     #[cfg(target_os = "linux")]
     let restore = context.attach_resume_bridge(&mut process, opencode.as_ref())?;
-    if let Some(peer) = peer {
-        peer.stop().await.map_err(refused)?;
-    }
     *peer = None;
     let result = async {
         slot.check_owner(&projects)?;
-        let proof = RawProof::install(&mut process, context, Some(&id));
+        let proof = RawProof::install(&mut process, context, Some(&id), size);
         let stream = launch_resumed_raw(
             shells.inner().clone(),
             process,

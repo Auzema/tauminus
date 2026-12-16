@@ -135,106 +135,6 @@ afterEach(() => {
 });
 
 describe("TerminalController with TerminalView", () => {
-  it("preserves queued raw keystrokes when Chat is requested during a write", async () => {
-    const { controller, sessions } = setup();
-    await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    const first = deferred();
-    sessions.session.write.mockImplementationOnce(() => first.promise);
-    controller.type("draft");
-    controller.type(" suffix");
-    try {
-      await expect(controller.setChatInputLocked(true)).rejects.toThrow(/raw input/i);
-      expect(controller.inputLocked).toBe(false);
-    } finally {
-      first.resolve();
-    }
-    await vi.waitFor(() =>
-      expect(sessions.session.write.mock.calls).toEqual([["draft"], [" suffix"]]),
-    );
-    await controller.setChatInputLocked(true);
-    expect(controller.inputLocked).toBe(true);
-  });
-
-  it("drops pending raw input and old terminal callbacks across chat handoff", async () => {
-    const key = { hostId: null, instance: "plain", runtimeId: "old" };
-    const conversation = { hostId: null, cli: "claude-code", id: "local-conversation" };
-    const { sessions, controller } = setup({
-      spec: {
-        kind: "plain-agent",
-        hostId: null,
-        hostLabel: "This computer",
-        label: "Claude Code",
-        key,
-        conversation,
-      },
-    });
-    await mount(controller);
-    const old = sessions.events;
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    await controller.setChatInputLocked(true);
-    controller.type("old input");
-    old.onExit(0, false);
-    expect(controller.lostConversation).toBeUndefined();
-    expect(controller.keepsProcessOnSwitch).toBe(true);
-    const receiver = { key, generation: "handoff" };
-    const resumed = controller.resumeFromChat(receiver);
-    const current = sessions.events;
-    expect(current).not.toBe(old);
-    expect(sessions.opened.at(-1)?.spec).toMatchObject({ fromChat: receiver });
-    // An old exit callback can arrive after the replacement has already opened.
-    current.onOutput(new TextEncoder().encode("fresh prompt"));
-    Object.assign(sessions.session, { agentKey: { ...key, runtimeId: "new" }, conversation });
-    sessions.resolveOpen();
-    await resumed;
-    old.onExit(0, false);
-    old.onOutput(new TextEncoder().encode("stale output"));
-    expect(controller.status.kind).toBe("running");
-    expect(controller.spec).not.toHaveProperty("fromChat");
-    expect(controller.spec).not.toHaveProperty("exited");
-    await controller.setChatInputLocked(false);
-    controller.type("new input");
-    await vi.waitFor(() => expect(sessions.session.write.mock.calls).toEqual([["new input"]]));
-    await vi.waitFor(() =>
-      expect(controller.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
-        "fresh prompt",
-      ),
-    );
-  });
-
-  it("keeps raw recovery available when the resumed CLI exits before open acknowledges", async () => {
-    const key = { hostId: null, instance: "plain", runtimeId: "original" };
-    const conversation = { hostId: null, cli: "claude-code", id: "saved-conversation" };
-    const { controller, sessions } = setup({
-      spec: {
-        kind: "plain-agent",
-        key,
-        conversation,
-        hostId: null,
-        hostLabel: "This computer",
-        label: "Claude Code",
-      },
-    });
-    await mount(controller);
-    sessions.resolveOpen();
-    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    await controller.setChatInputLocked(true);
-    sessions.events.onExit(0, false);
-    const opening = controller.resumeFromChat({ key, generation: "handoff" });
-    sessions.events.onExit(1, false);
-    Object.assign(sessions.session, {
-      agentKey: { ...key, runtimeId: "replacement" },
-      conversation,
-    });
-    sessions.resolveOpen();
-    await opening;
-    await controller.setChatInputLocked(false);
-    expect(controller.status).toMatchObject({ kind: "exited", code: 1 });
-    expect(controller.lostConversation).toEqual(conversation);
-  });
-
   it("keeps a watching terminal read-only until the host confirms Take control", async () => {
     const { sessions, controller } = setup();
     const view = await mount(controller);
@@ -704,7 +604,7 @@ describe("TerminalController with TerminalView", () => {
     async ({ spec, newline }) => {
       // The history keeps the command's full output when its mark claims it.
       const kept = { id: "c".repeat(32), bytes: 5, cut: false, kept: true };
-      const record = vi.fn((entry: RecordedCommand) =>
+      const record = vi.fn<(entry: RecordedCommand) => Promise<typeof kept> | undefined>((entry) =>
         entry.mark ? Promise.resolve(kept) : undefined,
       );
       const { sessions, controller } = setup({ spec, beginRecord: () => record });
@@ -866,6 +766,208 @@ describe("TerminalController with TerminalView", () => {
         { command: "date", output: "new result", exit: hasMarks ? 0 : null },
       ]),
     );
+  });
+
+  it("preserves queued raw keystrokes when Chat is requested during a write", async () => {
+    const { controller, sessions } = setup();
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const first = deferred();
+    sessions.session.write.mockImplementationOnce(() => first.promise);
+    controller.type("draft");
+    controller.type(" suffix");
+    try {
+      await expect(controller.setChatInputLocked(true)).rejects.toThrow(/raw input/i);
+      expect(controller.inputLocked).toBe(false);
+    } finally {
+      first.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(sessions.session.write.mock.calls).toEqual([["draft"], [" suffix"]]),
+    );
+    await controller.setChatInputLocked(true);
+    expect(controller.inputLocked).toBe(true);
+  });
+
+  it("drops pending raw input and old terminal callbacks across chat handoff", async () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "old" };
+    const conversation = { hostId: null, cli: "claude-code", id: "local-conversation" };
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "plain-agent",
+        hostId: null,
+        hostLabel: "This computer",
+        label: "Claude Code",
+        key,
+        conversation,
+      },
+    });
+    await mount(controller);
+    const old = sessions.events;
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    await controller.setChatInputLocked(true);
+    controller.type("old input");
+    old.onExit(0, false);
+    expect(controller.lostConversation).toBeUndefined();
+    expect(controller.keepsProcessOnSwitch).toBe(true);
+    const receiver = { key, generation: "handoff" };
+    const resumed = controller.resumeFromChat(receiver);
+    const current = sessions.events;
+    expect(current).not.toBe(old);
+    expect(sessions.opened.at(-1)?.spec).toMatchObject({ fromChat: receiver });
+    // An old exit callback can arrive after the replacement has already opened.
+    current.onOutput(new TextEncoder().encode("fresh prompt"));
+    const replacement = {
+      ...new FakeSessions().session,
+      id: 2,
+      agentKey: { ...key, runtimeId: "new" },
+      conversation,
+    };
+    sessions.resolveOpen(replacement);
+    await resumed;
+    old.onExit(0, false);
+    old.onOutput(new TextEncoder().encode("stale output"));
+    expect(controller.status.kind).toBe("running");
+    expect(controller.spec).not.toHaveProperty("fromChat");
+    expect(controller.spec).not.toHaveProperty("exited");
+    await controller.setChatInputLocked(false);
+    controller.type("new input");
+    await vi.waitFor(() => expect(replacement.write.mock.calls).toEqual([["new input"]]));
+    // The queue merges what is typed while a write is in flight. Let Enter
+    // go out alone first.
+    controller.type("\r");
+    await vi.waitFor(() => expect(replacement.write.mock.calls).toEqual([["new input"], ["\r"]]));
+    controller.type("next input\r");
+    await vi.waitFor(() =>
+      expect(replacement.write.mock.calls).toEqual([["new input"], ["\r"], ["next input\r"]]),
+    );
+    expect(sessions.session.write).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(controller.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe(
+        "fresh prompt",
+      ),
+    );
+  });
+
+  it("waits for a synthetic runtime attachment's focus before completing a fromChat open", async () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "old" };
+    const conversation = { hostId: null, cli: "claude-code", id: "local-conversation" };
+    const takeRequest = vi.fn<() => AgentStartView | undefined>();
+    const spec: SessionSpec = {
+      kind: "plain-agent",
+      hostId: null,
+      hostLabel: "This computer",
+      label: "Claude Code",
+      key,
+      conversation,
+      takeRequest,
+    };
+    const focus = deferred();
+    let restoringFocus: Promise<void> | undefined;
+    const { sessions, controller } = setup({
+      spec,
+      runtime: {
+        attached: () => {
+          restoringFocus = focus.promise;
+        },
+        get restoringFocus() {
+          return restoringFocus;
+        },
+        created: vi.fn<() => void>(),
+        topology: vi.fn<() => void>(),
+      },
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    takeRequest.mockClear();
+    await controller.setChatInputLocked(true);
+    const receiver = { key, generation: "handoff" };
+    const replacement = {
+      ...new FakeSessions().session,
+      id: 2,
+      agentKey: { ...key, runtimeId: "new" },
+      conversation,
+    };
+    const ready = vi.fn<() => void>();
+    const resumed = controller.resumeFromChat(receiver).then(ready);
+    // Plain agents don't emit runtime attachments. Combine the two callbacks
+    // here to check ordering in the controller's shared open path (#748, #919).
+    sessions.events.runtime!.attached({
+      key: replacement.agentKey,
+      witness: 1,
+      path: "pty",
+      firstScreenMark: true,
+    });
+    sessions.resolveOpen(replacement);
+    try {
+      sessions.events.onOutput(new TextEncoder().encode("Raw prompt"));
+      await vi.waitFor(() => expect(controller.screenSnapshot()).toContain("Raw prompt"));
+      expect(ready).not.toHaveBeenCalled();
+      expect(controller.status.kind).toBe("starting");
+      expect(controller.sessionId).toBeUndefined();
+      expect(controller.spec).toMatchObject({ key, conversation });
+      expect(controller.inputLocked).toBe(true);
+      controller.type("early\r");
+      controller.type("also early\r");
+      expect(sessions.session.write).not.toHaveBeenCalled();
+      expect(replacement.write).not.toHaveBeenCalled();
+    } finally {
+      focus.resolve();
+    }
+    await resumed;
+    expect(controller.status.kind).toBe("running");
+    expect(controller.sessionId).toBe(replacement.id);
+    expect(controller.spec).toMatchObject({ key: replacement.agentKey, conversation });
+    expect(controller.spec).not.toHaveProperty("fromChat");
+    expect(controller.inputLocked).toBe(true);
+    controller.type("still locked\r");
+    await controller.setChatInputLocked(false);
+    expect(replacement.write).not.toHaveBeenCalled();
+    expect(controller.inputLocked).toBe(false);
+    controller.type("first\r");
+    await vi.waitFor(() => expect(replacement.write.mock.calls).toEqual([["first\r"]]));
+    controller.type("next\r");
+    await vi.waitFor(() => expect(replacement.write.mock.calls).toEqual([["first\r"], ["next\r"]]));
+    expect(sessions.session.write).not.toHaveBeenCalled();
+    expect(sessions.opened.map((open) => open.spec)).toEqual([
+      spec,
+      { ...spec, fromChat: receiver },
+    ]);
+    expect(takeRequest).not.toHaveBeenCalled();
+  });
+
+  it("keeps raw recovery available when the resumed CLI exits before open acknowledges", async () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "original" };
+    const conversation = { hostId: null, cli: "claude-code", id: "saved-conversation" };
+    const { controller, sessions } = setup({
+      spec: {
+        kind: "plain-agent",
+        key,
+        conversation,
+        hostId: null,
+        hostLabel: "This computer",
+        label: "Claude Code",
+      },
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    await controller.setChatInputLocked(true);
+    sessions.events.onExit(0, false);
+    const opening = controller.resumeFromChat({ key, generation: "handoff" });
+    sessions.events.onExit(1, false);
+    Object.assign(sessions.session, {
+      agentKey: { ...key, runtimeId: "replacement" },
+      conversation,
+    });
+    sessions.resolveOpen();
+    await opening;
+    await controller.setChatInputLocked(false);
+    expect(controller.status).toMatchObject({ kind: "exited", code: 1 });
+    expect(controller.lostConversation).toEqual(conversation);
   });
 
   it("keeps the manually typed line when an automatic Enter is refused", async () => {
@@ -1918,6 +2020,41 @@ describe("TerminalController with TerminalView", () => {
       .toBe("uptime\r");
   });
 
+  it.each([true, false])("keeps Raw paste frames separate (plain agent %s)", async (agent) => {
+    const spec: SessionSpec = {
+      kind: "plain-agent",
+      hostId: null,
+      hostLabel: "This computer",
+      label: "Claude",
+    };
+    const { sessions, controller } = setup(agent ? { spec } : {});
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[?2004h"));
+    await vi.waitFor(() => expect(controller.terminal.modes.bracketedPasteMode).toBe(true));
+
+    const blocked = deferred();
+    sessions.session.write.mockImplementationOnce(() => blocked.promise);
+    controller.terminal.input("s", true);
+    try {
+      await vi.waitFor(() => expect(sessions.session.write.mock.calls).toEqual([["s"]]));
+      controller.terminal.input("c", true);
+      controller.terminal.paste("ratch");
+      controller.terminal.input("\x15", true);
+      controller.terminal.input("\r", true);
+      expect(sessions.session.write).toHaveBeenCalledTimes(1);
+    } finally {
+      blocked.resolve();
+    }
+
+    const frame = "\x1b[200~ratch\x1b[201~";
+    const expected = agent ? ["s", "c", frame, "\x15\r"] : ["s", `c${frame}\x15\r`];
+    await expect
+      .poll(() => sessions.session.write.mock.calls.map(([data]) => data))
+      .toEqual(expected);
+  });
+
   it("removes escapes from inside a bracketed paste before the shell sees it", async () => {
     const { sessions, controller } = setup();
     await mount(controller);
@@ -1967,6 +2104,167 @@ describe("TerminalController with TerminalView", () => {
     await expect
       .poll(() => sessions.session.acknowledge.mock.calls)
       .toEqual([[ACK_THRESHOLD_BYTES]]);
+  });
+
+  describe("Raw output credit across Chat handoff", () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "original" };
+    const receiver = { key, generation: "handoff" };
+
+    async function openRaw() {
+      const { sessions, controller } = setup({
+        spec: {
+          kind: "plain-agent",
+          hostId: null,
+          hostLabel: "This computer",
+          label: "Claude",
+          key,
+          conversation: { id: "conversation", cli: "claude-code", hostId: null },
+        },
+      });
+      await mount(controller);
+      sessions.resolveOpen();
+      await vi.waitUntil(() => controller.status.kind === "running");
+      const original = sessions.session;
+      const replacement = {
+        ...new FakeSessions().session,
+        id: 2,
+        agentKey: { ...key, runtimeId: "replacement" },
+      } satisfies TerminalSession;
+      const parse = async (length: number) => {
+        sessions.events.onOutput(bytes(length));
+        await vi.waitUntil(() => controller.outputSettled);
+      };
+      const resume = async () => {
+        const opening = controller.resumeFromChat(receiver);
+        sessions.resolveOpen(replacement);
+        await opening;
+        await controller.setChatInputLocked(false);
+      };
+      return { sessions, controller, original, replacement, parse, resume };
+    }
+
+    it("keeps the original PTY's partial batch when Chat trust is cancelled", async () => {
+      const { controller, original, parse } = await openRaw();
+      await parse(ACK_THRESHOLD_BYTES - 1);
+      await controller.setChatInputLocked(true);
+      await controller.setChatInputLocked(false);
+      expect(original.acknowledge).not.toHaveBeenCalled();
+      await parse(1);
+      expect(original.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+      expect(controller.sessionId).toBe(original.id);
+    });
+
+    it.each([
+      ["before", "B"],
+      ["after", "AB"],
+    ])("isolates a partial batch parsed %s the Raw replacement starts", async (when, lastLine) => {
+      const { sessions, controller, original, replacement, parse } = await openRaw();
+      await controller.setChatInputLocked(true);
+      const retired = sessions.events;
+      const output = bytes(ACK_THRESHOLD_BYTES - 1);
+      output.set(bytesOf("\r\nA"), output.length - 3);
+      retired.onOutput(output);
+      // In the second case the scheduler still owns the old chunks when Raw reopens.
+      if (when === "before") await vi.waitUntil(() => controller.outputSettled);
+      const opening = controller.resumeFromChat(receiver);
+      expect(controller.status.kind).toBe("starting");
+      sessions.events.onOutput(bytesOf("B"));
+      await vi.waitUntil(() => controller.outputSettled);
+      const buffer = controller.terminal.buffer.active;
+      const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+      expect(line?.translateToString(true)).toBe(lastLine);
+      sessions.resolveOpen(replacement);
+      await opening;
+      await controller.setChatInputLocked(false);
+      retired.onExit(0, false);
+      expect(controller.status.kind).toBe("running");
+      expect(controller.sessionId).toBe(replacement.id);
+      expect(controller.outputSeen).toBe(1);
+      expect(replacement.acknowledge).not.toHaveBeenCalled();
+      await parse(ACK_THRESHOLD_BYTES - 1);
+      expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+      expect(original.acknowledge).not.toHaveBeenCalled();
+    });
+
+    it("discards early credit from a failed Raw open before retry", async () => {
+      const { sessions, controller, replacement, parse, resume } = await openRaw();
+      await controller.setChatInputLocked(true);
+      const failed = controller.resumeFromChat(receiver);
+      await parse(ACK_THRESHOLD_BYTES);
+      sessions.rejectOpen(new SessionCommandError({ code: "limit_reached", message: "No slot" }));
+      await expect(failed).rejects.toThrow("No slot");
+      expect(controller.status.kind).toBe("failed");
+      expect(controller.inputLocked).toBe(true);
+      await resume();
+      expect(controller.status.kind).toBe("running");
+      expect(replacement.acknowledge).not.toHaveBeenCalled();
+      await parse(ACK_THRESHOLD_BYTES);
+      expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+    });
+
+    it.each(["resolves", "rejects"])(
+      "keeps one replacement ACK in flight when the old one %s late",
+      async (outcome) => {
+        const { controller, original, replacement, parse, resume } = await openRaw();
+        const old = deferred();
+        const current = deferred();
+        original.acknowledge.mockImplementationOnce(async () => {
+          await old.promise;
+          if (outcome === "rejects") throw new Error("old IPC failed");
+        });
+        replacement.acknowledge.mockReturnValueOnce(current.promise);
+        await parse(ACK_THRESHOLD_BYTES);
+        await parse(ACK_THRESHOLD_BYTES);
+        expect(original.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+        await controller.setChatInputLocked(true);
+        await resume();
+        expect(replacement.acknowledge).not.toHaveBeenCalled();
+        await parse(ACK_THRESHOLD_BYTES);
+        expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+        await parse(ACK_THRESHOLD_BYTES);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          old.resolve();
+          await vi.advanceTimersByTimeAsync(101);
+          expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+          current.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(replacement.acknowledge.mock.calls).toEqual([
+            [ACK_THRESHOLD_BYTES],
+            [ACK_THRESHOLD_BYTES],
+          ]);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("retires an already queued ACK retry when a new Raw PTY opens", async () => {
+      const { controller, original, replacement, parse, resume } = await openRaw();
+      const failedAck = deferred();
+      original.acknowledge.mockImplementationOnce(async () => {
+        await failedAck.promise;
+        throw new Error("IPC failed");
+      });
+      await parse(ACK_THRESHOLD_BYTES);
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        failedAck.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(logged).toHaveBeenCalledOnce();
+        await controller.setChatInputLocked(true);
+        await resume();
+        await vi.advanceTimersByTimeAsync(101);
+        expect(replacement.acknowledge).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        logged.mockRestore();
+      }
+      await parse(ACK_THRESHOLD_BYTES);
+      expect(replacement.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+      expect(original.acknowledge.mock.calls).toEqual([[ACK_THRESHOLD_BYTES]]);
+    });
   });
 
   it("never lets the terminal's own width size its pane", async () => {
@@ -2062,7 +2360,77 @@ describe("TerminalController with TerminalView", () => {
     );
   });
 
-  it("drops retired agent queries and starts a fresh query parser for the resumed PTY", async () => {
+  it("drops a buffered Raw reply when the pane retires", async () => {
+    const { sessions, controller } = setup({
+      spec: { kind: "plain-agent", hostId: null, hostLabel: "This computer", label: "Claude" },
+    });
+    await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    await controller.setChatInputLocked(true);
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[>c"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    await controller.setChatInputLocked(false, "retire");
+    controller.type("next");
+    await vi.waitFor(() => expect(sessions.session.write.mock.calls).toEqual([["next"]]));
+    expect(sessions.session.writeReply).not.toHaveBeenCalled();
+  });
+
+  it("answers only current Raw queries across the Chat input lock and the next cursor report", async () => {
+    const key = { hostId: null, instance: "plain", runtimeId: "original" };
+    const { sessions, controller } = setup({
+      spec: {
+        kind: "plain-agent",
+        hostId: null,
+        hostLabel: "This computer",
+        label: "Claude",
+        key,
+        conversation: { id: "conversation", cli: "claude-code", hostId: null },
+      },
+    });
+    const view = await mount(controller);
+    sessions.resolveOpen();
+    await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
+    const encoder = new TextEncoder();
+    const retired = sessions.events;
+    await controller.setChatInputLocked(true);
+    // A parsed reply for the original PTY must not survive a successful handoff.
+    retired.onOutput(encoder.encode("\x1b[c"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    expect(sessions.session.writeReply).not.toHaveBeenCalled();
+    retired.onOutput(encoder.encode("\x1b[?6n\x1b[5n\x1b["));
+    // Resume before xterm's scheduled parse of the old output.
+    const resuming = controller.resumeFromChat({ key, generation: "handoff" });
+    const replacement = new FakeSessions().session;
+    replacement.id = 2;
+    expect(controller.inputLocked).toBe(true);
+    sessions.events.onOutput(encoder.encode("6n\x1b[5n\x1b[>c"));
+    retired.onOutput(encoder.encode("\x1b[c"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    await view.getByTestId("terminal-host").click();
+    await userEvent.keyboard("early{Shift>}{F3}{/Shift}");
+    controller.terminal.input("\x1b[>0;276;0c", true);
+    controller.terminal.input("\x1b[3;5R", false);
+    expect(replacement.writeReply).not.toHaveBeenCalled();
+    sessions.resolveOpen(replacement);
+    await resuming;
+    expect(controller.inputLocked).toBe(true);
+    controller.terminal.input("still locked", true);
+    await controller.setChatInputLocked(false);
+    retired.onOutput(encoder.encode("\x1b[6n"));
+    sessions.events.onOutput(encoder.encode("\x1b[3;5H\x1b[6n"));
+    await vi.waitFor(() =>
+      expect(replacement.writeReply.mock.calls).toEqual([["\x1b[>0;276;0c"], ["\x1b[3;5R"]]),
+    );
+    expect(replacement.write).not.toHaveBeenCalled();
+    expect(replacement.writeBytes).not.toHaveBeenCalled();
+    expect(sessions.session.writeReply).not.toHaveBeenCalled();
+    expect(sessions.session.write).not.toHaveBeenCalled();
+    await controller.setChatInputLocked(true);
+    expect(controller.inputLocked).toBe(true);
+  });
+
+  it("drops an early device reply if Raw fails to open before a retry", async () => {
     const key = { hostId: null, instance: "plain", runtimeId: "original" };
     const { sessions, controller } = setup({
       spec: {
@@ -2077,17 +2445,22 @@ describe("TerminalController with TerminalView", () => {
     await mount(controller);
     sessions.resolveOpen();
     await vi.waitFor(() => expect(controller.status.kind).toBe("running"));
-    const encoder = new TextEncoder();
-    sessions.events.onOutput(encoder.encode("\x1b[?6n\x1b[5n\x1b["));
-    // Resume before xterm's scheduled parse of the old output.
-    const resuming = controller.resumeFromChat({ key, generation: "handoff" });
-    sessions.events.onOutput(encoder.encode("6n\x1b[>c"));
-    await new Promise<void>((done) => controller.terminal.write("", done));
+    await controller.setChatInputLocked(true);
+    const receiver = { key, generation: "handoff" };
+    const failed = controller.resumeFromChat(receiver);
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[>c"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
+    sessions.rejectOpen(new SessionCommandError({ code: "limit_reached", message: "No slot" }));
+    await expect(failed).rejects.toThrow("No slot");
+    expect(controller.inputLocked).toBe(true);
+    expect(controller.terminal.options.disableStdin).toBe(true);
+    const retry = controller.resumeFromChat(receiver);
+    sessions.events.onOutput(new TextEncoder().encode("\x1b[1;2H\x1b[6n"));
+    await vi.waitFor(() => expect(controller.outputSettled).toBe(true));
     sessions.resolveOpen();
-    await resuming;
-    await vi.waitFor(() =>
-      expect(sessions.session.writeReply.mock.calls).toEqual([["\x1b[>0;276;0c"]]),
-    );
+    await retry;
+    await controller.setChatInputLocked(false);
+    await vi.waitFor(() => expect(sessions.session.writeReply.mock.calls).toEqual([["\x1b[1;2R"]]));
     expect(sessions.session.write).not.toHaveBeenCalled();
   });
 

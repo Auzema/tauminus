@@ -67,7 +67,7 @@ type SendMode =
       check: SendCheck;
       confirmed: AgentInputConfirmationView | undefined;
       offerConfirmation: boolean;
-      verifySource: (() => Promise<string | undefined>) | undefined;
+      beforeWrite: (() => Promise<string | undefined>) | undefined;
     }
   | {
       kind: "automatic";
@@ -232,14 +232,14 @@ export class AutomaticInput {
     guards: readonly AgentInputGuardView[] = [],
     confirmed?: AgentInputConfirmationView,
     offerConfirmation = false,
-    verifySource?: () => Promise<string | undefined>,
+    beforeWrite?: () => Promise<string | undefined>,
   ): Promise<UserSendOutcome> {
     return this.#send(controller, "Paste", deliver, valid, guards, {
       kind: "paste",
       check,
       confirmed,
       offerConfirmation,
-      verifySource,
+      beforeWrite,
     });
   }
 
@@ -327,11 +327,11 @@ export class AutomaticInput {
               }
               let verdict: AgentInputGateView;
               try {
-                if (mode.kind === "paste" && mode.verifySource) {
-                  // Admission and a busy receiver can both outlive the reviewed source.
+                if (mode.kind === "paste" && mode.beforeWrite) {
+                  // A busy transport can outlive the checked source or conversation.
                   // oxlint-disable-next-line no-await-in-loop -- each attempt needs a fresh read
-                  const sourceProblem = await mode.verifySource();
-                  const problem = invalid() ?? sourceProblem;
+                  const reason = await mode.beforeWrite();
+                  const problem = invalid() ?? reason;
                   if (problem) {
                     refusal = skip(problem);
                     return false;

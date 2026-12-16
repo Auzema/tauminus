@@ -8,6 +8,7 @@ use serde::Serialize;
 use specta::Type;
 use tauminus_agents::{LaunchError, LaunchPlan, LaunchRequest, Launcher};
 use tauminus_app::agents::{AgentError, StartRequest};
+use tauminus_app::ports::Terminator;
 use tauminus_app::{LocalShells, PlainStaging, SessionManager};
 use tauminus_domain::agent_launch::{AgentCli, AgentMode};
 use tauminus_domain::{HostRef, LocalShell, OsFamily, SessionKind, SessionMeta, TerminalSize};
@@ -298,14 +299,14 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     let mut launch = start_of(plan, &host, family, request.folder.as_deref())?;
     let conversation = conversation.reference();
     let prepared = match &mut launch {
-        Start::Local(process, None) => {
+        Start::Local(process, None) if pin.is_none() => {
             super::chat::Prepared::capture(&request, process, conversation.as_ref())
         }
         _ => None,
     };
     let proof = match (&mut launch, &prepared) {
         (Start::Local(raw, None), Some(context)) => {
-            super::chat::RawProof::install(raw, context, conversation.as_ref())
+            super::chat::RawProof::install(raw, context, conversation.as_ref(), size)
         }
         _ => None,
     };
@@ -372,12 +373,9 @@ impl Foreground {
             from_chat,
             proof,
         } = self;
-        let reaped = prepared
-            .as_ref()
-            .and_then(|_| stream.terminator.child_reaped());
-        let child = prepared
-            .as_ref()
-            .and_then(|_| stream.terminator.handoff_child());
+        let terminator = prepared.as_ref().map(|_| stream.terminator.as_ref());
+        let reaped = terminator.and_then(Terminator::child_reaped);
+        let child = terminator.and_then(Terminator::handoff_child);
         // Enrollment records a candidate; the stopped child must match both held
         // descriptors at the destructive handoff. Do not permanently exclude a
         // process if an early /proc observation races the startup/exit transition.
@@ -388,7 +386,10 @@ impl Foreground {
             stream,
             sink,
             meta,
-            proof.as_ref().map(|p| p.input()),
+            proof.as_ref().map(|p| p.input()).or_else(|| {
+                // Keep notes fenced even if a resumed CLI could not install Stop.
+                from_chat.as_ref().map(|_| Arc::default())
+            }),
         );
         handle.set(session).expect("new stream handle");
         let opened = PlainAgentOpened {
@@ -436,12 +437,14 @@ impl Foreground {
                 .chats
                 .register(
                     key.clone(),
-                    session,
-                    context,
-                    reaped,
                     from_chat.as_ref(),
-                    child,
-                    proof,
+                    super::chat::RawSession {
+                        session,
+                        context,
+                        exit: reaped,
+                        child,
+                        proof,
+                    },
                 )
                 .then_some(())
                 .ok_or("The previous chat owner closed before the returned CLI could attach."),

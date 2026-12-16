@@ -2268,6 +2268,8 @@ pub(crate) struct AgentInputConfirmationView {
 #[derive(Debug, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentInputGuardView {
+    #[specta(optional)]
+    raw_note_conversation: Option<String>,
     session: SessionHandle,
     epoch: u32,
     /// Bytes of output parsed; a count below 2^53.
@@ -2300,6 +2302,7 @@ impl TryFrom<AgentInputGuardView> for tauminus_app::agents::InputGuard {
             .transpose()?;
         Ok(Self {
             session: view.session.into(),
+            raw_turn: None,
             epoch: u64::from(view.epoch),
             seen,
         })
@@ -2388,7 +2391,8 @@ pub(crate) fn agent_gate_user_send(
 /// Writes an explicit send only while the target and pane guards still hold.
 #[tauri::command]
 #[specta::specta]
-pub(crate) async fn agent_write_user_send(
+pub(crate) async fn agent_write_user_send<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     agents: State<'_, AgentsState>,
     session: SessionHandle,
     data: String,
@@ -2396,11 +2400,51 @@ pub(crate) async fn agent_write_user_send(
     confirmed: Option<AgentInputConfirmationView>,
     offer_confirmation: Option<bool>,
 ) -> Result<AgentInputGateView, CommandError> {
+    let paths = app.state::<crate::Paths>();
+    let sessions = app.state::<Arc<tauminus_app::SessionManager>>();
     let confirmed = input_confirmation(confirmed)?;
     let guards = guards
         .into_iter()
-        .map(TryInto::try_into)
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|mut guard| {
+            let conversation = guard.raw_note_conversation.take();
+            let mut guard = tauminus_app::agents::InputGuard::try_from(guard)?;
+            if let Some(id) = conversation {
+                if guard.session != session.into() {
+                    return Err(CommandError::new(
+                        ErrorCode::NotAllowed,
+                        "The selected note pane changed.",
+                    ));
+                }
+                guard.raw_turn =
+                    chat::raw_write_turn(&agents, &sessions, &paths, guard.session, &id)?;
+            }
+            Ok(guard)
+        })
+        .collect::<Result<Vec<_>, CommandError>>()?;
+    if data.len() > crate::ipc_bounds::MAX_STRING_BYTES {
+        let changed = || {
+            CommandError::new(
+                ErrorCode::NotAllowed,
+                "The selected Raw notes changed. Reopen Send notes.",
+            )
+        };
+        let [guard] = guards.as_slice() else {
+            return Err(changed());
+        };
+        let turn = guard.raw_turn.as_ref().ok_or_else(changed)?;
+        let body = data
+            .strip_prefix("\x1b[200~")
+            .and_then(|text| text.strip_suffix("\x1b[201~"))
+            .ok_or_else(changed)?;
+        let notes = crate::diff_notes::service(&app.state::<crate::settings::StateDb>())?;
+        let prepared = notes
+            .prepare_send(turn.project.as_str())
+            .await
+            .map_err(|error| crate::diff_notes::state_error_ref(&error))?;
+        if prepared.is_none_or(|batch| batch.payload != body) {
+            return Err(changed());
+        }
+    }
     Ok(input_verdict(match confirmed.as_ref() {
         Some(ticket) => {
             agents

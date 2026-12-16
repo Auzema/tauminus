@@ -4,6 +4,8 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore } from "react";
 
 import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
+import { Button } from "@/design/Button.tsx";
+import { Dialog } from "@/design/Dialog.tsx";
 import { CodexApprovalNote } from "@/features/agents/CodexApprovalNote.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
@@ -67,6 +69,7 @@ export function TerminalView({
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const status = useSyncExternalStore(controller.subscribe, controller.getStatus);
+  const [confirmResume, setConfirmResume] = useState<() => void>();
   const control = useSyncExternalStore(controller.subscribe, controller.getDesktopControl);
   const screenGap = useSyncExternalStore(controller.subscribe, controller.getScreenGap);
   const checkpointUnavailable = useSyncExternalStore(
@@ -209,10 +212,38 @@ export function TerminalView({
           type="button"
           className="tm-btn tm-btn-primary mx-2 my-1 self-start"
           aria-describedby={explainResume ? adviceId : undefined}
-          onClick={controller.resumeConversation}
+          onClick={() => {
+            const confirm = controller.resumeConversation?.();
+            if (confirm) setConfirmResume(() => confirm);
+          }}
         >
           Resume conversation
         </button>
+      )}
+      {confirmResume && (
+        <Dialog
+          title="Discard unsent chat draft?"
+          size="sm"
+          destructive
+          onClose={() => setConfirmResume(undefined)}
+          footer={
+            <>
+              <Button onClick={() => setConfirmResume(undefined)}>Cancel</Button>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setConfirmResume(undefined);
+                  confirmResume();
+                }}
+              >
+                Discard and resume
+              </Button>
+            </>
+          }
+        >
+          Resuming replaces this pane and discards its unsent chat draft, even if the agent fails to
+          start.
+        </Dialog>
       )}
       {status.kind === "starting" && remote && !prompt && (
         <output

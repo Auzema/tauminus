@@ -18,6 +18,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, watch};
 
 use super::{ASSISTANT_LIMIT, Answer, MAX_REPLAY_FRAME, Peer, read, write};
+use crate::agents::chat::delivery::Request;
 use crate::agents::chat::{ChatEvent, ChatLine, EventKind, Prepared, opencode::Turn};
 
 const WRONG: &str = "OpenCode could not confirm the same saved conversation and completed turn.";
@@ -359,24 +360,33 @@ impl Loaded {
             ..
         } = self;
         let session = turn.borrow().session.clone();
-        let (input, mut requests) = mpsc::channel::<(String, Answer)>(1);
+        // Note batches are reserved in the note store. ACP keeps no delivery journal.
+        let (input, mut requests) = mpsc::channel::<(String, Option<Request>, Answer)>(1);
+        let (returning, mut raw_requested) = watch::channel(false);
+        #[cfg(test)]
+        let (_, awaiting_result) = watch::channel(false);
         let (stop, mut stopped) = watch::channel(false);
         let (receipt, reaped) = watch::channel(false);
         let busy = Arc::new(AtomicBool::new(false));
         let running = Arc::clone(&busy);
         tokio::spawn(async move {
-            let emit = |kind, text| {
-                events(ChatEvent {
-                    generation: generation.clone(),
-                    kind,
-                    text,
-                })
-            };
+            let emit = |kind, text| events(ChatEvent::new(&generation, kind, text));
             let serve = async {
                 let mut id = 2;
                 loop {
+                    // A return to the CLI waits for the prompt in progress, then ends the peer.
+                    if *raw_requested.borrow_and_update() {
+                        return Ok(());
+                    }
                     let (text, answer) = tokio::select! {
-                        message = requests.recv() => match message { Some(message) => message, None => return Ok(()) },
+                        biased;
+                        changed = raw_requested.changed() => {
+                            if changed.is_err() {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                        message = requests.recv() => match message { Some((text, _, answer)) => (text, answer), None => return Ok(()) },
                         _ = wire.child.wait() => return Err("OpenCode ended the chat."),
                     };
                     let prompt = wire.prompt(&mut id, &session, &folder, &turn, &text);
@@ -388,7 +398,7 @@ impl Loaded {
                     running.store(false, Ordering::Release);
                     match result {
                         Ok(text) => {
-                            let _ = answer.send(Ok(()));
+                            let _ = answer.send(Ok(None));
                             if !text.is_empty() && !emit(EventKind::Assistant, text) {
                                 return Ok(());
                             }
@@ -420,9 +430,12 @@ impl Loaded {
         });
         Peer {
             input,
+            returning,
+            #[cfg(test)]
+            awaiting_result,
             stop,
             reaped,
-            busy,
+            busy: Some(busy),
         }
     }
 }
@@ -479,11 +492,11 @@ mod tests {
         // A real ACP peer has completed initialization before it receives a large prompt.
         wait("ready").await;
         let reviewed = format!("{}📝tail", "a".repeat(256 * 1024));
-        let mut receipt = peer.send(reviewed.clone()).unwrap();
+        let mut receipt = peer.send(reviewed.clone(), None).unwrap();
         for (arrived, release) in [("streamed", "finish"), ("loading", "saved")] {
             wait(arrived).await;
             assert!(peer.busy());
-            assert!(peer.send("Duplicate".into()).is_err());
+            assert!(peer.send("Duplicate".into(), None).is_err());
             assert_eq!(*completed.borrow(), previous);
             assert!(matches!(
                 receipt.try_recv(),
@@ -505,7 +518,7 @@ mod tests {
             .unwrap();
         assert!(matches!(reply.kind, EventKind::Assistant));
         assert_eq!(reply.text, "Part two");
-        let lost = peer.send("Unconfirmed note".into()).unwrap();
+        let lost = peer.send("Unconfirmed note".into(), None).unwrap();
         let response = tokio::time::timeout(Duration::from_secs(5), lost)
             .await
             .unwrap()

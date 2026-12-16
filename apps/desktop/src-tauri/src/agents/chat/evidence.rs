@@ -5,7 +5,28 @@
 use super::Prepared;
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::{Baseline, Config};
+pub(super) use linux::{Baseline, Config, Index};
+
+#[cfg(target_os = "linux")]
+pub(super) use linux::{current_history, history, registered_turn};
+#[cfg(not(target_os = "linux"))]
+pub(super) fn registered_turn(_: u32, _: &Prepared, _: &super::RawProof, _: &str) -> Option<u64> {
+    None
+}
+#[cfg(not(target_os = "linux"))]
+pub(super) fn history(
+    _: &Prepared,
+    _: &str,
+    _: &super::delivery::Batch,
+    _: Option<&super::delivery::Record>,
+) -> Result<super::delivery::History, &'static str> {
+    Err("Chat delivery requires Linux.")
+}
+#[cfg(not(target_os = "linux"))]
+pub(super) fn current_history(_: &Prepared, _: &str, history: &super::delivery::History) -> bool {
+    let _ = history.parents;
+    false
+}
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn conversation(
@@ -41,6 +62,8 @@ mod linux {
     pub(in super::super) struct Config {
         path: PathBuf,
         root: OnceLock<File>,
+        #[cfg(test)]
+        pub(in super::super) after_scan: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     fn open(path: &Path, directory: bool) -> Option<File> {
@@ -116,7 +139,12 @@ mod linux {
             if let Some(dir) = directory(&path) {
                 let _ = root.set(dir);
             }
-            Some(Self { path, root })
+            Some(Self {
+                path,
+                root,
+                #[cfg(test)]
+                after_scan: std::sync::Mutex::default(),
+            })
         }
 
         fn current(&self) -> Option<&File> {
@@ -154,8 +182,13 @@ mod linux {
     }
 
     fn prefix_digest(file: &File, len: u64) -> Option<[u8; 32]> {
-        let mut reader = file.take(len);
         let mut digest = Sha256::new();
+        hash_bytes(file, len, &mut digest)?;
+        Some(digest.finalize().into())
+    }
+
+    fn hash_bytes(file: &File, len: u64, digest: &mut Sha256) -> Option<()> {
+        let mut reader = file.take(len);
         let mut buf = [0; 8192];
         while reader.limit() > 0 {
             let n = reader.read(&mut buf).ok()?;
@@ -164,7 +197,7 @@ mod linux {
             }
             digest.update(&buf[..n]);
         }
-        Some(digest.finalize().into())
+        Some(())
     }
 
     impl Baseline {
@@ -198,11 +231,9 @@ mod linux {
         let key: String = cwd
             .to_str()?
             .encode_utf16()
-            .map(|c| {
-                u8::try_from(c)
-                    .ok()
-                    .filter(u8::is_ascii_alphanumeric)
-                    .map_or('-', char::from)
+            .map(|unit| match u8::try_from(unit) {
+                Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+                _ => '-',
             })
             .collect();
         (key.len() <= 200).then_some(key)
@@ -311,22 +342,434 @@ mod linux {
         (done && index + 1 == prompt.len() && total == size).then_some(())
     }
 
-    pub(super) fn conversation(
-        pid: u32,
-        context: &Prepared,
-        proof: &super::super::RawProof,
-        prompt: &[tauminus_app::SubmittedPrompt],
-    ) -> Option<String> {
-        let (stop, baseline) = proof.claude.as_ref()?;
-        let receipts = stop.receipts();
-        let receipt = receipts.last()?;
-        if receipts.iter().any(|r| {
-            r.conversation != receipt.conversation
-                || r.cwd != context.folder
-                || r.transcript != baseline.path
-        }) {
-            return None;
+    struct Transcript {
+        projects: File,
+        project: File,
+        file: File,
+    }
+    impl Transcript {
+        // Only a Claude Code launch captures a configuration directory.
+        fn open(config: Option<&Config>, key: &str, name: &str) -> Option<Self> {
+            let projects = relative(config?.current()?, "projects", true)?;
+            let project = relative(&projects, key, true)?;
+            let file = relative(&project, name, false)?;
+            Some(Self {
+                projects,
+                project,
+                file,
+            })
         }
+        fn still_current(&self, config: Option<&Config>, key: &str, name: &str) -> bool {
+            Self::open(config, key, name).is_some_and(|now| {
+                same(&self.projects, &now.projects)
+                    && same(&self.project, &now.project)
+                    && same(&self.file, &now.file)
+            })
+        }
+    }
+
+    pub(in super::super) fn current_history(
+        context: &Prepared,
+        session: &str,
+        history: &super::super::delivery::History,
+    ) -> bool {
+        let Some(key) = project_key(&context.folder) else {
+            return false;
+        };
+        let Some(now) = Transcript::open(context.config.as_ref(), &key, &format!("{session}.jsonl")) else {
+            return false;
+        };
+        let id = |f: &File| f.metadata().ok().map(|m| [m.dev(), m.ino()]);
+        id(&now.projects) == Some(history.parents[0])
+            && id(&now.project) == Some(history.parents[1])
+            && same(&history.file, &now.file)
+            && now.file.metadata().is_ok_and(|m| {
+                m.len() == history.checkpoint.size && (m.ctime(), m.ctime_nsec()) == history.stamp
+            })
+    }
+
+    struct PrefixCheck {
+        stamp: (i64, i64),
+        size: u64,
+        digest: [u8; 32],
+        offset: u64,
+        hash: Sha256,
+    }
+
+    struct SavedNote {
+        offset: u64,
+        length: u64,
+    }
+
+    // SDK note UUIDs use version 8. Keep offsets, never assistant output or note bodies.
+    pub(in super::super) struct Index {
+        session: String,
+        source: Transcript,
+        size: u64,
+        hash: Sha256,
+        fingerprint: (i64, i64),
+        observed_size: u64,
+        rebuilding: bool,
+        prefix: Option<PrefixCheck>,
+        scoped: bool,
+        invalid: bool,
+        notes: std::collections::HashMap<String, SavedNote>,
+    }
+
+    const UNKNOWN: &str =
+        "The saved conversation could not confirm this note batch. Its notes have been retained.";
+    const MAX_ROWS: usize = 65_536;
+    // Even a malformed unterminated record must not allocate the entire growing transcript.
+    fn next_line(
+        reader: &mut impl std::io::BufRead,
+        line: &mut Vec<u8>,
+    ) -> Result<usize, &'static str> {
+        line.clear();
+        let len = reader
+            .take(LIMIT + 1)
+            .read_until(b'\n', line)
+            .map_err(|_| UNKNOWN)?;
+        if len as u64 > LIMIT {
+            return Err(UNKNOWN);
+        }
+        Ok(len)
+    }
+
+    impl Index {
+        fn new(
+            context: &Prepared,
+            session: &str,
+            key: &str,
+            name: &str,
+        ) -> Result<Self, &'static str> {
+            Ok(Self {
+                session: session.into(),
+                source: Transcript::open(context.config.as_ref(), key, name).ok_or(UNKNOWN)?,
+                size: 0,
+                hash: Sha256::new(),
+                fingerprint: (0, 0),
+                observed_size: 0,
+                rebuilding: true,
+                prefix: None,
+                scoped: false,
+                invalid: false,
+                notes: std::collections::HashMap::new(),
+            })
+        }
+        fn extend(
+            &mut self,
+            context: &Prepared,
+            file: &File,
+            size: u64,
+        ) -> Result<bool, &'static str> {
+            use std::io::{Seek as _, SeekFrom};
+            let mut file = file;
+            file.seek(SeekFrom::Start(self.size)).map_err(|_| UNKNOWN)?;
+            let window = size.checked_sub(self.size).ok_or(UNKNOWN)?.min(LIMIT);
+            let mut reader = BufReader::new(file.take(window));
+            let mut line = Vec::new();
+            // Only commit complete rows. A row crossing the window is reread from its
+            // beginning next time. Even a corrupt row cannot force a larger read.
+            let stop = self.size.saturating_add(LIMIT).min(size);
+            while self.size < stop && next_line(&mut reader, &mut line)? != 0 {
+                if line.last() != Some(&b'\n') {
+                    if line.len() as u64 == LIMIT {
+                        return Err(UNKNOWN);
+                    }
+                    // Re-read this suffix from the previous newline on the next attempt.
+                    return Ok(false);
+                }
+                let row: serde_json::Value = serde_json::from_slice(&line).map_err(|_| UNKNOWN)?;
+                self.scoped |= row["sessionId"] == self.session
+                    && row["cwd"].as_str() == context.folder.to_str()
+                    && matches!(row["type"].as_str(), Some("user" | "assistant"));
+                if let Some(id) = row["uuid"].as_str()
+                    && id.as_bytes().get(14) == Some(&b'8')
+                    && tauminus_agents::launch::is_conversation_uuid(id)
+                {
+                    if self.notes.len() >= MAX_ROWS || self.notes.contains_key(id) {
+                        return Err(UNKNOWN);
+                    }
+                    self.notes.insert(
+                        id.to_owned(),
+                        SavedNote {
+                            offset: self.size,
+                            length: line.len() as u64,
+                        },
+                    );
+                }
+                self.hash.update(&line);
+                self.size += line.len() as u64;
+            }
+            Ok(self.size == size && self.scoped)
+        }
+
+        fn refresh(
+            &mut self,
+            context: &Prepared,
+            file: &File,
+            size: u64,
+            stamp: (i64, i64),
+            key: &str,
+            name: &str,
+        ) -> Result<(), &'static str> {
+            let verified = (self.size, self.hash.clone(), self.scoped);
+            let progress = self.extend(context, file, size);
+            #[cfg(test)]
+            if let Some(append) = context
+                .config
+                .as_ref()
+                .and_then(|config| config.after_scan.lock().unwrap().take())
+            {
+                append();
+            }
+            let end = file.metadata().map_err(|_| {
+                self.invalid = true;
+                UNKNOWN
+            })?;
+            if !self.source.still_current(context.config.as_ref(), key, name) || end.len() < size {
+                self.invalid = true;
+                return Err(UNKNOWN);
+            }
+            if end.len() > size {
+                // No decision may use rows from a scan raced by an append. Restore
+                // its starting checkpoint and inspect the stable suffix on retry.
+                (self.size, self.hash, self.scoped) = verified;
+                self.notes.retain(|_, note| note.offset < self.size);
+                return Err(UNKNOWN);
+            }
+            let complete = match progress {
+                Ok(complete)
+                    if (end.ctime(), end.ctime_nsec()) == stamp
+                        && (complete || self.size < size) =>
+                {
+                    complete
+                }
+                _ => {
+                    self.invalid = true;
+                    return Err(UNKNOWN);
+                }
+            };
+            self.observed_size = size;
+            self.fingerprint = stamp;
+            if !complete {
+                return Err(
+                    "More saved conversation history remains to be verified. Reopen Send notes to continue.",
+                );
+            }
+            Ok(())
+        }
+
+        // An absent SDK row may authorize a retry only against the original prefix.
+        // Digest a bounded window per attempt and discard partial work if the file changes.
+        fn verify_prefix(
+            &mut self,
+            file: &File,
+            checkpoint: &super::super::delivery::Checkpoint,
+            stamp: (i64, i64),
+        ) -> Result<(), &'static str> {
+            use std::io::{Seek as _, SeekFrom};
+            if self.prefix.as_ref().is_none_or(|p| {
+                p.stamp != stamp || p.size != checkpoint.size || p.digest != checkpoint.digest
+            }) {
+                self.prefix = Some(PrefixCheck {
+                    stamp,
+                    size: checkpoint.size,
+                    digest: checkpoint.digest,
+                    offset: 0,
+                    hash: Sha256::new(),
+                });
+            }
+            let prefix = self.prefix.as_mut().ok_or(UNKNOWN)?;
+            let len = (prefix.size - prefix.offset).min(LIMIT);
+            let mut file = file;
+            file.seek(SeekFrom::Start(prefix.offset))
+                .map_err(|_| UNKNOWN)?;
+            hash_bytes(file, len, &mut prefix.hash).ok_or(UNKNOWN)?;
+            prefix.offset += len;
+            if prefix.offset != prefix.size {
+                return Err(
+                    "More of the previous note delivery remains to be verified. Reopen Send notes to continue.",
+                );
+            }
+            if <[u8; 32]>::from(prefix.hash.clone().finalize()) != prefix.digest {
+                return Err(UNKNOWN);
+            }
+            Ok(())
+        }
+
+        fn recorded(
+            &self,
+            context: &Prepared,
+            file: &File,
+            batch: &super::super::delivery::Batch,
+        ) -> Result<bool, &'static str> {
+            use std::os::unix::fs::FileExt as _;
+            let Some(note) = self.notes.get(&batch.id) else {
+                return Ok(false);
+            };
+            let mut bytes = vec![0; usize::try_from(note.length).map_err(|_| UNKNOWN)?];
+            file.read_exact_at(&mut bytes, note.offset)
+                .map_err(|_| UNKNOWN)?;
+            let row: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| UNKNOWN)?;
+            if row["sessionId"] != self.session
+                || row["cwd"].as_str() != context.folder.to_str()
+                || row["type"] != "user"
+                || row["message"]["role"] != "user"
+                || row["uuid"] != batch.id
+            {
+                return Err(UNKNOWN);
+            }
+            let body = &row["message"]["content"];
+            let text = body
+                .as_str()
+                .or_else(|| {
+                    let [block] = body.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    (block["type"] == "text")
+                        .then(|| block["text"].as_str())
+                        .flatten()
+                })
+                .ok_or(UNKNOWN)?;
+            if <[u8; 32]>::from(Sha256::digest(text.as_bytes())) != batch.digest {
+                return Err(UNKNOWN);
+            }
+            Ok(true)
+        }
+    }
+
+    pub(in super::super) fn history(
+        context: &Prepared,
+        session: &str,
+        batch: &super::super::delivery::Batch,
+        prior: Option<&super::super::delivery::Record>,
+    ) -> Result<super::super::delivery::History, &'static str> {
+        use super::super::delivery::{Checkpoint, History};
+        let key = project_key(&context.folder).ok_or(UNKNOWN)?;
+        let name = format!("{session}.jsonl");
+        let source = Transcript::open(context.config.as_ref(), &key, &name).ok_or(UNKNOWN)?;
+        let file = &source.file;
+        file.try_lock()
+            .map_err(|_| "Another note delivery is checking this conversation.")?;
+        let meta = file.metadata().map_err(|_| UNKNOWN)?;
+        let size = meta.len();
+        if size == 0
+            || prior.is_some_and(|old| {
+                old.checkpoint.dev != meta.dev()
+                    || old.checkpoint.ino != meta.ino()
+                    || old.checkpoint.size > size
+            })
+        {
+            return Err(UNKNOWN);
+        }
+        let stamp = (meta.ctime(), meta.ctime_nsec());
+        let mut cached = context
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if cached.is_none() {
+            *cached = Some(Index::new(context, session, &key, &name)?);
+        }
+        let index = cached.as_mut().ok_or(UNKNOWN)?;
+        if index.session != session
+            || !index.source.still_current(context.config.as_ref(), &key, &name)
+            || !same(&index.source.file, file)
+            || index.observed_size > size
+            || index.invalid
+            || (size == index.observed_size && stamp != index.fingerprint)
+        {
+            index.invalid = true;
+            return Err(UNKNOWN);
+        }
+        if index.rebuilding && index.observed_size != 0 && index.observed_size != size {
+            // A writer may have edited an already scanned row as well as appending.
+            // Restart the partial snapshot on the same pinned transcript.
+            index.size = 0;
+            index.hash = Sha256::new();
+            index.notes.clear();
+            index.prefix = None;
+            index.scoped = false;
+        }
+        index.refresh(context, file, size, stamp, &key, &name)?;
+        let current = index.recorded(context, file, batch)?;
+        let mut previous = false;
+        if let Some(old) = prior {
+            previous = index.recorded(context, file, &old.batch)?;
+            // Absence is authorization to retry. Verify the *actual* prior prefix, even
+            // when an in-place edit and an append happen between index reads.
+            if !previous || index.rebuilding {
+                index.verify_prefix(file, &old.checkpoint, stamp)?;
+            }
+        }
+        let end = file.metadata().map_err(|_| UNKNOWN)?;
+        if size != end.len()
+            || (end.ctime(), end.ctime_nsec()) != stamp
+            || !source.still_current(context.config.as_ref(), &key, &name)
+        {
+            return Err(UNKNOWN);
+        }
+        let projects = source.projects.metadata().map_err(|_| UNKNOWN)?;
+        let project = source.project.metadata().map_err(|_| UNKNOWN)?;
+        let digest = index.hash.clone().finalize().into();
+        index.fingerprint = stamp;
+        index.rebuilding = false;
+        drop(cached);
+        Ok(History {
+            current,
+            previous,
+            stamp,
+            parents: [
+                [projects.dev(), projects.ino()],
+                [project.dev(), project.ino()],
+            ],
+            checkpoint: Checkpoint {
+                size,
+                dev: meta.dev(),
+                ino: meta.ino(),
+                digest,
+            },
+            file: source.file,
+        })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn note_history_reopens_both_parent_directories_before_accepting_its_transcript() {
+        for swap_projects in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = Config {
+                path: tmp.path().into(),
+                root: OnceLock::new(),
+                after_scan: std::sync::Mutex::default(),
+            };
+            let projects = tmp.path().join("projects");
+            let project = projects.join("project");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join("session.jsonl"), b"saved").unwrap();
+            let held = Transcript::open(&config, "project", "session.jsonl").unwrap();
+            assert!(held.still_current(&config, "project", "session.jsonl"));
+            if swap_projects {
+                let old = tmp.path().join("old-projects");
+                std::fs::rename(&projects, &old).unwrap();
+                std::fs::create_dir(&projects).unwrap();
+                std::fs::rename(old.join("project"), &project).unwrap();
+            } else {
+                let old = projects.join("old-project");
+                std::fs::rename(&project, &old).unwrap();
+                std::fs::create_dir(&project).unwrap();
+                std::fs::hard_link(old.join("session.jsonl"), project.join("session.jsonl"))
+                    .unwrap();
+            }
+            assert!(same(
+                &held.file,
+                &File::open(project.join("session.jsonl")).unwrap()
+            ));
+            assert!(!held.still_current(&config, "project", "session.jsonl"));
+        }
+    }
+
+    fn registration(pid: u32, context: &Prepared) -> Option<(Registration, File, String)> {
         let proc = PathBuf::from(format!("/proc/{pid}"));
         if !same(&context.program_file, &File::open(proc.join("exe")).ok()?)
             || !same(
@@ -343,15 +786,7 @@ mod linux {
         let stat = std::fs::read_to_string(proc.join("stat")).ok()?;
         // comm is parenthesized and may contain spaces or ')'. Start time is field 22.
         let ticks = stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(19)?;
-        if !receipts.iter().all(|r| {
-            r.ancestors
-                .iter()
-                .any(|(owner, born)| *owner == pid && born == ticks)
-        }) {
-            return None;
-        }
-        let config_dir = context.config.as_ref()?;
-        let config = config_dir.current()?;
+        let config = context.config.as_ref()?.current()?;
         let sessions = relative(config, "sessions", true)?;
         let registration = relative(&sessions, format!("{pid}.json"), false)?;
         let mut data = Vec::new();
@@ -360,17 +795,74 @@ mod linux {
             return None;
         }
         let record: Registration = serde_json::from_slice(&data).ok()?;
-        let id = record.session_id;
         if record.pid != pid
             || record.proc_start != ticks
             || record.cwd != context.folder
             || record.kind != "interactive"
-            || record.status != "idle"
-            || !tauminus_agents::launch::is_conversation_uuid(&id)
+            || !tauminus_agents::launch::is_conversation_uuid(&record.session_id)
         {
             return None;
         }
-        if id != receipt.conversation {
+        Some((record, registration, ticks.to_owned()))
+    }
+
+    pub(in super::super) fn registered_turn(
+        pid: u32,
+        context: &Prepared,
+        proof: &super::super::RawProof,
+        id: &str,
+    ) -> Option<u64> {
+        let (record, _, ticks) = registration(pid, context)?;
+        // A verified Stop can predate new activity in the same conversation.
+        if record.session_id != id || record.status != "idle" {
+            return None;
+        }
+        let transcript = context
+            .config
+            .as_ref()?
+            .path
+            .join("projects")
+            .join(project_key(&record.cwd)?)
+            .join(format!("{id}.jsonl"));
+        proof.stop.as_ref()?.raw_turn(&proof.input, |receipt| {
+            receipt.conversation == id
+                && receipt.cwd == record.cwd
+                && receipt.transcript == transcript
+                && receipt
+                    .ancestors
+                    .iter()
+                    .any(|(owner, born)| *owner == pid && *born == ticks)
+        })
+    }
+
+    pub(super) fn conversation(
+        pid: u32,
+        context: &Prepared,
+        proof: &super::super::RawProof,
+        prompt: &[tauminus_app::SubmittedPrompt],
+    ) -> Option<String> {
+        let baseline = proof.baseline.as_ref()?;
+        let receipts = proof.stop.as_ref()?.receipts();
+        let receipt = receipts.last()?;
+        if receipts.iter().any(|r| {
+            r.conversation != receipt.conversation
+                || r.cwd != context.folder
+                || r.transcript != baseline.path
+        }) {
+            return None;
+        }
+        let (record, registration, ticks) = registration(pid, context)?;
+        if !receipts.iter().all(|r| {
+            r.ancestors
+                .iter()
+                .any(|(owner, born)| *owner == pid && born == &ticks)
+        }) {
+            return None;
+        }
+        let id = record.session_id;
+        let config_dir = context.config.as_ref()?;
+        let config = config_dir.current()?;
+        if record.status != "idle" || id != receipt.conversation {
             return None;
         }
         let key = project_key(&record.cwd)?;
@@ -380,14 +872,14 @@ mod linux {
         let transcript = relative(&project, &filename, false)?;
         saved(&transcript, baseline, &receipts, prompt)?;
         let fresh = config_dir.current()?;
-        let project_now = relative(&relative(fresh, "projects", true)?, key, true)?;
+        let project_now = relative(&relative(fresh, "projects", true)?, &key, true)?;
         let registered_now = relative(
             &relative(fresh, "sessions", true)?,
             format!("{pid}.json"),
             false,
         )?;
         if !same(&registration, &registered_now)
-            || !same(&transcript, &relative(&project_now, filename, false)?)
+            || !same(&transcript, &relative(&project_now, &filename, false)?)
             || !same(
                 &context.project_directory,
                 &current_directory(&context.folder)?,
@@ -395,6 +887,31 @@ mod linux {
         {
             return None;
         }
+        // Pin and index the verified transcript while this exact Raw process is
+        // suspended. Future note sends scan only the complete rows appended in Chat.
+        let mut index = Index::new(context, &id, &key, &filename).ok()?;
+        let source = &index.source;
+        if !same(&transcript, &source.file)
+            || !same(&projects, &source.projects)
+            || !same(&project, &source.project)
+        {
+            return None;
+        }
+        let meta = transcript.metadata().ok()?;
+        let size = meta.len();
+        if size > LIMIT {
+            return None;
+        }
+        if !index.extend(context, &transcript, size).ok()? {
+            return None;
+        }
+        index.rebuilding = false;
+        index.observed_size = size;
+        index.fingerprint = (meta.ctime(), meta.ctime_nsec());
+        *context
+            .history
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(index);
         Some(id)
     }
 }

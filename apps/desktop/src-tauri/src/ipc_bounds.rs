@@ -25,6 +25,11 @@ pub(crate) const MAX_JSON_DEPTH: usize = 64;
 /// payload. Strictly below 10 MiB.
 pub(crate) const MAX_STRING_BYTES: usize = 1024 * 1024;
 
+// A managed Raw send wraps one complete prepared batch without a trailing Enter.
+const RAW_NOTE_FRAME_BYTES: usize =
+    crate::agents::chat::MAX_INPUT_BYTES + "\x1b[200~".len() + "\x1b[201~".len();
+const RAW_NOTE_METADATA_BYTES: usize = 4096;
+
 /// Maximum byte length for strings sent to `clipboard_write_text`, matching
 /// its documented ceiling (`clipboard::MAX_TEXT`, 8 MiB, strictly below 10 MiB).
 pub(crate) const MAX_CLIPBOARD_STRING_BYTES: usize = crate::clipboard::MAX_TEXT;
@@ -60,7 +65,7 @@ const MAX_EDIT_RAW_BYTES: usize = 30 * 1024 * 1024;
 fn max_string_bytes(command: &str) -> usize {
     match command {
         "session_write_reply" => 32,
-        "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES,
+        "agent_chat_send" | "agent_chat_raw_note_receipt" => crate::agents::chat::MAX_INPUT_BYTES,
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES,
         _ => MAX_STRING_BYTES,
@@ -75,7 +80,13 @@ fn max_string_bytes(command: &str) -> usize {
 /// - Git commands with path selections: 8 MiB of path bytes (`git_changes`) + 64 KiB.
 fn max_total_string_bytes(command: &str) -> usize {
     match command {
-        "agent_chat_send" => crate::agents::chat::MAX_INPUT_BYTES + 4096,
+        // Include the session key, every supported note ID and both JSON keys.
+        "agent_chat_send" | "agent_chat_raw_note_receipt" => {
+            crate::agents::chat::MAX_INPUT_BYTES
+                + 4096
+                + tauminus_domain::diff_notes::MAX_NOTES_PER_PROJECT
+                    * (tauminus_app::state::MAX_ID_BYTES + "id".len() + "revision".len())
+        }
         "clipboard_write_text" => MAX_CLIPBOARD_STRING_BYTES + 64 * 1024,
         "recording_start" => MAX_RECORDING_INITIAL_STRING_BYTES + 64 * 1024,
         "recording_save_bookmarks" => MAX_RECORDING_BOOKMARKS_TOTAL_BYTES,
@@ -94,6 +105,25 @@ fn max_raw_bytes(command: &str) -> usize {
     }
 }
 
+// Only the top-level paste may use the extra bytes. The command verifies the
+// live Raw turn and compares the contents with the saved project batch.
+fn check_user_send(args: &Value) -> Result<(), CommandError> {
+    if let Some(data) = args["data"].as_str()
+        && data.len() > MAX_STRING_BYTES
+        && data.len() <= RAW_NOTE_FRAME_BYTES
+        && data.starts_with("\x1b[200~")
+        && data.ends_with("\x1b[201~")
+        && let Some([guard]) = args["guards"].as_array().map(Vec::as_slice)
+        && let Some(session) = args["session"].as_u64()
+        && guard["session"].as_u64() == Some(session)
+        && let Some(conversation) = guard["rawNoteConversation"].as_str()
+        && !conversation.is_empty()
+    {
+        return check_json_value(args, data.len(), data.len() + RAW_NOTE_METADATA_BYTES);
+    }
+    check_json_value(args, MAX_STRING_BYTES, MAX_TOTAL_STRING_BYTES)
+}
+
 /// Validates an IPC request body against universal size and nesting bounds
 /// before command argument deserialization.
 pub(crate) fn check_invoke_body(command: &str, body: &InvokeBody) -> Result<(), CommandError> {
@@ -102,6 +132,7 @@ pub(crate) fn check_invoke_body(command: &str, body: &InvokeBody) -> Result<(), 
             ErrorCode::InvalidArgument,
             "IPC arguments must be an object",
         )),
+        InvokeBody::Json(value) if command == "agent_write_user_send" => check_user_send(value),
         InvokeBody::Json(value) => check_json_value(
             value,
             max_string_bytes(command),
@@ -241,10 +272,73 @@ mod tests {
     }
 
     #[test]
+    fn raw_frame_and_metadata_are_bounded_before_dispatch() {
+        let command = "agent_write_user_send";
+        let request = tauri::http::Request::builder()
+            .uri(format!("ipc://localhost/{command}"))
+            .header("content-type", "application/json");
+        let input = |size| {
+            json!({
+                "session":1,"data":format!("\x1b[200~{}\x1b[201~", "x".repeat(size)),
+                "guards":[{"session":1,"epoch":0,"seen":null,"rawNoteConversation":"conversation"}],
+                "confirmed":null,"offerConfirmation":null
+            })
+        };
+        let limit = crate::agents::chat::MAX_INPUT_BYTES;
+        let mut args = input(limit);
+        let wire = serde_json::to_vec(&args).unwrap();
+        let (bytes, _receipt) = read_body(&request, &mut wire.as_slice(), None).unwrap();
+        let body = InvokeBody::Json(serde_json::from_slice(&bytes).unwrap());
+        assert!(check_invoke_body(command, &body).is_ok());
+        assert!(check_invoke_body("agent_write_input", &body).is_err());
+        assert!(check_invoke_body("session_write", &body).is_err());
+
+        let over = input(limit + 1);
+        let wire = serde_json::to_vec(&over).unwrap();
+        assert!(read_body(&request, &mut wire.as_slice(), Some(wire.len())).is_err());
+        assert!(check_invoke_body(command, &InvokeBody::Json(over)).is_err());
+        args["extra"] = json!("x".repeat(RAW_NOTE_METADATA_BYTES));
+        assert!(check_invoke_body(command, &InvokeBody::Json(args)).is_err());
+    }
+
+    #[test]
+    fn ordinary_user_sends_keep_the_original_string_and_total_limits() {
+        let check = |args| check_invoke_body("agent_write_user_send", &InvokeBody::Json(args));
+        let text = "x".repeat(MAX_STRING_BYTES);
+        assert!(check(json!({"data":text})).is_ok());
+        assert!(check(json!({"data":format!("{text}x")})).is_err());
+        assert!(check(json!({"data":text,"other":text})).is_err());
+        let extra = "x".repeat(MAX_TOTAL_STRING_BYTES - MAX_STRING_BYTES - "dataother".len());
+        assert!(check(json!({"data":text,"other":extra})).is_ok());
+        assert!(check(json!({"data":text,"other":format!("{extra}x")})).is_err());
+        let mut args = json!({
+            "session":1,"data":format!("\x1b[200~{text}\x1b[201~"),
+            "guards":[{"session":1,"epoch":0,"seen":null}]
+        });
+        assert!(check(args.clone()).is_err());
+        args["guards"][0]["rawNoteConversation"] = json!("conversation");
+        args["guards"][0]["session"] = json!(2);
+        assert!(check(args.clone()).is_err());
+        args["guards"][0]["session"] = json!(1);
+        args["data"] = json!(format!("{text}x"));
+        assert!(check(args).is_err());
+    }
+
+    #[test]
     fn accepts_a_complete_diff_note_batch_only_for_the_chat_sender() {
         let limit = crate::agents::chat::MAX_INPUT_BYTES;
-        let payload =
-            InvokeBody::Json(json!({"text":"a".repeat(limit),"generation":"g","key":{"name":"k"}}));
+        let versions: Vec<_> = (0..tauminus_domain::diff_notes::MAX_NOTES_PER_PROJECT)
+            .map(|i| {
+                let id = format!("{i:0width$x}", width = tauminus_app::state::MAX_ID_BYTES);
+                json!({"id": id, "revision": u32::MAX})
+            })
+            .collect();
+        let payload = InvokeBody::Json(json!({
+            "text": "a".repeat(limit),
+            "generation": "g",
+            "key": {"name": "k"},
+            "noteVersions": versions
+        }));
         assert!(check_invoke_body("agent_chat_send", &payload).is_ok());
         assert!(check_invoke_body("session_write", &payload).is_err());
         let over = InvokeBody::Json(json!({"text":"a".repeat(limit+1)}));

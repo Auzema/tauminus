@@ -5640,6 +5640,7 @@ version = "0.1.0"
 dependencies = [
  "avt",
  "base64 0.23.1",
+ "icu_properties",
  "rand",
  "serde",
  "serde_json",
@@ -5651,6 +5652,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "unicode-segmentation",
  "url",
  "vte",
  "zeroize",

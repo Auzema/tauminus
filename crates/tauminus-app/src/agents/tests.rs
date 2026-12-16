@@ -1111,6 +1111,18 @@ fn gate_stream_of(
     mpsc::Sender<TerminalEvent>,
     mpsc::Receiver<crate::ports::TerminalInput>,
 ) {
+    gate_stream_with_chat(world, meta, None)
+}
+
+fn gate_stream_with_chat(
+    world: &World,
+    meta: SessionMeta,
+    chat: Option<Arc<crate::ChatInput>>,
+) -> (
+    SessionId,
+    mpsc::Sender<TerminalEvent>,
+    mpsc::Receiver<crate::ports::TerminalInput>,
+) {
     struct Quiet;
     impl OutputSink for Quiet {
         fn send_output(&self, _batch: Vec<u8>) -> Result<(), SinkClosed> {
@@ -1129,10 +1141,139 @@ fn gate_stream_of(
         events,
         terminator: Box::new(Nothing),
     };
-    let id = world
-        .sessions
-        .attach(world.sessions.reserve().unwrap(), stream, Quiet, meta);
+    let id = world.sessions.attach_with_chat_input(
+        world.sessions.reserve().unwrap(),
+        stream,
+        Quiet,
+        meta,
+        chat,
+    );
     (id, keep, drain)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refused_paste_orders_the_empty_edit_and_preserves_one_retry_or_chat() {
+    use crate::ports::TerminalInput;
+
+    for edit in ["\x01", "later"] {
+        let world = world();
+        let chat = Arc::new(crate::ChatInput::default());
+        let (id, _events, mut rx) =
+            gate_stream_with_chat(&world, SessionMeta::local(), Some(Arc::clone(&chat)));
+        let owner = idle_agent(&world, &host("web"), id.get()).await;
+        let write = |keys: &str| world.sessions.write_text(id, keys.into());
+        let frame = "\x1b[200~retained revision\x1b[201~";
+        let paste = || {
+            let current = Arc::clone(&chat);
+            let mut target = guard(id, 0, None);
+            target.raw_turn = Some(Arc::new(RawTurnGuard {
+                key: owner.clone(),
+                project: project(),
+                conversation: row(&world.agents, &owner).conversation.unwrap(),
+                epoch: chat.raw_turn().unwrap(),
+                registered_turn: Box::new(move |_| current.raw_turn()),
+            }));
+            world.agents.write_user_send(id, frame.into(), vec![target])
+        };
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        write("saved\r").await.unwrap();
+        drop(rx.try_recv().unwrap());
+        chat.acknowledge();
+        let idle = chat.raw_turn().unwrap();
+        let mut sending = std::pin::pin!(paste());
+        assert!(sending.as_mut().poll(&mut cx).is_pending());
+        let (queued, lease) = rx.try_recv().unwrap().split_delivery();
+        assert_eq!(queued, TerminalInput::Text(frame.into()));
+        let lease = lease.unwrap();
+        let mut key = std::pin::pin!(write(edit));
+        assert!(key.as_mut().poll(&mut cx).is_pending());
+        assert!(rx.try_recv().is_err());
+        lease.skip_busy();
+        let refused = sending.await.unwrap().unwrap_err();
+        assert_eq!(refused.skip.refusal, Refusal::Busy);
+        assert!(!lease.begin());
+        drop(lease);
+
+        key.await.unwrap();
+        write("\r").await.unwrap();
+        for text in [edit, "\r"] {
+            let (got, _) = rx.try_recv().unwrap().split_delivery();
+            assert_eq!(got, TerminalInput::Text(text.into()));
+        }
+        if edit == "later" {
+            assert!(chat.raw_turn().is_none());
+            chat.acknowledge();
+            let pending = world.sessions.chat_pending_writes(id).unwrap();
+            assert!(chat.end_if(&pending, |turns, claim| turns.len() == 2 && claim()));
+            continue;
+        }
+        assert_eq!(chat.raw_turn(), Some(idle));
+        write("ordinary\r").await.unwrap();
+        drop(rx.try_recv().unwrap());
+        assert!(chat.raw_turn().is_none());
+        chat.acknowledge();
+        assert!(chat.raw_turn().is_some_and(|turn| turn != idle));
+        let mut retry = std::pin::pin!(paste());
+        assert!(retry.as_mut().poll(&mut cx).is_pending());
+        let (bytes, delivery) = rx.try_recv().unwrap().at_writer().unwrap();
+        assert_eq!(bytes, TerminalInput::Text(frame.into()));
+        delivery.unwrap().finished();
+        retry.await.unwrap().unwrap();
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_the_caller_leaves_paste_order_with_the_writer_until_the_tail() {
+    for complete in [false, true] {
+        let world = world();
+        let chat = Arc::new(crate::ChatInput::default());
+        let (id, _events, mut rx) =
+            gate_stream_with_chat(&world, SessionMeta::local(), Some(Arc::clone(&chat)));
+        idle_agent(&world, &host("web"), id.get()).await;
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        world
+            .sessions
+            .write_text(id, "saved\r".into())
+            .await
+            .unwrap();
+        drop(rx.try_recv().unwrap());
+        chat.acknowledge();
+        let idle = chat.raw_turn().unwrap();
+        let mut caller = Box::pin(world.agents.write_user_send(
+            id,
+            "\x1b[200~note\\\x1b[201~".into(),
+            Vec::new(),
+        ));
+        assert!(caller.as_mut().poll(&mut cx).is_pending());
+        let (_, delivery) = rx.try_recv().unwrap().at_writer().unwrap();
+        let delivery = delivery.unwrap();
+        drop(caller);
+        let mut enter = std::pin::pin!(world.sessions.write_text(id, "\r".into()));
+        assert!(enter.as_mut().poll(&mut cx).is_pending());
+        let interrupt = world
+            .agents
+            .write_input(id, "\x03".into(), None, Vec::new());
+        let refused = std::pin::pin!(interrupt).as_mut().poll(&mut cx);
+        let std::task::Poll::Ready(Ok(Err(reason))) = refused else {
+            panic!("a conditional interrupt must return immediately");
+        };
+        assert_eq!(reason.skip.refusal, Refusal::Busy);
+        if complete {
+            delivery.finished();
+        } else {
+            delivery.failed_tail();
+        }
+        assert!(matches!(
+            enter.as_mut().poll(&mut cx),
+            std::task::Poll::Ready(Ok(()))
+        ));
+        assert_eq!(chat.raw_turn(), complete.then_some(idle));
+        assert!(chat.permanently_unavailable());
+        let (got, _) = rx.try_recv().unwrap().split_delivery();
+        assert_eq!(got, crate::ports::TerminalInput::Text("\r".into()));
+        assert!(rx.try_recv().is_err());
+    }
 }
 
 #[tokio::test]
@@ -1808,6 +1949,7 @@ async fn a_serial_line_under_xon_xoff_takes_no_automatic_input() {
 
 fn guard(session: SessionId, epoch: u64, seen: Option<u64>) -> InputGuard {
     InputGuard {
+        raw_turn: None,
         session,
         epoch,
         seen,

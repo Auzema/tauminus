@@ -219,10 +219,111 @@ impl Harness {
         )
     }
 
+    fn open_tracked(&self, size: TerminalSize) -> (SessionId, Arc<ChatInput>, Remote) {
+        let stream = self.launcher.launch(&LocalShell::default(), size).unwrap();
+        let chat = Arc::new(ChatInput::new(size));
+        let id = self.sessions.attach_with_chat_input(
+            self.sessions.reserve().unwrap(),
+            stream,
+            self.sink.clone(),
+            SessionMeta::local(),
+            Some(Arc::clone(&chat)),
+        );
+        (id, chat, self.launcher.take_remote())
+    }
+
     fn open_ok(&self) -> (SessionId, Remote) {
         let id = self.open().expect("session opens");
         (id, self.launcher.take_remote())
     }
+}
+
+#[tokio::test]
+async fn tracked_resize_and_ctrl_u_reach_the_writer_in_recorded_order() {
+    let wide = TerminalSize::new(160, 38).unwrap();
+    let narrow = TerminalSize::new(120, 38).unwrap();
+    for (before, after, resize_first, submits) in [
+        (wide, narrow, true, true),
+        (wide, narrow, false, false),
+        (narrow, wide, true, false),
+        (narrow, wide, false, true),
+    ] {
+        let h = Harness::new(config());
+        let (id, chat, mut remote) = h.open_tracked(before);
+        let keys = TerminalInput::Text("\x15\r".into());
+        let resize = TerminalInput::Resize(after);
+        let (first, second) = if resize_first {
+            (resize, keys)
+        } else {
+            (keys, resize)
+        };
+        h.sessions.write_text(id, "saved\r".into()).await.unwrap();
+        drop(remote.input.try_recv().unwrap());
+        chat.acknowledge();
+        let idle = chat.raw_turn().unwrap();
+        let draft = "x".repeat(117);
+        h.sessions.write_text(id, draft.clone()).await.unwrap();
+        let (typed, _) = remote.input.try_recv().unwrap().split_delivery();
+        assert_eq!(typed, TerminalInput::Text(draft));
+        assert_eq!(chat.raw_turn(), Some(idle));
+
+        // Poll the competing operation in the exact gap between record and send.
+        let mut next = std::pin::pin!(h.sessions.send(id, InputSource::Desktop, second.clone()));
+        h.sessions
+            .send_recording(id, InputSource::Desktop, first.clone(), |input, message| {
+                assert!(input.record(message));
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(next.as_mut().poll(&mut cx).is_pending());
+                assert!(remote.input.try_recv().is_err());
+                true
+            })
+            .await
+            .unwrap();
+        next.await.unwrap();
+        for expected in [first, second] {
+            assert_eq!(
+                remote.input.try_recv().unwrap().split_delivery().0,
+                expected
+            );
+        }
+        assert!(remote.input.try_recv().is_err());
+        assert_eq!(chat.raw_turn(), (!submits).then_some(idle));
+        if submits {
+            chat.replay_stop();
+            assert!(chat.raw_turn().is_none());
+            chat.acknowledge();
+        }
+        assert!(chat.raw_turn().is_some());
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_tracked_write_waiting_for_capacity_keeps_the_saved_turn() {
+    let h = Harness::new(config());
+    let (id, chat, mut remote) = h.open_tracked(TerminalSize::default());
+    h.sessions.write_text(id, "saved\r".into()).await.unwrap();
+    drop(remote.input.try_recv().unwrap());
+    chat.acknowledge();
+    let pending = h.sessions.chat_pending_writes(id).unwrap();
+    let sender = lock(&h.sessions.sessions)[&id].input.clone();
+    let full = sender.reserve_many(sender.max_capacity()).await.unwrap();
+    {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let size = TerminalSize::new(120, 38).unwrap();
+        let mut resize = std::pin::pin!(h.sessions.resize(id, size));
+        assert!(!chat.end_if(&pending, |_, claim| {
+            assert!(resize.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(pending.load(Ordering::Acquire), 1);
+            claim()
+        }));
+        let mut edit = std::pin::pin!(h.sessions.write_text(id, "cancelled\r".into()));
+        assert!(edit.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(pending.load(Ordering::Acquire), 2);
+        assert!(!chat.end_if(&pending, |_, _| panic!("pending writer")));
+    }
+    drop(full);
+    assert!(remote.input.try_recv().is_err());
+    assert!(chat.end_if(&pending, |turns, claim| turns.len() == 1 && claim()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -233,19 +334,7 @@ async fn identical_f3_and_cursor_reply_reach_the_pty_but_only_a_requested_reply_
         (false, true, false),
     ] {
         let h = Harness::new(config());
-        let stream = h
-            .launcher
-            .launch(&LocalShell::default(), TerminalSize::default())
-            .unwrap();
-        let fence = Arc::new(ChatInput::default());
-        let id = h.sessions.attach_with_chat_input(
-            h.sessions.reserve().unwrap(),
-            stream,
-            h.sink.clone(),
-            SessionMeta::local(),
-            Some(Arc::clone(&fence)),
-        );
-        let mut remote = h.launcher.take_remote();
+        let (id, fence, mut remote) = h.open_tracked(TerminalSize::default());
         h.sessions.write_text(id, "Hello\r".into()).await.unwrap();
         drop(remote.input.recv().await.unwrap());
         fence.acknowledge();
@@ -274,19 +363,7 @@ async fn identical_f3_and_cursor_reply_reach_the_pty_but_only_a_requested_reply_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn input_delivered_during_a_valid_handoff_proof_preserves_raw_and_other_panes() {
     let h = Harness::new(config());
-    let stream = h
-        .launcher
-        .launch(&LocalShell::default(), TerminalSize::default())
-        .unwrap();
-    let fence = Arc::new(ChatInput::default());
-    let a = h.sessions.attach_with_chat_input(
-        h.sessions.reserve().unwrap(),
-        stream,
-        h.sink.clone(),
-        SessionMeta::local(),
-        Some(Arc::clone(&fence)),
-    );
-    let mut remote_a = h.launcher.take_remote();
+    let (a, fence, mut remote_a) = h.open_tracked(TerminalSize::default());
     let (b, mut remote_b) = h.open_ok();
     h.sessions
         .write_text(a, "Hello\r".to_owned())
@@ -2429,6 +2506,7 @@ mod transfers {
         let (_keep_peer, peer_events) = mpsc::channel(8);
         let peer = attach(&w.sessions, peer_tx, peer_events, &RecordingSink::default());
         let guards = [crate::agents::InputGuard {
+            raw_turn: None,
             session: w.id,
             epoch: 0,
             seen: None,

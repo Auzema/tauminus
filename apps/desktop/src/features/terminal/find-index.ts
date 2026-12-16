@@ -296,7 +296,10 @@ export class LineIndex {
         this.#screen.set(at + trimmed, text);
         // O(cols), only for a screen row past ASCII.
         if (NOT_ASCII.test(text)) {
-          this.#cells.set(at + trimmed, linePlaces(buffer, at, 1).map((place) => place.col));
+          this.#cells.set(
+            at + trimmed,
+            linePlaces(buffer, at, 1).map((place) => place.col),
+          );
         }
       }
       return text;

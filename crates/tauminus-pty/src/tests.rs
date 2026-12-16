@@ -1106,7 +1106,7 @@ fn full_native_pty_refuses_guarded_keys_before_drain_and_preserves_manual_input(
             receiver,
             &readiness,
             &Mutex::new(events),
-        )
+        );
     });
     let active = Arc::new(AtomicBool::new(true));
     for (key, interrupt) in [(b'x', false), (3, true)] {
@@ -1499,14 +1499,14 @@ mod integrated {
         // Unset the system hook to force a scalar. Bash 5.1 added execution
         // of every array element. Earlier versions run both actions together.
         let scalar = "unset PROMPT_COMMAND\nPROMPT_COMMAND='mine=$?'\n";
-        let two_actions = r#"
+        let two_actions = r"
 unset PROMPT_COMMAND
 if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
     PROMPT_COMMAND=('saved=$?' 'mine=$saved')
 else
     PROMPT_COMMAND='saved=$?; mine=$saved'
 fi
-"#;
+";
         for (case, rc) in [("scalar", scalar), ("two actions", two_actions)] {
             let home = home_with(&[(".bashrc", rc)]);
             let mut handle = start(&bash, &["-i"], home.path(), &[]).await;
