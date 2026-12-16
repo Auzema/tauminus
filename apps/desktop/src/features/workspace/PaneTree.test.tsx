@@ -1039,8 +1039,14 @@ describe("maximise and restore", () => {
         expect(screen.getBoundingClientRect().height).toBeLessThanOrEqual(height);
       });
       const grid = gridOf(app, left);
-      const first = last ? term.cols - 1 : 0;
-      const output = last ? " ".repeat(first) + "Q" : "Q ".repeat(hits).trimEnd();
+      // Ten hits fill the end of one row in adjacent cells, the last one
+      // under the pane buttons. Spaced out they take 19 columns, and a
+      // 176 px pane gets 18 where glyph advances round to whole pixels
+      // (Chromium on Linux) but 19 where they don't.
+      const step = hits > 2 ? 1 : 2;
+      const first = last ? term.cols - 1 : hits > 2 ? term.cols - hits : 0;
+      const output = " ".repeat(first) + (last ? "Q" : "Q".padEnd(step).repeat(hits).trimEnd());
+      expect(output.length).toBeLessThanOrEqual(term.cols);
       await new Promise<void>((done) => term.write("\u001bc" + output, done));
       const drawn = vi.spyOn(term, "registerDecoration");
       const active = getComputedStyle(term.element!)
@@ -1061,7 +1067,7 @@ describe("maximise and restore", () => {
           const bar = pane.querySelector(".tm-find")!;
           const field = bar.querySelector("input")!;
           const count = bar.querySelector(".tm-find-count")!;
-          const label = last ? "1 of 1" : `${column / 2 + 1} of ${hits}`;
+          const label = last ? "1 of 1" : `${(column - first) / step + 1} of ${hits}`;
           expect([count.textContent, bar.querySelector("output")?.textContent]).toEqual([
             label,
             label,
@@ -1128,18 +1134,19 @@ describe("maximise and restore", () => {
       )!;
       const navigate = async () => {
         await userEvent.keyboard("{F3}");
-        await check(last ? first : 2);
+        await check(last ? first : first + step);
         await userEvent.click(previous);
         await check(first);
       };
       const sameGrid = () => vi.waitFor(() => expect(gridOf(app, left)).toEqual(grid));
       if (hits === 10) {
+        const lastHit = first + (hits - 1) * step;
         await userEvent.keyboard("{Shift>}{F3}{/Shift}");
-        await check(18);
+        await check(lastHit);
         await userEvent.click(previous);
-        await check(16);
+        await check(lastHit - step);
         await userEvent.keyboard("{F3}");
-        await check(18);
+        await check(lastHit);
         await userEvent.keyboard("{F3}");
         await check(first);
       } else if (width === 183 || width === 168) {
