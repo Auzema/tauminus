@@ -1186,6 +1186,8 @@ impl SessionManager {
             .await
     }
 
+    /// `record` tracks desktop input for Chat when it is queued. Device input
+    /// is tracked as typed input once the writer takes it.
     async fn send_recording(
         &self,
         id: SessionId,
@@ -1203,6 +1205,7 @@ impl SessionManager {
             | TerminalInput::Resize(_) => false,
             TerminalInput::Pending(..) => unreachable!("tracking is attached below"),
         };
+        let peer = matches!(source, InputSource::Peer(_));
         let prepare = || -> Result<_, SessionError> {
             let sessions = lock(&self.sessions);
             let entry = sessions.get(&id).ok_or(SessionError::NotFound(id))?;
@@ -1219,39 +1222,33 @@ impl SessionManager {
                 TerminalInput::Resize(size) => Some(*size),
                 _ => None,
             };
-            let check = if size.is_some() || matches!(source, InputSource::Peer(_)) {
+            let check = if size.is_some() || peer {
                 let grant = match source {
                     InputSource::Peer(lease) => lease.cloned(),
                     InputSource::Desktop => None,
                 };
-                let live = Arc::clone(&entry.control);
-                let peer = matches!(source, InputSource::Peer(_));
-                let authority = self.device_authorizer.get().cloned();
-                let control = Arc::clone(&entry.control);
-                Some(crate::ports::ControllerWrite {
-                    authorize: Box::new(move |effect| {
-                        let source = grant
-                            .as_ref()
-                            .map_or(InputSource::Desktop, |lease| InputSource::Peer(Some(lease)));
-                        source
-                            .with_access(id, authority.as_ref(), || {
-                                let controller = lock(&live.controller);
-                                if controller.allows(source) {
-                                    effect();
-                                    true
-                                } else {
-                                    false
-                                }
-                            })
-                            .unwrap_or(false)
-                    }),
-                    admitted: Box::new(move || {
-                        if peer && size.is_none() && !interrupt {
-                            control.inputs.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }),
-                    counted_at_enqueue: !peer,
-                })
+                // The writer discards queued peer input after a takeover. It
+                // counts as typed input only once the writer takes it.
+                let accepted = entry
+                    .control
+                    .chat_input
+                    .as_ref()
+                    .filter(|_| peer)
+                    .map(|chat| {
+                        let chat = Arc::clone(chat);
+                        let input = message.clone();
+                        let commit: AcceptedRecord = Box::new(move || chat.record(&input));
+                        commit
+                    });
+                Some(controller_write(
+                    id,
+                    grant,
+                    &entry.control,
+                    self.device_authorizer.get().cloned(),
+                    peer,
+                    peer && size.is_none() && !interrupt,
+                    accepted,
+                ))
             } else {
                 None
             };
@@ -1274,7 +1271,10 @@ impl SessionManager {
             return Ok(());
         };
         // Fence handoff even while waiting for admission or channel capacity.
-        if let Some(chat) = &control.chat_input {
+        // Peer input was already bound to its writer acceptance above.
+        if let Some(chat) = &control.chat_input
+            && !peer
+        {
             let _admission = chat.admission.lock().await;
             let slot = input
                 .reserve()
@@ -1293,6 +1293,53 @@ impl SessionManager {
             .send(message.with_delivery(Some(delivery)))
             .await
             .map_err(|_| SessionError::NotFound(id))
+    }
+}
+
+/// Records device input in the Chat tracker once the writer takes it.
+type AcceptedRecord = Box<dyn FnOnce() -> bool + Send>;
+
+/// The writer's grant check for a device write or a resize. Device input
+/// reaches the Chat tracker here, once, under the grant check and just before
+/// the writer takes it. A PTY writer takes an authorized write at once.
+fn controller_write(
+    id: SessionId,
+    grant: Option<SessionLease>,
+    control: &Arc<SessionControl>,
+    authority: Option<Arc<dyn DeviceAuthorizer>>,
+    peer: bool,
+    counted: bool,
+    accepted: Option<AcceptedRecord>,
+) -> crate::ports::ControllerWrite {
+    let live = Arc::clone(control);
+    let control = Arc::clone(control);
+    let accepted = Mutex::new(accepted);
+    crate::ports::ControllerWrite {
+        authorize: Box::new(move |effect| {
+            let source = grant
+                .as_ref()
+                .map_or(InputSource::Desktop, |lease| InputSource::Peer(Some(lease)));
+            source
+                .with_access(id, authority.as_ref(), || {
+                    let controller = lock(&live.controller);
+                    if !controller.allows(source) {
+                        return false;
+                    }
+                    let commit = lock(&accepted).take();
+                    if commit.is_some_and(|commit| !commit()) {
+                        return false;
+                    }
+                    effect();
+                    true
+                })
+                .unwrap_or(false)
+        }),
+        admitted: Box::new(move || {
+            if counted {
+                control.inputs.fetch_add(1, Ordering::Relaxed);
+            }
+        }),
+        counted_at_enqueue: !peer,
     }
 }
 

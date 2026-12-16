@@ -1621,6 +1621,36 @@ async fn pending_first_write_rechecks_the_device_and_session_on_takeover() {
 }
 
 #[tokio::test]
+async fn peer_input_counts_for_chat_only_once_the_writer_accepts_it() {
+    for takeover in [true, false] {
+        let h = Harness::new(config());
+        let (id, chat, mut remote) = h.open_tracked(TerminalSize::default());
+        h.sessions.write_text(id, "Hello\r".into()).await.unwrap();
+        drop(remote.input.recv().await.unwrap());
+        chat.acknowledge();
+        assert!(chat.has_submission());
+        let rights = Arc::new(Connections::default());
+        h.sessions.set_device_authorizer(rights.clone()).unwrap();
+        lock(&rights.0).insert((11, id), DeviceAccess::MayTakeControl);
+        let (_, mut phone) = h.sessions.attach_authorized_device(11, id).unwrap();
+        phone.take_control().unwrap();
+        phone.write(b"queued\r".to_vec()).await.unwrap();
+        // Queued peer input changes nothing until the writer takes it.
+        assert!(chat.has_submission());
+        if takeover {
+            h.sessions.take_local_control(id).unwrap();
+        }
+        let written = remote.input.recv().await.unwrap().at_writer();
+        assert_eq!(written.is_some(), !takeover);
+        drop(written);
+        let pending = h.sessions.chat_pending_writes(id).unwrap();
+        // Input the writer discarded leaves the completed turn eligible.
+        assert_eq!(chat.has_submission(), takeover);
+        assert_eq!(chat.end_if(&pending, |_, claim| claim()), takeover);
+    }
+}
+
+#[tokio::test]
 async fn a_dropped_device_view_cannot_deliver_its_queued_resize() {
     let h = Harness::new(config());
     let (id, mut remote) = h.open_ok();
