@@ -227,7 +227,14 @@ impl Handoff<'_> {
             let key: AgentKeyView = serde_json::from_value(raw["key"].clone()).unwrap();
             let slot = agents.chats.slot(&key.try_into().unwrap()).unwrap();
             let mut writer = tail.try_clone().unwrap();
-            *slot.context.config.as_ref().unwrap().after_scan.lock().unwrap() = Some(Box::new(move || {
+            *slot
+                .context
+                .config
+                .as_ref()
+                .unwrap()
+                .after_scan
+                .lock()
+                .unwrap() = Some(Box::new(move || {
                 writer.write_all(b"{\"type\":\"progress\"}\n").unwrap();
             }));
         } else {

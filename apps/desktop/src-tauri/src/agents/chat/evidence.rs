@@ -376,7 +376,9 @@ mod linux {
         let Some(key) = project_key(&context.folder) else {
             return false;
         };
-        let Some(now) = Transcript::open(context.config.as_ref(), &key, &format!("{session}.jsonl")) else {
+        let Some(now) =
+            Transcript::open(context.config.as_ref(), &key, &format!("{session}.jsonl"))
+        else {
             return false;
         };
         let id = |f: &File| f.metadata().ok().map(|m| [m.dev(), m.ino()]);
@@ -527,7 +529,11 @@ mod linux {
                 self.invalid = true;
                 UNKNOWN
             })?;
-            if !self.source.still_current(context.config.as_ref(), key, name) || end.len() < size {
+            if !self
+                .source
+                .still_current(context.config.as_ref(), key, name)
+                || end.len() < size
+            {
                 self.invalid = true;
                 return Err(UNKNOWN);
             }
@@ -673,7 +679,9 @@ mod linux {
         }
         let index = cached.as_mut().ok_or(UNKNOWN)?;
         if index.session != session
-            || !index.source.still_current(context.config.as_ref(), &key, &name)
+            || !index
+                .source
+                .still_current(context.config.as_ref(), &key, &name)
             || !same(&index.source.file, file)
             || index.observed_size > size
             || index.invalid
@@ -747,8 +755,8 @@ mod linux {
             let project = projects.join("project");
             std::fs::create_dir_all(&project).unwrap();
             std::fs::write(project.join("session.jsonl"), b"saved").unwrap();
-            let held = Transcript::open(&config, "project", "session.jsonl").unwrap();
-            assert!(held.still_current(&config, "project", "session.jsonl"));
+            let held = Transcript::open(Some(&config), "project", "session.jsonl").unwrap();
+            assert!(held.still_current(Some(&config), "project", "session.jsonl"));
             if swap_projects {
                 let old = tmp.path().join("old-projects");
                 std::fs::rename(&projects, &old).unwrap();
@@ -765,7 +773,7 @@ mod linux {
                 &held.file,
                 &File::open(project.join("session.jsonl")).unwrap()
             ));
-            assert!(!held.still_current(&config, "project", "session.jsonl"));
+            assert!(!held.still_current(Some(&config), "project", "session.jsonl"));
         }
     }
 

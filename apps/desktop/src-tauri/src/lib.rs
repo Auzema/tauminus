@@ -1183,18 +1183,6 @@ fn manage_agents<R: tauri::Runtime>(
     );
 }
 
-fn manage_chat_trust<R: tauri::Runtime>(app: &tauri::App<R>) {
-    if app
-        .try_state::<Arc<dyn agents::chat::ChatTrust>>()
-        .is_none()
-    {
-        app.manage(
-            Arc::new(agents::chat::NativeChatTrust(app.handle().clone()))
-                as Arc<dyn agents::chat::ChatTrust>,
-        );
-    }
-}
-
 fn manage_clipboard_gate<R: tauri::Runtime>(app: &tauri::App<R>, sessions: Arc<SessionManager>) {
     let settings_book = match &*app.state::<settings::Settings>() {
         settings::Settings::Ready(book) => Some(Arc::clone(book)),

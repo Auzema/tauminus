@@ -144,7 +144,7 @@ enum Submission {
 
 impl Submission {
     async fn prepare(
-        context: &std::sync::Arc<Prepared>,
+        context: &Arc<Prepared>,
         conversation: &str,
         batch: Option<super::delivery::Request>,
         text: String,
@@ -157,7 +157,7 @@ impl Submission {
                 lease: None,
             });
         };
-        let target = std::sync::Arc::clone(context);
+        let target = Arc::clone(context);
         let session = conversation.to_owned();
         tokio::task::spawn_blocking(move || {
             match super::delivery::reconcile(&target, &session, request, sdk_writer)? {
@@ -188,7 +188,7 @@ pub(super) struct Peer {
 
 impl Peer {
     pub(super) fn start(
-        context: std::sync::Arc<Prepared>,
+        context: Arc<Prepared>,
         conversation: &str,
         generation: String,
         mut retired: watch::Receiver<()>,

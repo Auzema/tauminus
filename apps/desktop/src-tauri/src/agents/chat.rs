@@ -63,11 +63,7 @@ impl RawProof {
             let baseline = evidence::Baseline::capture(context, id);
             let input = Arc::new(tauminus_app::ChatInput::new(size));
             Some(Arc::new(Self {
-                stop: Some(stop::Stop::install(
-                    raw,
-                    Arc::clone(&input),
-                    id.to_owned(),
-                )?),
+                stop: Some(stop::Stop::install(raw, Arc::clone(&input), id.to_owned())?),
                 input,
                 baseline,
             }))
@@ -434,7 +430,11 @@ impl OpenCodeChat {
         self.completed = loaded.turn.subscribe();
         let events = self.events.clone();
         events
-            .send(ChatEvent::new(generation, EventKind::Restored, String::new()))
+            .send(ChatEvent::new(
+                generation,
+                EventKind::Restored,
+                String::new(),
+            ))
             .map_err(|_| refused("The chat event channel has closed."))?;
         Ok(
             loaded.start(generation.to_owned(), slot.live.clone(), move |event| {
@@ -990,9 +990,7 @@ fn raw_note_slot(
     session: SessionId,
     conversation: &str,
 ) -> Result<Option<Arc<Slot>>, CommandError> {
-    if row.launch_cli != Some(tauminus_domain::agent_launch::AgentCli::ClaudeCode)
-        || row.key.host != HostRef::Local
-    {
+    if row.launch_cli != Some(AgentCli::ClaudeCode) || row.key.host != HostRef::Local {
         return Ok(None);
     }
     // An enrolled PTY keeps this requirement across renderer reloads and
@@ -1336,7 +1334,6 @@ pub(crate) async fn agent_chat_resume_raw(
     let id = AgentRef::parse(&conversation)
         .map_err(|_| refused("The conversation reference is invalid."))?;
     let mut process = context.resume_shell(conversation, token.to_string());
-
     raw_stopped(&slot).await?;
     let finished = peer.as_ref().map(Peer::stop_for_raw);
     drop(view);
@@ -1363,8 +1360,11 @@ pub(crate) async fn agent_chat_resume_raw(
     #[cfg(target_os = "linux")]
     let restore = context.attach_resume_bridge(&mut process, opencode.as_ref())?;
     *peer = None;
-    let result = async {
-        slot.check_owner(&projects)?;
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(unused_mut, reason = "Only OpenCode restores Chat")
+    )]
+    let mut result = async {
         let proof = RawProof::install(&mut process, context, Some(&id), size);
         let stream = launch_resumed_raw(
             shells.inner().clone(),
@@ -1400,19 +1400,30 @@ pub(crate) async fn agent_chat_resume_raw(
     }
     .await;
     #[cfg(target_os = "linux")]
-    if let Err(mut error) = result {
-        if let Some(chat) = opencode
-            && slot.live.has_changed().is_ok()
-        {
-            match chat.restore(&slot, &projects, &generation).await {
-                Ok(restored) => *peer = Some(restored),
-                Err(failed) => {
-                    error.message.push_str(" Chat could not be restored. ");
-                    error.message.push_str(&failed.message);
-                }
-            }
-        }
-        return Err(error);
+    if let (Err(error), Some(chat)) = (&mut result, opencode) {
+        restore_chat(chat, &slot, &projects, &generation, peer, error).await;
     }
     result
+}
+
+/// A failed resume returns a live `OpenCode` conversation to Chat when it can.
+#[cfg(target_os = "linux")]
+async fn restore_chat(
+    chat: &mut OpenCodeChat,
+    slot: &Slot,
+    projects: &ProjectsState,
+    generation: &str,
+    peer: &mut Option<Peer>,
+    error: &mut CommandError,
+) {
+    if slot.live.has_changed().is_err() {
+        return;
+    }
+    match chat.restore(slot, projects, generation).await {
+        Ok(restored) => *peer = Some(restored),
+        Err(failed) => {
+            error.message.push_str(" Chat could not be restored. ");
+            error.message.push_str(&failed.message);
+        }
+    }
 }
