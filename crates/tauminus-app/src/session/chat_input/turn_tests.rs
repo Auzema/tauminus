@@ -19,6 +19,14 @@ fn record(input: &ChatInput, keys: &str) {
     assert!(input.record(&TerminalInput::Text(keys.into())));
 }
 
+// The CLI stays idle for QUEUE_SETTLE after the latest Stop.
+fn stay_idle(input: &ChatInput) {
+    let mut state = input.inner.lock().unwrap();
+    state.idle_since = state
+        .idle_since
+        .map(|since| since.checked_sub(QUEUE_SETTLE).unwrap());
+}
+
 #[test]
 fn the_reviewed_long_draft_leaves_no_submission() {
     for erase in ["\x7f", "\x08"] {
@@ -38,7 +46,7 @@ fn the_reviewed_long_draft_leaves_no_submission() {
 }
 
 #[test]
-fn a_guessed_enter_holds_notes_only_until_the_next_reported_turn() {
+fn a_guessed_enter_holds_notes_until_the_cli_stays_idle_after_a_stop() {
     // Six deletions clear 400 narrow glyphs, so this Enter submits nothing
     // if they take one cell, and 57 wide glyphs if they take two.
     let guess = format!("{}{}\x7f\r", "é".repeat(400), "\x15".repeat(6));
@@ -47,15 +55,17 @@ fn a_guessed_enter_holds_notes_only_until_the_next_reported_turn() {
     assert_eq!(input.state().unconfirmed(), 1);
     assert!(input.raw_turn().is_none());
     // The CLI reported no start: the Enter submitted nothing. The next
-    // ordinary turn settles the guess with its own start and Stop.
+    // turn's start may still be the guessed prompt's, with this one waiting.
     record(&input, "next\r");
-    assert!(input.raw_turn().is_none());
     input.prompt_started();
     assert!(input.raw_turn().is_none());
     input.acknowledge();
+    assert!(input.raw_turn().is_none());
+    // No start follows the Stop: nothing waits.
+    stay_idle(&input);
     assert!(input.raw_turn().is_some());
 
-    // Had the guessed Enter started a turn, its Stop reopens notes the same way.
+    // Had the guessed Enter started a turn, its Stop reopens notes at once.
     let input = pane();
     record(&input, &guess);
     input.prompt_started();
@@ -86,7 +96,7 @@ fn an_unpredicted_or_interrupted_turn_ends_at_the_next_stop() {
 }
 
 #[test]
-fn each_enter_during_a_turn_holds_notes_for_one_later_start() {
+fn each_enter_during_a_turn_waits_for_its_start_or_an_idle_cli() {
     let guess = format!("{}{}\x7f\r", "é".repeat(400), "\x15".repeat(6));
     let input = pane();
     record(&input, "a\r");
@@ -100,8 +110,10 @@ fn each_enter_during_a_turn_holds_notes_for_one_later_start() {
     input.acknowledge();
     // Either Enter may still wait behind the CLI.
     assert!(input.raw_turn().is_none());
-    // The next start settles it, and Enters typed while idle with it.
+    // An Enter typed after that Stop waits for a start of its own.
     record(&input, "c\r");
+    stay_idle(&input);
+    assert!(input.raw_turn().is_none());
     input.prompt_started();
     assert!(input.raw_turn().is_none());
     input.acknowledge();
@@ -122,8 +134,13 @@ fn a_prompt_queued_during_a_turn_keeps_notes_closed_until_its_own_stop() {
         input.raw_turn().is_none(),
         "the queued prompt is still waiting"
     );
+    // An Enter typed while its start report is on the way waits too.
+    record(&input, "late\r");
     input.prompt_started();
     assert!(input.raw_turn().is_none());
+    input.acknowledge();
+    assert!(input.raw_turn().is_none());
+    input.prompt_started();
     input.acknowledge();
     assert!(input.raw_turn().is_some());
 }
@@ -183,21 +200,18 @@ impl Editor {
 }
 
 // The CLI runs one turn at a time and starts queued prompts in order. Its
-// start report can arrive later than the Enter that started the turn.
+// start report can arrive later than the Enter that started the turn, and
+// later than any number of Enters after it.
 #[derive(Default)]
 struct Turns {
     running: bool,
     unreported: bool,
     queued: usize,
-    // Enters pressed during a turn, real or not, that no later start has
-    // settled. Each may be a queued prompt, so each holds notes for one start.
-    owed: usize,
 }
 
 impl Turns {
     fn report(&mut self, input: &ChatInput) {
         self.unreported = false;
-        self.owed = self.owed.saturating_sub(1);
         input.prompt_started();
     }
 }
@@ -240,12 +254,12 @@ fn edit(random: &mut Random) -> String {
 }
 
 // Random edits of mixed-width drafts, with turns that start when the CLI
-// reads a submission, start reports that arrive late, and Stops at random
-// later points. Send notes must stay closed while a submitted prompt is
-// unread, unreported, running or queued, including between a Stop and the
-// next queued start. A Stop that leaves the CLI idle must reopen notes once
-// later starts have settled every Enter pressed during a turn, whatever the
-// keystroke model guessed about Enters pressed while idle.
+// reads a submission, start reports that arrive after any later keys, and
+// Stops at random later points. Send notes must stay closed while a
+// submitted prompt is unread, unreported, running or queued, including
+// between a Stop and the next queued start. Once a Stop leaves the CLI idle
+// and no start follows, notes must reopen, whatever the keystroke model
+// guessed.
 #[test]
 fn random_mixed_width_edits_never_wedge_or_admit_notes_into_a_turn() {
     for seed in 1..=160_u64 {
@@ -259,9 +273,7 @@ fn random_mixed_width_edits_never_wedge_or_admit_notes_into_a_turn() {
         let mut log = Vec::new();
         for _ in 0..64 {
             let keys = edit(&mut random);
-            // A report on its way when another Enter is read is the one
-            // documented gap, so the report lands first here.
-            if turns.unreported && (keys.contains('\r') || random.below(2) == 0) {
+            if turns.unreported && random.below(3) == 0 {
                 turns.report(&input);
             }
             log.push(keys.clone());
@@ -269,9 +281,6 @@ fn random_mixed_width_edits_never_wedge_or_admit_notes_into_a_turn() {
             let mut submitted = false;
             for key in keys.chars() {
                 submitted |= editor.key(key);
-            }
-            if keys == "\r" && turns.running {
-                turns.owed += 1;
             }
             if submitted {
                 assert!(input.raw_turn().is_none(), "seed {seed}: unread {log:?}");
@@ -291,17 +300,15 @@ fn random_mixed_width_edits_never_wedge_or_admit_notes_into_a_turn() {
                     turns.unreported = true;
                 } else {
                     turns.running = false;
-                    if turns.owed == 0 {
-                        assert!(input.raw_turn().is_some(), "seed {seed}: wedged {log:?}");
-                    }
+                    stay_idle(&input);
+                    assert!(input.raw_turn().is_some(), "seed {seed}: wedged {log:?}");
                 }
             }
             if input.raw_turn().is_some() {
                 assert!(!turns.running, "seed {seed}: notes during a turn {log:?}");
             }
         }
-        // Finish the turns, then ordinary prompts until every Enter pressed
-        // during a turn is settled: the CLI is idle again.
+        // Finish the turns: the CLI is idle again.
         while turns.running {
             if turns.unreported {
                 turns.report(&input);
@@ -309,17 +316,19 @@ fn random_mixed_width_edits_never_wedge_or_admit_notes_into_a_turn() {
             input.acknowledge();
             turns.running = turns.queued > 0;
             if turns.running {
+                assert!(input.raw_turn().is_none(), "seed {seed}: gap {log:?}");
                 turns.queued -= 1;
                 turns.unreported = true;
             }
         }
-        for _ in 0..=turns.owed {
-            record(&input, "x\r");
-            editor.key('x');
-            assert!(editor.key('\r'));
-            turns.report(&input);
-            input.acknowledge();
-        }
+        stay_idle(&input);
+        // Enters after the last Stop that submitted nothing wait for a turn.
+        record(&input, "x\r");
+        editor.key('x');
+        assert!(editor.key('\r'));
+        turns.report(&input);
+        input.acknowledge();
+        stay_idle(&input);
         assert!(input.raw_turn().is_some(), "seed {seed}: wedged {log:?}");
     }
 }

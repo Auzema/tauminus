@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 use tauminus_domain::TerminalSize;
 
 mod raw_draft;
@@ -24,6 +25,13 @@ impl std::fmt::Debug for SubmittedPrompt {
 }
 
 pub const CHAT_TURN_LIMIT: usize = 32;
+
+/// How long the CLI may stay idle after a Stop before an Enter recorded
+/// earlier counts as having submitted nothing. The CLI reads input while a
+/// turn runs and starts a waiting prompt as soon as the turn stops. The start
+/// hook runs before that prompt's turn and is killed after its 3 s timeout.
+/// ADR 0037 measured p95 174 ms from Enter to the hook's start.
+pub const QUEUE_SETTLE: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 enum Phase {
@@ -61,12 +69,14 @@ struct Input {
     turns: Vec<SubmittedPrompt>,
     // Raw note delivery follows completed turns even when editing makes Chat handoff ambiguous.
     raw_epoch: u64,
-    // The CLI reports when each turn starts and stops. Keystrokes only bridge
-    // the gap until it reports a start: Enters that may have submitted while
-    // no turn was reported running, and Enters that may wait behind a turn.
-    idle_enters: u64,
-    queued_enters: u64,
+    // The CLI reports when each turn starts and stops. Every Enter that may
+    // have submitted holds notes until a start accounts for it: those
+    // recorded before the latest Stop, and those recorded since.
+    stopped_enters: u64,
+    recent_enters: u64,
     running: bool,
+    // When the latest Stop left no turn reported running.
+    idle_since: Option<Instant>,
     raw_draft: RawDraft,
     raw_keys: vte::Parser,
     pending_paste: Option<(PasteDelivery, RawDraft)>,
@@ -115,7 +125,32 @@ impl Input {
     }
 
     fn unconfirmed(&self) -> u64 {
-        self.idle_enters.saturating_add(self.queued_enters)
+        self.stopped_enters.saturating_add(self.recent_enters)
+    }
+
+    // A prompt waiting at a Stop reports its start within QUEUE_SETTLE. With
+    // no start by then, the Enters recorded before that Stop submitted
+    // nothing the CLI still has to start: no prompt, a command the CLI runs
+    // without a turn, or prompts it merged into one.
+    fn settle_queue(&mut self, now: Instant) {
+        if !self.running
+            && self
+                .idle_since
+                .is_some_and(|since| now.saturating_duration_since(since) >= QUEUE_SETTLE)
+        {
+            self.stopped_enters = 0;
+            self.idle_since = None;
+        }
+    }
+
+    // The oldest Enter that may have submitted is the one a start or an
+    // unreported turn's Stop accounts for.
+    fn account_for_one(&mut self) {
+        if let Some(stopped) = self.stopped_enters.checked_sub(1) {
+            self.stopped_enters = stopped;
+        } else {
+            self.recent_enters = self.recent_enters.saturating_sub(1);
+        }
     }
 
     // A Stop counts toward a Chat handoff whichever turn it ends.
@@ -158,6 +193,7 @@ impl ChatInput {
     fn state(&self) -> MutexGuard<'_, Input> {
         let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         state.settle_paste(false);
+        state.settle_queue(Instant::now());
         state
     }
 
@@ -289,11 +325,7 @@ impl ChatInput {
             } = &mut *state;
             let submissions = raw_draft.keys(raw_keys, data);
             state.raw_epoch = state.raw_epoch.saturating_add(submissions);
-            if state.running {
-                state.queued_enters = state.queued_enters.saturating_add(submissions);
-            } else {
-                state.idle_enters = state.idle_enters.saturating_add(submissions);
-            }
+            state.recent_enters = state.recent_enters.saturating_add(submissions);
         }
         for &byte in data {
             if matches!(state.phase, Phase::Ambiguous) {
@@ -331,35 +363,30 @@ impl ChatInput {
     }
 
     /// The CLI reports that a submitted prompt starts a turn. It reads input in
-    /// order and runs one turn at a time, so a prompt that waited behind a turn
-    /// starts first, and an idle CLI starts a submitted prompt at once. So this
-    /// turn is the oldest waiting prompt or one Enter recorded while no turn
-    /// ran, and no other such Enter can still submit: it submitted nothing, or
-    /// was read while this report was on its way and waits behind this turn
-    /// without coverage. An Enter recorded during a turn may wait for a later
-    /// start, so each start settles one of those.
+    /// order and runs one turn at a time, so this turn is for the oldest Enter
+    /// that may have submitted. Any later Enter may still wait behind it, so
+    /// each needs a start of its own.
     pub fn prompt_started(&self) {
         let mut s = self.state();
         s.raw_epoch = s.raw_epoch.saturating_add(1);
         s.running = true;
-        s.queued_enters = s.queued_enters.saturating_sub(1);
-        s.idle_enters = 0;
+        s.idle_since = None;
+        s.account_for_one();
     }
 
     /// Account for one distinct launch-scoped Stop that ends the latest turn.
-    /// The CLI is then idle unless a prompt waits behind that turn. Without a
-    /// reported start, the Stop settles one Enter.
+    /// Without a reported start, the Stop also accounts for one Enter. The CLI
+    /// then starts any prompt that waits, or stays idle.
     pub fn acknowledge(&self) {
         let mut s = self.state();
         s.stopped();
         if !s.running {
-            if let Some(queued) = s.queued_enters.checked_sub(1) {
-                s.queued_enters = queued;
-            } else {
-                s.idle_enters = s.idle_enters.saturating_sub(1);
-            }
+            s.account_for_one();
         }
         s.running = false;
+        s.stopped_enters = s.stopped_enters.saturating_add(s.recent_enters);
+        s.recent_enters = 0;
+        s.idle_since = Some(Instant::now());
     }
 
     /// A distinct Stop for a turn that started before the latest one. It says
@@ -661,6 +688,38 @@ mod tests {
             input.acknowledge();
             assert!(input.raw_turn().is_some());
         }
+    }
+
+    #[test]
+    fn each_prompt_submitted_before_the_first_start_needs_its_own_turn() {
+        let input = ChatInput::new(TerminalSize::new(120, 38).unwrap());
+        let record = |text: &str| assert!(input.record(&TerminalInput::Text(text.into())));
+        record("verified\r");
+        input.prompt_started();
+        input.acknowledge();
+        let prior = input.raw_turn().unwrap();
+        // Ctrl+U leaves the first row of 116 glyphs, so both Enters submit.
+        record(&"x".repeat(117));
+        record("\x15\r");
+        record("second\r");
+        // The first start is reported only after the second Enter.
+        input.prompt_started();
+        assert!(input.raw_turn().is_none());
+        input.acknowledge();
+        assert!(input.raw_turn().is_none(), "the second prompt still waits");
+        assert!(input.with_raw_turn(prior, || ()).is_none());
+        input.prompt_started();
+        assert!(input.raw_turn().is_none());
+        input.acknowledge();
+        let lease = input.raw_turn().unwrap();
+        assert_ne!(lease, prior);
+        assert_eq!(input.with_raw_turn(lease, || ()), Some(()));
+        let revision = input.state().revision;
+        let (_, complete) = queue_paste(&input);
+        complete(true);
+        assert_eq!(input.state().revision, revision + 1);
+        assert_eq!(input.state().unconfirmed(), 0);
+        assert_eq!(input.raw_turn(), Some(lease));
     }
 
     #[test]
