@@ -25,14 +25,15 @@ async function connect(page: Page, name: string) {
   await expect(app.focusedScreen).toContainText("Welcome to prompt.test");
 }
 
-test.beforeEach(async ({ page }) => {
+async function openTerminal(page: Page) {
   await page.goto("/");
   await expect(screenOf(page, 0)).toContainText("$");
-});
+}
 
 test("typing in one pane of a broadcast reaches the others, and Ctrl+C at once", async ({
   page,
 }) => {
+  await openTerminal(page);
   await palette(page, "Split pane right");
   await expect(panes(page)).toHaveCount(2);
   await expect(screenOf(page, 1)).toContainText("$");
@@ -59,7 +60,10 @@ test("typing in one pane of a broadcast reaches the others, and Ctrl+C at once",
 });
 
 test("authentication input stays local when both broadcast panes ask for it", async ({ page }) => {
-  await frame(page).sidebarAction("Vault");
+  await page.clock.install();
+  await openTerminal(page);
+  const app = frame(page);
+  await app.sidebarAction("Vault");
   const vault = dialogs(page).vault;
   await vault.getByLabel("Master password").fill("broadcast test vault");
   await vault.getByLabel("Repeat it").fill("broadcast test vault");
@@ -76,6 +80,7 @@ test("authentication input stays local when both broadcast panes ask for it", as
     [0, 1].map((index) => expect(screenOf(page, index)).toContainText("password for me:")),
   );
 
+  await expect(app.inputOf(app.panes.nth(1))).toBeFocused();
   await page.keyboard.type("hunter2");
   await page.keyboard.press("Enter");
   await expect(screenOf(page, 1)).toContainText("sudo: ok");
@@ -85,10 +90,15 @@ test("authentication input stays local when both broadcast panes ask for it", as
   await expect(screenOf(page, 0)).not.toContainText("sudo: ok");
 
   await panes(page).nth(0).locator(".xterm-screen").click();
+  await expect(app.inputOf(app.panes.nth(0))).toBeFocused();
   await page.keyboard.type("another-test-password");
   await page.keyboard.press("Enter");
   await expect(screenOf(page, 0)).toContainText("sudo: ok");
 
+  // The password prompt keeps the next 500 ms of type-ahead local, even after sudo succeeds.
+  await page.clock.runFor(500);
+  await expect(screenOf(page, 1)).not.toContainText("another-test-password");
+  await expect(app.inputOf(app.panes.nth(0))).toBeFocused();
   await page.keyboard.type("echo after");
   await expect(screenOf(page, 0)).toContainText("echo after");
   await page.keyboard.press("Enter");
@@ -119,6 +129,7 @@ test("authentication input stays local when both broadcast panes ask for it", as
 });
 
 test("a snippet runs on several saved hosts, one pane each", async ({ page }) => {
+  await openTerminal(page);
   const app = frame(page);
   await connect(page, "web1");
   await connect(page, "web2");
