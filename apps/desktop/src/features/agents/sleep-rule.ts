@@ -26,7 +26,7 @@ export interface SleepCandidate {
 }
 
 /** Why a pane stays awake. */
-export type SleepRefusal =
+type SleepRefusal =
   | "notPlainAgent"
   | "notRunning"
   | "notResumable"

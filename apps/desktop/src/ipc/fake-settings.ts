@@ -591,7 +591,7 @@ const STORAGE_KEY = "e2e.tauminus.settings";
 /** The backend's `STORED_ON_HOST`: a host's own value lives on that host. */
 const STORED_ON_HOST: ReadonlySet<string> = new Set(["agents.defaultRuntime"]);
 
-export interface FakeSettingsOptions {
+interface FakeSettingsOptions {
   /** Whether no connection to `host` is open, so a setting stored on it cannot change. */
   readonly offline?: (host: string) => boolean;
 }

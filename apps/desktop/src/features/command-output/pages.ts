@@ -48,7 +48,7 @@ const MOVES_ALONG = new Set([0x43, 0x47, 0x60, 0x61, 0x48, 0x66, 0x49, 0x75]);
 /** Larger parameters change nothing the count needs. */
 const MAX_PARAM = 1_000_000_000;
 
-export interface Part {
+interface Part {
   /** The width output is drawn at in the part; unset before the first size. */
   cols: number | undefined;
   /** In order, as the file has them. */

@@ -64,7 +64,7 @@ function readLines(buffer: IndexBuffer, top: number): IndexedLine[] {
 }
 
 /** A match, and whether the search came round past the part's end to reach it. */
-export type Found = { readonly hit: FindHit; readonly wrapped: boolean } | undefined;
+type Found = { readonly hit: FindHit; readonly wrapped: boolean } | undefined;
 
 /** How long a search may take before the worker is let go of, in ms. */
 const DEADLINE_MS = 5000;
