@@ -12,6 +12,40 @@ struct Fixture {
     calls: Mutex<Vec<ExecRequest>>,
 }
 
+#[test]
+fn astra_is_offered_only_when_the_selected_host_reports_both_options_on_that_model() {
+    let item = json!({"model": ASTRA_MODEL,
+        "supportedReasoningEfforts":[{"reasoningEffort":"persistent"}],
+        "serviceTiers":[{"id":"priority","name":"Fast"}]});
+    let reports = |data: Value| {
+        let mut info = Info::new("codex");
+        info.codex(&output(
+            0,
+            &json!({"id":2,"result":{"data":data}}).to_string(),
+            "",
+        ));
+        info.astra_persistent_fast
+    };
+    assert!(reports(json!([item])));
+    for (key, value) in [
+        ("model", json!("unrelated")),
+        ("hidden", json!(true)),
+        (
+            "supportedReasoningEfforts",
+            json!([{"reasoningEffort":"high"}]),
+        ),
+        ("serviceTiers", json!([{"id":"standard"}])),
+    ] {
+        let mut changed = item.clone();
+        changed[key] = value;
+        assert!(!reports(json!([changed])));
+    }
+    assert!(!reports(json!([
+        {"model":ASTRA_MODEL,"supportedReasoningEfforts":item["supportedReasoningEfforts"]},
+        {"model":"unrelated","serviceTiers":item["serviceTiers"]}
+    ])));
+}
+
 fn output(code: i32, stdout: &str, stderr: &str) -> ExecOutput {
     ExecOutput {
         code: Some(code),

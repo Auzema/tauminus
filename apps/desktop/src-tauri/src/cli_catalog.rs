@@ -129,12 +129,14 @@ async fn respond(state: &PreflightState, input: &str, check: bool) -> Result<Str
     .await
 }
 
+pub(crate) const ASTRA_MODEL: &str = "gpt-6.3-astra-gservices";
+
 /// Worker selection never asks for account details, usage, or a test completion.
 pub(crate) async fn worker_models(
     state: &PreflightState,
     host_id: Option<String>,
     command: &str,
-) -> Result<Vec<String>, CommandError> {
+) -> Result<(Vec<String>, bool), CommandError> {
     if !matches!(command, "agy" | "opencode" | "codex") {
         return Err(invalid());
     }
@@ -146,7 +148,8 @@ pub(crate) async fn worker_models(
         provider: None,
     };
     with_cli(state, request.host()?, &request, async |cli| {
-        Ok(cli.catalog().await?.models)
+        let info = cli.catalog().await?;
+        Ok((info.models, info.astra_persistent_fast))
     })
     .await
 }

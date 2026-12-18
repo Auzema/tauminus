@@ -5,7 +5,7 @@ import "@/app/styles.css";
 
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { render } from "vitest-browser-react";
+import { cleanup, render } from "vitest-browser-react";
 import { Workbench } from "@/app/workbench.ts";
 import { FakeAgents } from "@/ipc/fake-agents.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -14,6 +14,7 @@ import { fakeProjects } from "@/ipc/fake-projects.ts";
 import { fakeSessions } from "@/ipc/fake.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import {
+  deleteOrchestraWorker,
   listOrchestras,
   sendOrchestra,
   startOrchestra,
@@ -33,6 +34,7 @@ import Orchestration from "./Orchestration.tsx";
 import { guideKey, rolesKey } from "./plan.ts";
 
 vi.mock("@/ipc/orchestra.ts", () => ({
+  deleteOrchestraWorker: vi.fn<typeof deleteOrchestraWorker>(),
   listOrchestras: vi.fn<typeof listOrchestras>(),
   startOrchestra: vi.fn<typeof startOrchestra>(),
   stopOrchestra: vi.fn<typeof stopOrchestra>(),
@@ -57,7 +59,8 @@ async function pick(name: string, value: string) {
 let shell: Workbench;
 const endpointKey = (host: string | null) =>
   "tauminus.orchestration.opencode.v1." + JSON.stringify(host);
-afterEach(() => {
+afterEach(async () => {
+  await cleanup();
   shell?.dispose();
   sessionStorage.removeItem(guideKey);
   sessionStorage.removeItem(rolesKey);
@@ -144,15 +147,19 @@ it("opens Runs and teaches delegation from a tab without a manual setup screen",
     expect(region("Worker 1 setup").elements()).toHaveLength(0);
   };
   await expect.element(page.getByText("No runs yet")).toBeVisible();
+  await expect.element(page.getByText(/Enabled workers start automatically/u)).toBeVisible();
   expect(guide.element().textContent).toContain("New tab");
   expectNoSetup();
   await click("Skip");
   await click("Guide");
   await click("Next");
   await expect.element(region("CLIs and accounts")).toBeVisible();
+  expect(guide.element().textContent).toContain("Each CLI still enforces its own permissions");
   expectNoSetup();
   await click("Next");
   expect(guide.element().textContent).toContain("three Gemini workers");
+  expect(guide.element().textContent).toContain("TAUMINUS_WORKER");
+  expect(guide.element().textContent).not.toContain("Approve the proposed workers");
   await expect.element(page.getByText("No runs yet")).toBeVisible();
   await click("Finish");
   expectNoSetup();
@@ -187,6 +194,7 @@ it("separates inventory, account, catalog and paid checks and remembers host rol
     usage: "24 of 100",
     balance: null,
     models: ["alpha", "beta"],
+    astraPersistentFast: true,
     note: "Sample models only.",
     canCheck: true,
   });
@@ -216,6 +224,7 @@ it("separates inventory, account, catalog and paid checks and remembers host rol
   await expect.element(page.getByText("24 of 100")).toBeVisible();
   await expect.element(page.getByText("demo@example.com")).toBeVisible();
   expect(region("Codex details").element().textContent).not.toContain("Balance");
+  await expect.element(page.getByText("astra-persistent-fast")).toBeVisible();
   expect(page.getByText("Not reported").elements()).toHaveLength(0);
   await pick("Reported models", "beta");
   await expect.element(field("Model to check")).toHaveValue("beta");
@@ -451,6 +460,7 @@ it("does not infer Codex sign-in from models or notify other views of a failed r
   const panel = region("Codex details");
   await expect.element(panel.getByText(/did not report a sign-in status/u)).toBeVisible();
   expect(panel.element().querySelector("dl")).toBeNull();
+  expect(panel.element().textContent).not.toContain("astra-persistent-fast");
   expect(panel.element().textContent).not.toMatch(/Signed in|Signed out|Not reported/u);
   const listener = vi.fn<() => void>();
   window.addEventListener("tauminus-roles-changed", listener);
@@ -522,7 +532,7 @@ it("scans a connected SSH host without setting up workers or sending API request
   expect(startOrchestra).not.toHaveBeenCalled();
 });
 
-it("follows a tab's worker results, stops only its target and sends a follow-up", async () => {
+it("shows plain output without a terminal, stops only its target and sends a fresh follow-up", async () => {
   const { project, site, remote } = await setup({ scan: true });
   const member = {
     cli: "codex",
@@ -543,8 +553,8 @@ it("follows a tab's worker results, stops only its target and sends a follow-up"
   await click("Refresh");
   await click(/^Worker 2 /u);
   expect(startOrchestra).not.toHaveBeenCalled();
-  expect(region("Agent results").element().textContent).toContain("Build");
-  await expect.poll(() => region("Agent results").element().textContent).toContain("Review CSS");
+  expect(region("Agent details").element().textContent).toContain("Build");
+  await expect.poll(() => region("Agent details").element().textContent).toContain("Review CSS");
   await userEvent.fill(field("Message to Worker 2"), "Explain this");
   await expect.element(button("Send")).toHaveAttribute("aria-disabled", "true");
   const stopped = { ...run.workers[1]!, phase: "stopped" as const };
@@ -553,6 +563,7 @@ it("follows a tab's worker results, stops only its target and sends a follow-up"
   await expect.poll(() => button(/^Worker 2 /u).element().textContent).toContain("Stopped");
   expect(stopOrchestra).toHaveBeenCalledExactlyOnceWith("batch", "w1");
   await expect.poll(() => button(/^Worker 1 /u).element().textContent).toContain("Running");
+  expect(button("Delete worker").elements()).toHaveLength(0);
   vi.mocked(listOrchestras).mockResolvedValue([
     {
       ...run,
@@ -564,29 +575,31 @@ it("follows a tab's worker results, stops only its target and sends a follow-up"
     },
   ]);
   await click("Refresh");
-  await click("Compare results");
+  await click(/^Parent /u);
   await expect
-    .poll(() => region("Parent comparison").element().textContent)
-    .toContain("Parent summary");
+    .element(region("Agent details").getByText("Parent summary", { exact: true }))
+    .toBeVisible();
+  expect(button("Delete worker").elements()).toHaveLength(0);
+  await click(/^Worker 1 /u);
   await expect
-    .poll(() => region("Worker 1 comparison").element().textContent)
-    .toContain("Styles updated");
-  await click("Diff");
-  await expect.poll(() => region("Worker 1 comparison").element().textContent).toContain("+new");
-  await expect
-    .poll(() => region("Worker 2 comparison").element().textContent)
-    .toContain("No diff reported");
-  await click("Back to agent");
+    .element(region("Agent details").getByText("Styles updated", { exact: true }))
+    .toBeVisible();
+  expect(region("Agent details").element().textContent).not.toContain("+new");
+  expect(button(/^(History|Result|Diff|Terminal|Compare results)$/u).elements()).toHaveLength(0);
+  await click(/^Worker 2 /u);
   await expect.element(field("Message to Worker 2")).toHaveValue("Explain this");
-  await click("Send");
-  expect(sendOrchestra).toHaveBeenCalledExactlyOnceWith("batch", "w1", "Explain this");
   await expect
-    .poll(() => region("Agent results").element().textContent)
+    .element(field("Message to Worker 2"))
+    .toHaveAccessibleDescription("Starts with fresh context.");
+  await click("Send");
+  expect(sendOrchestra).toHaveBeenCalledExactlyOnceWith("batch", "w1", "Explain this", false);
+  await expect
+    .poll(() => region("Agent details").element().textContent)
     .toContain("Message sent to Worker 2.");
   await expect.element(field("Message to Worker 2")).toHaveValue("");
 });
 
-it("opens the selected worker's results by run and node without starting a new job", async () => {
+it("opens the selected worker by run and node without starting a new job", async () => {
   const { view, project, close } = await setup({ scan: true });
   await view.unmount();
   const member = {
@@ -606,7 +619,155 @@ it("opens the selected worker's results by run and node without starting a new j
   await render(
     <Orchestration shell={shell} project={project} selection={selected} onClose={close} />,
   );
-  await expect.poll(() => region("Agent results").element().textContent).toContain("sample/coder");
+  await expect.poll(() => region("Agent details").element().textContent).toContain("sample/coder");
   expect(startOrchestra).not.toHaveBeenCalled();
   expect(inspectCli).not.toHaveBeenCalled();
+});
+
+function finishedRun(...ids: string[]): OrchestraRun {
+  const target = { cli: "codex", projectId: "site", hostId: null, model: "", fallbackModels: [] };
+  const completed = (id: string): OrchestraNode => ({
+    ...node(target, id),
+    phase: "completed",
+    output: "Plain output",
+  });
+  return {
+    id: "finished",
+    prompt: "Review changes",
+    parent: completed("parent"),
+    workers: ids.map(completed),
+  };
+}
+
+function updateRuns(...runs: OrchestraRun[]) {
+  vi.mocked(listOrchestras).mockResolvedValue(runs);
+  window.dispatchEvent(new Event("tauminus-runs-changed"));
+}
+
+it("includes previous text only for the chosen follow-up and keeps a failed send editable", async () => {
+  await setup();
+  updateRuns(finishedRun("worker-3", "worker-9"));
+  const context = page.getByRole("checkbox", { name: "Include previous task and reply" });
+  await click(/^Worker 9 /u);
+  const message = field("Message to Worker 9");
+  await userEvent.fill(message, "  Check the patch  ");
+  await expect.element(context).not.toBeChecked();
+  await context.click();
+  await expect.element(context).toBeChecked();
+  await click(/^Worker 3 /u);
+  await expect.element(context).not.toBeChecked();
+  await click(/^Worker 9 /u);
+  await expect.element(context).not.toBeChecked();
+  await expect.element(message).toHaveValue("  Check the patch  ");
+  await context.click();
+  vi.mocked(sendOrchestra).mockRejectedValueOnce(new Error("Follow-up declined."));
+  await click("Send");
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Follow-up declined.");
+  await expect.element(message).toHaveValue("  Check the patch  ");
+  await expect.element(context).toBeChecked();
+  expect(sendOrchestra).toHaveBeenCalledExactlyOnceWith(
+    "finished",
+    "worker-9",
+    "Check the patch",
+    true,
+  );
+  await click("Send");
+  await expect.element(message).toHaveValue("");
+  await expect.element(context).not.toBeChecked();
+  await userEvent.fill(message, "Again");
+  await click("Send");
+  expect(sendOrchestra).toHaveBeenLastCalledWith("finished", "worker-9", "Again", false);
+});
+
+it("keeps worker IDs stable across deletes and returns to the parent, then the empty list", async () => {
+  await setup();
+  const run = finishedRun("worker-6", "worker-7", "worker-8");
+  updateRuns(run);
+  await click(/^Worker 7 /u);
+  await userEvent.fill(field("Message to Worker 7"), "Draft for seven");
+  const remaining = { ...run, workers: run.workers.slice(1) };
+  updateRuns(remaining);
+  await expect.element(button(/^Worker 6 /u)).not.toBeInTheDocument();
+  await expect.element(button(/^Worker 7 /u)).toHaveAttribute("aria-current", "true");
+  await expect.element(field("Message to Worker 7")).toHaveValue("Draft for seven");
+  vi.mocked(deleteOrchestraWorker).mockRejectedValueOnce(new Error("Run is busy."));
+  await click("Delete worker");
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Run is busy.");
+  await expect.element(field("Message to Worker 7")).toHaveValue("Draft for seven");
+  expect(deleteOrchestraWorker).toHaveBeenCalledExactlyOnceWith(run.id, "worker-7");
+  vi.mocked(listOrchestras).mockResolvedValue([{ ...run, workers: [run.workers[2]!] }]);
+  await click("Delete worker");
+  await expect.element(button(/^Parent /u)).toHaveAttribute("aria-current", "true");
+  await expect.element(button(/^Parent /u)).toHaveFocus();
+  expect(button(/^Worker 7 /u).elements()).toHaveLength(0);
+  expect(button("Delete worker").elements()).toHaveLength(0);
+  await click(/^Worker 8 /u);
+  await expect.element(field("Message to Worker 8")).toHaveValue("");
+  vi.mocked(listOrchestras).mockResolvedValue([]);
+  await click("Delete worker");
+  await expect.element(page.getByText("No runs yet")).toBeVisible();
+  await expect.element(button("Refresh")).toHaveFocus();
+  expect(deleteOrchestraWorker).toHaveBeenLastCalledWith(run.id, "worker-8");
+  expect(stopOrchestra).not.toHaveBeenCalled();
+  expect(region("Agent details").elements()).toHaveLength(0);
+});
+
+it("follows external idle-list updates without changing the selected run or adopting a replacement worker", async () => {
+  await setup();
+  const original = finishedRun("worker-12");
+  updateRuns(original);
+  await click(/^Worker 12 /u);
+  const newer = { ...finishedRun("worker-12"), id: "new", prompt: "Another job" };
+  updateRuns(newer, {
+    ...original,
+    workers: [{ ...original.workers[0]!, output: "Original worker" }],
+  });
+  await expect
+    .element(region("Agent details").getByText("Original worker", { exact: true }))
+    .toBeVisible();
+  await expect.element(button(/^Worker 12 /u)).toHaveAttribute("aria-current", "true");
+  updateRuns(newer);
+  await expect.element(button(/^Parent /u)).toHaveAttribute("aria-current", "true");
+  await expect
+    .element(region("Agent details").getByText("Another job", { exact: true }))
+    .toBeVisible();
+  expect(deleteOrchestraWorker).not.toHaveBeenCalled();
+});
+
+it("keeps a pending delete tied to its original worker when the selection moves", async () => {
+  await setup();
+  const run = finishedRun("worker-5", "worker-8");
+  updateRuns(run);
+  await click(/^Worker 5 /u);
+  let complete!: () => void;
+  vi.mocked(deleteOrchestraWorker).mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      complete = resolve;
+    }),
+  );
+  await click("Delete worker");
+  await expect.element(button("Delete worker")).toHaveAttribute("aria-busy", "true");
+  await click(/^Worker 8 /u);
+  await expect.element(button("Delete worker")).toHaveAttribute("aria-disabled", "true");
+  await expect.element(button("Delete worker")).not.toHaveAttribute("aria-busy");
+  vi.mocked(listOrchestras).mockResolvedValue([{ ...run, workers: run.workers.slice(1) }]);
+  complete();
+  await expect.element(button(/^Worker 5 /u)).not.toBeInTheDocument();
+  await expect.element(button(/^Worker 8 /u)).toHaveAttribute("aria-current", "true");
+  expect(deleteOrchestraWorker).toHaveBeenCalledExactlyOnceWith(run.id, "worker-5");
+});
+
+it("pauses idle list refreshes while hidden and picks up external removal on return", async () => {
+  await setup();
+  updateRuns(finishedRun("worker-21"));
+  await click(/^Worker 21 /u);
+  using hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  const reads = vi.mocked(listOrchestras).mock.calls.length;
+  updateRuns();
+  expect(listOrchestras).toHaveBeenCalledTimes(reads);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await expect.element(page.getByText("No runs yet")).toBeVisible();
+  expect(listOrchestras).toHaveBeenCalledTimes(reads + 1);
 });

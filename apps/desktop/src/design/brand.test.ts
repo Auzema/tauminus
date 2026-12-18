@@ -50,6 +50,7 @@ describe("agentMark", () => {
     ["Claude Code", "/logos/claude.svg"],
     ["Codex", "/logos/codex.svg"],
     ["OpenCode", "/logos/opencode.svg"],
+    ["Antigravity", "/logos/antigravity.svg"],
     ["Hermes", "/logos/hermes.svg"],
     ["oh-my-pi", "/logos/omp.svg"],
     ["Pi", "/logos/pi.svg"],
@@ -58,12 +59,32 @@ describe("agentMark", () => {
     expect(agentMark(agent)?.src).toBe(src);
   });
 
-  test.each([undefined, "Gemini CLI", "Custom", "Agent", "claude-code", "toString", "__proto__"])(
-    "%j has none: the caller's fallback shows",
-    (agent) => {
-      expect(agentMark(agent)).toBeUndefined();
-    },
-  );
+  test.each([
+    "agy",
+    "agy.exe",
+    "antigravity",
+    "C:\\Program Files\\Antigravity\\AGY.EXE",
+    "/usr/local/bin/agy",
+    " antigravity.exe ",
+  ])("%s uses the Antigravity mark", (agent) => {
+    expect(agentMark(agent)).toBe(agentMark("Antigravity"));
+  });
+
+  test.each([
+    undefined,
+    "Gemini CLI",
+    "Custom",
+    "Agent",
+    "claude-code",
+    "toString",
+    "__proto__",
+    "not-agy.exe",
+    "antigravity-helper",
+    "agy.exe.old",
+    "/opt/agy/other",
+  ])("%j has none: the caller's fallback shows", (agent) => {
+    expect(agentMark(agent)).toBeUndefined();
+  });
 });
 
 describe("forgeMark", () => {
@@ -85,15 +106,22 @@ describe("forgeMark", () => {
 describe("the vendored files", () => {
   const marks: Mark[] = [
     ...["Windows", "macOS", "Ubuntu", "Debian", "Alpine", "Raspberry Pi"].map((os) => osMark(os)),
-    ...["Claude Code", "Codex", "OpenCode", "Hermes", "oh-my-pi", "Pi", "Cursor"].map((agent) =>
-      agentMark(agent),
-    ),
+    ...[
+      "Claude Code",
+      "Codex",
+      "OpenCode",
+      "Antigravity",
+      "Hermes",
+      "oh-my-pi",
+      "Pi",
+      "Cursor",
+    ].map((agent) => agentMark(agent)),
     ...(["github", "gitlab", "bitbucket"] as const).map((forge) => forgeMark(forge)),
     shellMark("pwsh"),
   ].filter((mark) => mark !== undefined);
 
   test("every mark is a bundled SVG, never a URL", () => {
-    expect(marks).toHaveLength(17);
+    expect(marks).toHaveLength(18);
     for (const mark of marks) {
       expect(mark.src).toMatch(/^\/logos\/[a-z]+\.svg$/u);
       expect(existsSync(join(desktop, "public", mark.src))).toBe(true);

@@ -14,12 +14,13 @@ SmartScreen warning. If you cannot establish the file's origin, stop.
 
 ## Delegate from an open tab
 
-Scan CLIs on This computer. Open a new Claude Code tab with the launcher.
-Home works for local delegation. Ask Claude to read the Tauminus worker docs
-and split a review among three Gemini workers. Claude can use the bundled
-helper to look up Gemini model IDs through Antigravity, assign tasks and wait
-for the replies. You review one batch before launch. Open Agents to see the
-run and select a worker for its events, folder, branch and result.
+Open a Claude Code tab from the launcher on **This computer**. Home works
+for local delegation. Try “Split this review among three Gemini workers
+and summarize their findings.” Claude can use the Studio helper to look up
+models through Antigravity, assign tasks and wait for replies. An enabled
+parent can start built-in workers and follow up from the same tab without
+another Studio dialog. Each CLI can still ask you to approve actions.
+If a CLI is missing, use **Scan CLIs** on the intended host.
 
 For remote work, connect each SSH host, scan it, and add its project. Ask
 Claude to name the host and project in each assignment. Only existing live
@@ -37,17 +38,27 @@ agent in a different tab has its own list. A new batch opens the tree and
 the last worker finishing folds it. Open the parent again to review replies.
 Use the session menu to focus the parent terminal.
 
-Select a child to see its terminal, destination, branch, events or result.
-You can answer prompts directly in a running terminal. Paste is disabled.
-Closing the viewer leaves work running. When a report arrives, Studio
-closes that worker's terminal and retains the last 128 KiB for replay.
-Open **Agent runs and CLIs → Runs** to compare results, cancel work or
-send a follow-up after the batch finishes.
+Select a child to interact with its terminal. Paste is disabled. Closing
+the viewer leaves work running. When the worker finishes, the terminal
+becomes read-only. Open **Agent runs and CLIs → Runs** to send a new
+message after the batch finishes. Each turn starts with fresh context.
+You can explicitly include the previous task and answer.
+
+**Needs input** means the CLI is waiting for you. In particular, Antigravity
+may ask whether you trust a project. Review the folder before answering in
+the terminal. A read-only task description does not restrict CLI permissions.
+**Queued** workers start automatically when a slot is free. An open,
+idle coordinator still occupies a slot. Hiding its terminal keeps it open.
+
+Use **Delete worker** after the batch finishes to remove that worker's
+terminal and reply. Deleting the last worker also removes its run. Ending
+the parent session requests cancellation and clears that tab's runs.
+Files, worktrees, branches and the CLI's own history remain in place.
 
 The agent in your tab proposes workers for each request. Use **CLIs & accounts**
-to limit what each CLI can do on each host. The native approval dialog shows
-the proposed workers, destinations and permissions. Review them before
-starting. For parallel edits, ask for separate Git worktrees. Review the
+to limit what each CLI can do on each host. Manual runs and manual
+follow-ups still show a review dialog. For parallel edits, ask for separate
+Git worktrees. Review the
 changes before merging.
 
 ## What travels where
@@ -66,9 +77,19 @@ OpenAI-compatible base URL and lists models. A model test sends a small chat
 request that can incur charges. A successful list does not establish model
 access. Configure a matching provider ID in OpenCode before launching it.
 
+### Astra Persistent Fast
+
+Open **Codex → Details** on the destination. If its model catalog lists
+`gpt-6.3-astra-gservices` with both Persistent reasoning and Fast service,
+ask the coordinator to use `astra-persistent-fast`. Studio applies the
+reasoning and priority settings to that worker only. The destination must
+already have its provider configured. A catalog listing does not verify
+quota or access. Fast service may cost more. Studio keeps the workspace
+sandbox and never copies the coordinator's provider configuration to SSH.
+
 ## OpenCode credit fallback
 
-Ask the agent for an OpenCode model as `provider/model`. You can name fallback
+For a manually reviewed run, specify an OpenCode model as `provider/model`. You can name fallback
 providers in order of preference. Review the proposed destinations before approval. A credit or quota
 error from OpenCode can trigger a decision by the parent. The parent may decline.
 An unapproved model is refused. Each approved provider can be used once for
@@ -85,13 +106,20 @@ of repeating edits.
   an explicit request to read `TAUMINUS_WORKER docs`. A background tool
   can notify its parent when it returns. Studio never types into the
   parent prompt. A CLI without background notifications can wait directly.
-- A batch contains one to six tasks. Up to two workers run concurrently
-  across batches. Windows can refuse a local launch under memory pressure.
+- A batch contains one to six tasks. Studio shares four slots across
+  enrolled local coordinator tabs and their workers, including SSH workers.
+  With one coordinator up to three workers run at once. A second coordinator
+  leaves two worker slots. Studio reserves one place for workers, so a
+  fourth coordinator cannot occupy the last slot. Local workers retry for
+  two minutes under memory pressure without holding up other hosts. You can cancel
+  a queued worker from Agents. This limit does
+  not count unrelated CLIs started outside Studio.
   Interactive turns have a 30-minute limit. A CLI that omits its requested
   report may stay open. Check its terminal before stopping or retrying it.
 - OpenCode with explicit fallback models uses structured events to check
   prior tool use, so it shows events and results without a live terminal.
-  Follow-ups start a fresh turn with the previous task and answer.
+  Follow-ups include only your new message unless you choose to include
+  the previous task and answer.
 - The recent run list is in memory. Keep Studio open while a run is active.
   If an SSH connection is lost, check the host before retrying an edit.
 - Usage and sign-in information depend on what the selected CLI exposes.

@@ -180,6 +180,59 @@ fn windows_agent_probe_accepts_both_drive_root_separators() {
 }
 
 #[test]
+fn windows_claude_version_failures_identify_the_launcher_without_publishing_output() {
+    for (filename, reason) in [
+        ("claude.exe", Reason::ClaudeExeFailed),
+        ("CLAUDE.CMD", Reason::ClaudeCmdFailed),
+        ("claude.ps1", Reason::ClaudeScriptFailed),
+    ] {
+        let record = format!(
+            "found\tclaude\tC:/Users/private name/bin/{filename}\t2.1.345 (Claude Code)\u{1e}private output\u{1f}1\u{1f}\tunknown\tno\r\n"
+        );
+        let result = merge_probe(
+            "claude",
+            None,
+            parse_reason("claude", record.as_bytes()),
+            20,
+        );
+        assert_eq!(result.status, CheckStatus::Failed);
+        assert!(result.data.is_empty());
+        assert_eq!(result.observed_ms, None);
+        assert_eq!(result.reason.as_deref(), Some(reason.message()));
+        assert!(reason.message().contains(&filename.to_ascii_lowercase()));
+        assert!(!reason.message().contains("private"));
+    }
+}
+
+#[test]
+fn windows_claude_diagnostics_preserve_specific_failures_and_other_probes() {
+    for (status, reason) in [
+        ("blocked-by-policy", Reason::PolicyRefused),
+        ("timed-out", Reason::ToolTimeout),
+        ("spawn-failed", Reason::NotStarted),
+        ("over-cap", Reason::ToolOverflow),
+        ("not-runnable", Reason::NotRunnable),
+    ] {
+        let record =
+            format!("found\tclaude\tC:\\cli\\claude.ps1\t\u{1f}{status}\u{1f}\tunknown\tno\n");
+        assert_eq!(
+            parse_reason("claude", record.as_bytes()).unwrap_err(),
+            reason
+        );
+    }
+    for (group, path) in [
+        ("claude", "/opt/bin/claude.exe"),
+        ("codex", r"C:\cli\codex.cmd"),
+    ] {
+        let record = format!("found\t{group}\t{path}\t\u{1f}1\u{1f}\tunknown\tno\n");
+        assert_eq!(
+            parse_reason(group, record.as_bytes()).unwrap_err(),
+            Reason::VersionFailed
+        );
+    }
+}
+
+#[test]
 fn windows_tool_paths_require_a_root_and_at_most_512_visible_characters() {
     let longest = format!("D:/{}", "é".repeat(509));
     assert_eq!(outcome::tool_path(&longest), Some(longest));
@@ -2311,7 +2364,7 @@ fn a_policy_that_refuses_scripts_fails_the_group_with_a_fixed_reason() {
 #[tokio::test]
 async fn a_windows_install_with_ps1_and_cmd_shims_reports_the_cmd_version() {
     let dir = shim_fixture("shims");
-    let output = windows_agy_probe(&dir, None).await;
+    let output = windows_cli_probe("agy", &dir, None).await;
     assert_found_cmd_shim(&output);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -2340,7 +2393,7 @@ async fn the_windows_probe_never_loads_a_module_from_the_host_module_path() {
         )
         .unwrap();
     }
-    let output = windows_agy_probe(&dir, Some(&modules)).await;
+    let output = windows_cli_probe("agy", &dir, Some(&modules)).await;
     for module in ["ShadowNew", "ShadowAgy"] {
         assert!(
             !modules.join(module).join("loaded").exists(),
@@ -2361,19 +2414,62 @@ fn shim_fixture(kind: &str) -> std::path::PathBuf {
     dir
 }
 
-/// Runs the exact agy probe in a controlled environment: only the fixture directory and
-/// the system directories, built from `SystemRoot`. A native agy.exe on the machine's own
-/// PATH would be preferred over the fixture's agy.cmd, so the inherited PATH is never
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_claude_failed_version_skips_auth_and_a_retry_checks_the_same_cmd() {
+    let dir = tempfile::Builder::new()
+        .prefix("claude shims ")
+        .tempdir()
+        .unwrap();
+    let cmd = dir.path().join("claude.cmd");
+    let auth = dir.path().join("auth-called");
+    std::fs::write(dir.path().join("claude.ps1"), "exit 9\r\n").unwrap();
+    for code in [1, 0] {
+        std::fs::write(
+            &cmd,
+            format!(
+                "@echo off\r\n\
+                 if \"%~1\"==\"auth\" goto auth\r\n\
+                 echo 2.1.345 (Claude Code)\r\n\
+                 exit /b {code}\r\n\
+                 :auth\r\n\
+                 echo yes>\"%~dp0auth-called\"\r\n\
+                 echo {{\"loggedIn\":true}}\r\n"
+            ),
+        )
+        .unwrap();
+        let output = windows_cli_probe("claude", dir.path(), None).await;
+        assert!(output.status.success());
+        let parsed = parse_reason("claude", &output.stdout);
+        if code == 1 {
+            assert!(!auth.exists());
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("2.1.345"));
+            assert_eq!(parsed.unwrap_err(), Reason::ClaudeCmdFailed);
+        } else {
+            assert!(auth.exists());
+            let result = parsed.unwrap();
+            assert_eq!(result.status, CheckStatus::Found);
+            assert_eq!(result.data[0].version.as_deref(), Some("2.1.345"));
+            assert_eq!(result.data[0].signed_in, SignIn::SignedIn);
+            assert!(result.data[0].path.ends_with("claude.cmd"));
+        }
+    }
+}
+
+/// Runs the exact CLI probe in a controlled environment: only the fixture directory and
+/// the system directories, built from `SystemRoot`. A native executable on the machine's
+/// PATH would be preferred over the fixture's command shim, so the inherited PATH is never
 /// used. Without `modules`, PowerShell builds `PSModulePath` from the machine's own settings.
 #[cfg(windows)]
-async fn windows_agy_probe(
+async fn windows_cli_probe(
+    group: &str,
     dir: &std::path::Path,
     modules: Option<&std::path::Path>,
 ) -> std::process::Output {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let system32 = format!("{root}\\System32");
     let powershell = format!("{system32}\\WindowsPowerShell\\v1.0");
-    let argv = scripts::argv(OsFamily::Windows, "agy");
+    let argv = scripts::argv(OsFamily::Windows, group);
     let mut command = tokio::process::Command::new(format!("{powershell}\\powershell.exe"));
     command
         .args(&argv[1..])

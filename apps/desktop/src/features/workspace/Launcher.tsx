@@ -40,8 +40,7 @@ const NO_SETTINGS = "Settings are not available in this window";
 /** What the launcher's rows do. */
 interface LaunchActions {
   preview: MenuItem;
-  worktree: MenuItem;
-  orchestration: MenuItem;
+  worktree: MenuItem | undefined;
   /** Opens a terminal tab with the shell at `path`, or the default shell for `undefined`. */
   openShell(path: string | undefined): void;
   /** Opens Settings on the Terminal group for the place's host. */
@@ -91,8 +90,7 @@ function launcherEntries(
     ...terminals,
     { heading: "Coding agents" },
     ...(agents ?? [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
-    actions.orchestration,
-    actions.worktree,
+    ...(actions.worktree ? [actions.worktree] : []),
     { heading: "Preview & settings" },
     actions.preview,
     { label: "Host settings", icon: <Preferences />, hint: place.host, ...settings },
@@ -162,7 +160,7 @@ export function agentRows(
       installed.push({
         label: item.name,
         hint: item.path,
-        icon: <AgentMark />,
+        icon: <AgentIcon agent={item.name} fallback={<AgentMark />} />,
         ...(launch && !reason
           ? { run: () => launch("custom", item) }
           : { reason: reason ?? "Agent launch is unavailable" }),
@@ -545,18 +543,16 @@ export function Launcher({
   };
   const worktreeReason = shell.tabs.launcherWorktreeReason(launcher);
   const actions = {
-    orchestration: {
-      label: "Agent runs and CLIs",
-      icon: <AgentMark />,
-      run: () => shell.commands.run("agents.orchestrate"),
-    },
-    worktree: {
-      label: "Create task worktree…",
-      icon: <Folder />,
-      ...(worktreeReason
-        ? { reason: worktreeReason }
-        : { run: () => shell.tabs.openLauncherWorktree(launcher) }),
-    },
+    worktree:
+      target.kind === "project" && !target.project.home
+        ? {
+            label: "Create task worktree…",
+            icon: <Folder />,
+            ...(worktreeReason
+              ? { reason: worktreeReason }
+              : { run: () => shell.tabs.openLauncherWorktree(launcher) }),
+          }
+        : undefined,
     preview: {
       label: "Web preview",
       icon: <WebPage />,
@@ -640,7 +636,7 @@ export function Launcher({
           {
             label: "Custom command",
             hint: customExecutable,
-            icon: <AgentMark />,
+            icon: <AgentIcon agent={customExecutable} fallback={<AgentMark />} />,
             ...(reasonForAgent("custom")
               ? { reason: reasonForAgent("custom")! }
               : { run: () => void launch("custom") }),

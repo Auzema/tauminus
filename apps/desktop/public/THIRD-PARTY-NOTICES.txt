@@ -249,7 +249,7 @@ Ubuntu, Debian, Alpine Linux, Apple, Raspberry Pi, GitHub, GitLab and Bitbucket 
   Dedicated to the public domain under CC0 1.0 Universal
   https://creativecommons.org/publicdomain/zero/1.0/
 
-Claude, Codex, Cursor and Hermes Agent marks
+Antigravity, Claude, Codex, Cursor and Hermes Agent marks
   Copyright (c) 2023 LobeHub
   From @lobehub/icons-static-svg 1.107.0, https://github.com/lobehub/lobe-icons
   Licensed under the MIT License

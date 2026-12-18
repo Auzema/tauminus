@@ -457,7 +457,17 @@ const WINDOWS_DISCOVER: &str = r#"function Discover($name, $flag) {
   $path = LocateCli $name
   if (!$path) { return }
   if (!$flag) { Found $name $path ''; return }
-  Emit $name $path @($flag)
+  if ($name -eq 'claude') {
+    $version = Native $path @($flag)
+    # Native appends its own status after the tool's output. A failed
+    # version cannot yield a usable record. Keep the failure, skip auth.
+    $status = $version.Split([char]31)[-2]
+    if ($status -ne '0') {
+      Found $name $path ([string][char]31 + $status + [char]31)
+      return
+    }
+    Found $name $path $version
+  } else { Emit $name $path @($flag) }
   if ($name -in @('claude','codex')) {
     [Console]::Write("auth`t$name`t")
     if ($name -eq 'claude') { [Console]::Write((Native $path @('auth','status','--json'))) }

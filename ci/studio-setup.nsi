@@ -11,7 +11,7 @@ Unicode true
   !define OUTPUT "Tauminus-Studio-x64-setup.exe"
 !endif
 !ifndef PREVIEW
-  !define PREVIEW "0.1.0-studio.3"
+  !define PREVIEW "0.1.0-studio.5"
 !endif
 !define PRODUCT "Tauminus Studio"
 !define APP "Tauminus-Studio.exe"
@@ -29,7 +29,7 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 16
 Icon "../apps/desktop/src-tauri/icons/icon.ico"
 UninstallIcon "../apps/desktop/src-tauri/icons/icon.ico"
-VIProductVersion "0.1.0.3"
+VIProductVersion "0.1.0.5"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "ProductVersion" "${PREVIEW}"
 VIAddVersionKey "FileVersion" "${PREVIEW}"

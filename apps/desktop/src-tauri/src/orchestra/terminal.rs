@@ -16,6 +16,10 @@ use tauminus_app::ports::{AgentLink, TerminalEvent, TerminalInput, TerminalStrea
 use tauminus_app::{LocalShells, SshHosts};
 use tauminus_domain::{HostRef, TerminalSize, agent_status::Source};
 use tokio::sync::{Semaphore, mpsc};
+use tokio::time::Instant;
+
+mod viewer;
+use viewer::ViewerOutput;
 
 const COLS: u16 = 100;
 const ROWS: u16 = 28;
@@ -23,7 +27,50 @@ const RETAIN: usize = 128 * 1024;
 const CHUNK: usize = 32 * 1024;
 // This limit is shared across parent tabs and runs. A slot is held until
 // the old terminal has been closed, even if the user has collapsed its row.
-static SLOTS: Semaphore = Semaphore::const_new(2);
+const SESSION_LIMIT: usize = 4;
+static SESSIONS: Semaphore = Semaphore::const_new(SESSION_LIMIT);
+static WORKERS: Semaphore = Semaphore::const_new(SESSION_LIMIT - 1);
+static PARENTS: Semaphore = Semaphore::const_new(SESSION_LIMIT - 1);
+
+pub(crate) fn parent_slot() -> Result<Slots<'static>, CommandError> {
+    reserve_parent(&PARENTS, &SESSIONS)
+}
+
+fn reserve_parent<'a>(
+    parents: &'a Semaphore,
+    sessions: &'a Semaphore,
+) -> Result<Slots<'a>, CommandError> {
+    // Leave one slot for queued work even if every coordinator is idle.
+    let parent = parents.try_acquire().map_err(|_| {
+        refused("Three coordinators are open. Close one to start another. One slot is reserved for workers.")
+    })?;
+    let session = sessions.try_acquire().map_err(|_| {
+        refused(
+            "All four Studio sessions are in use. Wait for a worker or close a coordinator tab.",
+        )
+    })?;
+    Ok((parent, session))
+}
+
+pub(crate) type Slots<'a> = (
+    tokio::sync::SemaphorePermit<'a>,
+    tokio::sync::SemaphorePermit<'a>,
+);
+
+async fn worker_slots<'a>(
+    workers: &'a Semaphore,
+    sessions: &'a Semaphore,
+) -> Result<Slots<'a>, String> {
+    let worker = workers
+        .acquire()
+        .await
+        .map_err(|_| "Worker slots unavailable.")?;
+    let session = sessions
+        .acquire()
+        .await
+        .map_err(|_| "Session slots unavailable.")?;
+    Ok((worker, session))
+}
 
 pub(super) struct Launch {
     pub shells: LocalShells,
@@ -34,11 +81,27 @@ pub(super) struct Launch {
 
 #[derive(Default)]
 struct Console {
+    // Only record that input was accepted. It can include a password or
+    // approval prompt. Do not forward or log typed text as evidence.
+    user_input_generation: Option<u64>,
     generation: u64,
     end: u64,
     bytes: VecDeque<u8>,
     input: Option<mpsc::Sender<TerminalInput>>,
     attention: bool,
+    owner: std::sync::Weak<Job>,
+}
+
+impl Console {
+    fn set_attention(&mut self, needs: bool) {
+        if self.attention != needs {
+            self.attention = needs;
+            if let Some(job) = self.owner.upgrade() {
+                job.revision
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -69,6 +132,19 @@ impl Group {
     pub(super) fn wake(&self) {
         self.signal.notify_one();
     }
+    // Only deletion retires the id. A follow-up must keep its generation
+    // and offset counters so old readers and delayed input cannot cross turns.
+    pub(super) fn forget(&self, id: &str) {
+        self.lock().remove(id);
+        self.clear_notices(id);
+        self.signal.notify_waiters();
+    }
+    fn clear_notices(&self, id: &str) {
+        self.notices
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|message| message["id"] != id);
+    }
     pub(super) fn take(&self) -> Vec<serde_json::Value> {
         self.notices
             .lock()
@@ -95,11 +171,13 @@ impl Group {
         }
     }
     fn attach(&self, id: &str, input: mpsc::Sender<TerminalInput>) {
+        self.clear_notices(id);
         let mut map = self.lock();
         let c = map.entry(id.to_owned()).or_default();
         // Leave a gap between generations, so an old reader gets a reset.
         c.end += 1;
         c.generation += 1;
+        c.user_input_generation = None;
         c.bytes.clear();
         c.input = Some(input);
         c.attention = false;
@@ -116,11 +194,14 @@ impl Group {
     fn detach(&self, id: &str) {
         if let Some(c) = self.lock().get_mut(id) {
             c.input = None;
-            c.attention = false;
+            c.set_attention(false);
         }
     }
     pub(super) fn attention(&self, id: &str) -> bool {
         self.lock().get(id).is_some_and(|c| c.attention)
+    }
+    pub(super) fn user_input_generation(&self, id: &str) -> Option<u64> {
+        self.lock().get(id).and_then(|c| c.user_input_generation)
     }
     pub(super) fn screen(&self, id: &str, offset: u64) -> Result<String, CommandError> {
         let map = self.lock();
@@ -158,7 +239,8 @@ impl Group {
             .ok_or_else(|| refused("This worker has finished."))?
             .try_send(TerminalInput::Text(text))
             .map_err(|_| refused("Worker unavailable or busy. Input was not sent."))?;
-        c.attention = false;
+        c.user_input_generation = Some(generation);
+        c.set_attention(false);
         Ok(())
     }
 }
@@ -167,7 +249,7 @@ impl Group {
 // its arguments cannot be mistaken for an answer.
 fn prompt(input: &str, tag: &str) -> String {
     format!(
-        "You are a Tauminus worker. Your turn code is {tag}. Complete the following assignment. Finish with a plain-text summary of at most 600 characters. On a new line put the word RESULT followed immediately by your turn code. Write your summary, then on a new line put the word END followed immediately by your turn code. For a question, use ASK followed immediately by the code and your question. Do not quote these instructions. Assignment: {input}"
+        "You are a Tauminus worker. Your turn code is {tag}. Complete the following assignment. If the user redirects your work here, preserve their decision and identify the change and supporting file or test in your report. Do not include private input. Finish with a plain-text summary of at most 600 characters. On a new line put the word RESULT followed immediately by your turn code. Write your summary, then on a new line put the word END followed immediately by your turn code. For a question, use ASK followed immediately by the code and your question. Do not quote these instructions. Assignment: {input}"
     )
 }
 fn plan(
@@ -209,6 +291,7 @@ fn plan(
             ));
         }
     }
+    args.extend_from_slice(t.preset_args());
     if !t.model.is_empty() {
         args.extend(["--model", &t.model]);
     }
@@ -275,6 +358,85 @@ fn report(screen: &str, tag: &str) -> Option<String> {
     (!result.is_empty()).then(|| result.to_owned())
 }
 
+fn compact(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn needs_input(text: &str, tag: &str) -> bool {
+    let lower = compact(text);
+    marker(text, "ASK", tag).is_some()
+        || [
+            "allowthisaction?",
+            "permissionrequired",
+            "doyoutrustthefiles",
+            "doyoutrustthecontentsofthisproject?",
+            "approvethiscommand",
+            "pressentertoconfirm",
+            "yes,allowonce",
+            "doyouwanttoproceed?",
+        ]
+        .iter()
+        .any(|p| lower.contains(p))
+}
+
+// A worker can legitimately discuss the cancel shortcut in its reply.
+fn busy(text: &str, tag: &str) -> bool {
+    let Some((_, end)) = marker(text, "END", tag) else {
+        return false;
+    };
+    let footer = compact(&text[end..]);
+    ["esctocancel", "esctointerrupt", "escinterrupt", "esctostop"]
+        .iter()
+        .any(|hint| footer.contains(hint))
+}
+
+// A CLI can paint END before finishing the turn. Require the same report
+// across idle frames, even when no more bytes arrive. Never use a cached
+// report on exit, loss, or after a redraw erased part of it.
+#[derive(Default)]
+struct Completion {
+    started: Option<Instant>,
+    idle: Option<(String, Instant)>,
+}
+
+impl Completion {
+    fn inspect(
+        &mut self,
+        reply: Option<String>,
+        text: &str,
+        tag: &str,
+        drained: bool,
+    ) -> Result<Option<String>, Failure> {
+        let now = Instant::now();
+        if self
+            .started
+            .is_some_and(|start| now.duration_since(start) >= Duration::from_secs(15))
+        {
+            return Err(fail(
+                "Worker report did not settle. Check the terminal before retrying.",
+            ));
+        }
+        if let Some(reply) = reply {
+            self.started.get_or_insert(now);
+            if drained && !busy(text, tag) {
+                if let Some((previous, since)) = &self.idle
+                    && previous == &reply
+                {
+                    return Ok((now.duration_since(*since) >= Duration::from_millis(720))
+                        .then_some(reply));
+                }
+                self.idle = Some((reply, now));
+                return Ok(None);
+            }
+        }
+        self.idle = None;
+        Ok(None)
+    }
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn room() -> bool {
@@ -300,19 +462,58 @@ pub(super) async fn admit(
     job: &Job,
     index: usize,
     host: &HostRef,
-) -> Result<tokio::sync::SemaphorePermit<'static>, String> {
+) -> Result<Slots<'static>, String> {
+    admit_when(
+        job,
+        index,
+        &WORKERS,
+        &SESSIONS,
+        || host != &HostRef::Local || room(),
+        Duration::from_secs(2),
+    )
+    .await
+}
+
+async fn admit_when<'a>(
+    job: &Job,
+    index: usize,
+    workers: &'a Semaphore,
+    sessions: &'a Semaphore,
+    enough_memory: impl Fn() -> bool,
+    retry: Duration,
+) -> Result<Slots<'a>, String> {
     let mut stop = job.stop[index].subscribe();
-    let permit = tokio::select! {
-        biased;
-        _=stop.wait_for(|cancel|*cancel)=>return Err("Stopped.".into()),
-        permit=SLOTS.acquire()=>permit.map_err(|_|"Worker slots unavailable.".to_owned())?,
-    };
-    if host == &HostRef::Local && !room() {
-        return Err(
-            "Low Windows commit headroom. Free memory before starting another local worker.".into(),
-        );
+    let mut memory_deadline = None;
+    loop {
+        let permit = tokio::select! {
+            biased;
+            _=stop.wait_for(|cancel|*cancel)=>return Err("Stopped.".into()),
+            permit=worker_slots(workers, sessions)=>permit?,
+        };
+        job.check_launch(index)?;
+        if enough_memory() {
+            return Ok(permit);
+        }
+        // Do not keep other hosts waiting behind a local memory shortage.
+        drop(permit);
+        let deadline = *memory_deadline.get_or_insert_with(|| {
+            job.node(index, |n| {
+                n.queue_reason = Some(super::WAIT_MEMORY);
+                n.event(super::WAIT_MEMORY)
+            });
+            tokio::time::Instant::now() + Duration::from_secs(120)
+        });
+        if tokio::time::Instant::now() >= deadline {
+            return Err(
+                "Windows still has too little free memory. Free memory before retrying.".into(),
+            );
+        }
+        tokio::select! {
+            biased;
+            _=stop.wait_for(|cancel|*cancel)=>return Err("Stopped.".into()),
+            ()=tokio::time::sleep(retry)=>{}
+        }
     }
-    Ok(permit)
 }
 
 pub(super) async fn run(
@@ -345,9 +546,7 @@ pub(super) async fn run(
     let tag = format!("{:08X}", rand::random::<u32>());
     let plan = plan(dest, t, input, &tag, resume)?;
     let size = TerminalSize::new(COLS, ROWS).expect("valid worker grid");
-    if job.stopped(index) {
-        return Err(fail("Stopped."));
-    }
+    job.check_launch(index).map_err(Failure::Other)?;
     let stream = crate::agents::plain::open_worker(
         plan,
         &dest.host,
@@ -417,18 +616,23 @@ async fn drive(
     let mut cursor = InitialCursor::new(local_windows);
     let id = job.node(index, |n| n.id.clone());
     job.terminals.attach(&id, stream.input.clone());
+    if let Some(c) = job.terminals.lock().get_mut(&id) {
+        c.owner = Arc::downgrade(job);
+    }
     job.node(index, |n| {
         n.terminal = true;
         n.event("Interactive terminal open.");
     });
     let mut stop = job.stop[index].subscribe();
     let mut screen = Screen::new(size);
+    let mut viewer = ViewerOutput::new(tag);
     let deadline = tokio::time::sleep(Duration::from_mins(30));
     tokio::pin!(deadline);
     let mut inspect = tokio::time::interval(Duration::from_millis(240));
     inspect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut dirty = false;
     let mut notified = false;
+    let mut completion = Completion::default();
 
     let mut exited = false;
     let result = loop {
@@ -436,18 +640,28 @@ async fn drive(
             biased;
             _=stop.wait_for(|cancel|*cancel)=>break Err(fail("Stopped.")),
             ()=&mut deadline=>break Err(fail("Worker reached the 30 minute limit.")),
-            _=inspect.tick(),if dirty=>{
-                dirty=false;
-                let text=screen.text();
-                if let Some(reply)=report(&text,tag){break Ok(reply);}
-                let lower=text.to_ascii_lowercase();
-                let needs=marker(&text,"ASK",tag).is_some()||["allow this action?", "permission required", "do you trust the files", "approve this command", "press enter to confirm", "yes, allow once", "do you want to proceed?"].iter().any(|p|lower.contains(p));
-                if needs && !notified {
-                    if let Some(c)=job.terminals.lock().get_mut(&id){c.attention=true;}
-                    job.node(index,|n|n.event("Needs input. Open this worker's terminal."));
-                    job.terminals.notice(&id,"needsInput");
+            _ = inspect.tick(), if dirty || completion.started.is_some() => {
+                dirty = false;
+                let text = screen.text();
+                let reply = report(&text, tag);
+                let needs = reply.is_none() && needs_input(&text, tag);
+                if needs != notified {
+                    if let Some(c) = job.terminals.lock().get_mut(&id) {
+                        c.set_attention(needs);
+                    }
+                    if needs {
+                        job.node(index, |n| n.event("Needs input. Open this worker's terminal."));
+                        job.terminals.notice(&id, "needsInput");
+                    }
+                    notified = needs;
                 }
-                notified=needs;
+                // A queued redraw or disconnect takes precedence over success.
+                let drained = stream.events.is_empty() && !stream.events.is_closed();
+                match completion.inspect(reply, &text, tag, drained) {
+                    Ok(Some(answer)) => break Ok(answer),
+                    Ok(None) => {}
+                    Err(error) => break Err(error),
+                }
             },
             event=stream.events.recv()=>match event{
                 Some(TerminalEvent::Output(bytes))=>{
@@ -456,7 +670,7 @@ async fn drive(
                     {
                         break Err(fail("Could not initialize the Windows worker terminal."));
                     }
-                    job.terminals.append(&id,&bytes);
+                    job.terminals.append(&id,&viewer.feed(&bytes));
                     screen.feed(&bytes);
                     dirty=true;
                 }
@@ -464,14 +678,19 @@ async fn drive(
                 Some(TerminalEvent::Exited{code})=>{
                     exited=true;
                     let text=screen.text();
-                    if let Some(reply)=report(&text,tag){break Ok(reply);}
+                    if code == Some(0) && !busy(&text, tag)
+                        && let Some(reply) = report(&text, tag)
+                    {
+                        break Ok(reply);
+                    }
                     // A clean exit can follow a login prompt or echo. Only return explicit reports.
-                    break Err(Failure::Other(format!("Worker exited ({code:?}) without a report. See the terminal.")));
+                    break Err(Failure::Other(format!("Worker exited ({code:?}) without a confirmed report. See the terminal.")));
                 }
                 Some(TerminalEvent::Lost|TerminalEvent::Closed)|None=>break Err(fail("Terminal disconnected. Verify the process before retrying.")),
             }
         }
     };
+    job.terminals.append(&id, &viewer.finish());
     job.terminals.detach(&id);
     if !exited {
         stream.terminator.terminate();
@@ -501,6 +720,154 @@ mod tests {
     use super::*;
     use tauminus_app::ports::{PtyLauncher, Terminator};
     use tauminus_domain::LocalShell;
+
+    #[tokio::test]
+    async fn a_fourth_coordinator_cannot_starve_workers() {
+        let sessions = Semaphore::new(SESSION_LIMIT);
+        let parents = Semaphore::new(SESSION_LIMIT - 1);
+        let workers = Semaphore::new(SESSION_LIMIT - 1);
+        let tabs: Vec<_> = (0..3)
+            .map(|_| reserve_parent(&parents, &sessions).unwrap())
+            .collect();
+        assert!(reserve_parent(&parents, &sessions).is_err());
+        let slot = worker_slots(&workers, &sessions).await.unwrap();
+        assert_eq!(sessions.available_permits(), 0);
+        drop((tabs, slot));
+        assert_eq!(sessions.available_permits(), SESSION_LIMIT);
+    }
+
+    #[tokio::test]
+    async fn memory_wait_releases_slots_and_can_be_cancelled_or_resumed() {
+        let sessions = Semaphore::new(1);
+        let workers = Semaphore::new(1);
+        let batch = job("/tmp");
+        let pending = admit_when(
+            &batch,
+            1,
+            &workers,
+            &sessions,
+            || false,
+            Duration::from_secs(30),
+        );
+        tokio::pin!(pending);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut pending)
+                .await
+                .is_err()
+        );
+        assert_eq!(sessions.available_permits(), 1);
+        assert_eq!(workers.available_permits(), 1);
+        batch.stop(1);
+        assert_eq!(pending.await.unwrap_err(), "Stopped.");
+        let next = job("/tmp");
+        let waiting = std::cell::Cell::new(true);
+        let slot = admit_when(
+            &next,
+            1,
+            &workers,
+            &sessions,
+            || !waiting.replace(false),
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sessions.available_permits(), 0);
+        drop(slot);
+        assert_eq!(sessions.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_parent_reduces_the_worker_budget_and_cancellation_releases_a_waiter() {
+        let sessions = Semaphore::new(SESSION_LIMIT);
+        let workers = Semaphore::new(SESSION_LIMIT - 1);
+        let parent = sessions.try_acquire().unwrap();
+        let other = sessions.try_acquire().unwrap();
+        let first = worker_slots(&workers, &sessions).await.unwrap();
+        let second = worker_slots(&workers, &sessions).await.unwrap();
+        assert_eq!(sessions.available_permits(), 0);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), worker_slots(&workers, &sessions))
+                .await
+                .is_err()
+        );
+        assert_eq!(workers.available_permits(), 1);
+        drop(other);
+        let third = worker_slots(&workers, &sessions).await.unwrap();
+        assert!(sessions.try_acquire().is_err());
+        assert!(workers.try_acquire().is_err());
+        drop((parent, first, second, third));
+        assert_eq!(sessions.available_permits(), 4);
+        assert_eq!(workers.available_permits(), 3);
+    }
+
+    #[test]
+    fn interactive_astra_uses_only_the_known_config_values_and_keeps_supervision() {
+        let mut target: Target = serde_json::from_value(json!({
+            "cli":"codex","hostId":null,"projectId":"one",
+            "model":crate::cli_catalog::ASTRA_MODEL,"preset":"astra-persistent-fast"
+        }))
+        .unwrap();
+        let cli = target.validate(false).unwrap();
+        assert!(target.validate(true).is_err());
+        let dest = Destination {
+            host: HostRef::Local,
+            label: "local".into(),
+            path: "/tmp".into(),
+            cli,
+            program: "codex".into(),
+            project: tauminus_domain::ProjectId::parse("one").unwrap(),
+            origin: None,
+            remote: None,
+            pty: None,
+        };
+        let mut launch = plan(&dest, &target, "one job", "TEST", None).unwrap();
+        assert!(launch.argv.pop().unwrap().contains("one job"));
+        assert_eq!(
+            launch.argv,
+            [
+                "codex",
+                "--ask-for-approval",
+                "untrusted",
+                "--sandbox",
+                "workspace-write",
+                "-c",
+                "model_reasoning_effort=persistent",
+                "-c",
+                "service_tier=priority",
+                "--model",
+                crate::cli_catalog::ASTRA_MODEL
+            ]
+        );
+        target.profile = "other".into();
+        assert!(target.validate(false).is_err());
+        target.profile.clear();
+        target.model = "other".into();
+        assert!(target.validate(false).is_err());
+        target.model = crate::cli_catalog::ASTRA_MODEL.into();
+        target.full_access = true;
+        assert!(target.validate(false).is_err());
+        target.full_access = false;
+        target.cli = "opencode".into();
+        assert!(target.validate(false).is_err());
+    }
+
+    #[test]
+    fn viewer_masks_only_this_turn_even_when_a_marker_straddles_pages() {
+        let tag = "4D8974EA";
+        let input =
+            "\x1b[32mRESULT4D8974EA\x1b[0m xin chào END4D8974EA\r\nASK4D8974EA? RESULT12345678 A";
+        for cut in 0..=input.len() {
+            let mut filter = ViewerOutput::new(tag);
+            let mut out = filter.feed(&input.as_bytes()[..cut]);
+            out.extend(filter.feed(&input.as_bytes()[cut..]));
+            out.extend(filter.finish());
+            assert_eq!(out.len(), input.len());
+            assert_eq!(
+                std::str::from_utf8(&out).unwrap(),
+                "\x1b[32m              \x1b[0m xin chào            \r\n           ? RESULT12345678 A"
+            );
+        }
+    }
 
     #[test]
     fn does_not_treat_the_assignment_or_other_worker_report_as_a_reply() {
@@ -544,7 +911,49 @@ mod tests {
         assert!(stream.keys("worker-1", 1, "old".into()).is_err());
         stream.attach("worker-1", tx);
         assert!(stream.keys("worker-1", 1, "late".into()).is_err());
+        assert_eq!(stream.user_input_generation("worker-1"), None);
         stream.keys("worker-1", 2, "ok".into()).unwrap();
+        assert_eq!(stream.user_input_generation("worker-1"), Some(2));
+        stream.detach("worker-1");
+        assert_eq!(stream.user_input_generation("worker-1"), Some(2));
+        assert_eq!(inbox.recv().await, Some(TerminalInput::Text("ok".into())));
+        let (tx, _inbox) = mpsc::channel(1);
+        stream.attach("worker-1", tx);
+        assert_eq!(stream.user_input_generation("worker-1"), None);
+        assert!(stream.keys("worker-1", 2, "late".into()).is_err());
+        assert_eq!(stream.lock()["worker-1"].generation, 3);
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_settled_worker_only_retires_its_console_and_notices() {
+        let group = Group::default();
+        let (tx, mut inbox) = mpsc::channel(1);
+        group.attach("worker-1", tx.clone());
+        group.attach("worker-10", tx);
+        group.append("worker-1", b"old");
+        group.append("worker-10", b"live");
+        group.detach("worker-1");
+        group.notice("worker-1", "needsInput");
+        group.notice("worker-10", "needsInput");
+        group.notice("worker-1", "completed");
+        group.notice("worker-3", "failed");
+        let waiting = group.signal.notified();
+        group.forget("worker-1");
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .unwrap();
+        assert!(group.screen("worker-1", 0).is_err());
+        assert_eq!(
+            group.take(),
+            vec![
+                json!({"id":"worker-10","event":"needsInput"}),
+                json!({"id":"worker-3","event":"failed"}),
+            ]
+        );
+        let page: serde_json::Value =
+            serde_json::from_str(&group.screen("worker-10", 0).unwrap()).unwrap();
+        assert_eq!(page["data"], STANDARD.encode(b"live"));
+        group.keys("worker-10", 1, "ok".into()).unwrap();
         assert_eq!(inbox.recv().await, Some(TerminalInput::Text("ok".into())));
     }
 
@@ -704,6 +1113,7 @@ mod tests {
             serde_json::from_str(&job.terminals.screen("worker-1", 0).unwrap()).unwrap();
         let data = STANDARD.decode(page["data"].as_str().unwrap()).unwrap();
         assert!(String::from_utf8_lossy(&data).contains("What is the answer?"));
+        assert!(!String::from_utf8_lossy(&data).contains("ASKT1"));
         job.terminals
             .keys("worker-1", 1, "xin chao\r".into())
             .unwrap();

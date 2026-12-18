@@ -54,6 +54,7 @@ fn arguments(cli: AgentCli, settings: &Target, resume: Option<&str>) -> Vec<Stri
             if !settings.profile.is_empty() {
                 args.extend(["--profile", &settings.profile]);
             }
+            args.extend_from_slice(settings.preset_args());
             args
         }
         AgentCli::GeminiCli => Vec::new(),
@@ -366,6 +367,34 @@ pub(super) async fn git(dest: &Destination, path: &str, args: &[&str]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_astra_keeps_the_sandbox_and_reads_the_task_from_stdin() {
+        let mut request = serde_json::json!({
+            "hostId": null, "projectId": "one", "cli": "codex",
+            "model": crate::cli_catalog::ASTRA_MODEL, "preset": "astra-persistent-fast"
+        });
+        let target: Target = serde_json::from_value(request.clone()).unwrap();
+        let cli = target.validate(false).unwrap();
+        assert_eq!(
+            arguments(cli, &target, None),
+            [
+                "exec",
+                "--sandbox",
+                "workspace-write",
+                "-c",
+                "model_reasoning_effort=persistent",
+                "-c",
+                "service_tier=priority",
+                "--model",
+                crate::cli_catalog::ASTRA_MODEL,
+                "-"
+            ]
+        );
+        request["preset"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<Target>(request).is_err());
+    }
+
     fn decode_stream(events: &str, status: i32) -> Result<String, Failure> {
         decode(
             AgentCli::OpenCode,

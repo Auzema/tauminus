@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Explicit, reviewed batches of one-shot CLI tasks. The coordinator owns the
-//! destinations and the process lifetimes. Agent replies contain text, never
-//! executable arguments, new hosts, credentials or a grant to start a process.
+//! Local interactive tabs delegate through their scoped Studio bridge.
+//! Manual plans and follow-ups require explicit review. The coordinator owns
+//! the destinations and process lifetimes in both cases.
 pub(crate) mod bridge;
 mod engine;
 mod process;
 mod terminal;
+pub(crate) use terminal::parent_slot;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +33,9 @@ use crate::projects::{ProjectLogins, ProjectsState};
 const MAX_WORKERS: usize = 6;
 const MAX_HISTORY: usize = 12;
 const MAX_PROMPT: usize = 8192;
+const WAIT_SLOT: &str = "Waiting for a free Studio session. Open coordinators, including idle ones, and workers share four slots.";
+const WAIT_MEMORY: &str = "Waiting up to two minutes for Windows memory.";
+const WAIT_PLAN: &str = "Waiting for the coordinator to finish planning.";
 
 fn invalid(reason: impl Into<String>) -> CommandError {
     CommandError::new(ErrorCode::InvalidArgument, reason.into())
@@ -60,6 +64,12 @@ fn clipped(input: &str, limit: usize) -> String {
     )
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum WorkerPreset {
+    AstraPersistentFast,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Target {
@@ -73,6 +83,8 @@ struct Target {
     fallback_models: Vec<String>,
     #[serde(default)]
     profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preset: Option<WorkerPreset>,
     #[serde(default)]
     full_access: bool,
     #[serde(default)]
@@ -100,8 +112,31 @@ fn valid_text(input: &str) -> bool {
 }
 
 impl Target {
+    fn preset_args(&self) -> &'static [&'static str] {
+        match self.preset {
+            None => &[],
+            Some(WorkerPreset::AstraPersistentFast) => &[
+                "-c",
+                "model_reasoning_effort=persistent",
+                "-c",
+                "service_tier=priority",
+            ],
+        }
+    }
+
     fn validate(&self, parent: bool) -> Result<AgentCli, CommandError> {
         let cli = AgentCli::from_id(&self.cli).ok_or_else(|| invalid("Unknown CLI."))?;
+        if self.preset.is_some()
+            && (parent
+                || cli != AgentCli::Codex
+                || self.full_access
+                || self.model != crate::cli_catalog::ASTRA_MODEL
+                || !self.profile.is_empty())
+        {
+            return Err(invalid(
+                "Astra Persistent Fast needs a supervised Codex worker without a separate profile.",
+            ));
+        }
         if !valid_label(&self.model)
             || !valid_label(&self.profile)
             || !valid_text(&self.task)
@@ -213,10 +248,16 @@ enum Request {
         run_id: String,
         node_id: Option<String>,
     },
+    Delete {
+        run_id: String,
+        node_id: String,
+    },
     Send {
         run_id: String,
         node_id: String,
         message: String,
+        #[serde(default)]
+        include_previous: bool,
     },
 }
 
@@ -245,6 +286,10 @@ struct Node {
     id: String,
     phase: Phase,
     terminal: bool,
+    #[serde(default)]
+    needs_input: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    queue_reason: Option<&'static str>,
     output: String,
     error: String,
     events: Vec<String>,
@@ -301,11 +346,56 @@ impl View {
     fn index(&self, id: &str) -> Result<usize, CommandError> {
         std::iter::once(&self.parent)
             .chain(&self.workers)
-            .position(|n| n.id == id)
+            .position(|n| !id.is_empty() && n.id == id)
             .ok_or_else(|| invalid("Unknown session in this run."))
     }
     fn active(&self) -> bool {
         self.parent.phase.live() || self.workers.iter().any(|n| n.phase.live())
+    }
+
+    fn snapshot(&self, terminals: &terminal::Group) -> Self {
+        let mut view = self.clone();
+        view.workers.retain(|n| !n.id.is_empty());
+        for worker in &mut view.workers {
+            worker.needs_input =
+                worker.phase.live() && worker.terminal && terminals.attention(&worker.id);
+            if worker.phase != Phase::Queued {
+                worker.queue_reason = None;
+            }
+        }
+        view
+    }
+
+    fn remove_worker(&mut self, id: &str) -> Result<bool, CommandError> {
+        let index = self.index(id)?;
+        if index == 0 {
+            return Err(invalid("Choose a worker ID."));
+        }
+        if self.active() {
+            return Err(refused(
+                "Wait for the batch to finish before deleting a worker.",
+            ));
+        }
+        // Cancellation channels and authorized destinations use the original
+        // slot number. Never shift a sibling into a deleted worker's slot.
+        let slot = self.node_mut(index);
+        slot.id.clear();
+        slot.target.task = String::new();
+        slot.output = String::new();
+        slot.error = String::new();
+        slot.events = Vec::new();
+        slot.diff = String::new();
+        slot.path.clear();
+        slot.branch.clear();
+        slot.terminal = false;
+        slot.queue_reason = None;
+        slot.needs_input = false;
+        self.parent
+            .events
+            .retain(|event| !event.starts_with(&format!("{id} · ")));
+        // A manual summary can contain arbitrary excerpts of the removed reply.
+        self.parent.output = String::new();
+        Ok(self.workers.iter().all(|n| n.id.is_empty()))
     }
 }
 
@@ -322,6 +412,7 @@ struct Destination {
 }
 
 struct Job {
+    scope: Option<bridge::Scope>,
     terminals: terminal::Group,
     revision: AtomicU64,
     view: Mutex<View>,
@@ -331,6 +422,24 @@ struct Job {
 }
 
 impl Job {
+    fn check_scope(&self, index: usize) -> Result<(), CommandError> {
+        if let Some(scope) = &self.scope {
+            let view = self
+                .view
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            scope.check(&view, index)?;
+        }
+        Ok(())
+    }
+
+    fn check_launch(&self, index: usize) -> Result<(), String> {
+        if self.stopped(index) {
+            return Err("Stopped.".into());
+        }
+        self.check_scope(index).map_err(|e| e.message)
+    }
+
     fn edit<T>(&self, f: impl FnOnce(&mut View) -> T) -> T {
         let mut view = self
             .view
@@ -401,15 +510,108 @@ impl Runs {
             .cloned()
             .ok_or_else(|| invalid("This run is no longer in memory."))
     }
-    fn insert(&self, job: Arc<Job>) -> Result<(), CommandError> {
-        let mut runs = self.history();
-        if runs.iter().filter(|j| j.edit(|v| v.active())).count() >= 3 {
+    fn check_capacity(runs: &VecDeque<Arc<Job>>) -> Result<(), CommandError> {
+        if runs
+            .iter()
+            .filter(|j| j.working.load(Ordering::Acquire))
+            .count()
+            >= 3
+        {
             return Err(refused(
                 "Finish a run before starting another. Three can run at once.",
             ));
         }
+        Ok(())
+    }
+    fn delete_worker(&self, job: &Arc<Job>, id: &str) -> Result<(), CommandError> {
+        let mut runs = self.history();
+        let pos = runs
+            .iter()
+            .position(|j| Arc::ptr_eq(j, job))
+            .ok_or_else(|| invalid("This run is no longer in memory."))?;
+        if job.working.load(Ordering::Acquire) {
+            return Err(refused(
+                "Wait for the batch to finish before deleting a worker.",
+            ));
+        }
+        let empty = job.edit(|v| v.remove_worker(id))?;
+        job.terminals.forget(id);
+        if empty {
+            runs.remove(pos);
+        }
+        Ok(())
+    }
+
+    fn close_tab(&self, tab: &Arc<bridge::Tab>) {
+        self.history().retain(|job| {
+            if !job.scope.as_ref().is_some_and(|scope| scope.owned_by(tab)) {
+                return true;
+            }
+            if job.working.load(Ordering::Acquire) {
+                job.stop(0);
+            }
+            job.terminals.wake();
+            false
+        });
+    }
+
+    fn begin_turn(
+        &self,
+        job: &Arc<Job>,
+        index: usize,
+        previous: &Node,
+        message: &str,
+    ) -> Result<(), CommandError> {
+        let runs = self.history();
+        if !runs.iter().any(|j| Arc::ptr_eq(j, job)) {
+            return Err(refused("This run is no longer in memory."));
+        }
+        Self::check_capacity(&runs)?;
+        job.edit(|view| {
+            if job.working.load(Ordering::Acquire) || view.active() {
+                return Err(refused("Another turn has begun."));
+            }
+            if view.index(&previous.id)? != index {
+                return Err(invalid("The worker changed. Refresh the run."));
+            }
+            if let Some(scope) = &job.scope {
+                scope.check(view, index)?;
+            }
+            let node = view.node_mut(index);
+            if node.started_ms != previous.started_ms
+                || node.ended_ms != previous.ended_ms
+                || node.output != previous.output
+                || node.target.task != previous.target.task
+            {
+                return Err(refused(
+                    "The previous turn changed. Review this worker again.",
+                ));
+            }
+            job.working.store(true, Ordering::Release);
+            job.stop[index].send_replace(false);
+            node.target.task = message.to_owned();
+            node.error.clear();
+            node.output.clear();
+            node.diff.clear();
+            node.events.clear();
+            node.terminal = false;
+            node.needs_input = false;
+            node.queue_reason = (index > 0).then_some(WAIT_SLOT);
+            node.started_ms = now().max(node.started_ms.saturating_add(1));
+            node.phase = Phase::Queued;
+            node.ended_ms = None;
+            node.event("New turn started.");
+            Ok(())
+        })
+    }
+    fn insert(&self, job: Arc<Job>) -> Result<(), CommandError> {
+        let mut runs = self.history();
+        Self::check_capacity(&runs)?;
         while runs.len() >= MAX_HISTORY {
-            let Some(pos) = runs.iter().rposition(|j| !j.edit(|v| v.active())) else {
+            let Some(pos) = runs
+                .iter()
+                .rposition(|j| !j.working.load(Ordering::Acquire))
+            else {
                 return Err(refused("All slots are in use."));
             };
             runs.remove(pos);
@@ -470,11 +672,17 @@ async fn installed_cli<R: tauri::Runtime>(
     Ok(program)
 }
 
+// Avoid another app-server startup for each identical worker. Do not cache
+// across batches, host logins, executable changes or follow-up requests.
+#[derive(Default)]
+struct PresetChecks(Vec<(HostRef, Option<String>, String)>);
+
 async fn resolve<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     projects: &Projects,
     target: &Target,
     parent: bool,
+    checked: &mut PresetChecks,
 ) -> Result<Destination, CommandError> {
     let cli = target.validate(parent)?;
     let project = if target.project_id == ProjectId::home().to_string() {
@@ -524,6 +732,24 @@ async fn resolve<R: tauri::Runtime>(
         }
     };
     let program = installed_cli(app, target, cli, &host, &label, &inventory).await?;
+    if target.preset.is_some()
+        && !checked.0.iter().any(|(id, binding, executable)| {
+            id == &host && binding == &inventory.host_binding && executable == &program
+        })
+    {
+        let (_, supported) =
+            crate::cli_catalog::worker_models(&state, target.host_id.clone(), "codex").await?;
+        if !supported {
+            return Err(refused(format!(
+                "Codex on {label} does not report Astra with Persistent and Fast. Check its model catalog."
+            )));
+        }
+        checked.0.push((
+            host.clone(),
+            inventory.host_binding.clone(),
+            program.clone(),
+        ));
+    }
     if [&info.path, &program, &label]
         .iter()
         .any(|s| !valid_text(s) || s.chars().any(char::is_control))
@@ -598,6 +824,9 @@ fn review_line(text: &mut String, title: &str, dest: &Destination, target: &Targ
     if !target.profile.is_empty() {
         let _ = writeln!(text, "Profile {}", target.profile);
     }
+    if target.preset.is_some() {
+        text.push_str("Persistent reasoning, Fast service (higher usage).\n");
+    }
     if !target.fallback_models.is_empty() {
         let _ = writeln!(
             text,
@@ -659,8 +888,9 @@ async fn start<R: tauri::Runtime>(
     );
     let mut destinations = Vec::new();
     let mut nodes = Vec::new();
+    let mut checked = PresetChecks::default();
     for (i, target) in std::iter::once(plan.parent).chain(plan.workers).enumerate() {
-        let dest = resolve(app, &projects, &target, i == 0).await?;
+        let dest = resolve(app, &projects, &target, i == 0, &mut checked).await?;
         let id = if i == 0 {
             String::from("parent")
         } else {
@@ -672,6 +902,8 @@ async fn start<R: tauri::Runtime>(
             id,
             phase: Phase::Queued,
             terminal: false,
+            needs_input: false,
+            queue_reason: (i > 0).then_some(WAIT_PLAN),
             output: String::new(),
             error: String::new(),
             events: Vec::new(),
@@ -692,6 +924,7 @@ async fn start<R: tauri::Runtime>(
         workers: nodes,
     };
     let job = Arc::new(Job {
+        scope: None,
         terminals: terminal::Group::default(),
         revision: AtomicU64::new(1),
         view: Mutex::new(view.clone()),
@@ -735,7 +968,7 @@ pub(crate) async fn orchestra<R: tauri::Runtime>(
                     (
                         view.id.clone(),
                         rev,
-                        (known.get(&view.id) != Some(&rev)).then(|| view.clone()),
+                        (known.get(&view.id) != Some(&rev)).then(|| view.snapshot(&job.terminals)),
                     )
                 })
                 .collect();
@@ -772,17 +1005,30 @@ pub(crate) async fn orchestra<R: tauri::Runtime>(
             job.stop(i);
             Ok("null".into())
         }
+        Request::Delete { run_id, node_id } => {
+            runs.delete_worker(&runs.find(&run_id)?, &node_id)?;
+            Ok("null".into())
+        }
         Request::Send {
             run_id,
             node_id,
             message,
+            include_previous,
         } => {
             if message.trim().is_empty() || !valid_text(&message) {
                 return Err(invalid("Enter a follow-up of up to 8192 bytes."));
             }
             let job = runs.find(&run_id)?;
             let i = job.edit(|v| v.index(&node_id))?;
-            engine::follow_up(&app, job, i, message).await?;
+            engine::follow_up(
+                &app,
+                job,
+                i,
+                message,
+                include_previous,
+                engine::FollowUp::Manual,
+            )
+            .await?;
             Ok("null".into())
         }
     }

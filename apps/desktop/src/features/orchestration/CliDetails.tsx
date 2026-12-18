@@ -204,6 +204,12 @@ function CliModels({
 
   return (
     <section className="orchestra-models" aria-label={agent.name + " catalog"}>
+      {agent.command === "codex" && info.astraPersistentFast && (
+        <p className="orchestra-hint">
+          <strong>Astra Persistent Fast</strong> is available for Codex workers on this host. Ask
+          your coordinator to use <code>astra-persistent-fast</code>. Fast service may cost more.
+        </p>
+      )}
       {isOpenCode ? (
         <OpenCodeModels key={model} models={info.models} selected={model} update={update} />
       ) : (

@@ -122,6 +122,7 @@ SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
 path = [
+  "apps/desktop/public/logos/antigravity.svg",
   "apps/desktop/public/logos/claude.svg",
   "apps/desktop/public/logos/codex.svg",
   "apps/desktop/public/logos/cursor.svg",

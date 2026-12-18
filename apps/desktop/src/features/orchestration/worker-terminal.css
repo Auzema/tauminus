@@ -12,6 +12,20 @@
     }
   }
 
+  .worker-dialog {
+    overflow-wrap: anywhere;
+  }
+
+  @container dialog-viewport (width >= 640px) and (height >= 560px) {
+    .worker-dialog.tm-size-lg {
+      height: auto;
+    }
+  }
+
+  .worker-dialog .tm-dialog-foot {
+    flex-wrap: wrap;
+  }
+
   .worker-terminal {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

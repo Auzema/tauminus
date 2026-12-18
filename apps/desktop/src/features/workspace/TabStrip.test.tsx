@@ -1972,6 +1972,7 @@ describe("New tab launcher", () => {
     open(app, api, 1);
     await show(app);
     await openLauncher();
+    expect(launcherRow("Agent runs and CLIs")).toBeUndefined();
     const action = page.getByRole("menuitem", { name: /Create task worktree/ });
     await action.click();
     expect(app.getState().launcherWorktree).toEqual(api);
@@ -2027,7 +2028,7 @@ describe("New tab launcher", () => {
     await expect.element(other).toHaveFocus();
   });
 
-  it("moves over available and unavailable rows alike, and an unavailable row gives its reason", async () => {
+  it("keeps keyboard navigation on Home without the worktree or Studio shortcuts", async () => {
     const { app, home } = await setup();
     open(app, home, 1);
     await show(app);
@@ -2037,7 +2038,6 @@ describe("New tab launcher", () => {
       "zsh",
       "fish",
       "Coding agent",
-      "Create task worktree…",
       "Web preview",
       "Host settings",
     ]);
@@ -2051,13 +2051,6 @@ describe("New tab launcher", () => {
     await userEvent.keyboard("{Enter}");
     expect(launcher()).not.toBeNull();
     expect(app.workspace.getSnapshot().tabs).toHaveLength(1);
-    await userEvent.keyboard("{ArrowDown}");
-    expect(focusedRow()).toBe("Create task worktree…");
-    expect(rowDescription(document.activeElement!)).toBe(
-      "Select a saved project other than Home to create a task worktree.",
-    );
-    await userEvent.keyboard("{Enter}");
-    expect(launcher()).not.toBeNull();
     await userEvent.keyboard("{ArrowDown}");
     expect(focusedRow()).toBe("Web preview");
     expect(document.activeElement!.getAttribute("aria-disabled")).not.toBe("true");
@@ -2167,6 +2160,8 @@ describe("New tab launcher", () => {
     await openLauncher();
     const login = page.getByRole("menuitem", { name: "Login shell", exact: true });
     await expect.element(login).not.toBeDisabled();
+    expect(launcherRow("Create task worktree…")).toBeUndefined();
+    expect(launcherRow("Agent runs and CLIs")).toBeUndefined();
 
     const terminal = focusedOf(app, secure);
     terminal.type("drop\r");

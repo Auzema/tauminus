@@ -302,26 +302,24 @@ test("opens the launcher under New tab and starts the shell picked there", async
   expect(box!.y).toBeGreaterThanOrEqual(below!.y + below!.height);
   await expect(launcher.getByRole("group", { name: "Terminal" })).toBeVisible();
   const agents = launcher.getByRole("group", { name: "Coding agents" });
-  // This computer is checked for agents on the first New tab: the ones
-  // found, then the ones missing behind one row, then the task worktree
-  // entry (#746).
+  // On Home, the list ends with the disclosure for missing agents.
   await expect(agents.getByRole("menuitem")).toHaveText([
     /^Codex/u,
     /^OpenCode/u,
     /^Antigravity/u,
     /^aider/u,
-    /^2 more agents not installed/u,
-    /^Orchestration/u,
-    /^Create task worktree…/u,
+    /^1 more agent not installed/u,
   ]);
   await expect(
     agents.getByRole("menuitem", { name: "Agent inventory has not been checked" }),
   ).toHaveCount(0);
+  await expect(launcher.getByRole("menuitem", { name: "Create task worktree…" })).toHaveCount(0);
+  await expect(launcher.getByRole("menuitem", { name: "Agent runs and CLIs" })).toHaveCount(0);
   await expect(
-    agents.getByRole("menuitem", { name: "Create task worktree…", exact: true, disabled: true }),
-  ).toHaveAccessibleDescription(
-    "Select a saved project other than Home to create a task worktree.",
-  );
+    agents
+      .getByRole("menuitem", { name: "Antigravity", exact: true })
+      .locator("img[data-mark='Antigravity']"),
+  ).toHaveAttribute("src", "/logos/antigravity.svg");
   await page.keyboard.press("Escape");
   await expect(launcher).toBeHidden();
   await expect(button).toBeFocused();

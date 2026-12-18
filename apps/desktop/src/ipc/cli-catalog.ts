@@ -13,6 +13,7 @@ export interface CliInfo {
   usage: string | null;
   balance: string | null;
   models: string[];
+  astraPersistentFast?: boolean;
   note: string;
   canCheck: boolean;
 }
@@ -44,6 +45,7 @@ function isInfo(v: unknown): v is CliInfo {
       (value) => value === null || typeof value === "string",
     ) &&
     isModelList(v["models"]) &&
+    (v["astraPersistentFast"] === undefined || typeof v["astraPersistentFast"] === "boolean") &&
     typeof v["note"] === "string" &&
     typeof v["canCheck"] === "boolean"
   );

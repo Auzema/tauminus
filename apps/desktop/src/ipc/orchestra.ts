@@ -30,6 +30,8 @@ export interface OrchestraNode extends OrchestraTarget {
   id: string;
   phase: OrchestraPhase;
   terminal?: boolean;
+  needsInput?: boolean;
+  queueReason?: string;
   output: string;
   error: string;
   events: string[];
@@ -54,7 +56,8 @@ type Request =
   | { action: "screen"; runId: string; nodeId: string; offset: number }
   | { action: "keys"; runId: string; nodeId: string; generation: number; text: string }
   | { action: "stop"; runId: string; nodeId?: string }
-  | { action: "send"; runId: string; nodeId: string; message: string };
+  | { action: "delete"; runId: string; nodeId: string }
+  | { action: "send"; runId: string; nodeId: string; message: string; includePrevious?: boolean };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -72,6 +75,8 @@ function isNode(value: unknown): value is OrchestraNode {
     ) &&
     (value["hostId"] === null || typeof value["hostId"] === "string") &&
     (value["terminal"] === undefined || typeof value["terminal"] === "boolean") &&
+    (value["needsInput"] === undefined || typeof value["needsInput"] === "boolean") &&
+    (value["queueReason"] === undefined || typeof value["queueReason"] === "string") &&
     typeof value["phase"] === "string" &&
     ["queued", "running", "retrying", "completed", "failed", "stopped"].includes(value["phase"]) &&
     typeof value["startedMs"] === "number" &&
@@ -176,8 +181,26 @@ export async function stopOrchestra(runId: string, nodeId?: string): Promise<voi
   changed();
 }
 
-export async function sendOrchestra(runId: string, nodeId: string, message: string): Promise<void> {
-  await dispatch({ action: "send", runId, nodeId, message });
+export async function deleteOrchestraWorker(runId: string, nodeId: string): Promise<void> {
+  await dispatch({ action: "delete", runId, nodeId });
+  cache = new Map(cache);
+  cache.delete(runId);
+  changed();
+}
+
+export async function sendOrchestra(
+  runId: string,
+  nodeId: string,
+  message: string,
+  includePrevious = false,
+): Promise<void> {
+  await dispatch({
+    action: "send",
+    runId,
+    nodeId,
+    message,
+    ...(includePrevious && { includePrevious }),
+  });
   changed();
 }
 
@@ -185,6 +208,7 @@ export interface WorkerTerminalPage {
   generation: number;
   offset: number;
   reset: boolean;
+  truncated?: boolean;
   data: string;
   live: boolean;
   cols: number;
@@ -205,6 +229,7 @@ export async function readWorkerTerminal(
     !Number.isSafeInteger(value["offset"]) ||
     value["offset"] < 0 ||
     typeof value["reset"] !== "boolean" ||
+    (value["truncated"] !== undefined && typeof value["truncated"] !== "boolean") ||
     typeof value["data"] !== "string" ||
     value["data"].length > 65536 ||
     typeof value["live"] !== "boolean" ||
@@ -216,6 +241,7 @@ export async function readWorkerTerminal(
     generation: value["generation"],
     offset: value["offset"],
     reset: value["reset"],
+    ...(value["truncated"] === true && { truncated: true }),
     data: value["data"],
     live: value["live"],
     cols: value["cols"],

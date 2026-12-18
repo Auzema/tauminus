@@ -53,6 +53,24 @@ export function simulate(request: OrchestraRequest) {
   if (!run) throw new Error("Run not found.");
   if (request.action === "screen" || request.action === "keys")
     throw new Error("A worker terminal requires the desktop app.");
+  if (request.action === "delete" || request.action === "send") {
+    if ([run.parent, ...run.workers].some((item) => item.phase === "running"))
+      throw new Error("Wait for the batch to finish.");
+    const worker = run.workers.find((item) => item.id === request.nodeId);
+    if (request.action === "delete") {
+      if (!worker) throw new Error("Choose a worker.");
+      run.workers.splice(run.workers.indexOf(worker), 1);
+      if (!run.workers.length) runs.splice(runs.indexOf(run), 1);
+      return null;
+    }
+    const item = worker ?? (request.nodeId === run.parent.id ? run.parent : undefined);
+    if (!item) throw new Error("Unknown session in this run.");
+    const previous = request.includePrevious ? item.output + "\n" : "";
+    item.task = request.message;
+    item.output = "Preview only · " + previous + request.message;
+    item.phase = "completed";
+    return null;
+  }
   for (const item of [run.parent, ...run.workers]) {
     if (
       request.nodeId &&
@@ -60,10 +78,7 @@ export function simulate(request: OrchestraRequest) {
       !(request.action === "stop" && request.nodeId === run.parent.id)
     )
       continue;
-    if (request.action === "send") {
-      item.output = "Preview only · " + request.message;
-      item.phase = "completed";
-    } else if (item.phase === "running") item.phase = "stopped";
+    if (item.phase === "running") item.phase = "stopped";
   }
   return null;
 }

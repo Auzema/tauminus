@@ -7,9 +7,9 @@
 // AgentIcon (BrandMark.tsx), never from a file path of their own.
 //
 // Sources (licenses in REUSE.toml and public/THIRD-PARTY-NOTICES.txt):
-// - Claude, Codex, Cursor, Hermes Agent: @lobehub/icons-static-svg 1.107.0
-//   (MIT), the files claude-color, codex-color, cursor and hermesagent with
-//   their width, height and style attributes left out.
+// - Antigravity, Claude, Codex, Cursor, Hermes Agent: @lobehub/icons-static-svg
+//   1.107.0 (MIT), the files antigravity-color, claude-color, codex-color,
+//   cursor and hermesagent without the root width, height and style attributes.
 // - OpenCode: the inner <svg> of services/site/public/favicon.svg in
 //   anomalyco/opencode (MIT), as opencode.ai/favicon.svg serves it.
 // - oh-my-pi: site/public/favicon.svg in can1357/oh-my-pi (MIT), unchanged.
@@ -46,6 +46,7 @@ const AGENT_MARKS: Readonly<Record<string, Mark>> = {
   "Claude Code": mark("claude", "Claude Code"),
   Codex: mark("codex", "Codex"),
   OpenCode: mark("opencode", "OpenCode"),
+  Antigravity: mark("antigravity", "Antigravity"),
   Hermes: mark("hermes", "Hermes Agent", { mono: true }),
   "oh-my-pi": mark("omp", "oh-my-pi"),
   Pi: mark("pi", "Pi"),
@@ -54,7 +55,12 @@ const AGENT_MARKS: Readonly<Record<string, Mark>> = {
 
 /** The mark of an agent CLI, or `undefined` for one without a mark. */
 export function agentMark(agent: string | undefined): Mark | undefined {
-  return agent !== undefined && Object.hasOwn(AGENT_MARKS, agent) ? AGENT_MARKS[agent] : undefined;
+  if (!agent) return undefined;
+  if (Object.hasOwn(AGENT_MARKS, agent)) return AGENT_MARKS[agent];
+  // Inventory rows may supply the executable, while sessions use the CLI id.
+  return /(?:^|[\\/])(?:agy|antigravity)(?:\.exe)?$/iu.test(agent.trim())
+    ? AGENT_MARKS["Antigravity"]
+    : undefined;
 }
 
 const OS_MARKS: readonly (readonly [name: RegExp, mark: Mark, distroId?: string])[] = [

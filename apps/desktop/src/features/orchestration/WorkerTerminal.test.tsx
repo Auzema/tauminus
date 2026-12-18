@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 import {
+  type deleteOrchestraWorker,
   type listOrchestras,
   readWorkerTerminal,
   sendOrchestra,
@@ -16,8 +17,10 @@ import {
   type WorkerTerminalPage,
 } from "@/ipc/orchestra.ts";
 import { Runs } from "./Runs.tsx";
+import { WorkerTerminal } from "./WorkerTerminal.tsx";
 
 vi.mock("@/ipc/orchestra.ts", () => ({
+  deleteOrchestraWorker: vi.fn<typeof deleteOrchestraWorker>(),
   listOrchestras: vi.fn<typeof listOrchestras>(),
   readWorkerTerminal: vi.fn<typeof readWorkerTerminal>(),
   sendWorkerKeys: vi.fn<typeof sendWorkerKeys>(),
@@ -90,7 +93,7 @@ function frame(bytes: string, options: Partial<WorkerTerminalPage> = {}): Worker
   };
 }
 
-it("opens the sidebar worker, preserves the result draft and scopes stop and send", async () => {
+it("keeps the selected worker's terminal and draft through completion and scopes stop and send", async () => {
   const worker = node("target");
   const other = node("other", { phase: "completed" });
   read.mockImplementation(async (_run, _id, offset) =>
@@ -100,31 +103,33 @@ it("opens the sidebar worker, preserves the result draft and scopes stop and sen
   await expect.poll(() => rows()?.textContent).toContain("Prompt");
   expect(read).toHaveBeenNthCalledWith(1, "batch", "target", 0);
   expect(rows()?.children).toHaveLength(28);
-  const details = page.getByRole("region", { name: "Agent results" }).element();
+  const details = page.getByRole("region", { name: "Agent details" }).element();
   expect(details.textContent).toContain("Build / sample/coder");
   expect(details.textContent).toContain("review  /srv/app");
   await click("Stop worker");
   expect(stopOrchestra).toHaveBeenCalledExactlyOnceWith("batch", "target");
-  await click("Result");
-  expect(rows()).toBeNull();
+  const field = input();
   const message = page.getByRole("textbox", { name: "Message to Worker 2" });
   await userEvent.fill(message, "Explain the result");
   await expect.element(button("Send")).toHaveAttribute("aria-disabled", "true");
-  await click("Diff");
-  expect(details.textContent).toContain("+new");
-  await click("Terminal");
-  await expect.poll(() => rows()?.textContent).toContain("Prompt");
-  await click("Compare results");
-  expect(rows()).toBeNull();
-  await click(/^Worker 2 /u);
-  await expect.poll(() => rows()?.textContent).toContain("Prompt");
+  expect(button("Delete worker").elements()).toHaveLength(0);
+  expect(button(/^(History|Result|Diff|Terminal|Compare results)$/u).elements()).toHaveLength(0);
 
   await view.rerender(runs([other, { ...worker, phase: "completed", output: "Done" }], 2));
-  expect(rows()).toBeNull();
-  await expect.element(page.getByText("Done", { exact: true })).toBeVisible();
+  expect(input()).toBe(field);
+  expect(field.readOnly).toBe(true);
+  expect(rows()?.textContent).toContain("Prompt");
+  expect(details.textContent).not.toMatch(/Done|\+new/u);
+  expect(button(/^(History|Result|Diff|Terminal|Compare results)$/u).elements()).toHaveLength(0);
+  await expect.element(button("Delete worker")).toBeVisible();
   await expect.element(message).toHaveValue("Explain the result");
   await click("Send");
-  expect(sendOrchestra).toHaveBeenCalledExactlyOnceWith("batch", "target", "Explain the result");
+  expect(sendOrchestra).toHaveBeenCalledExactlyOnceWith(
+    "batch",
+    "target",
+    "Explain the result",
+    false,
+  );
 });
 
 it("sends only trusted keys, in order, and ignores device replies, clipboard commands and paste", async () => {
@@ -198,38 +203,152 @@ it("reads sequential byte offsets, resets the grid and binds new keys to the new
   expect(sendWorkerKeys).toHaveBeenLastCalledWith("batch", "worker", 8, "x");
 });
 
-it("goes straight to results if the worker detached before its first screen arrived", async () => {
-  read.mockResolvedValue(frame("Finished", { live: false }));
-  await render(runs([node("worker")]));
-  await expect.poll(() => refresh.mock.calls.length).toBe(1);
-  await expect.element(button("Result")).toHaveAttribute("aria-pressed", "true");
+it("distinguishes a worker waiting for input from a queued sibling in Runs", async () => {
+  const target = node("worker-7", { cli: "antigravity", needsInput: true });
+  const queueReason = "Waiting for a slot on the remote host.";
+  const queued = node("worker-8", { phase: "queued", terminal: false, queueReason });
+  read.mockImplementation(async (_run, _id, offset) =>
+    offset ? frame("", { offset }) : frame("Do you trust the contents of this project?"),
+  );
+  const view = await render(runs([target, queued]));
+  const details = page.getByRole("region", { name: "Agent details" });
+  const waiting = button(/^Worker 7 /u).getByText("Needs input", { exact: true });
+  await expect.element(waiting).toBeVisible();
+  await expect
+    .element(details.getByText("Build / sample/coder / Needs input", { exact: true }))
+    .toBeVisible();
+  await expect.element(button("Stop worker")).toBeVisible();
+  await expect.poll(() => rows()?.textContent?.replaceAll("\u00a0", " ")).toContain("Do you trust");
+  await expect.poll(() => input().readOnly).toBe(false);
+  await click(/^Worker 8 /u);
+  await expect.element(waiting).toBeVisible();
+  await expect.element(details.getByText(queueReason, { exact: true })).toBeVisible();
+  await expect.element(button("Stop worker")).toBeVisible();
   expect(rows()).toBeNull();
+  expect(read.mock.calls.every((call) => call[1] === target.id)).toBe(true);
+  await view.rerender(
+    runs([
+      { ...target, phase: "completed" },
+      { ...queued, queueReason: "  " },
+    ]),
+  );
+  await expect.element(waiting).not.toBeInTheDocument();
+  await expect.element(button(/^Worker 7 /u).getByText("Completed", { exact: true })).toBeVisible();
+  await expect
+    .element(details.getByText("Waiting for a free worker slot.", { exact: true }))
+    .toBeVisible();
+});
+
+it("shows read-only output if the first screen is detached while the list still says running", async () => {
+  read.mockResolvedValue(frame("Finished", { live: false }));
+  await render(runs([node("worker", { needsInput: true })]));
+  await expect.poll(() => refresh.mock.calls.length).toBe(1);
+  await expect.poll(() => rows()?.textContent).toContain("Finished");
+  await expect.element(page.getByText("Read-only terminal history")).toBeVisible();
+  const worker = button(/^Worker 1 /u);
+  await expect.element(worker.getByText("Finishing", { exact: true })).toBeVisible();
+  expect(worker.element().textContent).not.toContain("Running");
+  expect(worker.element().textContent).not.toContain("Needs input");
+  expect(button("Stop worker").elements()).toHaveLength(0);
+  expect(button("Delete worker").elements()).toHaveLength(0);
+  expect(input().readOnly).toBe(true);
   expect(read).toHaveBeenCalledExactlyOnceWith("batch", "worker", 0);
 });
 
-it("stops live polling on detach and replays all retained pages as read-only history", async () => {
+it("keeps a detached screen and drains the final pages when the dialog stays open", async () => {
+  const full = "Finished".padEnd(32 * 1024, "\x00");
+  read
+    .mockResolvedValueOnce(frame(full, { live: false, reset: true }))
+    .mockResolvedValueOnce(frame("!", { live: false, offset: full.length + 1 }));
+  await render(<WorkerTerminal runId="batch" nodeId="worker" live onFinish={refresh} />);
+  await expect.poll(() => rows()?.textContent).toContain("Finished!");
+  await expect.element(page.getByText("Read-only terminal history")).toBeVisible();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(input().readOnly).toBe(true);
+  expect(input().getAttribute("aria-label")).toBe("Worker terminal history");
+  expect(read.mock.calls.map((call) => call[2])).toEqual([0, full.length]);
+  input().focus();
+  await userEvent.keyboard("x");
+  expect(sendWorkerKeys).not.toHaveBeenCalled();
+});
+
+it("locks input without resetting the grid if completion overtakes a live read", async () => {
+  let deliver!: (page: WorkerTerminalPage) => void;
+  read
+    .mockResolvedValueOnce(frame("Live"))
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        deliver = resolve;
+      }),
+    )
+    .mockResolvedValueOnce(frame("Final", { live: false, offset: 12 }));
+  const terminal = (live: boolean) => (
+    <WorkerTerminal runId="original" nodeId="worker" live={live} onFinish={refresh} />
+  );
+  const view = await render(terminal(true));
+  await expect.poll(() => read.mock.calls.length).toBe(2);
+  const field = input();
+  field.focus();
+  await view.rerender(terminal(false));
+  expect(input()).toBe(field);
+  expect(field.readOnly).toBe(true);
+  await userEvent.keyboard("x");
+  expect(sendWorkerKeys).not.toHaveBeenCalled();
+  deliver(frame("Old", { offset: 7 }));
+  await expect.poll(() => rows()?.textContent).toContain("LiveOldFinal");
+  expect(read.mock.calls.map((call) => call[2])).toEqual([0, 4, 7]);
+  expect(refresh).not.toHaveBeenCalled();
+  expect(input()).toBe(field);
+  expect(field.readOnly).toBe(true);
+});
+
+it("stays on the detached terminal and replays all retained pages on reselection", async () => {
   const worker = node("worker");
   read
     .mockResolvedValueOnce(frame("Live"))
     .mockResolvedValueOnce(frame("", { live: false, offset: 4 }));
   const view = await render(runs([worker]));
   await expect.poll(() => refresh.mock.calls.length).toBe(1);
-  await expect.poll(rows).toBeNull();
+  await expect.element(page.getByText("Read-only terminal history")).toBeVisible();
+  const first = input();
   await view.rerender(runs([{ ...worker, phase: "stopped", output: "Stopped reply" }]));
+  expect(input()).toBe(first);
+  expect(rows()?.textContent).toContain("Live");
+  expect(read.mock.calls.map((call) => call[2])).toEqual([0, 4]);
+  await click(/^Parent /u);
+  expect(rows()).toBeNull();
   const full = "Earlier".padEnd(32 * 1024, "\x00");
   read
     .mockClear()
     .mockResolvedValueOnce(frame(full, { live: false, reset: true }))
     .mockResolvedValueOnce(frame("Latest", { live: false, offset: full.length + 6 }));
-  await click("History");
+  await click(/^Worker 1 /u);
   await expect.poll(() => rows()?.textContent).toContain("EarlierLatest");
   expect(input().readOnly).toBe(true);
   input().focus();
   await userEvent.keyboard("z");
   expect(sendWorkerKeys).not.toHaveBeenCalled();
   expect(read.mock.calls.map((call) => call[2])).toEqual([0, full.length]);
-  await click("Result");
-  await expect.element(page.getByText("Stopped reply")).toBeVisible();
+  expect(page.getByText("Stopped reply").elements()).toHaveLength(0);
+});
+
+it("opens a fresh terminal for a subsequent turn on the same worker", async () => {
+  const worker = node("worker-7", { phase: "completed", output: "Summary only" });
+  read
+    .mockResolvedValueOnce(frame("Prior turn", { live: false }))
+    .mockImplementation(async (_run, _id, offset) =>
+      offset ? frame("", { offset, generation: 8 }) : frame("New turn", { generation: 8 }),
+    );
+  const view = await render(runs([worker]));
+  await expect.poll(() => rows()?.textContent).toContain("Prior turn");
+  expect(input().readOnly).toBe(true);
+  const first = input();
+  await view.rerender(runs([{ ...worker, phase: "running", startedMs: 2 }]));
+  await expect.poll(() => rows()?.textContent).toContain("New turn");
+  expect(input()).not.toBe(first);
+  expect(rows()?.textContent).not.toContain("Prior turn");
+  await expect.poll(() => input().readOnly).toBe(false);
+  expect(read).toHaveBeenNthCalledWith(2, "batch", worker.id, 0);
 });
 
 it("ignores a late read after switching workers and skips hidden or unselected terminals", async () => {
@@ -256,7 +375,7 @@ it("ignores a late read after switching workers and skips hidden or unselected t
   await expect.poll(() => rows()?.textContent).toContain("two");
   expect(rows()?.textContent).not.toContain("stale");
   expect(read).toHaveBeenNthCalledWith(2, "batch", "two", 0);
-  await click("Result");
+  await click(/^Parent /u);
   const count = read.mock.calls.length;
   document.dispatchEvent(new Event("visibilitychange"));
   expect(read).toHaveBeenCalledTimes(count);

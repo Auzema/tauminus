@@ -29,7 +29,7 @@ function terminalTheme(style: CSSStyleDeclaration): ITheme {
   };
 }
 
-function openTerminal(host: HTMLElement, live: boolean, send: (key: string) => void) {
+function openTerminal(host: HTMLElement, send: (key: string) => void) {
   const style = getComputedStyle(host);
   const term = new Terminal({
     cols: 100,
@@ -48,10 +48,6 @@ function openTerminal(host: HTMLElement, live: boolean, send: (key: string) => v
   term.parser.registerOscHandler(52, () => true);
   term.parser.registerOscHandler(8, () => true);
   term.open(host);
-  term.textarea?.setAttribute(
-    "aria-label",
-    live ? "Worker terminal input" : "Worker terminal history",
-  );
 
   // Keep Shift+Tab for leaving the terminal. Paste shortcuts must not become control keys.
   term.attachCustomKeyEventHandler((event) => {
@@ -82,11 +78,11 @@ interface WorkerTerminalProps {
 
 export function WorkerTerminal(props: WorkerTerminalProps) {
   const [attempt, setAttempt] = useState(0);
-  const { runId, nodeId, live } = props;
+  const { runId, nodeId } = props;
   return (
     <AttachedTerminal
       {...props}
-      key={JSON.stringify([runId, nodeId, live, attempt])}
+      key={JSON.stringify([runId, nodeId, attempt])}
       reconnect={() => setAttempt((n) => n + 1)}
     />
   );
@@ -100,13 +96,15 @@ function AttachedTerminal({
   reconnect,
 }: WorkerTerminalProps & { reconnect: () => void }) {
   const host = useRef<HTMLDivElement>(null);
+  const setLive = useRef<((enabled: boolean) => void) | null>(null);
   const [error, setError] = useState("");
-  const [ready, setReady] = useState(false);
+  const [state, setState] = useState<"loading" | "live" | "history">("loading");
   const finish = useEffectEvent(onFinish);
 
   useLayoutEffect(() => {
     const element = host.current!;
-    let term = openTerminal(element, live, send);
+    let term = openTerminal(element, send);
+    let interactive = false;
     let offset = 0;
     let generation: number | undefined;
     let reading = false;
@@ -121,6 +119,15 @@ function AttachedTerminal({
       input = undefined;
       term.options.disableStdin = true;
     }
+    function updateLive(enabled: boolean) {
+      interactive = enabled;
+      if (!enabled) disable();
+      term.textarea?.setAttribute(
+        "aria-label",
+        enabled ? "Worker terminal input" : "Worker terminal history",
+      );
+    }
+    setLive.current = updateLive;
     function fail(reason: unknown) {
       stopped = true;
       window.clearTimeout(timer);
@@ -145,16 +152,15 @@ function AttachedTerminal({
       if (!canRead() || reading) return;
       reading = true;
       let delay = 160;
+      const wasLive = interactive;
       try {
         const page = await readWorkerTerminal(runId, nodeId, offset);
         if (!canRead()) return;
-        // The run list can lag detach, including when the worker finished
-        // between selecting its row and receiving the very first page.
-        if (live && !page.live) {
-          disable();
-          stopped = true;
+        // Detach can precede the list update. Revoke input immediately, but
+        // keep consuming the final bytes in the same grid if it stays open.
+        if (interactive && !page.live) {
+          updateLive(false);
           finish();
-          return;
         }
         const bytes = Uint8Array.from(atob(page.data), (c) => c.charCodeAt(0));
         if (generation !== undefined && (page.reset || generation !== page.generation)) {
@@ -163,7 +169,8 @@ function AttachedTerminal({
           disable();
           const fontSize = term.options.fontSize;
           term.dispose();
-          term = openTerminal(element, live, send);
+          term = openTerminal(element, send);
+          updateLive(interactive);
           if (fontSize) term.options.fontSize = fontSize;
         }
         generation = page.generation;
@@ -172,17 +179,19 @@ function AttachedTerminal({
         if (bytes.length) await new Promise<void>((done) => term.write(bytes, done));
         offset = page.offset;
         if (!canRead()) return;
-        if (bytes.length === pageSize) {
+        // A live page already in flight when the list marked the worker done
+        // might not include its last output. Read once more from that offset.
+        if (bytes.length === pageSize || (wasLive && !interactive && page.live)) {
           delay = 0;
           return;
         }
-        if (!live) {
+        if (!interactive) {
           stopped = true;
-          setReady(true);
+          setState("history");
         } else if (!input) {
           input = { generation: page.generation, pending: Promise.resolve() };
           term.options.disableStdin = false;
-          setReady(true);
+          setState("live");
         }
       } catch (reason) {
         if (canRead()) fail(reason);
@@ -215,6 +224,7 @@ function AttachedTerminal({
     size.observe(element);
     return () => {
       stopped = true;
+      setLive.current = null;
       input = undefined;
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", resume);
@@ -222,13 +232,18 @@ function AttachedTerminal({
       size.disconnect();
       term.dispose();
     };
-  }, [runId, nodeId, live]);
+  }, [runId, nodeId]);
+
+  // Keep the parser, scrollback, selection and offset when a live worker finishes.
+  useLayoutEffect(() => {
+    setLive.current?.(live);
+  }, [live]);
 
   return (
     <section className="worker-terminal" aria-label="Worker terminal">
       {error ? (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="alert" className="orchestra-error">
+          <p role="alert" className="text-danger">
             {error}
           </p>
           <Button size="sm" onClick={reconnect}>
@@ -236,10 +251,10 @@ function AttachedTerminal({
           </Button>
         </div>
       ) : (
-        <p className="orchestra-hint" aria-live="polite">
-          {!ready
+        <p className="text-[length:var(--tm-fs-xs)] leading-normal text-muted" aria-live="polite">
+          {state === "loading"
             ? "Loading terminal…"
-            : live
+            : live && state === "live"
               ? "Type in the terminal to interact. Paste is disabled."
               : "Read-only terminal history"}
         </p>

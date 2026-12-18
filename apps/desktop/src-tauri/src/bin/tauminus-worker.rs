@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Portable companion for an interactive Studio parent. The desktop owns the
-//! connection, verifies roles, reviews the batch and runs every worker.
+//! connection, verifies roles and runs each assignment.
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -39,8 +39,15 @@ fn command(args: &[String]) -> Result<Value, String> {
         {
             Ok(json!({"action":op,"run":run,"worker":rest.first()}))
         }
-        [op, run, worker] if op == "send" => {
-            Ok(json!({"action":op,"run":run,"worker":worker,"message":input()?}))
+        [op, run, worker] if op == "delete" && !worker.is_empty() && worker != "parent" => {
+            Ok(json!({"action":op,"run":run,"worker":worker}))
+        }
+        [op, run, worker, rest @ ..]
+            if op == "send" && (rest.is_empty() || rest == ["--with-context"]) =>
+        {
+            Ok(
+                json!({"action":op,"run":run,"worker":worker,"message":input()?,"includePrevious":!rest.is_empty()}),
+            )
         }
         _ => Err("Unknown command. See docs.".into()),
     }
@@ -82,16 +89,14 @@ fn invoke(args: &[String]) -> Result<Value, String> {
             return Ok(response);
         };
         eprintln!("Tauminus started run {id}");
-        response = exchange(json!({"action":"watch","run":id,"batch":true}))?;
+        response = exchange(json!({"action":"watch","run":id}))?;
     }
     if batch || args.first().is_some_and(|arg| arg == "watch") {
         while response["active"] == true
-            && response["messages"].as_array().is_some_and(|messages| {
-                messages.is_empty() || (batch && messages.iter().all(|m| m["event"] == "completed"))
-            })
+            && response["messages"].as_array().is_some_and(Vec::is_empty)
         {
             let id = response["run"].as_str().ok_or("Missing run ID")?;
-            response = exchange(json!({"action":"watch","run":id,"batch":batch}))?;
+            response = exchange(json!({"action":"watch","run":id}))?;
         }
     }
     Ok(response)
@@ -107,5 +112,31 @@ fn main() {
     println!("{result}");
     if result.get("error").is_some() {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn delete_is_scoped_to_one_worker_and_context_requires_an_explicit_flag() {
+        let args = |line: &str| {
+            line.split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            command(&args("delete run-id worker-2")).unwrap(),
+            json!({"action":"delete","run":"run-id","worker":"worker-2"})
+        );
+        for bad in [
+            "delete",
+            "delete run-id",
+            "delete run-id parent",
+            "delete run-id worker-1 worker-2",
+            "send run-id worker-1 --resume",
+        ] {
+            assert!(command(&args(bad)).is_err());
+        }
     }
 }

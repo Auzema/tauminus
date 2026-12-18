@@ -377,9 +377,27 @@ fn launch_failure(status: &str) -> Option<Reason> {
     }
 }
 
+/// Show which Windows launcher failed without echoing the user's path or program output.
+fn version_failure(group: &str, fields: &[&str]) -> Reason {
+    let ("claude", ["found", "claude", path, _, _, _]) = (group, fields) else {
+        return Reason::VersionFailed;
+    };
+    if path.starts_with('/') || outcome::tool_path(path).is_none() {
+        return Reason::VersionFailed;
+    }
+    let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    match file.to_ascii_lowercase().as_str() {
+        "claude.exe" => Reason::ClaudeExeFailed,
+        "claude.cmd" => Reason::ClaudeCmdFailed,
+        "claude.ps1" => Reason::ClaudeScriptFailed,
+        _ => Reason::VersionFailed,
+    }
+}
+
 /// The version text of a record's fourth field. A trailer `\u{1f}status\u{1f}` carries the
 /// exit status of the version command.
-fn version_of(field: Option<&str>) -> Result<&str, Reason> {
+fn version_of<'a>(group: &str, fields: &[&'a str]) -> Result<&'a str, Reason> {
+    let field = fields.get(3).copied();
     let Some((version, status)) = field.and_then(|field| field.rsplit_once('\u{1f}')) else {
         return Ok(field.unwrap_or(""));
     };
@@ -396,7 +414,7 @@ fn version_of(field: Option<&str>) -> Result<&str, Reason> {
         return Ok(if code == "0" { version.trim() } else { "" });
     }
     if status != "0" {
-        return Err(Reason::VersionFailed);
+        return Err(version_failure(group, fields));
     }
     Ok(version.trim())
 }
@@ -439,7 +457,7 @@ fn parse_reason(group: &str, bytes: &[u8]) -> Result<Parsed, Reason> {
             fact.signed_in = sign_in_of(auth);
             continue;
         }
-        let version = version_of(fields.get(3).copied())?;
+        let version = version_of(group, &fields)?;
         let linux_os =
             matches!(fields.as_slice(), ["found", "Linux", _, _, _, _, _]) && group == "os";
         if (fields.len() != 6 && !linux_os)

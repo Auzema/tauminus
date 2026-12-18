@@ -26,6 +26,9 @@ pub enum Reason {
     AccountMissing,
     NoShellsUnverified,
     VersionFailed,
+    ClaudeExeFailed,
+    ClaudeCmdFailed,
+    ClaudeScriptFailed,
     ProbeExited,
     Unreachable,
     ConnectFailed,
@@ -43,7 +46,7 @@ pub enum Reason {
 impl Reason {
     /// Every code, for the tests that check the closed set.
     #[cfg(test)]
-    pub(super) const ALL: [Self; 24] = [
+    pub(super) const ALL: [Self; 27] = [
         Self::Timeout,
         Self::Overflow,
         Self::ToolOverflow,
@@ -56,6 +59,9 @@ impl Reason {
         Self::AccountMissing,
         Self::NoShellsUnverified,
         Self::VersionFailed,
+        Self::ClaudeExeFailed,
+        Self::ClaudeCmdFailed,
+        Self::ClaudeScriptFailed,
         Self::ProbeExited,
         Self::Unreachable,
         Self::ConnectFailed,
@@ -88,6 +94,15 @@ impl Reason {
                 "no shell was found and the login shell could not be verified"
             }
             Self::VersionFailed => "a version check did not complete",
+            Self::ClaudeExeFailed => {
+                "claude.exe --version failed. Run Get-Command claude.exe -All in PowerShell, then scan again."
+            }
+            Self::ClaudeCmdFailed => {
+                "claude.cmd --version failed. Run Get-Command claude.cmd -All in PowerShell, then scan again."
+            }
+            Self::ClaudeScriptFailed => {
+                "claude.ps1 --version failed. Run Get-Command claude.ps1 -All in PowerShell, then scan again."
+            }
             Self::ProbeExited => "the probe exited with an error",
             Self::Unreachable => "the host could not be reached",
             Self::ConnectFailed => "the connection could not be opened",

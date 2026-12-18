@@ -21,17 +21,17 @@ const guide = [
   {
     title: "Welcome to Tauminus Studio",
     page: "runs",
-    text: "Open a coding agent from New tab → Coding agents. Give it a goal in your own words. It can delegate work on this computer or on a connected SSH host.",
+    text: "Open a local agent from New tab → Coding agents. It can delegate work in this folder or in a saved project on a connected SSH host.",
   },
   {
     title: "Check your CLIs",
     page: "accounts",
-    text: "Scan CLIs on each host you want to use. Roles control what a CLI is allowed to do. You can keep the defaults and let the agent choose workers for each request.",
+    text: "Check roles in CLIs & accounts for each host. Enabled parents can start workers automatically. Workers may edit files, use tools and incur provider charges. Each CLI still enforces its own permissions.",
   },
   {
     title: "Delegate from your agent tab",
     page: "runs",
-    text: "Try “Use Tauminus to split this review among three Gemini workers and report back.” Approve the proposed workers. Click the agent in Agents to see its workers, then select one to view its terminal or reply.",
+    text: "Try “Use the TAUMINUS_WORKER helper to split this review among three Gemini workers and report back.” In Agents, select the parent, then a worker to view its terminal, answer a prompt or stop it.",
   },
 ] as const;
 

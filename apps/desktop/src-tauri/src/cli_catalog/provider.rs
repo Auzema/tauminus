@@ -15,6 +15,8 @@ pub(super) struct Info {
     usage: Option<String>,
     balance: Option<String>,
     pub(super) models: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) astra_persistent_fast: bool,
     note: &'static str,
     can_check: bool,
     #[serde(skip)]
@@ -82,6 +84,19 @@ fn credits(value: &Value) -> Option<String> {
     amount(v.as_str().unwrap_or(&v.to_string())).map(|n| format!("{n} credits"))
 }
 
+// Use the selected host's own model record. Availability on another host, or
+// separate models advertising one capability each, does not qualify.
+fn supports_astra_preset(model: &Value) -> bool {
+    let supports = |field: &str, key: &str, choice: &str| {
+        model[field]
+            .as_array()
+            .is_some_and(|values| values.iter().any(|value| value[key] == choice))
+    };
+    model["hidden"] != true
+        && supports("supportedReasoningEfforts", "reasoningEffort", "persistent")
+        && supports("serviceTiers", "id", "priority")
+}
+
 fn stdout(output: &ExecOutput) -> &str {
     std::str::from_utf8(&output.stdout).unwrap_or("").trim()
 }
@@ -139,6 +154,7 @@ impl Info {
             usage: None,
             balance: None,
             models: Vec::new(),
+            astra_persistent_fast: false,
             note,
             can_check,
             partial: false,
@@ -260,6 +276,9 @@ impl Info {
                     for model in result["data"].as_array().into_iter().flatten() {
                         if let Some(id) = model["model"].as_str().or_else(|| model["id"].as_str()) {
                             self.model(id);
+                            if id == super::ASTRA_MODEL && supports_astra_preset(model) {
+                                self.astra_persistent_fast = true;
+                            }
                         }
                     }
                 }
