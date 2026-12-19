@@ -146,6 +146,7 @@ test("splits a plain agent into an ordinary shell without restarting the agent",
   await expect(ui.screenOf(sibling)).toContainText("sibling-ready");
   await expect(ui.screenOf(agent)).not.toContainText("sibling-ready");
 
+  await sibling.hover();
   await sibling.getByRole("button", { name: "Close pane" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("This is a local shell. Closing the pane ends its process.");
@@ -157,13 +158,15 @@ test("keeps the first click on an unfocused pane control when the tab mixes a sh
   page,
 }) => {
   const ui = frame(page);
-  const shell = ui.pane(await ui.focusedPaneId());
   const hint = page.getByRole("region", { name: "Getting started" });
   await expect(hint).toBeVisible();
-  await typeIn(page, "echo still-here");
   const agent = await launchOpenCode(page);
-  await ui.tab({ name: "Terminal", exact: true }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Split and Move Right" }).click();
+  await ui.inputOf(agent).press("Control+Shift+D");
+  await expect(ui.panes).toHaveCount(2);
+  const shell = ui.pane(await ui.focusedPaneId());
+  await expect(ui.screenOf(shell)).toContainText("$");
+  await typeIn(page, "echo still-here");
+  await expect(ui.screenOf(shell)).toContainText("still-here");
   await expect(shell).toHaveAttribute("data-focused", "true");
   await agent.hover();
   await agent.getByRole("button", { name: "Maximize pane" }).click();
@@ -220,6 +223,30 @@ test("an ended pane stays ended when a neighbour closes", async ({ page }) => {
 test("shows the title a program sets", async ({ page }) => {
   await typeIn(page, "title deploy@prod-db-2");
   await expect(tabs(page).first()).toContainText("deploy@prod-db-2");
+});
+
+test("keeps the command palette stable on long empty searches and restores keyboard focus", async ({
+  page,
+}) => {
+  const opener = page.getByRole("banner").getByRole("button", { name: "Search commands" });
+  await expect(opener.locator("kbd")).toHaveText(/Ctrl\+Shift\+P|\u2318\u21e7P/u);
+  await opener.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Command palette" });
+  const query = dialog.getByRole("combobox");
+  await expect(query).toBeFocused();
+  await expect(dialog.getByRole("option").first()).toBeVisible();
+  await expect(dialog).toHaveCSS("height", "520px");
+  const longQuery = "nomatch".repeat(70);
+  await query.fill(longQuery);
+  await expect(dialog.getByText(/No command or project matches/)).toBeVisible();
+  await expect(dialog).toHaveCSS("height", "520px");
+  await expect(query).toHaveValue(longQuery);
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await query.fill("");
+  await expect(dialog.getByRole("option").first()).toBeVisible();
+  await query.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
 });
 
 test("runs commands from the palette", async ({ page }) => {
@@ -403,12 +430,6 @@ test("opens the tab menu from the keyboard, and opens the local sharing preview"
   const menu = page.getByRole("menu", { name: /^Actions for /u });
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("menuitem")).toHaveText([
-    /Maximize Pane/u,
-    /Close Pane/u,
-    /Share Session Preview…/u,
-    /Session Info/u,
-    /Start Recording/u,
-    /Captured Lines/u,
     /^Close/u,
     /Close Other Tabs/u,
     /Close All Tabs/u,
@@ -416,14 +437,28 @@ test("opens the tab menu from the keyboard, and opens the local sharing preview"
     /Close Tabs to the Right/u,
     /Copy Path\/Reference…/u,
     /Split Right/u,
-    /Split and Move Right/u,
     /Split Down/u,
-    /Split and Move Down/u,
+    /Maximize Pane/u,
+    /Close Pane/u,
     /Pin Tab/u,
     /Rename Tab…/u,
     /Rename Pane…/u,
+    /^Session$/u,
   ]);
-  await menu.getByRole("menuitem", { name: /Share Session/u }).press("Enter");
+  const session = menu.getByRole("menuitem", { name: "Session", exact: true });
+  await session.press("ArrowRight");
+  const level = page.getByRole("menu", { name: "Session", exact: true });
+  await expect(level.getByRole("menuitem")).toHaveText([
+    /Back/u,
+    /Share Session Preview/u,
+    /Session Info/u,
+    /Start Recording/u,
+    /Captured Lines/u,
+  ]);
+  await page.keyboard.press("ArrowLeft");
+  await expect(session).toBeFocused();
+  await session.press("Enter");
+  await level.getByRole("menuitem", { name: /Share Session/u }).press("Enter");
   const share = page.getByRole("dialog", { name: "Session sharing preview" });
   await expect(share.getByRole("radio", { name: /From now on/u })).toBeChecked();
   await share.getByRole("button", { name: "Cancel" }).click();
@@ -438,7 +473,8 @@ test("opens the tab menu from the keyboard, and opens the local sharing preview"
   await expect(tabs(page).first()).toBeFocused();
 
   await page.keyboard.press("Shift+F10");
-  await menu.getByRole("menuitem", { name: "Captured Lines", exact: true }).press("Enter");
+  await session.press("Enter");
+  await level.getByRole("menuitem", { name: "Captured Lines", exact: true }).press("Enter");
   const captures = page.getByRole("region", { name: "Captured lines" });
   await expect(captures.getByRole("button", { name: "Close" })).toBeFocused();
 });
@@ -459,6 +495,165 @@ test("maximises a pane from the tab menu and restores the panes", async ({ page 
     .click();
   await page.getByRole("menuitem", { name: /Restore Panes/u }).click();
   await expect(shown).toHaveCount(2);
+});
+
+test("keeps terminal rows visible while dragging nested and four-pane splits", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const f = frame(page);
+  await page.keyboard.press("Control+Shift+D");
+  await expect(f.panes).toHaveCount(2);
+  await page.keyboard.press("Control+Shift+E");
+  await expect(f.panes).toHaveCount(3);
+
+  async function drag(name: string, dx: number, dy: number) {
+    const input = f.inputOf(f.pane(await f.focusedPaneId()));
+    await expect(input).toBeFocused();
+    const handle = page.getByRole("separator", { name }).first();
+    const start = await handle.boundingBox();
+    if (!start) throw new Error("Missing split handle");
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    await page.mouse.move(x, y);
+    // The browser fixture renders DOM rows. WebGL pixels have a separate renderer test.
+    const watch = await page.evaluateHandle(() => {
+      const screens = Array.from(document.querySelectorAll(".xterm-rows"));
+      let frames = 0;
+      let blank = 0;
+      let next = 0;
+      function sample() {
+        frames++;
+        if (screens.some((s) => !s.checkVisibility() || !s.textContent?.includes("$"))) blank++;
+        next = requestAnimationFrame(sample);
+      }
+      sample();
+      return () => {
+        cancelAnimationFrame(next);
+        return { frames, blank };
+      };
+    });
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 12 });
+    await page.mouse.up();
+    await expect(input).toBeFocused();
+    await expect
+      .poll(async () => {
+        const end = await handle.boundingBox();
+        return end && Math.abs(end.x - start.x - dx) + Math.abs(end.y - start.y - dy);
+      })
+      .toBeLessThan(2);
+    const result = await watch.evaluate((stop) => stop());
+    await watch.dispose();
+    expect(result.frames).toBeGreaterThan(1);
+    expect(result.blank).toBe(0);
+  }
+
+  async function dragBoth(count: number, delta: number) {
+    await expect(f.screens).toHaveText(Array<RegExp>(count).fill(/\$/u));
+    // Force wrapping across the moving split. Verify both command and reply
+    // after reflow so a surviving prompt alone cannot hide lost output.
+    const line = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, "0")).join("-");
+    await typeIn(page, "echo " + line);
+    async function checkOutput() {
+      await expect
+        .poll(async () => (await f.focusedScreen.textContent())?.replace(/\s/gu, ""))
+        .toContain("echo" + line + line + "$");
+      const cursor = f.focusedScreen.locator(".xterm-cursor");
+      await expect(cursor).toBeInViewport({ ratio: 1 });
+    }
+    await checkOutput();
+    await drag("Resize panes side by side", delta, 0);
+    await checkOutput();
+    await drag("Resize panes top and bottom", 0, delta);
+    await checkOutput();
+  }
+
+  await dragBoth(3, 48);
+  await f.panes.first().locator(".xterm-screen").click();
+  await page.keyboard.press("Control+Shift+E");
+  await dragBoth(4, -48);
+  await typeIn(page, "echo after-drag");
+  await expect(f.focusedScreen).toContainText("after-drag");
+});
+
+test("a separator click or immediate cancel returns typing to the same terminal", async ({
+  page,
+}) => {
+  const f = frame(page);
+  await page.keyboard.press("Control+Shift+D");
+  await expect(f.panes).toHaveCount(2);
+  const input = f.inputOf(f.pane(await f.focusedPaneId()));
+  await expect(input).toBeFocused();
+  const handle = page.getByRole("separator", { name: "Resize panes side by side" });
+  await handle.click();
+  await expect(input).toBeFocused();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("Missing split handle");
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+  });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+  await expect(input).toBeFocused();
+  await typeIn(page, "echo immediately");
+  await expect(f.focusedScreen).toContainText("immediately");
+  await handle.focus();
+  await handle.press("ArrowRight");
+  await expect(handle).toBeFocused();
+});
+
+test("releases each split after touch cancellation and keeps terminal input", async ({ page }) => {
+  const f = frame(page);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  async function cancelSplit(key: string, name: string, dx: number, dy: number) {
+    await page.keyboard.press(`Control+Shift+${key}`);
+    const handle = page.getByRole("separator", { name });
+    await expect(handle).toBeVisible();
+    const input = f.inputOf(f.pane(await f.focusedPaneId()));
+    await expect(input).toBeFocused();
+    const start = await handle.boundingBox();
+    if (!start) throw new Error("Missing split handle");
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    const pointer = await handle.evaluateHandle((el) => {
+      if (!(el instanceof HTMLElement)) throw new Error("Expected a split handle");
+      let id = -1;
+      el.addEventListener(
+        "gotpointercapture",
+        (event) => {
+          id = event.pointerId;
+        },
+        { once: true },
+      );
+      return () => el.hasPointerCapture(id);
+    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: x + dx, y: y + dy }],
+    });
+    const captured = () => pointer.evaluate((check) => check());
+    await expect.poll(captured).toBe(true);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    await expect.poll(captured).toBe(false);
+    await pointer.dispose();
+    await expect(input).toBeFocused();
+    await typeIn(page, `echo cancelled-${key}`);
+    await expect(f.focusedScreen).toContainText(`cancelled-${key}`);
+    const after = await handle.boundingBox();
+    if (!after) throw new Error("Missing split handle after cancel");
+    await page.mouse.move(after.x + after.width / 2, after.y + after.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(after.x + after.width / 2 - dx, after.y + after.height / 2 - dy);
+    await page.mouse.up();
+    await expect
+      .poll(async () => (await handle.boundingBox())?.[dx ? "x" : "y"])
+      .toBeCloseTo((dx ? after.x : after.y) - 42, 0);
+  }
+  await cancelSplit("D", "Resize panes side by side", 42, 0);
+  await cancelSplit("E", "Resize panes top and bottom", 0, 42);
 });
 
 test("keeps a keyboard resize of the panes across a reload", async ({ page }) => {

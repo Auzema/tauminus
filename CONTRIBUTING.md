@@ -57,7 +57,7 @@ and fish. The "Install Linux system libraries" step of
 
 ```sh
 pnpm install
-pnpm exec playwright install chromium   # once, for the browser tests
+pnpm --filter @tauminus/desktop exec playwright install chromium   # once, for the browser tests
 pnpm dev                                # run the app with hot reload
 pnpm build                              # build the installers for this platform
 ```
@@ -99,6 +99,9 @@ The end-to-end tests are described in
 [apps/desktop/e2e/README.md](apps/desktop/e2e/README.md).
 
 ## Rules
+
+For desktop changes, start with the [design standard](docs/design.md) and
+[control ownership map](docs/design-controls.md).
 
 - **Tests ship with the change.** A behavior change without a test is not
   ready for review. Fakes of our own ports are fine; mocks of third-party

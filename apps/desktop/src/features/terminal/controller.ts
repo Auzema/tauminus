@@ -5058,12 +5058,21 @@ export class TerminalController {
   }
 
   /** Resize events arrive in bursts while a window is dragged; apply one per frame. */
-  #fitGrid(): void {
+  #fitGrid(proposed = this.#fit.proposeDimensions()): void {
     // A shared PTY resizes its screen at the writer's ordered acknowledgement.
     if (this.#orderedGrid && (this.#session || this.#opening)) return;
     if (this.#desktopControl?.local === false) {
       if (this.#watchSize) this.terminal.resize(this.#watchSize.cols, this.#watchSize.rows);
-    } else this.#fit.fit();
+    } else if (
+      proposed &&
+      Number.isFinite(proposed.cols) &&
+      Number.isFinite(proposed.rows) &&
+      (proposed.cols !== this.terminal.cols || proposed.rows !== this.terminal.rows)
+    ) {
+      // FitAddon.fit clears every painted row before xterm schedules the next frame.
+      // Resize the measured grid directly so the old frame stays visible until repaint.
+      this.terminal.resize(proposed.cols, proposed.rows);
+    }
   }
 
   #scheduleFit(): void {
@@ -5072,19 +5081,19 @@ export class TerminalController {
       const proposed = this.#fit.proposeDimensions();
       if (!proposed) return;
       if (proposed.cols !== this.terminal.cols || proposed.rows !== this.terminal.rows) {
-        this.#fitGrid();
+        this.#fitGrid(proposed);
       }
-      this.#resizeSession();
+      this.#resizeSession(proposed);
     });
   }
 
   /** Tells the session the grid size, once per change. */
-  #resizeSession(): void {
+  #resizeSession(proposed?: GridSize): void {
     if (this.#screenGap) return;
     const session = this.#session;
     const { cols, rows } =
       this.#orderedGrid && this.#host
-        ? (this.#fit.proposeDimensions() ?? this.terminal)
+        ? (proposed ?? this.#fit.proposeDimensions() ?? this.terminal)
         : this.terminal;
     if (
       !session ||

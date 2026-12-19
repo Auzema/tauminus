@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { userEvent } from "vitest/browser";
+import { cdp, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { Button, IconButton } from "./Button.tsx";
@@ -86,6 +86,11 @@ describe("Switch", () => {
   it("is a switch that Space and Enter toggle", async () => {
     const screen = await render(<Toggle />);
     const sw = screen.getByRole("switch", { name: "Reconnect on start" });
+    expect(sw.element().getBoundingClientRect()).toMatchObject({ width: 38, height: 22 });
+    expect(sw.element().querySelector("span")!.getBoundingClientRect()).toMatchObject({
+      width: 18,
+      height: 18,
+    });
     await expect.element(sw).toHaveAttribute("aria-checked", "false");
     html(sw.element()).focus();
     await userEvent.keyboard("{ }");
@@ -119,6 +124,38 @@ describe("Checkbox and Radio", () => {
     await expect.element(box).toBeChecked();
     const all = html(screen.getByRole("checkbox", { name: "All" }).element());
     expect(all instanceof HTMLInputElement && all.indeterminate).toBe(true);
+    for (const theme of THEMES) {
+      setTheme(theme);
+      for (const control of [box.element(), all]) {
+        const style = getComputedStyle(control);
+        expect(style.width).toBe("18px");
+        const token = theme === "dark" ? "--tm-text" : "--tm-primary";
+        expect(style.getPropertyValue("--tm-check-fill")).toBe(style.getPropertyValue(token));
+      }
+    }
+  });
+
+  it("uses native mixed and unchecked checkboxes in forced colors", async () => {
+    const browser = cdp();
+    await browser.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "forced-colors", value: "active" }],
+    });
+    try {
+      const screen = await render(
+        <>
+          <Checkbox label="Group" indeterminate />
+          <Checkbox label="File" />
+        </>,
+      );
+      for (const name of ["Group", "File"]) {
+        const box = html(screen.getByRole("checkbox", { name }).element());
+        expect(box instanceof HTMLInputElement && box.indeterminate).toBe(name === "Group");
+        expect(getComputedStyle(box).appearance).toBe("auto");
+        expect(getComputedStyle(box, "::after").display).toBe("none");
+      }
+    } finally {
+      await browser.send("Emulation.setEmulatedMedia", { features: [] });
+    }
   });
 
   it("moves a radio group with the arrow keys", async () => {
@@ -142,11 +179,17 @@ describe("Pill", () => {
   it("states the status in text and shows the busy mark with it", async () => {
     const screen = await render(
       <>
-        <Pill tone="ok">Saved</Pill>
+        <Pill tone="ok" tip="Saved locally">
+          Saved
+        </Pill>
         <Pill tone="busy">Saving</Pill>
       </>,
     );
     await expect.element(screen.getByText("Saved")).toBeVisible();
+    const saved = screen.getByText("Saved").element();
+    expect(saved.getAttribute("data-tip")).toBe("Saved locally");
+    expect(saved.getBoundingClientRect().height).toBe(18);
+    expect(getComputedStyle(saved).paddingInlineStart).toBe("6px");
     const busy = screen.getByText("Saving").element();
     expect(busy.querySelector(".tm-spinner")).not.toBeNull();
     expect(busy.querySelector(".tm-spinner")?.getBoundingClientRect().width).toBeLessThanOrEqual(

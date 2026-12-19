@@ -6,6 +6,45 @@ import { expect, test } from "@playwright/test";
 import { bootScenario } from "./fixtures/index.ts";
 import { dialogs, frame, palette, settings } from "./pages/index.ts";
 
+for (const theme of ["light", "dark"]) {
+  test(`palette surfaces and selection use the shared ${theme} theme roles`, async ({ page }) => {
+    await page.addInitScript((value) => localStorage.setItem("tauminus.theme", value), theme);
+    await page.goto("/");
+    await expect(frame(page).terminalInput).toBeFocused();
+    const search = palette(page);
+    await search.open();
+    const dialog = dialogs(page).named("Command palette");
+    await expect(search.options.first()).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator("html")).toHaveClass(new RegExp(theme, "u"));
+    const colors = await dialog.evaluate((root) => {
+      // Bundling can serialize the same OKLCH lightness as a percentage.
+      const color = (name: string) => {
+        const sample = document.createElement("span");
+        sample.hidden = true;
+        sample.style.color = `var(${name})`;
+        root.append(sample);
+        const value = getComputedStyle(sample).color;
+        sample.remove();
+        return value;
+      };
+      const input = root.querySelector('[role="combobox"]')!;
+      return {
+        surface: getComputedStyle(root).backgroundColor,
+        inset: getComputedStyle(input.parentElement!).backgroundColor,
+        footer: getComputedStyle(root.querySelector(".tm-dialog-foot")!).backgroundColor,
+        selected: getComputedStyle(root.querySelector('[aria-selected="true"]')!).color,
+        dialog: color("--tm-dialog-surface"),
+        elevated: color("--tm-elev"),
+        selection: color("--tm-select-text"),
+      };
+    });
+    expect(colors.surface).toBe(colors.dialog);
+    expect(colors.inset).toBe(colors.elevated);
+    expect(colors.footer).toBe(colors.elevated);
+    expect(colors.selected).toBe(colors.selection);
+  });
+}
+
 test("ranks groups, wraps selection, and remembers the command that ran", async ({ page }) => {
   await page.goto("/");
   await expect(frame(page).terminalInput).toBeFocused();

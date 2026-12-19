@@ -1296,6 +1296,7 @@ describe("GitDiffTab diff line notes", () => {
     await vi.waitFor(() => expect(writes()).toEqual(["\u001b[200~src/main.rs\u001b[201~"]));
     const [target] = shell.diffNotes.targets(added.id);
     await view.getByRole("button", { name: "More actions for Claude Code" }).click();
+    await view.getByRole("menuitem", { name: "Agent", exact: true }).click();
     await view.getByRole("menuitem", { name: "Upload File for Agent" }).click();
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await dialog.getByRole("button", { name: "Choose file" }).click();
@@ -1824,10 +1825,12 @@ describe("GitDiffTab diff line notes", () => {
     const upload = view.getByRole("menuitem", { name: "Upload File for Agent" });
     shell.workspace.focusPane(siblingId);
     await menu.click();
+    expect(view.getByRole("menuitem", { name: "Agent", exact: true }).elements()).toHaveLength(0);
     expect(upload.elements()).toHaveLength(0);
     await userEvent.keyboard("{Escape}");
     shell.workspace.focusPane(tab.focused);
     await menu.click();
+    await view.getByRole("menuitem", { name: "Agent", exact: true }).click();
     await upload.click();
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await expect.element(dialog.getByText(source.name, { exact: true })).toBeVisible();
@@ -1856,6 +1859,7 @@ describe("GitDiffTab diff line notes", () => {
         name: "More actions for " + shell.tabNames.nameOf(tab.id),
       })
       .click();
+    await view.getByRole("menuitem", { name: "Agent", exact: true }).click();
     await view.getByRole("menuitem", { name: "Upload File for Agent" }).click();
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await expect.element(dialog).toBeVisible();
@@ -1939,6 +1943,7 @@ describe("GitDiffTab diff line notes", () => {
     const view = await render(<Root shell={shell} />);
     await vi.waitFor(() => expect(controller.getStatus().kind).toBe("running"));
     await view.getByRole("button", { name: "More actions for Claude Code" }).click();
+    await view.getByRole("menuitem", { name: "Agent", exact: true }).click();
     await view.getByRole("menuitem", { name: "Upload File for Agent" }).click();
     const dialog = view.getByRole("dialog", { name: "Upload file for agent" });
     await dialog.getByRole("button", { name: "Choose file" }).click();

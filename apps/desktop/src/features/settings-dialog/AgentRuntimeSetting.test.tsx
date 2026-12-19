@@ -5,6 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+// The viewport observer needs the same fixed scrim geometry as the app.
+import "@/design/tokens.css";
+import "@/design/primitives.css";
+
 import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import type { PreflightClient } from "@/ipc/index.ts";

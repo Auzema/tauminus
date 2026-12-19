@@ -11,6 +11,7 @@ import {
   type AgentGroupId,
   cancelRefusal,
   groupOf,
+  groupByHost,
   groupRows,
   inputCountLabel,
   inputKindText,
@@ -122,7 +123,7 @@ describe("AGENT_GROUPS", () => {
       ["progress", "In progress", "--tm-status-progress"],
       ["completed", "Completed", "--tm-status-completed"],
       ["idle", "Idle", "--tm-status-idle"],
-      ["unknown", "Unknown", "--tm-status-idle"],
+      ["unknown", "Unknown", "--tm-status-unknown"],
     ]);
   });
 });
@@ -168,6 +169,35 @@ describe("inputKindText", () => {
 });
 
 describe("groupRows", () => {
+  it("retains attention when cancellation is still pending", () => {
+    for (const patch of [
+      { activity: "needsInput" },
+      { result: "interrupted" },
+      { result: "failed" },
+    ] as const)
+      expect(groupOf({ ...row("a", patch), cancelling: true })).toBe("attention");
+    expect(groupOf({ ...row("a"), cancelling: true })).toBe("progress");
+  });
+
+  it("regroups 15 sessions without changing identity or acknowledging unseen results", () => {
+    const rows = [null, "web", "db"].flatMap((hostId) =>
+      (["needsInput", "working", "idle", "idle", "unknown"] as const).map((activity, i) =>
+        row(String(i), {
+          activity,
+          key: { ...BASE_KEY, hostId, runtimeId: String(i) },
+          result: i === 2 ? "completed" : null,
+          unseen: i === 2,
+        }),
+      ),
+    );
+    const before = groupRows(rows);
+    const hosts = groupByHost(rows, () => "same label");
+    expect(before.map((g) => g.rows.length)).toEqual([3, 3, 3, 3, 3]);
+    expect(hosts.map((g) => g.rows.length)).toEqual([5, 5, 5]);
+    expect(new Set(hosts.flatMap((g) => g.rows))).toEqual(new Set(rows));
+    expect(hosts.every((g) => g.rows[0]?.unseen)).toBe(true);
+    expect(groupRows(rows)).toEqual(before);
+  });
   it("keeps the order inside a group when a row is reported without a status change", () => {
     const a = row("a", { activity: "working", startOrder: fakeStartOrder(1) });
     const b = row("b", { activity: "working", startOrder: fakeStartOrder(2) });

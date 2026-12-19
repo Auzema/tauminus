@@ -3136,7 +3136,9 @@ describe("HostsPanel", () => {
       );
       // The connection stays Connected beside the runtime issue.
       await expect.poll(() => webStatus()?.textContent).toBe(`${reason}Connected`);
-      expect(webStatus()?.querySelector(".bg-warn")).not.toBeNull();
+      const dot = webStatus()?.querySelector(".bg-warn");
+      expect(dot).not.toBeNull();
+      expect(dot?.getBoundingClientRect()).toMatchObject({ width: 6, height: 6 });
       held.end(inventoryAnswer([]));
     });
 

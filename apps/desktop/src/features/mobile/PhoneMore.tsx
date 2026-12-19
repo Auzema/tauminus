@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useUiText } from "@/app/language.ts";
+import { useUiText } from "@/design/language.ts";
 import { type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
 import { PhoneFrame, type PhoneTab } from "@/app/PhoneFrame.tsx";
@@ -82,7 +82,9 @@ function Rows({
               <span
                 className="phone-more-icon"
                 style={
-                  tone ? { backgroundColor: `var(--tm-more-${tone})`, color: "white" } : undefined
+                  tone
+                    ? { backgroundColor: `var(--tm-more-${tone})`, color: "var(--tm-on-primary)" }
+                    : undefined
                 }
               >
                 <Icon />

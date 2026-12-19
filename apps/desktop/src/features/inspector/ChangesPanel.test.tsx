@@ -3,12 +3,13 @@
 import "./inspector.css";
 import { expect, it, vi } from "vitest";
 import { render, type RenderOptions } from "vitest-browser-react";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 import type { GitCommitView } from "@/ipc/git.ts";
 import { FakeGitClient } from "@/ipc/fake-git.ts";
 import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
 import { notifyGitRefresh } from "@/ipc/git-refresh.ts";
+import { TooltipLayer } from "@/design/Tooltip.tsx";
 import { ChangesPanel } from "./ChangesPanel.tsx";
 const stable = () => {};
 async function setup(
@@ -16,12 +17,14 @@ async function setup(
   options?: RenderOptions,
   openPath?: string,
   projectRoot = "/demo",
+  checkoutContext = "host:one",
 ) {
   const toast = vi.fn<(text: string) => void>();
   const open = vi.fn<(path: string, scope: string, editorPath?: string) => void>();
   const view = await render(
     <ChangesPanel
       project="p"
+      checkoutContext={checkoutContext}
       projectRoot={projectRoot}
       git={git}
       onUnavailable={stable}
@@ -45,6 +48,96 @@ const item = (name: string) =>
   page.getByRole("treeitem", { name: new RegExp(`^${escape(name)},`, "u") });
 const box = (name: string) =>
   page.getByRole("checkbox", { name: `Include ${name} in the commit`, exact: true });
+
+it("restores commit choices and PR edits only for the same checkout after remount", async () => {
+  const git = await resolved();
+  const current = await git.status("p", "manual");
+  const status = vi.spyOn(git, "status");
+  vi.spyOn(git, "pullRequestText").mockResolvedValue("Generated");
+  const { view } = await setup(git);
+  const message = page.getByRole("textbox", { name: /Commit message/u });
+  const description = page.getByRole("textbox", { name: "Pull request description" });
+  await message.fill("Only this checkout");
+  await box("README.md").click();
+  await view.getByRole("button", { name: "Draft pull request" }).click();
+  await view.getByRole("textbox", { name: "Base branch" }).fill("base");
+  await view.getByRole("button", { name: "Generate from committed changes" }).click();
+  await description.fill("Edited PR");
+  await view.unmount();
+  const other = await setup(git, undefined, undefined, "/demo", "host:two");
+  await expect.element(message).toHaveValue("");
+  await expect.element(box("README.md")).toBeChecked();
+  await expect.element(description).not.toBeInTheDocument();
+  await other.view.unmount();
+  status.mockResolvedValueOnce({ ...current, repoRoot: "/different" });
+  const changed = await setup(git);
+  await expect.element(message).toHaveValue("");
+  await expect.element(description).not.toBeInTheDocument();
+  await changed.view.unmount();
+  status.mockRejectedValueOnce(new Error("Offline"));
+  const back = await setup(git);
+  await back.view.getByRole("button", { name: "Retry Git status" }).click();
+  await expect.element(message).toHaveValue("Only this checkout");
+  await expect.element(box("README.md")).not.toBeChecked();
+  await expect.element(description).toHaveValue("Edited PR");
+});
+
+it("explains a missing upstream on keyboard focus when Commit is available", async () => {
+  const git = await resolved();
+  const status = await git.status("p", "manual");
+  vi.spyOn(git, "status").mockResolvedValue({
+    ...status,
+    branch: { ...status.branch, upstream: null },
+  });
+  await render(<TooltipLayer />);
+  const { view } = await setup(git);
+  await view.getByRole("textbox").fill("Ready");
+  const commit = view.getByRole("button", { name: "Commit", exact: true });
+  const push = view.getByRole("button", { name: /Commit and Push/u });
+  await expect.element(commit).toBeEnabled();
+  commit.element().focus();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(push).toHaveFocus();
+  await expect.element(push).toHaveAccessibleDescription(/has no upstream branch/u);
+  const tip = page.getByRole("tooltip");
+  await expect.element(tip).toBeVisible();
+  expect(tip.element().textContent).toContain("has no upstream branch");
+  expect(push.element().hasAttribute("title")).toBe(false);
+});
+
+it("never retries an uncertain write on stale status or another checkout", async () => {
+  const git = await resolved();
+  const current = await git.status("p", "manual");
+  const status = vi.spyOn(git, "status");
+  const commit = vi.spyOn(git, "commit").mockRejectedValue(new Error("Lost reply"));
+  const { view } = await setup(git);
+  await view.getByRole("textbox").fill("Reviewed");
+  status.mockResolvedValueOnce({ ...current, stale: true });
+  await view.getByRole("button", { name: "Commit", exact: true }).click();
+  const retry = page.getByRole("button", { name: "Retry Commit", exact: true });
+  await expect.element(retry).toBeDisabled();
+  view.getByRole("textbox").element().focus();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  expect(commit).toHaveBeenCalledTimes(1);
+  await view.unmount();
+  const other = await setup(git, undefined, undefined, "/demo", "host:two");
+  await expect.element(other.view.getByRole("textbox")).toHaveValue("");
+  await expect.element(retry).not.toBeInTheDocument();
+  await other.view.unmount();
+  status.mockResolvedValueOnce({ ...current, repoRoot: "/different" });
+  const changed = await setup(git);
+  await expect.element(changed.view.getByRole("textbox")).toHaveValue("");
+  await expect.element(retry).not.toBeInTheDocument();
+  await changed.view.unmount();
+  await setup(git);
+  await expect.element(retry).toBeEnabled();
+  await expect.element(box("README.md")).toBeChecked();
+  item("README.md").element().focus();
+  await userEvent.keyboard(" ");
+  await expect.element(box("README.md")).toBeChecked();
+  await expect.element(box("README.md")).toBeDisabled();
+  expect(commit).toHaveBeenCalledTimes(1);
+});
 
 it("lists Merge Conflicts, Changes and Unversioned Files with names coloured by state", async () => {
   const { view, open } = await setup(undefined, undefined, "README.md");
@@ -361,7 +454,7 @@ it("refuses to draft from a fresh status with new conflicts", async () => {
 it("prepares an editable pull request description from a base on a clean checkout", async () => {
   const git = new FakeGitClient();
   const status = await git.status("p", "manual");
-  vi.spyOn(git, "status").mockResolvedValue({ ...status, entries: [] });
+  const refreshStatus = vi.spyOn(git, "status").mockResolvedValue({ ...status, entries: [] });
   const read = vi
     .spyOn(git, "pullRequestText")
     .mockRejectedValueOnce(new Error("Base branch not found in this checkout"))
@@ -382,6 +475,13 @@ it("prepares an editable pull request description from a base on a clean checkou
   const draft = view.getByRole("textbox", { name: "Pull request description" });
   await expect.element(draft).toHaveValue("## Summary\n\nOnly committed changes.");
   await draft.fill("Edited description");
+  refreshStatus.mockRejectedValueOnce(new Error("Disconnected"));
+  await view.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.element(draft).toHaveValue("Edited description");
+  await expect.element(draft).toBeDisabled();
+  await view.getByRole("button", { name: "Retry Git status" }).click();
+  await expect.element(draft).toBeEnabled();
+  await expect.element(draft).toHaveValue("Edited description");
   await view.getByRole("button", { name: "Draft pull request" }).click();
   await view.getByRole("button", { name: "Draft pull request" }).click();
   await expect.element(draft).toHaveValue("Edited description");
@@ -405,7 +505,7 @@ it("refreshes for a successful project file save and project command end", async
   expect(status).toHaveBeenCalledTimes(2);
 });
 
-it("keeps the focused row mounted while scrolling to the last file in a large list", async () => {
+async function largeList() {
   const git = new FakeGitClient();
   const status = await git.status("p", "manual");
   status.entries = Array.from({ length: 500 }, (_, i) => ({
@@ -415,7 +515,47 @@ it("keeps the focused row mounted while scrolling to the last file in a large li
     exactPath: true,
     origPath: null,
   }));
-  vi.spyOn(git, "status").mockResolvedValue(status);
+  const readStatus = vi.spyOn(git, "status").mockResolvedValue(status);
+  return { git, status, readStatus };
+}
+
+it("keeps keyboard focus when collapsing and reopening a windowed group", async () => {
+  const { git } = await largeList();
+  await setup(git);
+  const group = item("Changes");
+  await expect.element(group).toBeVisible();
+  group.element().focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(group).toHaveAttribute("aria-expanded", "false");
+  expect(group.element().matches(":focus")).toBe(true);
+  await userEvent.keyboard("{Enter}");
+  await expect.element(group).toHaveAttribute("aria-expanded", "true");
+  expect(group.element().matches(":focus")).toBe(true);
+});
+
+it("follows the focused file across chunks on refresh without stealing focus", async () => {
+  const { git, status, readStatus } = await largeList();
+  await setup(git);
+  const file = item("file-022");
+  await expect.element(file).toBeVisible();
+  file.element().focus();
+  readStatus.mockResolvedValue({
+    ...status,
+    entries: [{ ...status.entries[0]!, path: "a" }, ...status.entries],
+  });
+  notifyGitRefresh("p", "editorSaved");
+  await expect.element(item("a")).toBeVisible();
+  expect(file.element().matches(":focus")).toBe(true);
+  const message = page.getByRole("textbox", { name: /Commit message/u });
+  message.element().focus();
+  readStatus.mockResolvedValue(status);
+  notifyGitRefresh("p", "editorSaved");
+  await expect.element(item("a")).not.toBeInTheDocument();
+  expect(message.element().matches(":focus")).toBe(true);
+});
+
+it("keeps a tab stop before first focus and preserves focus while scrolling a large list", async () => {
+  const { git } = await largeList();
   const { view, open } = await setup(git, {
     wrapper: ({ children }) => (
       <div className="inspector-panel" style={{ height: 260 }}>
@@ -434,6 +574,19 @@ it("keeps the focused row mounted while scrolling to the last file in a large li
   await expect.element(first).toBeVisible();
   expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
   expect(last.elements()).toHaveLength(0);
+  const rect = panel.getBoundingClientRect();
+  await cdp().send("Input.dispatchMouseEvent", {
+    type: "mouseWheel",
+    x: rect.x + rect.width / 2,
+    y: rect.y + rect.height / 2,
+    deltaX: 0,
+    deltaY: panel.scrollHeight,
+  });
+  await expect.element(last).toBeVisible();
+  expect(panel.querySelectorAll('[role="treeitem"][tabindex="0"]')).toHaveLength(1);
+  await expect.element(item("Changes")).toHaveAttribute("tabindex", "0");
+  panel.scrollTop = 0;
+  await vi.waitFor(() => expect(last.elements()).toHaveLength(0));
   first.element().focus();
   panel.scrollTop = panel.scrollHeight;
   await expect.element(last).toBeVisible();
@@ -794,6 +947,8 @@ it.each(["Commit", "Amend"])(
       .toHaveTextContent("Status temporarily unavailable");
     await expect.element(reopened.view.getByRole("textbox")).not.toBeInTheDocument();
     const retry = reopened.view.getByRole("button", { name: `Retry ${action}`, exact: true });
+    await expect.element(retry).not.toBeInTheDocument();
+    await reopened.view.getByRole("button", { name: "Retry Git status" }).click();
     await retry.click();
     const feedback = amend ? "Amended the last commit on main" : "Committed 1 file to main";
     await vi.waitFor(() => expect(reopened.toast).toHaveBeenCalledWith(feedback + ": " + message));
@@ -834,6 +989,7 @@ it.each(["Commit", "Amend"])(
     await view.getByRole("textbox").fill("First attempt");
     await button.click();
     await expect.element(view.getByRole("alert")).toHaveTextContent("Commit timed out");
+    await expect.element(box("b.txt")).toBeDisabled();
     await retry.click();
     await expect.element(view.getByRole("alert")).toHaveTextContent("Commit definitely refused");
     await expect.element(retry).not.toBeInTheDocument();

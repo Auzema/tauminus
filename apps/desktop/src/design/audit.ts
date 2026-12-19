@@ -61,8 +61,10 @@ export function iconButtonsWithoutLabel(source: string): number[] {
   for (const match of source.matchAll(/<IconButton(?![\w.])/gu)) {
     const attrs = openingTagAttributes(source, match.index + match[0].length);
     // A top-level label attribute, not one inside a nested element or a string.
-    const top = attrs.replaceAll(/\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/gu, "{}");
-    if (!/(?:^|\s)label\s*=/u.test(top) && !/\{\.\.\./u.test(attrs)) {
+    const top = attrs.replaceAll(/\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/gu, (expression) =>
+      /^\{\s*(?:"\s*"|'\s*'|`\s*`|null|undefined)\s*\}$/u.test(expression) ? '""' : "{}",
+    );
+    if (!/(?:^|\s)label\s*=\s*(?:"[^"]*[^"\s][^"]*"|'[^']*[^'\s][^']*'|\{\})/u.test(top)) {
       lines.push(source.slice(0, match.index).split("\n").length);
     }
   }

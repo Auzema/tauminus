@@ -44,6 +44,36 @@ it("lists each path once in Merge Conflicts, Changes and Unversioned Files", () 
   ]);
 });
 
+it("keeps rename and exactness information across both parts and gives conflicts priority", () => {
+  const staged = { ...e("new", "renamed", true), origPath: "old", exactPath: false };
+  const work = e("new", "modified");
+  const conflict = e("new", "conflicted");
+  for (const parts of [
+    [staged, work],
+    [work, staged],
+  ]) {
+    expect(mergeEntries(parts)[0]).toMatchObject({
+      origPath: "old",
+      state: "modified",
+      staged: true,
+      unstaged: true,
+      exactPath: false,
+      entries: parts,
+    });
+  }
+  for (const parts of [
+    [staged, conflict],
+    [conflict, staged],
+  ]) {
+    expect(mergeEntries(parts)[0]).toMatchObject({
+      state: "conflicted",
+      staged: false,
+      unstaged: true,
+      exactPath: false,
+    });
+  }
+});
+
 it("includes every tracked change while the index is empty, then mirrors the index", () => {
   const fresh = mergeEntries([e("a", "modified"), e("b", "untracked"), e("c", "conflicted")]);
   expect(indexUsed(fresh)).toBe(false);

@@ -7,15 +7,18 @@
 .sftp-page {
   display: flex;
   flex-direction: column;
-  gap: var(--tm-space-3);
+  flex: 1;
+  gap: 10px;
   min-height: 0;
 }
 .sftp-panes {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 32px minmax(0, 1fr);
-  gap: var(--tm-space-2);
+  flex: 1 0 260px;
+  grid-auto-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 34px minmax(0, 1fr);
+  gap: 6px;
   align-items: stretch;
-  min-height: 0;
+  min-height: 260px;
 }
 
 /* ---------- One pane ---------- */
@@ -25,47 +28,50 @@
   min-width: 0;
   min-height: 260px;
   overflow: hidden;
-  border: 1px solid var(--tm-line);
-  border-radius: var(--tm-radius);
-  background: var(--tm-pane);
+  border-radius: 10px;
+  background: var(--tm-elev);
   container: sftp / inline-size;
+}
+.sftp-endpoint {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 14px 6px;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+  font-weight: 500;
 }
 .sftp-bar {
   display: flex;
   align-items: center;
   gap: var(--tm-space-1);
-  padding: var(--tm-space-1);
-  border-bottom: 1px solid var(--tm-line);
+  padding: 0 10px;
 }
-.sftp-bar .tm-select {
-  flex: 1 1 auto;
-  width: auto;
-  min-width: 0;
-  max-width: 100%;
-  height: var(--tm-ctl-h-sm);
-  gap: 6px;
-  padding: 0 6px 0 8px;
-  border-color: transparent;
-  border-radius: var(--tm-radius-sm);
-  background: var(--tm-fill);
-  font-size: var(--tm-fs-sm);
+.sftp-bar > .tm-field-control {
+  flex: 1;
 }
 .sftp-connection {
   flex: none;
   max-width: 40%;
   overflow: hidden;
   color: var(--tm-dim);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.sftp-connection[data-connected]::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: var(--tm-space-1);
+  vertical-align: middle;
+  border-radius: 50%;
+  background: var(--tm-green);
 }
 .sftp-page .tm-icon-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-.sftp-page .tm-icon-btn svg {
-  width: 14px;
-  height: 14px;
 }
 
 /* Where the pane is: crumbs; the typed path takes their place while focused. */
@@ -74,9 +80,8 @@
   display: flex;
   align-items: center;
   gap: var(--tm-space-1);
-  min-height: 28px;
-  padding: 0 var(--tm-space-1) 0 var(--tm-space-2);
-  border-bottom: 1px solid var(--tm-line);
+  min-height: 40px;
+  padding: 0 10px 2px;
 }
 .sftp-crumbs {
   display: flex;
@@ -85,20 +90,22 @@
   align-items: center;
   min-width: 0;
   font-family: var(--tm-font-mono);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
 }
 .sftp-crumbs > span {
   display: inline-flex;
   align-items: center;
 }
 .sftp-crumbs svg {
-  width: 11px;
-  height: 11px;
+  margin-inline-start: 2px;
+  width: 12px;
+  height: 12px;
   color: var(--tm-dim);
 }
 .sftp-crumbs button {
-  padding: 2px 4px;
-  border-radius: var(--tm-radius-sm);
+  min-height: 28px;
+  padding-inline: var(--tm-space-1-5);
+  border-radius: var(--tm-radius);
   color: var(--tm-muted);
 }
 .sftp-crumbs button:hover {
@@ -106,21 +113,15 @@
   color: var(--tm-text);
 }
 .sftp-crumbs button[aria-current] {
+  font-weight: 500;
   color: var(--tm-text);
 }
 .sftp-path {
   position: absolute;
-  inset: 3px 32px 3px var(--tm-space-1);
+  inset: 2px 44px 4px 10px;
   width: auto;
   height: auto;
-  padding: 0 var(--tm-space-2);
-  border: 1px solid var(--tm-line-strong);
-  border-radius: var(--tm-radius-sm);
-  background: var(--tm-bg);
-  color: var(--tm-text);
   font-family: var(--tm-font-mono);
-  font-size: var(--tm-fs-xs);
-  outline: none;
   opacity: 0;
   pointer-events: none;
 }
@@ -146,30 +147,35 @@
 }
 
 /* ---------- The file list ---------- */
+/* Bound the virtual window when rendered outside a sized dialog. */
+.sftp-scroll {
+  max-height: 480px;
+}
 .sftp-list {
   flex: 1;
   min-height: 0;
   overflow: auto;
 }
-.sftp-scroll {
-  flex: none;
-  height: clamp(10rem, 40vh, 28rem);
+@container dialog-viewport (width < 640px) or (height < 560px) {
+  .sftp-scroll {
+    flex: none;
+    height: clamp(10rem, 40vh, 28rem);
+  }
 }
 .sftp-table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-size: var(--tm-fs-sm);
+  font-size: var(--tm-fs-md);
 }
 .sftp-table thead {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--tm-pane);
+  background: var(--tm-fill);
 }
 .sftp-table th {
   padding: 0;
-  border-bottom: 1px solid var(--tm-line);
   font-weight: 500;
   text-align: left;
 }
@@ -177,12 +183,11 @@
   display: inline-flex;
   align-items: center;
   width: 100%;
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 var(--tm-space-2);
+  gap: 2px;
   color: var(--tm-dim);
-  font-size: var(--tm-fs-2xs);
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: var(--tm-fs-sm);
 }
 .sftp-table th[aria-sort="ascending"] button,
 .sftp-table th[aria-sort="descending"] button {
@@ -211,11 +216,13 @@
 }
 .sftp-table .c-mode {
   width: 92px;
+}
+.sftp-table td.c-mode {
   font-family: var(--tm-font-mono);
 }
 .sftp-table td.c-name {
   color: var(--tm-text);
-  font-size: var(--tm-fs-sm);
+  font-size: inherit;
 }
 @container sftp (max-width: 520px) {
   .sftp-table {
@@ -225,14 +232,23 @@
   .sftp-table td {
     padding-inline: var(--tm-space-1);
   }
+  .sftp-table th.c-name,
+  .sftp-table td.c-name {
+    padding-inline-start: 10px;
+  }
   .sftp-table .c-size {
-    width: 48px;
+    width: 57px;
   }
   .sftp-table .c-modified {
-    width: 84px;
+    width: 78px;
   }
   .sftp-table .c-mode {
-    width: 80px;
+    width: max(80px, 6em);
+  }
+  .sftp-table th.c-mode button {
+    justify-content: center;
+    gap: 0;
+    padding-inline: 0;
   }
 }
 .sftp-name {
@@ -248,49 +264,12 @@
 .sftp-name svg,
 .sftp-conflict-name svg {
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   color: var(--tm-muted);
 }
 svg.sftp-folder {
   color: var(--tm-fi-folder);
-}
-/* File kinds take the Files tree's colours. */
-.sftp-page .inspector-file-icon[data-tone="ts"],
-.sftp-conflict .inspector-file-icon[data-tone="ts"] {
-  color: var(--tm-fi-ts);
-}
-.sftp-page .inspector-file-icon[data-tone="js"],
-.sftp-conflict .inspector-file-icon[data-tone="js"] {
-  color: var(--tm-fi-js);
-}
-.sftp-page .inspector-file-icon[data-tone="rs"],
-.sftp-conflict .inspector-file-icon[data-tone="rs"] {
-  color: var(--tm-fi-rs);
-}
-.sftp-page .inspector-file-icon[data-tone="py"],
-.sftp-conflict .inspector-file-icon[data-tone="py"] {
-  color: var(--tm-fi-py);
-}
-.sftp-page .inspector-file-icon[data-tone="json"],
-.sftp-conflict .inspector-file-icon[data-tone="json"] {
-  color: var(--tm-fi-json);
-}
-.sftp-page .inspector-file-icon[data-tone="key"],
-.sftp-conflict .inspector-file-icon[data-tone="key"] {
-  color: var(--tm-fi-key);
-}
-.sftp-page .inspector-file-icon[data-tone="md"],
-.sftp-conflict .inspector-file-icon[data-tone="md"] {
-  color: var(--tm-fi-md);
-}
-.sftp-page .inspector-file-icon[data-tone="cfg"],
-.sftp-conflict .inspector-file-icon[data-tone="cfg"] {
-  color: var(--tm-fi-cfg);
-}
-.sftp-page .inspector-file-icon[data-tone="sh"],
-.sftp-conflict .inspector-file-icon[data-tone="sh"] {
-  color: var(--tm-fi-sh);
 }
 .sftp-row {
   cursor: default;
@@ -326,16 +305,15 @@ svg.sftp-folder {
 /* Pane tools: icon buttons with tooltips, then the selected row's actions. */
 .sftp-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
-  padding: var(--tm-space-1);
-  border-top: 1px solid var(--tm-line);
+  gap: 3px;
+  padding: 6px 10px;
 }
-.sftp-tools-sep {
-  width: 1px;
-  height: 14px;
-  margin: 0 var(--tm-space-1);
-  background: var(--tm-line);
+.sftp-count {
+  margin-inline-end: auto;
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
 }
 .sftp-row-actions {
   display: inline-flex;
@@ -376,7 +354,9 @@ svg.sftp-folder {
   gap: var(--tm-space-2);
 }
 .sftp-arrows .tm-icon-btn {
-  border: 1px solid var(--tm-line-strong);
+  width: var(--tm-field-h);
+  height: var(--tm-field-h);
+  background: var(--tm-elev);
 }
 .sftp-arrows .tm-icon-btn:first-child:not(:disabled) {
   border-color: var(--tm-primary);
@@ -434,19 +414,32 @@ svg.sftp-folder {
 /* ---------- Transfer queue: one line until opened ---------- */
 .transfer-queue {
   flex-shrink: 0;
-  border: 1px solid var(--tm-line);
-  border-radius: var(--tm-radius);
-  font-size: var(--tm-fs-sm);
+  background: var(--tm-elev);
+  border-radius: var(--tm-field-radius);
+  font-size: var(--tm-fs-md);
+}
+.transfer-head {
+  display: flex;
+  flex-wrap: wrap;
+  border-radius: inherit;
+  overflow: hidden;
+}
+.transfer-queue[data-open] .transfer-head {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
 }
 .transfer-summary {
   display: flex;
+  flex: 1 1 220px;
+  min-width: 0;
   align-items: center;
   gap: var(--tm-space-2);
-  width: 100%;
-  min-height: var(--tm-ctl-h);
+  min-height: 40px;
   padding: 0 var(--tm-space-3);
-  border-radius: var(--tm-radius);
   text-align: left;
+}
+.transfer-head :focus-visible {
+  outline-offset: -3px;
 }
 .transfer-summary:hover {
   background: var(--tm-hover);
@@ -467,8 +460,7 @@ svg.sftp-folder {
 }
 .transfer-sum-text {
   color: var(--tm-muted);
-  font-family: var(--tm-font-mono);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
 }
 .transfer-summary .transfer-failed {
   margin-left: auto;
@@ -482,9 +474,20 @@ svg.sftp-folder {
 }
 .transfer-tools {
   display: flex;
-  justify-content: flex-end;
-  gap: var(--tm-space-1);
-  padding: var(--tm-space-1) var(--tm-space-2) 0;
+  margin-left: auto;
+}
+.transfer-tools .tm-btn {
+  height: auto;
+  min-height: 40px;
+  padding-inline: var(--tm-space-4);
+  font-size: var(--tm-fs-sm);
+  border-radius: 0;
+}
+.transfer-empty {
+  text-align: center;
+  margin: 0;
+  padding: var(--tm-space-3);
+  color: var(--tm-muted);
 }
 .transfer-list {
   max-height: 220px;
@@ -519,13 +522,13 @@ svg.sftp-folder {
 .transfer-route {
   overflow: hidden;
   color: var(--tm-muted);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .transfer-size {
   color: var(--tm-muted);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
   font-variant-numeric: tabular-nums;
 }
 .transfer-list progress {
@@ -546,7 +549,7 @@ svg.sftp-folder {
 .transfer-state {
   min-width: 0;
   color: var(--tm-muted);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
   overflow-wrap: anywhere;
 }
 .transfer-list > li[data-state="done"] .transfer-state {
@@ -569,10 +572,6 @@ svg.sftp-folder {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 2px;
-}
-.transfer-acts svg {
-  width: 14px;
-  height: 14px;
 }
 
 /* ---------- Name conflicts ---------- */
@@ -706,6 +705,7 @@ svg.sftp-folder {
 }
 @container dialog-viewport (width < 640px) or (height < 560px) {
   .sftp-panes {
+    flex: auto;
     display: flex;
     flex-direction: column;
   }

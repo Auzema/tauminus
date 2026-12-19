@@ -17,6 +17,33 @@ test.beforeEach(async ({ page }) => {
   await dest.getByRole("button", { name: "Connect to browse" }).click();
   await expect(row(page, "Destination", "app.log")).toBeVisible();
 });
+test("keeps the selected host and tool width through every section and terminal tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const tools = page.getByRole("dialog", { name: "Host tools" });
+  const target = tools.getByRole("button", { name: "Target host", exact: true });
+  const host = await target.getAttribute("data-value");
+  expect(host).toBeTruthy();
+  const nav = tools.getByRole("navigation", { name: "Host tools sections" });
+  // Each click changes the active page before we can check its host identity.
+  /* oxlint-disable no-await-in-loop */
+  for (const name of ["Hosts", "Keys & vaults", "Tunnels", "Terminal tools"]) {
+    await nav.getByRole("button", { name, exact: true }).click();
+    await expect(target).toHaveAttribute("data-value", host!);
+    await expect(tools).toHaveCSS("width", "980px");
+  }
+  for (const name of ["Session logs", "History", "Snippets"]) {
+    await tools.getByRole("tab", { name, exact: true }).click();
+    await expect(target).toHaveAttribute("data-value", host!);
+  }
+  /* oxlint-enable no-await-in-loop */
+  await nav.getByRole("button", { name: "SFTP", exact: true }).click();
+  await expect(
+    tools.getByRole("button", { name: "Destination host", exact: true }),
+  ).toHaveAttribute("data-value", host!);
+});
+
 test("keeps file dates and both metadata sort controls visible in a narrow pane", async ({
   page,
 }) => {

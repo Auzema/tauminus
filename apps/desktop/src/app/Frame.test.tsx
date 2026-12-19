@@ -378,7 +378,7 @@ describe("Frame", () => {
     expect(rail()).not.toBeNull();
     expect(rail()?.parentElement?.getBoundingClientRect().width).toBe(60);
     const toggle = view.getByRole("button", { name: "Expand sidebar" });
-    await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(toggle);
     expect(changes.at(-1)).toEqual({ form: "tree", width: 256 });
     expect(tree()).not.toBeNull();

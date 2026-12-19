@@ -26,20 +26,53 @@ function searchText(text: string): string {
   return text.normalize("NFD").replace(/\p{M}/gu, "").trim().replace(/\s+/gu, " ").toLowerCase();
 }
 
-/** Scores against a normalized query. Zero means no match. */
-export function scoreCommand(
-  command: Pick<Command, "label" | "keywords" | "target">,
-  query: string,
-): number {
-  const label = searchText(command.label);
-  if (label.startsWith(query)) return 100;
-  if (label.split(/[\s:/()-]+/u).some((word) => word.startsWith(query))) return 60;
+type Searchable = Pick<Command, "label" | "keywords" | "target">;
 
-  const keywords = command.keywords.map((keyword) => ` ${searchText(keyword)} `);
+function indexText(label: string, keywords: readonly string[], target: string) {
+  const normalized = searchText(label);
+  return {
+    label,
+    keywords: [...keywords],
+    target,
+    normalized,
+    words: normalized.split(/[\s:/()-]+/u),
+    terms: keywords.map((keyword) => ` ${searchText(keyword)} `),
+    destination: searchText(target),
+  };
+}
+
+const index = new WeakMap<Searchable, ReturnType<typeof indexText>>();
+
+// Commands can expose live labels. Cache only text that still matches its source.
+function indexed(command: Searchable) {
+  const { label, keywords, target = "" } = command;
+  const cached = index.get(command);
+  if (
+    cached?.label === label &&
+    cached.target === target &&
+    cached.keywords.length === keywords.length &&
+    keywords.every((keyword, i) => keyword === cached.keywords[i])
+  )
+    return cached;
+  const entry = indexText(label, keywords, target);
+  index.set(command, entry);
+  return entry;
+}
+
+/** Scores against a normalized query. Zero means no match. */
+export function scoreCommand(command: Searchable, query: string): number {
+  const {
+    normalized: label,
+    words: labelWords,
+    terms: keywords,
+    destination: target,
+  } = indexed(command);
+  if (label.startsWith(query)) return 100;
+  if (labelWords.some((word) => word.startsWith(query))) return 60;
+
   if (keywords.some((keyword) => keyword.includes(` ${query} `))) return 50;
   if (label.includes(query)) return 40;
   if (keywords.some((keyword) => keyword.includes(` ${query}`))) return 30;
-  const target = searchText(command.target ?? "");
   if (target.includes(query)) return 20;
   if (keywords.some((keyword) => keyword.includes(query))) return 10;
 

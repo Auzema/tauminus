@@ -267,7 +267,9 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     const transfers = page.getByRole("main", { name: "Transfers" });
     await transfers.getByRole("button", { name: "New transfer" }).tap();
     const source = transfers.getByRole("region", { name: "Source", exact: true });
-    await source.getByRole("button", { name: "Source host", exact: true }).tap();
+    const sourceHost = source.getByRole("button", { name: "Source host", exact: true });
+    await expect.soft(sourceHost).toHaveCSS("font-size", "16px");
+    await sourceHost.tap();
     await page.getByRole("option", { name: host, exact: true }).tap();
     await expect(source.getByRole("textbox", { name: "Source path" })).toHaveValue("/home/ops");
     const log = source.getByRole("row").filter({ hasText: "app.log" });
@@ -279,6 +281,7 @@ test("the project keeps its tmux session through a commit, transfer, preview and
     await transfers.getByRole("button", { name: "Next: destination" }).tap();
     const dest = transfers.getByRole("region", { name: "Destination", exact: true });
     const destHost = dest.getByRole("button", { name: "Destination host", exact: true });
+    await expect.soft(destHost).toHaveCSS("font-size", "16px");
     await destHost.tap();
     await page.getByRole("option", { name: "This computer", exact: true }).tap();
     const destPath = dest.getByRole("textbox", { name: "Destination path" });

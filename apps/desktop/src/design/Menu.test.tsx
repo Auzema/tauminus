@@ -10,6 +10,7 @@ import { IconButton } from "./Button.tsx";
 import { Dialog } from "./Dialog.tsx";
 import { More } from "./icons.tsx";
 import { Menu, type MenuEntry, useMenu } from "./Menu.tsx";
+import { TooltipLayer } from "./Tooltip.tsx";
 import { across, html, resetTheme, setTheme, THEMES } from "./test-support.tsx";
 
 afterEach(resetTheme);
@@ -60,6 +61,28 @@ const settled = async (el: Element | null | undefined) => {
 };
 
 describe("Menu", () => {
+  it("fits desktop actions to their labels and wraps unavailable reasons inside the menu", async () => {
+    const screen = await render(
+      <Custom
+        items={[
+          { label: "Close", kbd: "Ctrl+Shift+W", run: vi.fn<() => void>() },
+          { label: "Locate opened file", reason: "Open a project file before locating it" },
+        ]}
+      />,
+    );
+    await screen.getByRole("button", { name: "Actions" }).click();
+    await settled(menu());
+    const box = screen.getByRole("menu").element();
+    const close = screen.getByRole("menuitem", { name: "Close" }).element();
+    expect(box.clientWidth).toBe(212);
+    expect(close.getBoundingClientRect().left - box.getBoundingClientRect().left).toBe(4);
+    expect(close.clientHeight).toBe(26);
+    expect(getComputedStyle(close.querySelector("kbd")!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    const reason = box.querySelector("small")!;
+    expect(reason.scrollWidth).toBeLessThanOrEqual(reason.clientWidth);
+    expect(reason.scrollHeight).toBeLessThanOrEqual(reason.clientHeight);
+  });
+
   it("opens at the pointer on right-click", async () => {
     const screen = await render(<Row log={[]} />);
     const row = screen.getByTestId("row").element();
@@ -173,6 +196,24 @@ describe("Menu", () => {
     expect(document.activeElement).toBe(row);
   });
 
+  it("scrolls long menus below a top trigger without covering it", async () => {
+    const items = Array.from({ length: 80 }, (_, i) => ({
+      label: `Item ${i}`,
+      run: vi.fn<() => void>(),
+    }));
+    const screen = await render(<Custom items={items} />);
+    const trigger = screen.getByRole("button", { name: "Actions" });
+    await trigger.click();
+    const box = screen.getByRole("menu").element();
+    await settled(box);
+    const bounds = box.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(trigger.element().getBoundingClientRect().bottom);
+    expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight - 8);
+    expect(box.scrollHeight).toBeGreaterThan(box.clientHeight);
+    await userEvent.keyboard("{End}");
+    await expect.element(screen.getByRole("menuitem", { name: "Item 79" })).toHaveFocus();
+  });
+
   it("stays 8 px inside the window", async () => {
     const screen = await render(<Row log={[]} />);
     screen
@@ -257,10 +298,12 @@ function Custom({
   items,
   head,
   focusDisabled,
+  disabledReason = "inline",
 }: {
   items: MenuEntry[];
   head?: ReactNode;
   focusDisabled?: boolean;
+  disabledReason?: "inline" | "tooltip";
 }) {
   const m = useMenu();
   return (
@@ -278,6 +321,7 @@ function Custom({
           onClose={m.close}
           opener={m.at.opener}
           head={head}
+          disabledReason={disabledReason}
           {...(focusDisabled === undefined ? {} : { focusDisabled })}
         />
       ) : null}
@@ -285,7 +329,114 @@ function Custom({
   );
 }
 
+const agentLauncher = (agent: MenuEntry) => (
+  <>
+    <TooltipLayer />
+    <Custom disabledReason="tooltip" items={[{ label: "Shell", run: () => {} }, agent]} />
+  </>
+);
+
 describe("Menu keyboard and reasons", () => {
+  it("explains a compact action that becomes unavailable without losing focus", async () => {
+    const ready = agentLauncher({ label: "Agent", run: () => {} });
+    const unavailable = agentLauncher({ label: "Agent", reason: "Host offline" });
+    const view = await render(ready);
+    await view.getByRole("button", { name: "Actions" }).click();
+    await settled(menu());
+    await userEvent.keyboard("{ArrowDown}");
+    const agent = view.getByRole("menuitem", { name: "Agent" });
+    const tip = view.getByRole("tooltip");
+    await expect.element(agent).toHaveFocus();
+    await expect.element(tip).not.toBeInTheDocument();
+    await view.rerender(unavailable);
+    await expect.element(tip).toHaveTextContent("Agent. Host offline");
+    await view.rerender(ready);
+    await expect.element(tip).not.toBeInTheDocument();
+    await view.rerender(unavailable);
+    await expect.element(tip).toHaveTextContent("Agent. Host offline");
+    await expect.element(agent).toHaveFocus();
+  });
+
+  it("updates a hovered reason as inventory changes and dismisses it when available", async () => {
+    const view = await render(agentLauncher({ label: "Agent", reason: "Checking inventory" }));
+    await view.getByRole("button", { name: "Actions" }).click();
+    await settled(menu());
+    await userEvent.hover(view.getByRole("menuitem", { name: "Agent" }));
+    const tip = view.getByRole("tooltip");
+    await expect.element(tip).toHaveTextContent("Agent. Checking inventory");
+    await view.rerender(agentLauncher({ label: "Agent", reason: "Missing executable" }));
+    await expect.element(tip).toHaveTextContent("Agent. Missing executable");
+    await view.rerender(agentLauncher({ label: "Agent", run: () => {} }));
+    await expect.element(tip).not.toBeInTheDocument();
+  });
+
+  it("explains compact actions on focus without moving their shortcuts or closing on Escape", async () => {
+    const screen = await render(
+      <>
+        <TooltipLayer />
+        <Custom
+          disabledReason="tooltip"
+          items={[
+            { label: "Copy", run: () => {} },
+            { label: "Paste", reason: "The clipboard is empty", kbd: "Ctrl+V" },
+          ]}
+        />
+      </>,
+    );
+    await screen.getByRole("button", { name: "Actions" }).click();
+    const box = screen.getByRole("menu").element();
+    await settled(box);
+    box.style.maxHeight = "36px";
+    const scrolled = new Promise((resolve) =>
+      box.addEventListener("scroll", resolve, { once: true }),
+    );
+    await userEvent.keyboard("{ArrowDown}");
+    await scrolled;
+    const paste = screen.getByRole("menuitem", { name: "Paste" });
+    await expect.element(paste).toHaveAccessibleDescription("The clipboard is empty Ctrl+V");
+    expect(paste.element().clientHeight).toBe(26);
+    expect(paste.element().querySelector("kbd")?.textContent).toBe("Ctrl+V");
+    const tip = screen.getByRole("tooltip");
+    await expect.element(tip).toHaveTextContent("Paste. The clipboard is empty");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(tip).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(paste.element());
+    await userEvent.keyboard("{Enter}");
+    expect(menu()).not.toBeNull();
+    await userEvent.keyboard("{End}");
+    expect(focusedName()).toBe("Copy");
+    await userEvent.keyboard("{Escape}");
+    expect(menu()).toBeNull();
+  });
+
+  it("returns from a submenu to the right trigger before dismissing the menu", async () => {
+    const screen = await render(
+      <Custom
+        items={[
+          { label: "One", run: () => undefined },
+          { label: "Session", submenu: [{ label: "Record", reason: "Offline" }] },
+        ]}
+      />,
+    );
+    const opener = screen.getByTestId("anchor");
+    opener.element().focus();
+    await userEvent.keyboard("{Enter}{End}");
+    const session = screen.getByRole("menuitem", { name: "Session" });
+    await expect.element(session).toHaveAttribute("aria-haspopup", "menu");
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(screen.getByRole("menuitem", { name: "Back" })).toHaveFocus();
+    await expect
+      .element(screen.getByRole("menuitem", { name: "Record" }))
+      .toHaveAccessibleDescription("Offline");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(session).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await screen.getByRole("menuitem", { name: "Back" }).click();
+    await expect.element(session).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(opener).toHaveFocus();
+  });
+
   it("closes on Tab and puts focus back on the opener, so Tab moves on from it", async () => {
     const screen = await render(<Custom items={[{ label: "One", run: () => undefined }]} />);
     const anchor = screen.getByRole("button", { name: "Actions" });
@@ -314,6 +465,19 @@ describe("Menu keyboard and reasons", () => {
     await userEvent.keyboard("{Escape}");
     expect(menu()).toBeNull();
     expect(document.activeElement).toBe(anchor.element());
+  });
+
+  it("keeps a shortcut distinct from a text hint and announces both with the reason", async () => {
+    const screen = await render(
+      <Custom
+        items={[{ label: "Paste", hint: "Terminal", kbd: "Ctrl+V", reason: "Clipboard is empty" }]}
+      />,
+    );
+    await screen.getByRole("button", { name: "Actions" }).click();
+    const item = screen.getByRole("menuitem", { name: "Paste", exact: true });
+    await expect.element(item).toHaveAccessibleDescription("Clipboard is empty Terminal Ctrl+V");
+    expect(item.element().querySelector("kbd")?.textContent).toBe("Ctrl+V");
+    expect(item.element().querySelectorAll("small")).toHaveLength(2);
   });
 
   it("shows the reason and shortcut when a menu opens from the keyboard", async () => {

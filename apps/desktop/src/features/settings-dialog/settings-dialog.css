@@ -3,14 +3,20 @@
 
 /* The Settings dialog. Colors, sizes and durations come from tokens.css. */
 
-.tm-settings .tm-dialog-body {
+.tm-settings {
+  --tm-dlg-w: 980px;
+  border: 0;
+}
+
+.tm-settings .tm-dialog-main > .tm-dialog-body {
   padding: 0;
   overflow: hidden;
 }
 
 .tm-set {
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
+  --tm-settings-nav: 252px;
+  grid-template-columns: var(--tm-settings-nav) minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-areas:
     "top top"
@@ -22,83 +28,85 @@
 .tm-set-top {
   grid-area: top;
   display: flex;
-  gap: var(--tm-space-2);
   align-items: center;
-  padding: var(--tm-space-2) var(--tm-space-4);
-  border-bottom: 1px solid var(--tm-line);
+  gap: var(--tm-space-3);
+  padding: var(--tm-space-3) var(--tm-space-3) var(--tm-space-3) 20px;
+}
+
+.tm-set-top > h2 {
+  flex: 0 1 calc(var(--tm-settings-nav) - 24px);
+  min-width: max-content;
+  margin: 0;
+  font-size: var(--tm-fs-lg);
+  font-weight: 500;
 }
 
 .tm-set-scope {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  /* As wide as its picker, so the search never slides under it. */
-  flex: none;
+  gap: var(--tm-space-2);
+  min-width: 0;
   max-width: 100%;
   color: var(--tm-muted);
-  font-size: var(--tm-fs-xs);
 }
 
-/* The scope picker is as wide as its label, as in the reference. */
 .tm-set-scope .tm-select {
   min-width: 0;
   width: max-content;
-  max-width: 300px;
+  max-width: 100%;
 }
 
-/* Search, outlined with a magnifier inside it, as the reference draws it. */
-.tm-set-search {
-  position: relative;
-  display: flex;
-  flex: 1 1 0;
-  align-items: center;
-  min-width: 120px;
+.tm-set-top > .tm-field-control {
+  flex: 1 0 120px;
 }
 
-.tm-set-search > svg {
-  position: absolute;
-  left: 9px;
-  width: 14px;
-  height: 14px;
-  color: var(--tm-dim);
-  pointer-events: none;
+.tm-theme-sample {
+  display: block;
+  width: 26px;
+  height: 17px;
+  border-radius: var(--tm-radius-xs);
+  background:
+    linear-gradient(var(--tm-primary), var(--tm-primary)) 2px 4px / 6px 3px no-repeat,
+    linear-gradient(
+      to right,
+      var(--tm-theme-sample-rail) 8px,
+      var(--tm-theme-sample-light) 8px 50%,
+      var(--tm-theme-sample-dark) 50%
+    );
 }
 
-.tm-set-search > .tm-input[type="search"] {
-  padding-left: 30px;
-  border-color: var(--tm-line);
-  background: transparent;
+.tm-theme-sample[data-theme-sample="light"] {
+  --tm-theme-sample-dark: var(--tm-theme-sample-light);
 }
 
-.tm-set-search > .tm-input[type="search"]:focus,
-.tm-set-search > .tm-input[type="search"]:focus-visible {
-  border-color: var(--tm-line-strong);
+.tm-theme-sample[data-theme-sample="dark"] {
+  --tm-theme-sample-light: var(--tm-theme-sample-dark);
+  --tm-theme-sample-rail: var(--tm-theme-sample-rail-dark);
 }
 
 .tm-set-nav {
   grid-area: nav;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-height: 0;
   overflow: auto;
-  padding: 6px;
-  border-right: 1px solid var(--tm-line);
-  background: var(--tm-rail);
+  padding: 0 var(--tm-space-2) var(--tm-space-2);
 }
 
 .tm-set-nav button {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: var(--tm-ctl-h);
-  padding: 0 var(--tm-space-3);
+  gap: 6px;
+  min-height: calc(var(--tm-ctl-h) + 6px);
+  padding: 0 var(--tm-space-2);
   border: 0;
-  border-radius: var(--tm-radius-sm);
+  border-radius: var(--tm-field-radius);
   background: transparent;
   color: var(--tm-text2);
   font: inherit;
-  font-size: var(--tm-fs-sm);
+  font-size: var(--tm-fs-md);
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
 }
@@ -109,8 +117,8 @@
 
 .tm-set-nav button[data-on] {
   background: var(--tm-select);
-  color: var(--tm-text);
-  font-weight: 500;
+  color: var(--tm-select-text);
+  font-weight: 600;
 }
 
 .tm-set-nav .tm-set-trunc {
@@ -139,7 +147,7 @@
   grid-area: main;
   min-height: 0;
   overflow: auto;
-  padding: var(--tm-space-3) var(--tm-space-4) 20px;
+  padding: var(--tm-space-1) var(--tm-space-4) 20px var(--tm-space-2);
 }
 
 .tm-set-head {
@@ -147,9 +155,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--tm-space-3);
-  padding-bottom: var(--tm-space-2);
-  border-bottom: 1px solid var(--tm-line);
-  margin-bottom: var(--tm-space-1);
+  margin-bottom: var(--tm-space-4);
 }
 
 .tm-set-page {
@@ -174,15 +180,17 @@
 }
 
 .tm-set-head h2 {
+  line-height: 1.35;
   margin: 0;
   font-size: var(--tm-fs-lg);
   font-weight: 600;
 }
 
 .tm-set-head p {
-  margin: 2px 0 0;
+  margin: 4px 0 0;
   color: var(--tm-muted);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
+  line-height: 1.4;
 }
 
 .tm-set-confirm {
@@ -215,28 +223,21 @@
 .tm-set-rows {
   display: flex;
   flex-direction: column;
+  padding: var(--tm-space-1) var(--tm-space-4);
+  border-radius: var(--tm-field-radius);
+  background: var(--tm-elev);
+}
+
+.tm-set-rows + .tm-set-rows {
+  margin-block-start: var(--tm-space-4);
 }
 
 .tm-set-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 6px var(--tm-space-4);
-  padding: var(--tm-space-2) 0;
-  border-bottom: 1px solid var(--tm-line);
-}
-
-.tm-set-rows > .tm-set-row:last-of-type {
-  border-bottom: 0;
-}
-/* A row of its own after the list (the managed VM endpoint) keeps the line between. */
-.tm-set-rows + .tm-set-row {
-  border-top: 1px solid var(--tm-line);
-  border-bottom: 0;
-}
-/* Two lists in a row read as one: the line between them stays. */
-.tm-set-rows:has(+ .tm-set-rows) > .tm-set-row:last-of-type {
-  border-bottom: 1px solid var(--tm-line);
+  padding: var(--tm-space-3) 0;
 }
 
 /* History storage rows, as the reference lays them out. */
@@ -279,17 +280,19 @@ fieldset.tm-set-confirm {
 .tm-set-text {
   min-width: 0;
   flex: 1;
+  line-height: 1.55;
 }
 
 .tm-set-label {
-  font-size: var(--tm-fs-sm);
+  font-size: var(--tm-fs-md);
   font-weight: 500;
 }
 
 .tm-set-desc {
   margin: 2px 0 0;
   color: var(--tm-muted);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
+  line-height: 1.4;
 }
 
 /* A setting's explanation is one dim line; the whole text is its tooltip. */
@@ -312,17 +315,12 @@ fieldset.tm-set-confirm {
 }
 
 .tm-set-meta {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   gap: 0 var(--tm-space-2);
-  margin: var(--tm-space-1) 0 0;
-  color: var(--tm-dim);
-  font-size: var(--tm-fs-2xs);
-}
-
-.tm-set-pending {
-  color: var(--tm-text);
-  font-weight: 600;
+  margin: 0 0 0 var(--tm-space-2);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-xs);
 }
 
 .tm-set-warn {
@@ -336,7 +334,7 @@ fieldset.tm-set-confirm {
 }
 
 /* The control sits at the row's right, as wide as it needs (the reference's
-   pickers are at least 120 px, numbers 96 px, text 220 px). */
+   pickers are at least 128 px, numbers 96 px, text 220 px). */
 .tm-set-ctl {
   display: flex;
   flex: none;
@@ -347,11 +345,12 @@ fieldset.tm-set-confirm {
   max-width: min(320px, 50%);
 }
 
+.tm-set-ctl:has(> .tm-select) {
+  min-width: min(128px, 50%);
+}
+
 .tm-set-ctl > .tm-select {
-  width: auto;
-  min-width: 120px;
-  max-width: 100%;
-  background: var(--tm-pane);
+  width: 100%;
   font-weight: 400;
 }
 
@@ -372,7 +371,8 @@ fieldset.tm-set-confirm {
 }
 
 .tm-set-field > .tm-input[inputmode="numeric"] {
-  width: 96px;
+  width: calc(8ch + var(--tm-unit-w, 0ch) + 28px);
+  padding-right: calc(var(--tm-unit-w, 0ch) + 14px);
   font-variant-numeric: tabular-nums;
 }
 
@@ -559,14 +559,12 @@ fieldset.tm-set-confirm {
   .tm-set-top {
     flex-wrap: wrap;
   }
-  .tm-set-nav {
-    border-right: 0;
-  }
   .tm-set-nav button {
     min-height: 44px;
     flex: none;
   }
   .tm-set-row {
+    align-items: stretch;
     flex-direction: column;
   }
 
@@ -900,40 +898,6 @@ fieldset.tm-set-confirm {
   font-size: var(--tm-fs-xs);
 }
 
-.tm-set-pill {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--tm-fill);
-  color: var(--tm-muted);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.tm-set-pill[data-tone="ok"] {
-  background: color-mix(in oklch, var(--tm-green) 16%, transparent);
-  color: var(--tm-green);
-}
-
-.tm-set-pill[data-tone="warn"] {
-  background: color-mix(in oklch, var(--tm-amber) 16%, transparent);
-  color: var(--tm-amber);
-}
-
-.tm-set-pill[data-tone="bad"] {
-  background: color-mix(in oklch, var(--tm-red) 16%, transparent);
-  color: var(--tm-red);
-}
-
-.tm-set-pill[data-tone="info"] {
-  background: var(--tm-accent-soft);
-  color: var(--tm-accent);
-}
-
 .tm-set-chip {
   display: inline-flex;
   align-items: center;
@@ -1094,10 +1058,9 @@ fieldset.tm-set-confirm {
   align-items: center;
   gap: 10px;
   min-height: 52px;
-  padding: 10px 12px;
-  border: 1px solid var(--tm-line);
-  border-radius: var(--tm-radius);
-  background: var(--tm-pane);
+  padding: var(--tm-space-3);
+  border-radius: var(--tm-field-radius);
+  background: var(--tm-elev);
 }
 
 .tm-set-card-title {
@@ -1126,28 +1089,11 @@ fieldset.tm-set-confirm {
   gap: var(--tm-space-2);
 }
 
-/* Reset group: a quiet icon button, the word at the same weight as the icon. */
-.tm-set-main .tm-set-head .tm-set-reset {
-  border-color: transparent;
-  background: transparent;
-  color: var(--tm-muted);
-}
-
-.tm-set-main .tm-set-head .tm-set-reset:not(:disabled):hover {
-  background: var(--tm-hover);
-  color: var(--tm-text);
-}
-
 /* A number field holds its unit inside, at the right edge. */
 .tm-set-field {
   position: relative;
   display: inline-flex;
   align-items: center;
-}
-
-.tm-set-num .tm-set-field > input[inputmode="numeric"] {
-  width: calc(4ch + var(--tm-unit-w, 0ch) + 28px);
-  padding-right: calc(var(--tm-unit-w, 0ch) + 14px);
 }
 
 .tm-set-unit {
@@ -1416,16 +1362,14 @@ button.tm-set-info {
 .tm-set-preview {
   margin: var(--tm-space-4) 0 0;
   overflow: hidden;
-  border: 1px solid var(--tm-line);
-  border-radius: var(--tm-radius);
+  border-radius: var(--tm-field-radius);
 }
 .tm-set-preview-ui {
   display: flex;
   align-items: center;
   gap: var(--tm-space-3);
   padding: var(--tm-space-2) var(--tm-space-3);
-  border-bottom: 1px solid var(--tm-line);
-  background: var(--tm-rail);
+  background: var(--tm-field-bg);
   font-size: var(--tm-fs-sm);
 }
 .tm-set-preview-ui > span:not(.tm-btn) {

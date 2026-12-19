@@ -47,6 +47,7 @@ it("explains the agent in the open tab as reports arrive and the connection goes
       .getByRole("tablist")
       .getByRole("button", { name: /^More actions/ })
       .click();
+    await page.getByRole("menuitem", { name: "Session", exact: true }).click();
     await page.getByRole("menuitem", { name: "Session Info" }).click();
     const section = page.getByRole("region", { name: "Agent status" });
     await vi.waitFor(() =>

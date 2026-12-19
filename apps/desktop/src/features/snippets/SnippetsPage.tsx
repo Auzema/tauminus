@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { FieldControl, TextInput } from "@/design/Field.tsx";
 import { useDialogBack, type DialogBackRef } from "@/design/dialog-back.ts";
 import { startupChoice } from "@/ipc/snippets.ts";
 import {
@@ -25,7 +26,6 @@ import {
   Pencil,
   Play,
   Plus,
-  ScrollMark,
   Search,
   TerminalMark,
   Trash,
@@ -220,17 +220,15 @@ export function SnippetsPage({
         </div>
       )}
       <div className="tm-tt-bar">
-        <span className="tm-tt-search">
-          <Search />
-          <input
-            className="tm-input"
+        <FieldControl icon={<Search />}>
+          <TextInput
             type="search"
             aria-label="Search snippets"
             placeholder="Search snippets"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-        </span>
+        </FieldControl>
         <Button
           variant="primary"
           icon={<Plus />}
@@ -374,10 +372,9 @@ export function SnippetsPage({
         </div>
       )}
       {library.loaded && !filtered.length && !editor && (
-        <div className="tm-tt-empty">
-          <ScrollMark />
-          <p>{library.snippets.length ? "No matching snippets." : "No snippets yet."}</p>
-        </div>
+        <p className="tm-tt-no-results">
+          {library.snippets.length ? "No matching snippets." : "No snippets yet."}
+        </p>
       )}
       {byFolder(filtered).map((folder) => (
         <section

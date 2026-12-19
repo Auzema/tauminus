@@ -164,6 +164,9 @@ describe("Sync settings", () => {
     await screen.getByLabelText("Repeat it").fill("a long sync passphrasf");
     await screen.getByRole("button", { name: "Start syncing" }).click();
     await expect.element(screen.getByText(/do not match/)).toBeVisible();
+    const repeat = screen.getByLabelText("Repeat it");
+    await expect.element(repeat).toHaveAttribute("aria-invalid", "true");
+    await expect.element(repeat).toHaveAccessibleDescription("The passphrases do not match");
     await screen.getByLabelText("Repeat it").fill("a long sync passphrase");
     await screen.getByRole("button", { name: "Start syncing" }).click();
     await expect.element(screen.getByText("https://example.com/s.git")).toBeVisible();

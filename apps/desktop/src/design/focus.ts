@@ -3,6 +3,24 @@
 
 import { type RefObject, useEffect, useEffectEvent, useState } from "react";
 
+/** Text inputs match :focus-visible even after a pointer press, including through a label. */
+export function useFieldFocus() {
+  useEffect(() => {
+    const root = document.documentElement;
+    const keyboard = () => root.removeAttribute("data-pointer-focus");
+    const pointer = () => {
+      root.toggleAttribute("data-pointer-focus", true);
+      window.addEventListener("keydown", keyboard, { capture: true, once: true });
+    };
+    window.addEventListener("pointerdown", pointer, true);
+    return () => {
+      window.removeEventListener("pointerdown", pointer, true);
+      window.removeEventListener("keydown", keyboard, true);
+      keyboard();
+    };
+  }, []);
+}
+
 /** Elements the Tab key can reach. A control with aria-disabled stays reachable so its reason can show. */
 export const FOCUSABLE =
   'a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';

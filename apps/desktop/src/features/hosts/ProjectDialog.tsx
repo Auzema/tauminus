@@ -28,7 +28,15 @@ import { Button, IconButton } from "@/design/Button.tsx";
 import { cx, uniqueKeys } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Field, TextInput } from "@/design/Field.tsx";
-import { ArrowUp, ChevronRight, Folder, FolderOpen, Locked, Offline } from "@/design/icons.tsx";
+import {
+  ArrowUp,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  Locked,
+  Offline,
+  Server,
+} from "@/design/icons.tsx";
 import { Select, type SelectOption } from "@/design/Select.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 import {
@@ -140,7 +148,7 @@ function RenameDialog({
       onClose={onClose}
       footer={
         <>
-          <Button disabled={pending} onClick={onClose}>
+          <Button variant="ghost" disabled={pending} onClick={onClose}>
             Cancel
           </Button>
           <Button
@@ -429,13 +437,14 @@ function FolderDialog({
       .map((h) =>
         h.protocol === "telnet"
           ? { value: h.id, label: h.label, disabled: true, reason: TELNET_NO_FOLDERS }
-          : { value: h.id, label: h.label },
+          : { value: h.id, label: h.label, icon: <Server /> },
       ),
   ];
 
   return (
     <Dialog
       size="md"
+      {...(!changing && { className: "tm-form-dialog tm-project-dialog" })}
       title={changing ? `Change path of ${changing.name}` : "Add project"}
       description={
         changing
@@ -446,7 +455,7 @@ function FolderDialog({
       onClose={onClose}
       footer={
         <>
-          <Button disabled={pending} onClick={onClose}>
+          <Button variant="ghost" disabled={pending} onClick={onClose}>
             Cancel
           </Button>
           <Button
@@ -463,7 +472,11 @@ function FolderDialog({
       }
     >
       <div className="relative">
-        <form id={formId} className="flex flex-col gap-3" onSubmit={(e) => void submit(e)}>
+        <form
+          id={formId}
+          className="tm-project-form flex flex-col gap-3"
+          onSubmit={(e) => void submit(e)}
+        >
           {!changing && (
             <div className="tm-field">
               <span id={hostLabelId} className="tm-field-label">
@@ -486,24 +499,32 @@ function FolderDialog({
             </div>
           )}
           {/* This computer's folders are chosen in the system's own dialog (Browse…). */}
-          {telnet || host === null ? null : (
-            <FolderBrowser
-              key={host ?? LOCAL}
-              store={store}
-              host={host}
-              hostLabel={hostLabel}
-              start={changing ? changing.path : null}
-              selected={okPath ?? text}
-              pick={pick}
-              dispatch={controller.dispatch}
-              register={controller.onList}
-              links={links}
-              connect={host === null ? null : connect}
-              offline={disconnected}
-              onListed={(view) => setListed(view.family)}
-            />
-          )}
+          <div className="tm-folder-picker">
+            {telnet || host === null ? null : (
+              <FolderBrowser
+                key={host ?? LOCAL}
+                store={store}
+                host={host}
+                hostLabel={hostLabel}
+                start={changing ? changing.path : null}
+                selected={okPath ?? text}
+                pick={pick}
+                dispatch={controller.dispatch}
+                register={controller.onList}
+                links={links}
+                connect={host === null ? null : connect}
+                offline={disconnected}
+                onListed={(view) => setListed(view.family)}
+              />
+            )}
+            {host === null && (
+              <Button icon={<FolderOpen />} disabled={choosing} onClick={() => void chooseLocal()}>
+                Browse…
+              </Button>
+            )}
+          </div>
           <Field
+            className="tm-path-field"
             label="Folder"
             error={
               pathError &&
@@ -544,15 +565,6 @@ function FolderDialog({
                     controller.dispatch({ kind: "edit", text: e.target.value });
                   }}
                 />
-                {host === null && (
-                  <Button
-                    icon={<FolderOpen />}
-                    disabled={choosing}
-                    onClick={() => void chooseLocal()}
-                  >
-                    Browse…
-                  </Button>
-                )}
               </div>
             )}
           </Field>
@@ -926,8 +938,8 @@ function FolderBrowser({
         ? `Cannot open ${displayName(pick.refusal.path)}: ${pick.refusal.message}`
         : listing.note;
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-surface-2">
-      <div className="flex h-[34px] items-center gap-1 border-b border-line px-1.5">
+    <div className="flex h-full flex-col overflow-hidden">
+      <div className="flex h-[40px] items-center gap-1 px-1.5">
         <IconButton
           size="sm"
           label="Up one folder"
@@ -965,7 +977,7 @@ function FolderBrowser({
         tabIndex={-1}
         aria-label={view ? `Folders in ${displayName(view.path)}` : "Folders"}
         aria-busy={loading || undefined}
-        className="h-[220px] overflow-y-auto p-1 outline-none"
+        className="min-h-0 flex-1 overflow-y-auto p-1 outline-none"
         onClick={onClick}
         onDoubleClick={onDoubleClick}
         onFocus={onFocus}
@@ -1010,7 +1022,7 @@ function FolderBrowser({
           );
         })}
       </div>
-      <div className="border-t border-line px-3 py-1.5 text-xs text-faint">
+      <div className="tm-folder-status max-h-16 overflow-y-auto px-3 py-1.5 text-xs break-words text-faint">
         <output className="block">
           {loading
             ? "Loading folders…"
@@ -1083,12 +1095,14 @@ const Row = memo(function Row({
       data-hint={hint !== null || undefined}
       aria-describedby={note ? noteId : undefined}
       className={cx(
-        "flex h-[30px] cursor-default items-center gap-2 rounded pr-1.5 pl-2 text-[13px] outline-none hover:bg-hover focus-visible:shadow-[inset_0_0_0_1px_var(--color-muted)]",
+        "flex h-[30px] cursor-default items-center gap-2 rounded-(--tm-row-radius) pr-1.5 pl-2 text-[13px] outline-none hover:bg-hover focus-visible:outline-hidden focus-visible:-outline-offset-2 focus-visible:shadow-[inset_0_0_0_1px_var(--color-muted)]",
         selected ? "bg-select text-foreground" : "text-text-2",
         denied !== null && "text-faint",
       )}
     >
-      <span className="shrink-0 text-muted">{denied === null ? <Folder /> : <Locked />}</span>
+      <span className="shrink-0 text-muted">
+        {denied === null ? <Folder className="text-(--tm-fi-folder)" /> : <Locked />}
+      </span>
       <span className="min-w-0 flex-1 truncate whitespace-pre">{name}</span>
       {note && (
         <small id={noteId} className="max-w-[50%] shrink-0 truncate text-xs text-faint">

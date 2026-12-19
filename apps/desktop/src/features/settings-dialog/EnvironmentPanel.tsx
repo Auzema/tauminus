@@ -25,7 +25,8 @@ import type {
 } from "@/ipc/index.ts";
 
 import { InstallDialog } from "./InstallDialog.tsx";
-import { Chip, Item, Pill, SectionHead, type Tone } from "./parts.tsx";
+import { Pill, type PillTone } from "@/design/Pill.tsx";
+import { Chip, Item, SectionHead } from "./parts.tsx";
 
 const GROUP_LABEL: Record<string, string> = {
   os: "System",
@@ -45,11 +46,11 @@ const STATUS_LABEL: Record<string, string> = {
   failed: "Check failed",
 };
 
-const STATUS_TONE: Record<string, Tone> = {
+const STATUS_TONE: Record<string, PillTone> = {
   found: "ok",
-  notFound: "off",
-  unsupported: "off",
-  failed: "bad",
+  notFound: "neutral",
+  unsupported: "neutral",
+  failed: "err",
 };
 
 const AGENT_GROUPS = new Set(["claude", "codex", "opencode", "gemini"]);
@@ -135,7 +136,7 @@ function FoundChips({ probe, item }: { probe: Probe; item: Found }) {
       <span>{probe.group === "shells" ? shellLabel(item.name) : item.name}</span>
       {version ? <Chip>{version}</Chip> : null}
       {AGENT_GROUPS.has(probe.group) ? (
-        <Pill tone={item.signedIn === "signedIn" ? "ok" : "off"}>
+        <Pill tone={item.signedIn === "signedIn" ? "ok" : "neutral"}>
           {SIGNED_IN[item.signedIn] ?? item.signedIn}
         </Pill>
       ) : null}
@@ -442,7 +443,7 @@ export function EnvironmentPanel({
                     label={`${GROUP_LABEL[p.group] ?? p.group}: ${STATUS_LABEL[p.status] ?? p.status}`}
                     text={p.observedMs !== null ? `Last seen ${at(p.observedMs)}` : undefined}
                   >
-                    <Pill tone={STATUS_TONE[p.status] ?? "off"}>
+                    <Pill tone={STATUS_TONE[p.status] ?? "neutral"}>
                       {STATUS_LABEL[p.status] ?? p.status}
                     </Pill>
                   </EnvironmentHelp>

@@ -194,6 +194,10 @@ test("confirmed tab deletion removes its recording and preserves a recording in 
       await tab.click({ button: "right" });
       await page
         .getByRole("menu", { name: /^Actions for / })
+        .getByRole("menuitem", { name: "Session", exact: true })
+        .click();
+      await page
+        .getByRole("menu", { name: "Session", exact: true })
         .getByRole("menuitem", { name: action })
         .click();
     };

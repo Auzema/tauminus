@@ -59,7 +59,7 @@ function Gallery() {
         <Pill tone="ok">Saved</Pill>
       </div>
       <div style={{ display: "flex", gap: 8 }}>
-        {(["sm", "md", "lg", "palette"] as const).map((size) => (
+        {(["sm", "confirmation", "md", "lg", "palette"] as const).map((size) => (
           <Button key={size} onClick={() => setDialog(size)}>
             {`Open ${size}`}
           </Button>

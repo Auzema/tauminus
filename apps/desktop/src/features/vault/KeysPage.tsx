@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { Field, FieldControl, TextInput, Textarea } from "@/design/Field.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Button } from "@/design/Button.tsx";
 import { Select } from "@/design/Select.tsx";
@@ -60,8 +61,6 @@ function useInitialFocus(ref: React.RefObject<HTMLElement | null>) {
   }, [ref]);
 }
 
-const FIELD = "tm-input";
-
 /** Auto-lock choices, in minutes. */
 const IDLE_CHOICES = [1, 5, 15, 30, 60, 240, 1440];
 
@@ -108,7 +107,7 @@ export function KeysPage({
     <div className="tm-keys">
       <div className="tm-keys-head">
         <h3>Keys &amp; vaults</h3>
-        <fieldset className="tm-keys-seg" aria-label="Keys view">
+        <fieldset className="tm-ht-tabs" aria-label="Keys view">
           {["Identities", "Known hosts"].map((item) => (
             <button
               key={item}
@@ -186,14 +185,15 @@ function SetUp({ store, onDone }: { store: VaultStore; onDone: (() => void) | un
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | undefined>();
+  const [submitted, setSubmitted] = useState(false);
+  const mismatch = submitted && password !== confirm;
   const first = useRef<HTMLInputElement>(null);
   useInitialFocus(first);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (password !== confirm) {
-      setError("The passwords do not match");
-      return;
-    }
+    setError(undefined);
+    setSubmitted(true);
+    if (password !== confirm) return;
     store
       .create(password)
       .then(() => {
@@ -214,23 +214,31 @@ function SetUp({ store, onDone }: { store: VaultStore; onDone: (() => void) | un
       </p>
       <div className="tm-keys-row">
         <Field label="Master password">
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className={FIELD}
-            ref={first}
-          />
+          {(field) => (
+            <FieldControl icon={<Locked />}>
+              <TextInput
+                {...field}
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                ref={first}
+              />
+            </FieldControl>
+          )}
         </Field>
-        <Field label="Repeat it">
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={confirm}
-            onChange={(e) => setConfirm(e.target.value)}
-            className={FIELD}
-          />
+        <Field label="Repeat it" error={mismatch && "The passwords do not match"}>
+          {(field) => (
+            <FieldControl icon={<Locked />}>
+              <TextInput
+                {...field}
+                type="password"
+                autoComplete="new-password"
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+              />
+            </FieldControl>
+          )}
         </Field>
       </div>
       <Problem text={error} />
@@ -273,16 +281,20 @@ function Unlock({
     <form className="tm-keys-form" onSubmit={submit}>
       <div className="tm-keys-row">
         <Field label="Master password">
-          <input
-            type="password"
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? errorId : undefined}
-            autoComplete="current-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className={FIELD}
-            ref={first}
-          />
+          {(field) => (
+            <FieldControl icon={<Locked />}>
+              <TextInput
+                {...field}
+                type="password"
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? errorId : undefined}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                ref={first}
+              />
+            </FieldControl>
+          )}
         </Field>
         <Submit icon={<KeyMark />}>Unlock</Submit>
         {keychain && (
@@ -546,22 +558,26 @@ function IdentityForm({
     >
       <div className="tm-keys-row">
         <Field label="Name">
-          <input
-            required
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className={FIELD}
-            ref={first}
-          />
+          {(field) => (
+            <TextInput
+              {...field}
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              ref={first}
+            />
+          )}
         </Field>
         <Field label="User">
-          <input
-            value={user}
-            onChange={(e) => setUser(e.target.value)}
-            spellCheck={false}
-            placeholder="Optional"
-            className={FIELD}
-          />
+          {(field) => (
+            <TextInput
+              {...field}
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+              spellCheck={false}
+              placeholder="Optional"
+            />
+          )}
         </Field>
       </div>
       <SlotSource
@@ -572,15 +588,19 @@ function IdentityForm({
         onChange={reference("password")}
       >
         <Field label="Password">
-          <input
-            type="password"
-            autoComplete="off"
-            value={password}
-            placeholder={storedPassword ? "Stored · type to replace" : undefined}
-            onChange={(e) => setPassword(e.target.value)}
-            disabled={removePassword}
-            className={FIELD}
-          />
+          {(field) => (
+            <FieldControl icon={<Locked />}>
+              <TextInput
+                {...field}
+                type="password"
+                autoComplete="off"
+                value={password}
+                placeholder={storedPassword ? "Stored · type to replace" : undefined}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={removePassword}
+              />
+            </FieldControl>
+          )}
         </Field>
         {storedPassword && (
           <Remove checked={removePassword} onChange={setRemovePassword}>
@@ -595,49 +615,58 @@ function IdentityForm({
         like={vaultBeside(refs, "privateKey")}
         onChange={reference("privateKey")}
       >
-        <Field label="Key" labelId={`${formId}-key`}>
-          <Select
-            aria-labelledby={`${formId}-key`}
-            value={source}
-            disabled={removeKey}
-            options={KEY_SOURCES.map(({ value, label }) => ({
-              value,
-              label: storedKey && value !== "paste" ? `${label}, replacing the stored one` : label,
-            }))}
-            onChange={(value) => {
-              const chosen = KEY_SOURCES.find((k) => k.value === value);
-              if (chosen) {
-                setSource(chosen.value);
-                setModified(true);
-              }
-            }}
-          />
+        <Field label="Key">
+          {(field) => (
+            <Select
+              {...field}
+              value={source}
+              disabled={removeKey}
+              options={KEY_SOURCES.map(({ value, label }) => ({
+                value,
+                label:
+                  storedKey && value !== "paste" ? `${label}, replacing the stored one` : label,
+              }))}
+              onChange={(value) => {
+                const chosen = KEY_SOURCES.find((k) => k.value === value);
+                if (chosen) {
+                  setSource(chosen.value);
+                  setModified(true);
+                }
+              }}
+            />
+          )}
         </Field>
         {source === "paste" && (
           <Field label="Private key">
-            <textarea
-              value={privateKey}
-              onChange={(e) => setPrivateKey(e.target.value)}
-              disabled={removeKey}
-              rows={3}
-              spellCheck={false}
-              placeholder={
-                storedKey ? "Stored · paste to replace" : "-----BEGIN OPENSSH PRIVATE KEY-----"
-              }
-              className={`${FIELD} tm-textarea tm-keys-mono`}
-            />
+            {(field) => (
+              <Textarea
+                {...field}
+                value={privateKey}
+                onChange={(e) => setPrivateKey(e.target.value)}
+                disabled={removeKey}
+                rows={3}
+                spellCheck={false}
+                placeholder={
+                  storedKey ? "Stored · paste to replace" : "-----BEGIN OPENSSH PRIVATE KEY-----"
+                }
+                className="tm-keys-mono"
+              />
+            )}
           </Field>
         )}
         {source === "paste" && !removeKey && privateKey.trim() && (
           <Field label="Certificate">
-            <textarea
-              rows={2}
-              value={certificate}
-              onChange={(e) => setCertificate(e.target.value)}
-              placeholder="Optional OpenSSH user certificate"
-              className={`${FIELD} tm-textarea tm-keys-mono`}
-              spellCheck={false}
-            />
+            {(field) => (
+              <Textarea
+                {...field}
+                rows={2}
+                value={certificate}
+                onChange={(e) => setCertificate(e.target.value)}
+                placeholder="Optional OpenSSH user certificate"
+                className="tm-keys-mono"
+                spellCheck={false}
+              />
+            )}
           </Field>
         )}
         {storedKey && (
@@ -655,13 +684,17 @@ function IdentityForm({
           onChange={reference("passphrase")}
         >
           <Field label="Key passphrase">
-            <input
-              type="password"
-              autoComplete="off"
-              value={passphrase}
-              onChange={(e) => setPassphrase(e.target.value)}
-              className={FIELD}
-            />
+            {(field) => (
+              <FieldControl icon={<Locked />}>
+                <TextInput
+                  {...field}
+                  type="password"
+                  autoComplete="off"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                />
+              </FieldControl>
+            )}
           </Field>
         </SlotSource>
       )}
@@ -745,7 +778,6 @@ function Settings({
     setError(undefined);
     setChanged(undefined);
   };
-  const idleId = useId();
   return (
     <details className="tm-keys-settings">
       <summary>
@@ -753,21 +785,23 @@ function Settings({
         Settings
       </summary>
       <div className="tm-keys-form">
-        <Field label="Lock after this long unused" labelId={idleId}>
-          <Select
-            aria-labelledby={idleId}
-            value={String(status.idleMinutes)}
-            options={Array.from(new Set([...IDLE_CHOICES, status.idleMinutes]))
-              .toSorted((a, b) => a - b)
-              .map((minutes) => ({
-                value: String(minutes),
-                label: minutes % 60 !== 0 ? `${minutes} min` : `${minutes / 60} h`,
-              }))}
-            onChange={(value) => {
-              begin();
-              store.setIdle(Number(value)).catch(report);
-            }}
-          />
+        <Field label="Lock after this long unused">
+          {(field) => (
+            <Select
+              {...field}
+              value={String(status.idleMinutes)}
+              options={Array.from(new Set([...IDLE_CHOICES, status.idleMinutes]))
+                .toSorted((a, b) => a - b)
+                .map((minutes) => ({
+                  value: String(minutes),
+                  label: minutes % 60 !== 0 ? `${minutes} min` : `${minutes / 60} h`,
+                }))}
+              onChange={(value) => {
+                begin();
+                store.setIdle(Number(value)).catch(report);
+              }}
+            />
+          )}
         </Field>
         <span className="tm-keys-check">
           <label className="tm-keys-check">
@@ -805,13 +839,17 @@ function Settings({
         {enabling && (
           <div className="tm-keys-row">
             <Field label="Master password, to turn this on">
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                className={FIELD}
-              />
+              {(field) => (
+                <FieldControl icon={<Locked />}>
+                  <TextInput
+                    {...field}
+                    type="password"
+                    autoComplete="current-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                  />
+                </FieldControl>
+              )}
             </Field>
             <Button
               variant="primary"
@@ -885,22 +923,30 @@ function Settings({
         >
           <div className="tm-keys-row">
             <Field label="Current master password">
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={current}
-                onChange={(e) => setCurrent(e.target.value)}
-                className={FIELD}
-              />
+              {(field) => (
+                <FieldControl icon={<Locked />}>
+                  <TextInput
+                    {...field}
+                    type="password"
+                    autoComplete="current-password"
+                    value={current}
+                    onChange={(e) => setCurrent(e.target.value)}
+                  />
+                </FieldControl>
+              )}
             </Field>
             <Field label="New master password">
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={next}
-                onChange={(e) => setNext(e.target.value)}
-                className={FIELD}
-              />
+              {(field) => (
+                <FieldControl icon={<Locked />}>
+                  <TextInput
+                    {...field}
+                    type="password"
+                    autoComplete="new-password"
+                    value={next}
+                    onChange={(e) => setNext(e.target.value)}
+                  />
+                </FieldControl>
+              )}
             </Field>
           </div>
           {changed && <output className="tm-keys-done">{changed}</output>}
@@ -932,29 +978,6 @@ function Remove({
         onChange={(e) => onChange(e.target.checked)}
       />
       <span>{children}</span>
-    </label>
-  );
-}
-
-/** A label over its field. With `labelId`, the label names a control by id (a Select). */
-function Field({
-  label,
-  labelId,
-  children,
-}: {
-  label: string;
-  labelId?: string;
-  children: ReactNode;
-}) {
-  return labelId ? (
-    <div className="tm-keys-field">
-      <span id={labelId}>{label}</span>
-      {children}
-    </div>
-  ) : (
-    <label className="tm-keys-field">
-      <span>{label}</span>
-      {children}
     </label>
   );
 }

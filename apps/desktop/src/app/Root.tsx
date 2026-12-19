@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { LanguageContext, useUiText } from "@/app/language.ts";
+import { LanguageContext, useUiText } from "@/design/language.ts";
 import {
   lazy,
   Suspense,
@@ -36,7 +36,7 @@ import {
   Wrench,
 } from "@/design/icons.tsx";
 import { SIDEBAR_ROW } from "@/features/sidebar/sidebar-style.ts";
-import { layerOpen } from "@/design/focus.ts";
+import { layerOpen, useFieldFocus } from "@/design/focus.ts";
 import { AutoInputReport } from "@/features/terminal/AutoInputReport.tsx";
 import { PasteConfirmDialog } from "@/features/terminal/PasteConfirmDialog.tsx";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
@@ -118,6 +118,7 @@ interface RootProps {
 }
 
 export function Root(props: RootProps) {
+  useFieldFocus();
   const settings = props.shell.settings;
   const subscribe = useCallback((changed: () => void) => settings.onAppChange(changed), [settings]);
   const language = useSyncExternalStore(subscribe, () => settings.language);
@@ -1224,11 +1225,7 @@ function EmptyState({
             >
               <row.Icon className="size-4 text-muted group-hover:text-accent" />
               <span className="flex-1">{row.label}</span>
-              {row.hint && (
-                <kbd className="inline-flex h-5 min-w-5 items-center rounded border border-line-strong px-1 text-xs text-muted">
-                  {row.hint}
-                </kbd>
-              )}
+              {row.hint && <kbd className="tm-keycap">{row.hint}</kbd>}
             </button>
           ))}
         </div>

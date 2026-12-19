@@ -5,8 +5,8 @@
 // test noticing: one icon adapter, named icon buttons, one infinite
 // animation, durations from tokens.
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 
 import { describe, expect, test } from "vitest";
 
@@ -15,53 +15,45 @@ import { iconButtonsWithoutLabel } from "./audit.ts";
 const src = join(import.meta.dirname, "..");
 const design = import.meta.dirname;
 
-function files(dir: string, ext: RegExp): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return files(path, ext);
-    return ext.test(name) ? [path] : [];
-  });
+// Share one snapshot across source, motion and accessibility checks.
+const paths = readdirSync(src, { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile() && /\.(?:tsx?|css)$/u.test(entry.name))
+  .map((entry) => join(entry.parentPath, entry.name));
+function files(dir: string, ext: RegExp) {
+  return paths.filter((path) => path.startsWith(dir + sep) && ext.test(path));
 }
 
 /** This file names the patterns it checks for, so it is not scanned for them. */
 const self = import.meta.filename;
-const read = (path: string) => readFileSync(path, "utf8");
+const snapshot = new Map(paths.map((path) => [path, readFileSync(path, "utf8")] as const));
+const read = (path: string) => snapshot.get(path) ?? readFileSync(path, "utf8");
 const rel = (path: string) => relative(src, path);
 
 describe("icon adapter", () => {
-  test("design/icons.tsx is the only file that imports the icon package", () => {
-    const importers = files(src, /\.(?:ts|tsx)$/u)
-      .filter((path) => path !== self)
-      .filter(
-        (path) =>
-          /from\s+["']@phosphor-icons\//u.test(read(path)) ||
-          /import\(["']@phosphor-icons\//u.test(read(path)),
-      )
-      .map(rel);
-    expect(importers).toEqual([join("design", "icons.tsx")]);
-  });
-
   test("the lint rule forbids the package everywhere except the adapter", () => {
     const config = read(join(src, "..", "oxlint.config.ts"));
-    expect(config).toContain('group: ["@phosphor-icons/**"]');
+    expect(config).toContain('group: ["@hugeicons/**"]');
     expect(config).toMatch(
       /files: \["src\/design\/icons\.tsx"\],\s*rules: \{ "no-restricted-imports": "off" \}/u,
     );
   });
 
-  test("no file requires or dynamically imports the package either", () => {
+  test("no file requires the package", () => {
     const offenders = files(src, /\.(?:ts|tsx)$/u)
       .filter((path) => path !== self)
-      .filter((path) => /require\(\s*["']@phosphor-icons\//u.test(read(path)))
+      .filter((path) => /require\(\s*["']@hugeicons\//u.test(read(path)))
       .map(rel);
     expect(offenders).toEqual([]);
     const config = read(join(src, "..", "oxlint.config.ts"));
     expect(config).toContain('"typescript/no-require-imports": "error"');
   });
 
-  test("the check itself catches an import", () => {
-    expect(/from\s+["']@phosphor-icons\//u.test('import { X } from "@phosphor-icons/react";')).toBe(
-      true,
+  test("the adapter sticks to licensed named Hugeicons imports", () => {
+    const adapter = read(join(design, "icons.tsx"));
+    expect(adapter).toMatch(/import\s*\{[\w,\s]+\}\s*from "@hugeicons\/core-free-icons"/u);
+    expect(adapter).not.toMatch(/import\s*(?:\*|\()/u);
+    expect(read(join(src, "..", "public", "THIRD-PARTY-NOTICES.txt"))).toContain(
+      read(join(src, "..", "node_modules", "@hugeicons", "core-free-icons", "LICENSE.md")).trim(),
     );
   });
 });
@@ -72,6 +64,20 @@ describe("icon-only buttons", () => {
     expect(iconButtonsWithoutLabel("<div>\n<IconButton\n  icon={<X />}\n/></div>")).toEqual([2]);
     expect(iconButtonsWithoutLabel('<IconButton label="Close" icon={<X />} />')).toEqual([]);
     expect(iconButtonsWithoutLabel("<IconButton\n label={name}\n icon={i} />")).toEqual([]);
+  });
+
+  test("labels must be explicit and nonblank even with spread props", () => {
+    for (const attrs of [
+      'label=""',
+      'label="  "',
+      'label={" "}',
+      "label={''}",
+      "label={undefined}",
+      "{...props}",
+    ]) {
+      expect(iconButtonsWithoutLabel(`<IconButton ${attrs} icon={<X />} />`)).toEqual([1]);
+    }
+    expect(iconButtonsWithoutLabel("<IconButton {...props} label={name} />")).toEqual([]);
   });
 
   test("the source check is not fooled by a > inside a prop", () => {
@@ -220,26 +226,22 @@ describe("motion", () => {
     expect(css).toMatch(
       /\.tm-btn:active:not\(:disabled, \[aria-disabled="true"\]\) \{\s*background: var\(--tm-pressed\)/u,
     );
-    // Focus without colour, as the reference does: a focused item or
-    // option is its fill alone, a focused field darkens its border.
     expect(css).toMatch(
       /\.tm-menu-item:focus-visible,\s*\.tm-menu:focus-visible \{\s*outline: none/u,
     );
     expect(css).toMatch(/\.tm-select-opt\.tm-hi \{\s*background: var\(--tm-hover\)/u);
-    // Minimal focus: a faint edge at rest steps up one shade; no ring, no glow.
-    expect(css).toMatch(
-      /\.tm-input:focus \{\s*border-color: var\(--tm-line-strong\);\s*outline: none/u,
-    );
-    expect(css).toMatch(
-      /\.tm-select\[aria-expanded="true"\] \{\s*border-color: var\(--tm-line-strong\)/u,
-    );
     expect(css).toMatch(/\.tm-switch:not\(\.tm-on\) \{\s*border-color: var\(--tm-dim\)/u);
   });
 
-  test("search fields are a tinted fill, not an outline, as the reference draws them", () => {
+  test("fields share a stable fill and keyboard outline", () => {
     const css = read(join(design, "primitives.css"));
+    expect(css).toMatch(/\.tm-input,\s*\.tm-select \{[^}]*background: var\(--tm-field-bg\)/u);
+    expect(css).not.toMatch(/\.tm-input\[type="search"\][^{}]*\{[^}]*background:/u);
     expect(css).toMatch(
-      /\.tm-input\[type="search"\] \{\s*border-color: transparent;\s*background: var\(--tm-fill\)/u,
+      /:root:not\(\[data-pointer-focus\]\)[^{]+:focus-visible \{\s*outline: var\(--tm-focus-ring\)/u,
+    );
+    expect(css).not.toMatch(
+      /\.tm-(?:input|select)(?:\[type="search"\])?(?::focus(?:-visible)?|\[aria-expanded="true"\])[^{}]*\{[^}]*(?:background|border-color):/u,
     );
     expect(read(join(design, "tokens.css"))).toMatch(
       /--tm-fill: color-mix\(in oklch, var\(--tm-text\) 7%, transparent\)/u,

@@ -18,6 +18,7 @@ test.skip(!OUT, "set TAUMINUS_SCREENS=<dir> to capture screenshots");
 
 const SIZES = [
   { name: "desktop", width: 1440, height: 900 },
+  { name: "narrow", width: 1080, height: 720 },
   { name: "phone", width: 390, height: 844 },
 ] as const;
 const THEMES = ["dark", "light"] as const;
@@ -149,9 +150,9 @@ for (const screen of SCREENS) {
         await page.addInitScript((t) => localStorage.setItem("tauminus.theme", t), theme);
         await bootScenario(page, screen.scenario);
         await screen.open(page);
-        if (size.name === "phone") {
+        if (size.name !== "desktop") {
           await page.setViewportSize({ width: size.width, height: size.height });
-          if (screen.open === showSidebar) {
+          if (size.name === "phone" && screen.open === showSidebar) {
             await phoneNav(page).getByRole("button", { name: "Hosts" }).click();
             await expect(page.getByRole("main", { name: "Hosts" })).toBeVisible();
           }

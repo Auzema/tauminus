@@ -108,7 +108,7 @@ export function ProjectPorts({
       : "This computer";
   return (
     <section
-      className="inspector-ports inspector-note inspector-scroll"
+      className="inspector-ports inspector-note inspector-scroll tm-form-actions"
       aria-label="Project services"
     >
       <div className="ports-title">

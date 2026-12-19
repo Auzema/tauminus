@@ -1,0 +1,10 @@
+Visual Studio Code stable icon
+Copyright Microsoft Corporation. All rights reserved.
+
+This trademarked mark remains subject to Microsoft's brand guidelines.
+https://code.visualstudio.com/brand
+https://code.visualstudio.com/assets/branding/visual-studio-code-icons.zip
+
+The unmodified stable icon identifies the Open in VS Code action only.
+No sponsorship or endorsement is implied. The mark is excluded from the
+license for Tauminus source code.

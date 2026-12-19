@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { choose, expectPicked, picker } from "@/design/select-testing.ts";
 import { render } from "vitest-browser-react";
+import type { ConnectionView, LinkView } from "@/ipc/host-links.ts";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import { SettingsHub } from "@/features/settings-dialog/hub.ts";
@@ -236,6 +237,12 @@ it("opens the configured local folder and requires confirmation before queuing a
   const src = view.getByRole("region", { name: "Source", exact: true });
   const dst = view.getByRole("region", { name: "Destination", exact: true });
   await expect.element(src.getByLabelText("Source path")).toHaveValue("/home/me/photos");
+  const names = src.getByRole("columnheader", { name: "Name", exact: true });
+  await expect.element(names).toHaveAttribute("aria-sort", "ascending");
+  expect(names.element().querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+  await names.getByRole("button").click();
+  await expect.element(names).toHaveAttribute("aria-sort", "descending");
+  await names.getByRole("button").click();
   await dst.getByRole("button", { name: "Connect to browse" }).click();
   await src.getByLabelText("Source path").fill("/home/me");
   await userEvent.keyboard("{Enter}");
@@ -1563,30 +1570,41 @@ it.each(["Permissions", "Rename", "Delete", "New folder"])(
   },
 );
 
-it("opens a pane for a supervised connection and clears the listing after link removal", async () => {
+function browseLinks(connection: ConnectionView): Map<string, LinkView> {
+  return new Map([
+    [
+      "db",
+      {
+        kind: "status",
+        connection,
+        runtime: { kind: "notRunning" },
+        freshness: { kind: "live", atMs: 1 },
+        runtimes: [],
+        survivesLogout: "unknown",
+        survivesReboot: "unknown",
+      },
+    ],
+  ]);
+}
+
+it("shows the open SFTP session while the host is still connecting", async () => {
   const client = fakeFiles();
   const props = { client, shell, target: "db", hosts, compact: false };
   const view = await render(
-    <SftpPage
-      {...props}
-      links={
-        new Map([
-          [
-            "db",
-            {
-              kind: "status",
-              connection: { kind: "connected" },
-              runtime: { kind: "notRunning" },
-              freshness: { kind: "live", atMs: 1 },
-              runtimes: [],
-              survivesLogout: "unknown",
-              survivesReboot: "unknown",
-            },
-          ],
-        ])
-      }
-    />,
+    <SftpPage {...props} links={browseLinks({ kind: "connecting", syncing: false })} />,
   );
+  const pane = view.getByRole("region", { name: "Destination", exact: true });
+  const host = pane.getByRole("button", { name: "Destination host", exact: true });
+  await expect.element(host).toHaveTextContent("db (connecting)");
+  await pane.getByRole("button", { name: "Connect to browse" }).click();
+  await expect.element(pane.getByText("Connected", { exact: true })).toBeVisible();
+  await expect.element(host.getByText("db", { exact: true })).toBeVisible();
+});
+
+it("opens a pane for a supervised connection and clears the listing after link removal", async () => {
+  const client = fakeFiles();
+  const props = { client, shell, target: "db", hosts, compact: false };
+  const view = await render(<SftpPage {...props} links={browseLinks({ kind: "connected" })} />);
   const pane = view.getByRole("region", { name: "Destination", exact: true });
   await expect.element(pane.getByRole("grid")).toBeVisible();
   await view.rerender(<SftpPage {...props} links={new Map()} />);

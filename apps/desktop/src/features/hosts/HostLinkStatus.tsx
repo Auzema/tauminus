@@ -231,7 +231,7 @@ export function HostLinkStatus({
           {fixButton(row.fix)}
           <span
             aria-hidden="true"
-            className={`size-1.5 rounded-full ${
+            className={`size-1.5 shrink-0 rounded-full ${
               row.runtimeIssue || row.tone === "pending" ? "bg-warn" : "bg-accent"
             } ${row.tone === "pending" ? "ring-1 ring-warn/40" : ""}`}
           />

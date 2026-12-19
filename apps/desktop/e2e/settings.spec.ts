@@ -553,3 +553,64 @@ test("Files describes manual saves and Security opens the known-hosts tool", asy
   await expect(dialog).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Known hosts", exact: true })).toBeVisible();
 });
+
+for (const viewport of [
+  { width: 1120, height: 720 },
+  { width: 1440, height: 900 },
+]) {
+  test(`Settings navigation and theme picker at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto("/");
+    await expect(frame(page).tabs.first()).toBeVisible();
+    await settings(page).openWithShortcut();
+    const dialog = settings(page).dialog;
+    const groups = dialog.getByRole("navigation", { name: "Settings groups" }).getByRole("button");
+    await expect(groups).toHaveCount(12);
+    const appearance = groups.getByText("Appearance & preferences", { exact: true });
+    await expect(groups.first()).toHaveAttribute("aria-current", "page");
+    await expect(appearance).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await Promise.all(
+      [
+        appearance,
+        dialog.getByRole("button", { name: "Settings scope" }).locator(".tm-select-value"),
+      ].map(async (label) => {
+        expect(
+          await label.evaluate(
+            (e) => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.clientHeight,
+          ),
+        ).toBe(true);
+      }),
+    );
+    const selectors = dialog.locator(".tm-set-ctl > .tm-select");
+    await expect(selectors.first()).toBeVisible();
+    await Promise.all(
+      (await selectors.all()).map(async (selector) => {
+        await expect(selector).toHaveCSS("width", "128px");
+        await expect(selector).toHaveCSS("font-weight", "400");
+      }),
+    );
+    await dialog.getByRole("button", { name: "Theme", exact: true }).click();
+    const list = page.getByRole("listbox");
+    await Promise.all(
+      ["System", "Light", "Dark"].map(async (name) => {
+        await expect(
+          list.getByRole("option", { name, exact: true }).locator("[data-theme-sample]"),
+        ).toBeVisible();
+      }),
+    );
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    const visit = async (group: typeof appearance) => {
+      await group.click();
+      await expect(group).toHaveAttribute("aria-current", "page");
+      expect(
+        await dialog.locator(".tm-set-main").evaluate((e) => e.scrollWidth <= e.clientWidth),
+      ).toBe(true);
+    };
+    for (const group of await groups.all()) {
+      // oxlint-disable-next-line no-await-in-loop -- each group replaces the previous page
+      await visit(group);
+    }
+  });
+}

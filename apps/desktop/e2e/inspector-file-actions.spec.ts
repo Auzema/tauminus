@@ -19,6 +19,32 @@ async function create(page: Page, kind: "New file" | "New folder", value: string
   await expect(input).toHaveCount(0);
 }
 
+for (const theme of ["light", "dark"]) {
+  test(`project actions keep compact reasons accessible in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    const trigger = inspector(page).getByRole("button", { name: "Project folder actions" });
+    await expect(trigger).toBeVisible();
+    await page.evaluate((name) => {
+      document.documentElement.classList.remove("light", "dark");
+      document.documentElement.classList.add(name);
+    }, theme);
+    await trigger.click();
+    const menu = page.getByRole("menu", { name: "Project folder actions" });
+    const locate = menu.getByRole("menuitem", { name: "Locate opened file" });
+    await expect(locate).toHaveAccessibleDescription("No file is open");
+    await locate.hover();
+    const tip = page.getByRole("tooltip");
+    await expect(tip).toHaveText(/No file is open/);
+    expect(await menu.boundingBox()).toMatchObject({ width: 212, height: 242 });
+    await page.keyboard.press("Escape");
+    await expect(tip).toBeHidden();
+    await expect(menu).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+  });
+}
+
 test("creates files in an empty project and renames through the keyboard", async ({ page }) => {
   await page.goto("/");
   await create(page, "New file", "notes.txt");

@@ -23,12 +23,17 @@ import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
-import { Field, TextInput, Textarea } from "@/design/Field.tsx";
+import { Field, FieldControl, TextInput, Textarea } from "@/design/Field.tsx";
 import {
   Check,
   ChevronDown,
   ChevronRight,
   KeyMark,
+  FileLock,
+  FileText,
+  Fingerprint,
+  TerminalMark,
+  UserMark,
   Server,
   Warning,
   WarningCircle,
@@ -74,7 +79,6 @@ import {
   savedMessage,
   type SignsAs,
   keyFirst,
-  agentOrKeyFile,
   inheritedPassword,
   savedForm,
   signsAs,
@@ -585,7 +589,7 @@ export function AddHostDialog({
     );
     footer = (
       <>
-        <Button disabled={busy !== undefined} onClick={close}>
+        <Button variant="ghost" disabled={busy !== undefined} onClick={close}>
           Cancel
         </Button>
         <Button disabled={busy !== undefined} onClick={() => void saveOnly()}>
@@ -607,6 +611,9 @@ export function AddHostDialog({
     host === undefined &&
     step === "connection" &&
     failure === undefined;
+  const grouped = !phone && !inHostTools && switchable;
+  const selectedMode = grouped && mode === "sshConfig" ? "create" : mode;
+  const modeLocked = busy !== undefined || savingImport || fileOrCloud.holdsMode === true;
   // Once saved, closing loses nothing, so it asks nothing.
   const [stepNow, stepFailed]: [Step, boolean] = environment
     ? [environment.step, environment.failed]
@@ -619,6 +626,7 @@ export function AddHostDialog({
         className: "tm-phone-host-page",
         ...(stepNow === "connection" && { backLabel: "Back to Hosts" }),
       })}
+      {...(grouped && { className: "tm-form-dialog tm-connection-dialog" })}
       size={inHostTools ? "lg" : "md"}
       {...(inHostTools ? { className: "tm-host-tools", label: "Host tools" } : {})}
       title={inHostTools ? "Host tools" : host ? `Check ${host.label}` : "Add host"}
@@ -642,15 +650,19 @@ export function AddHostDialog({
       }
       footer={footer}
     >
-      <div ref={content} className="relative">
+      <div
+        ref={content}
+        className={grouped && mode === "create" ? "relative flex min-h-full flex-col" : "relative"}
+      >
         {inHostTools && <h3 className="mb-3 font-semibold">Add host</h3>}
         {switchable && (
           <ModeTabs
             id={tabsId}
-            mode={mode}
+            mode={selectedMode}
+            grouped={grouped}
             onMode={setMode}
             // An import that is saving ends on the mode that started it.
-            disabled={busy !== undefined || savingImport || fileOrCloud.holdsMode === true}
+            disabled={modeLocked}
           />
         )}
         {/* Always there, so the first step change is read out too (4.4-R5). */}
@@ -664,8 +676,22 @@ export function AddHostDialog({
         {mode === "create" && stepsShown && <Steps now={stepNow} failed={stepFailed} />}
         <div
           role={switchable ? "tabpanel" : undefined}
-          aria-labelledby={switchable ? `${tabsId}-${mode}` : undefined}
+          className={grouped ? `tm-ah-panel tm-ah-${mode}` : undefined}
+          aria-labelledby={switchable ? `${tabsId}-${selectedMode}` : undefined}
         >
+          {grouped && selectedMode === "create" && (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<FileText />}
+              className="tm-ah-import"
+              aria-pressed={mode === "sshConfig"}
+              disabled={modeLocked}
+              onClick={() => setMode(mode === "create" ? "sshConfig" : "create")}
+            >
+              Import from SSH config
+            </Button>
+          )}
           {body}
         </div>
         {/* Outside the form: the prompt has a form of its own. */}
@@ -676,20 +702,22 @@ export function AddHostDialog({
 }
 
 /**
- * Create connection, Import from SSH config, File or cloud: tabs whose
- * arrows, Home and End move the choice, as a tab list does.
+ * Desktop groups SSH config with creation. Phone and embedded tools keep their tab order.
  */
 function ModeTabs({
   id,
   mode,
+  grouped,
   onMode,
   disabled,
 }: {
   id: string;
   mode: AddHostMode;
+  grouped: boolean;
   onMode: (mode: AddHostMode) => void;
   disabled: boolean;
 }) {
+  const tabs = grouped ? ADD_HOST_MODES.filter(([value]) => value !== "sshConfig") : ADD_HOST_MODES;
   const list = useRef<HTMLDivElement>(null);
   const pick = (next: AddHostMode) => {
     if (disabled) return;
@@ -697,19 +725,19 @@ function ModeTabs({
     list.current?.querySelector<HTMLElement>(`#${CSS.escape(`${id}-${next}`)}`)?.focus();
   };
   const move = (event: KeyboardEvent<HTMLButtonElement>) => {
-    const at = ADD_HOST_MODES.findIndex(([value]) => value === mode);
-    const last = ADD_HOST_MODES.length - 1;
+    const at = tabs.findIndex(([value]) => value === mode);
+    const last = tabs.length - 1;
     const to =
       event.key === "ArrowRight"
-        ? (at + 1) % ADD_HOST_MODES.length
+        ? (at + 1) % tabs.length
         : event.key === "ArrowLeft"
-          ? (at + last) % ADD_HOST_MODES.length
+          ? (at + last) % tabs.length
           : event.key === "Home"
             ? 0
             : event.key === "End"
               ? last
               : undefined;
-    const next = to === undefined ? undefined : ADD_HOST_MODES[to]?.[0];
+    const next = to === undefined ? undefined : tabs[to]?.[0];
     if (next === undefined) return;
     event.preventDefault();
     pick(next);
@@ -720,9 +748,13 @@ function ModeTabs({
       role="tablist"
       aria-label="Add host mode"
       // The reference's segmented control: as wide as its choices, on the page colour.
-      className="mb-3 inline-flex gap-px self-start rounded-md border border-line bg-background p-0.5"
+      className={
+        grouped
+          ? "tm-ah-tabs"
+          : "mb-3 inline-flex gap-px self-start rounded-md border border-line bg-background p-0.5"
+      }
     >
-      {ADD_HOST_MODES.map(([value, label]) => (
+      {tabs.map(([value, label]) => (
         <button
           key={value}
           id={`${id}-${value}`}
@@ -733,9 +765,10 @@ function ModeTabs({
           tabIndex={mode === value ? 0 : -1}
           className={cx(
             "min-h-6 rounded-sm px-2 text-xs whitespace-nowrap",
-            mode === value
-              ? "bg-select font-medium text-foreground"
-              : "text-muted hover:bg-hover hover:text-foreground",
+            !grouped &&
+              (mode === value
+                ? "bg-select font-medium text-foreground"
+                : "text-muted hover:bg-hover hover:text-foreground"),
           )}
           onClick={() => pick(value)}
           onKeyDown={move}
@@ -964,6 +997,9 @@ function ConnectionStep({
   formId,
   onSubmit,
 }: ConnectionStepProps) {
+  const validationId = useId();
+  const quickError = shown("quick");
+  const portError = shown("port");
   const methodId = useId();
   const identityId = useId();
   const advancedId = useId();
@@ -1003,7 +1039,7 @@ function ConnectionStep({
   // known: a vault key may still come before the agent or key file.
   const first = keyFirst(form, draft, identities, login);
   const order =
-    first || (!loginKnown && agentOrKeyFile(form)) ? keyFirstHint(first, form) : undefined;
+    first || (!loginKnown && form.auth === "agent") ? keyFirstHint(first, form) : undefined;
   // Read-only while a try or a save runs: what it sends is what shows.
   const locked = busy !== undefined;
   const lock = locked
@@ -1052,61 +1088,71 @@ function ConnectionStep({
       )}
       {busy && <output className="mb-3 block text-xs text-muted">{busy}</output>}
       <Field
+        className="tm-ah-quick"
         label="Quick connect"
-        error={shown("quick")}
-        hint="user@host[:port] fills the form below"
+        hint={<span className="sr-only">user@host[:port] fills the form below</span>}
       >
         {(control) => (
-          <TextInput
-            {...control}
-            readOnly={locked}
-            data-autofocus
-            className="font-mono"
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="user@server.example.com:22"
-            onBlur={touch("quick")}
-            value={form.quick}
-            onChange={(e) => {
-              const quick = e.target.value;
-              setForm((f) => applyQuick(f, quick));
-            }}
-          />
+          <FieldControl icon={<TerminalMark />}>
+            <TextInput
+              {...control}
+              readOnly={locked}
+              aria-invalid={quickError ? true : undefined}
+              aria-describedby={quickError ? `${validationId}-quick` : control["aria-describedby"]}
+              data-autofocus
+              className="font-mono"
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="user@server.example.com:22"
+              onBlur={touch("quick")}
+              value={form.quick}
+              onChange={(e) => {
+                const quick = e.target.value;
+                setForm((f) => applyQuick(f, quick));
+              }}
+            />
+          </FieldControl>
         )}
       </Field>
-      <Fieldset legend="Connection" icon={<Server aria-hidden />}>
+      <Fieldset legend="Connection">
         <div className="flex gap-3">
           <Field className="min-w-0 flex-1" label="Host name or IP" error={shown("host")}>
             {(control) => (
-              <TextInput
-                {...control}
-                readOnly={locked}
-                spellCheck={false}
-                autoComplete="off"
-                value={form.host}
-                onBlur={touch("host")}
-                onChange={(e) => set({ host: e.target.value })}
-              />
+              <FieldControl icon={<Server />}>
+                <TextInput
+                  {...control}
+                  readOnly={locked}
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={form.host}
+                  onBlur={touch("host")}
+                  onChange={(e) => set({ host: e.target.value })}
+                />
+              </FieldControl>
             )}
           </Field>
-          <Field className="w-[88px] shrink-0" label="Port" error={shown("port")}>
+          <Field className="w-[88px] shrink-0" label="Port">
             {(control) => (
-              <TextInput
-                {...control}
-                readOnly={locked}
-                inputMode="numeric"
-                {...(inherits?.port == null && login && { placeholder: String(login.port) })}
-                value={form.port}
-                onBlur={touch("port")}
-                onChange={(e) => {
-                  const port = e.target.value;
-                  setForm((f) => withOwnPort(f, port));
-                }}
-              />
+              <FieldControl icon="#">
+                <TextInput
+                  {...control}
+                  readOnly={locked}
+                  aria-invalid={portError ? true : undefined}
+                  aria-describedby={portError ? `${validationId}-port` : undefined}
+                  inputMode="numeric"
+                  {...(inherits?.port == null && login && { placeholder: String(login.port) })}
+                  value={form.port}
+                  onBlur={touch("port")}
+                  onChange={(e) => {
+                    const port = e.target.value;
+                    setForm((f) => withOwnPort(f, port));
+                  }}
+                />
+              </FieldControl>
             )}
           </Field>
         </div>
-        <div className="mt-3 flex gap-3">
+        <div className="mt-2 flex gap-3">
           <Field
             className="min-w-0 flex-1"
             label="User name"
@@ -1114,23 +1160,25 @@ function ConnectionStep({
             error={shown("user")}
           >
             {(control) => (
-              <TextInput
-                {...control}
-                readOnly={locked}
-                spellCheck={false}
-                autoComplete="off"
-                {...(inherits && inherits.user == null && login && { placeholder: login.user })}
-                value={form.user}
-                onBlur={touch("user")}
-                onChange={(e) => {
-                  const user = e.target.value;
-                  setForm((f) => withOwnUser(f, user));
-                }}
-              />
+              <FieldControl icon={<UserMark />}>
+                <TextInput
+                  {...control}
+                  readOnly={locked}
+                  spellCheck={false}
+                  autoComplete="off"
+                  {...(inherits && inherits.user == null && login && { placeholder: login.user })}
+                  value={form.user}
+                  onBlur={touch("user")}
+                  onChange={(e) => {
+                    const user = e.target.value;
+                    setForm((f) => withOwnUser(f, user));
+                  }}
+                />
+              </FieldControl>
             )}
           </Field>
           <Field
-            className="min-w-0 flex-1"
+            className="tm-ah-name min-w-0 flex-1"
             label="Name"
             hint="Shown in the sidebar"
             error={shown("name")}
@@ -1148,23 +1196,25 @@ function ConnectionStep({
           </Field>
         </div>
       </Fieldset>
-      <Fieldset legend="Authentication" icon={<KeyMark aria-hidden />}>
+      <Fieldset legend="Authentication">
         <div className="flex gap-3">
           <div className="tm-field min-w-0 flex-1">
             <span id={methodId} className="tm-field-label">
               Method
             </span>
-            <Select
-              aria-labelledby={methodId}
-              {...lock}
-              value={form.auth}
-              options={AUTH_METHODS.map(([value, label]) => ({ value, label }))}
-              onChange={(value) => {
-                const method = authMethod(value);
-                if (method)
-                  setForm((f) => withIdentityUser(withAuth(f, method, identities), identities));
-              }}
-            />
+            <FieldControl icon={<KeyMark />}>
+              <Select
+                aria-labelledby={methodId}
+                {...lock}
+                value={form.auth}
+                options={AUTH_METHODS.map(([value, label]) => ({ value, label }))}
+                onChange={(value) => {
+                  const method = authMethod(value);
+                  if (method)
+                    setForm((f) => withIdentityUser(withAuth(f, method, identities), identities));
+                }}
+              />
+            </FieldControl>
             {shown("auth") && (
               <p className="tm-field-error" role="alert">
                 {shown("auth")}
@@ -1176,17 +1226,19 @@ function ConnectionStep({
               <span id={identityId} className="tm-field-label">
                 Identity
               </span>
-              <Select
-                aria-labelledby={identityId}
-                {...lock}
-                value={form.identity}
-                options={identityOptions}
-                // A saved host that chooses none signs in as it inherits.
-                placeholder={saved ? "As its group or Connections set it" : "Choose an identity"}
-                onChange={(value) =>
-                  setForm((f) => withIdentityUser(withChoice(f, value), identities))
-                }
-              />
+              <FieldControl icon={<Fingerprint />}>
+                <Select
+                  aria-labelledby={identityId}
+                  {...lock}
+                  value={form.identity}
+                  options={identityOptions}
+                  // A saved host that chooses none signs in as it inherits.
+                  placeholder={saved ? "As its group or Connections set it" : "Choose an identity"}
+                  onChange={(value) =>
+                    setForm((f) => withIdentityUser(withChoice(f, value), identities))
+                  }
+                />
+              </FieldControl>
               {shown("identity") && (
                 <p className="tm-field-error" role="alert">
                   {shown("identity")}
@@ -1197,22 +1249,24 @@ function ConnectionStep({
         </div>
         {(form.auth === "key" || form.auth === "fido2") && form.identity === KEY_FILE && (
           <Field
-            className="mt-3"
+            className="mt-2"
             label="Key file"
             error={shown("keyFile")}
             {...(order && !shown("identity") && { hint: order })}
           >
             {(control) => (
-              <TextInput
-                {...control}
-                readOnly={locked}
-                className="font-mono"
-                spellCheck={false}
-                autoComplete="off"
-                value={form.keyFile}
-                onBlur={touch("keyFile")}
-                onChange={(e) => set({ keyFile: e.target.value })}
-              />
+              <FieldControl icon={<FileLock />}>
+                <TextInput
+                  {...control}
+                  readOnly={locked}
+                  className="font-mono"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={form.keyFile}
+                  onBlur={touch("keyFile")}
+                  onChange={(e) => set({ keyFile: e.target.value })}
+                />
+              </FieldControl>
             )}
           </Field>
         )}
@@ -1235,20 +1289,35 @@ function ConnectionStep({
           </p>
         )}
       </Fieldset>
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="sm"
         aria-expanded={advanced}
         aria-controls={advancedId}
-        className="mt-3 inline-flex items-center gap-1 text-xs text-muted"
+        className="mt-2 -ms-2"
         onClick={() => setAdvanced(!advanced)}
+        icon={
+          advanced ? (
+            <ChevronDown className="size-3" aria-hidden />
+          ) : (
+            <ChevronRight className="size-3" aria-hidden />
+          )
+        }
       >
-        {advanced ? (
-          <ChevronDown className="size-3" aria-hidden />
-        ) : (
-          <ChevronRight className="size-3" aria-hidden />
-        )}
         Advanced
-      </button>
+      </Button>
+      <div className="tm-validation">
+        {quickError && (
+          <p id={`${validationId}-quick`} role="alert">
+            Quick connect · {quickError}
+          </p>
+        )}
+        {portError && (
+          <p id={`${validationId}-port`} role="alert">
+            {portError}
+          </p>
+        )}
+      </div>
       {advanced && (
         <div id={advancedId} className="mt-2 flex flex-col gap-3">
           {imported === undefined ? (
@@ -1365,19 +1434,10 @@ function signsHint(signs: SignsAs | undefined): string | undefined {
   return signs.user === undefined ? undefined : `${who} signs in as ${signs.user}`;
 }
 
-function Fieldset({
-  legend,
-  icon,
-  children,
-}: {
-  legend: string;
-  icon: ReactNode;
-  children: ReactNode;
-}) {
+function Fieldset({ legend, children }: { legend: string; children: ReactNode }) {
   return (
-    <fieldset className="m-0 mt-3 border-0 border-t border-line p-0 pt-2">
-      <legend className="inline-flex items-center gap-1.5 pr-1 text-xs font-semibold text-muted [&>svg]:size-3.5 [&>svg]:text-[var(--tm-dim)]">
-        {icon}
+    <fieldset className="m-0 min-w-0 border-0 p-0 pt-1">
+      <legend className="inline-flex items-center gap-1.5 text-[length:var(--tm-fs-lg)] leading-[1.3333] font-medium">
         {legend}
       </legend>
       {children}

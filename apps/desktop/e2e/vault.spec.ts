@@ -42,10 +42,26 @@ test.beforeEach(async ({ page }) => {
 
 test("refuses a short or mistyped master password", async ({ page }) => {
   await frame(page).sidebarAction("Vault");
+  await Promise.all(
+    ["Master password", "Repeat it"].map(async (label) => {
+      const input = vault(page).getByLabel(label);
+      await expect(input).toHaveAttribute("type", "password");
+      await expect(input).toHaveAttribute("autocomplete", "new-password");
+      await expect(
+        vault(page)
+          .locator(".tm-field-control")
+          .filter({ has: page.getByLabel(label) })
+          .locator('span[aria-hidden="true"] svg'),
+      ).toBeVisible();
+    }),
+  );
   await vault(page).getByLabel("Master password").fill("correct horse");
   await vault(page).getByLabel("Repeat it").fill("correct hose");
   await vault(page).getByRole("button", { name: "Create vault" }).click();
   await expect(vault(page).getByRole("alert")).toHaveText("The passwords do not match");
+  const repeat = vault(page).getByLabel("Repeat it");
+  await expect(repeat).toHaveAttribute("aria-invalid", "true");
+  await expect(repeat).toHaveAccessibleDescription("The passwords do not match");
   await vault(page).getByLabel("Master password").fill("short");
   await vault(page).getByLabel("Repeat it").fill("short");
   await vault(page).getByRole("button", { name: "Create vault" }).click();

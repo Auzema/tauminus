@@ -32,6 +32,42 @@ async function shownAfter(start = performance.now()): Promise<number> {
 
 const tip = () => document.body.querySelector<HTMLElement>('[role="tooltip"]');
 
+it("keeps a hovered icon's label, reason and shortcut current", async () => {
+  const view = await render(
+    <>
+      <TooltipLayer />
+      <IconButton icon={<More />} label="Refresh" disabled reason="Refreshing" />
+    </>,
+  );
+  await settle();
+  await userEvent.hover(view.getByRole("button", { name: "Refresh" }));
+  const help = view.getByRole("tooltip");
+  await expect.element(help).toHaveTextContent("Refresh. Refreshing");
+  await view.rerender(
+    <>
+      <TooltipLayer />
+      <IconButton icon={<More />} label="Refresh status" kbd="F5" />
+    </>,
+  );
+  await expect.element(help).toHaveTextContent("Refresh statusF5");
+  await expect.element(help).not.toHaveTextContent("Refreshing");
+});
+
+it("refreshes an open tip when its host is renamed", async () => {
+  const view = await render(
+    <>
+      <TooltipLayer />
+      <button data-tip="CLI on dev">Session</button>
+    </>,
+  );
+  await settle();
+  const session = view.getByRole("button", { name: "Session" });
+  await userEvent.hover(session);
+  await expect.element(view.getByRole("tooltip")).toHaveTextContent("CLI on dev");
+  session.element().setAttribute("data-tip", "CLI on build");
+  await expect.element(view.getByRole("tooltip")).toHaveTextContent("CLI on build");
+});
+
 function Page() {
   return (
     <>
@@ -50,7 +86,7 @@ function Page() {
 }
 
 describe("Tooltip", () => {
-  it("shows after 350 ms of hover, not before", async () => {
+  it("shows after 800 ms of hover, not before", async () => {
     const screen = await render(<Page />);
     await settle();
     const start = performance.now();
@@ -62,7 +98,50 @@ describe("Tooltip", () => {
     expect(waited).toBeGreaterThanOrEqual(TOOLTIP_DELAY_MS - 1);
     expect(tip()?.textContent).toContain("More actions");
     expect(tip()?.textContent).toContain("Ctrl+M");
-    expect(TOOLTIP_DELAY_MS).toBe(350);
+    expect(TOOLTIP_DELAY_MS).toBe(800);
+  });
+
+  it("places row help to the right and clears stale identity on retarget or scroll", async () => {
+    const screen = await render(
+      <>
+        <TooltipLayer />
+        <button data-tip-side="right" data-tip="First session">
+          First
+        </button>
+        <br />
+        <button data-tip-side="right" data-tip="Second session">
+          Second
+        </button>
+      </>,
+    );
+    const first = screen.getByRole("button", { name: "First" });
+    const second = screen.getByRole("button", { name: "Second" });
+    await settle();
+    await userEvent.hover(first);
+    await shownAfter();
+    expect(parseFloat(tip()!.style.left)).toBeGreaterThan(
+      first.element().getBoundingClientRect().right,
+    );
+    await userEvent.hover(second);
+    await expect.poll(tip).toBeNull();
+    await shownAfter();
+    expect(tip()?.textContent).toBe("Second session");
+    expect(tip()?.offsetHeight).toBe(23);
+    expect(getComputedStyle(tip()!).fontWeight).toBe("400");
+    window.dispatchEvent(new Event("scroll"));
+    await expect.poll(tip).toBeNull();
+  });
+
+  it("cancels pending hover help when the pointer leaves the window", async () => {
+    const screen = await render(<Page />);
+    await settle();
+    const button = screen.getByRole("button", { name: "More actions" });
+    await userEvent.hover(button);
+    button
+      .element()
+      .dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
+    await sleep(TOOLTIP_DELAY_MS + 100);
+    expect(tip()).toBeNull();
   });
 
   it("does not show for touch, and hides when the pointer leaves", async () => {
@@ -91,7 +170,7 @@ describe("Tooltip", () => {
       screen.getByRole("button", { name: "More actions" }).element(),
     );
     const waited = await shownAfter(start);
-    expect(waited).toBeLessThan(TOOLTIP_DELAY_MS);
+    expect(waited).toBeLessThan(350);
     expect(tip()?.textContent).toContain("More actions");
   });
 

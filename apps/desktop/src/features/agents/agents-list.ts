@@ -27,7 +27,7 @@ export const AGENT_GROUPS: readonly AgentGroup[] = [
   { id: "progress", heading: "In progress", colourToken: "--tm-status-progress" },
   { id: "completed", heading: "Completed", colourToken: "--tm-status-completed" },
   { id: "idle", heading: "Idle", colourToken: "--tm-status-idle" },
-  { id: "unknown", heading: "Unknown", colourToken: "--tm-status-idle" },
+  { id: "unknown", heading: "Unknown", colourToken: "--tm-status-unknown" },
 ];
 
 /** A backend row with the requesting device's pending cancel, when present. */
@@ -99,9 +99,10 @@ export type StatusWord =
  * falls under Idle. O(1).
  */
 export function groupOf(row: Status): AgentGroupId {
-  if (row.cancelling) return "progress";
   const { result } = row;
-  if (result === "failed" || result === "interrupted") return "attention";
+  if (row.activity === "needsInput" || result === "failed" || result === "interrupted")
+    return "attention";
+  if (row.cancelling) return "progress";
   const group = activityGroup(row.activity);
   if (group === "idle" && (result === "completed" || result === "cancelled")) return "completed";
   return group;
@@ -211,6 +212,23 @@ export function groupRows(rows: readonly ListedAgent[]): AgentGroupRows[] {
     const members = byGroup[group.id];
     return members.length === 0 ? [] : [{ ...group, rows: members }];
   });
+}
+
+/** Host identity survives a rename. Unseen changes reorder rows only inside their host. */
+export function groupByHost(rows: readonly ListedAgent[], label: (host: string | null) => string) {
+  const hosts = new Map<string | null, ListedAgent[]>();
+  for (const row of rows) {
+    const id = row.key.hostId;
+    const members = hosts.get(id);
+    if (members) members.push(row);
+    else hosts.set(id, [row]);
+  }
+  return Array.from(hosts, ([host, members]) => ({
+    id: host === null ? "local" : "host-" + encodeURIComponent(host),
+    heading: label(host),
+    colourToken: "--tm-muted",
+    rows: members.toSorted(compareRows),
+  }));
 }
 
 /** Only sessions whose current status is Needs input enter the shared count and list. */

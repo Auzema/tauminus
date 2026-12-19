@@ -83,8 +83,14 @@ export class FramePage {
    */
   async importSshConfig(): Promise<void> {
     await this.addHostButton.click();
+    // Phone keeps the SSH tab. Desktop groups import with connection creation.
+    const role = (await this.addHostDialog.evaluate((el) =>
+      el.classList.contains("tm-phone-host-page"),
+    ))
+      ? "tab"
+      : "button";
     await this.addHostDialog
-      .getByRole("tab", { name: "Import from SSH config", exact: true })
+      .getByRole(role, { name: "Import from SSH config", exact: true })
       .click();
     await this.importListedSshConfig();
   }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useRef, useState, type DragEvent } from "react";
+import { File, FolderPlus, Paste } from "@/design/icons.tsx";
 import type { MenuEntry } from "@/design/Menu.tsx";
 import type { ProjectTree } from "./inspector-store.ts";
 import { join, parentOf, type Row } from "./tree.ts";
@@ -168,8 +169,8 @@ export function useFileActions(tree: ProjectTree, host: string, report: (s: stri
   };
   const actions = (folder: string, row?: Row): MenuEntry[] => {
     const items: MenuEntry[] = [
-      { label: "New file", run: () => name("New file", folder) },
-      { label: "New folder", run: () => name("New folder", folder) },
+      { label: "New file", icon: <File />, run: () => name("New file", folder) },
+      { label: "New folder", icon: <FolderPlus />, run: () => name("New folder", folder) },
       ...(row
         ? [
             { label: "Rename", run: () => name("Rename", parentOf(row.path), row) },
@@ -184,10 +185,11 @@ export function useFileActions(tree: ProjectTree, host: string, report: (s: stri
           ]
         : []),
       {
+        icon: <Paste />,
         label: clipboard?.kind === "rename" ? "Move here" : "Paste",
         ...(clipboard && (!row || row.entry.kind === "dir")
           ? { run: () => begin(clipboard, folder) }
-          : { reason: "Choose a source and a destination folder." }),
+          : { reason: clipboard ? "Choose a folder" : "Copy or move an item first" }),
       },
     ];
     return pending || unresolved

@@ -23,7 +23,12 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      use: { ...devices["Desktop Chrome"], viewport: { width: 1200, height: 760 } },
+      use: {
+        ...devices["Desktop Chrome"],
+        ...(listBench && process.env["TAUMINUS_LIST_PARITY"] === "1"
+          ? { viewport: { width: 1440, height: 900 }, colorScheme: "light" as const }
+          : { viewport: { width: 1200, height: 760 } }),
+      },
     },
   ],
   webServer: {
@@ -31,7 +36,7 @@ export default defineConfig({
       ? `pnpm exec vite preview --outDir ../../target/list-bench/dist --port ${port} --strictPort`
       : `pnpm exec vite --mode e2e --port ${port} --strictPort`,
     url: `http://localhost:${port}`,
-    reuseExistingServer: !process.env["CI"],
+    reuseExistingServer: !listBench && !process.env["CI"],
     timeout: 60_000,
   },
 });

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 
+import { Select } from "@/design/Select.tsx";
 import { Button } from "@/design/Button.tsx";
 import type { VaultStore } from "@/features/vault/vault-store.ts";
 import type { CsvField, CsvPreview, IdentityView, PreviewImportKind } from "@/ipc/index.ts";
@@ -155,8 +156,38 @@ export function FileImportForm({
   };
   useImperativeHandle(ref, () => ({ open: (source) => void run(() => choose(source)) }));
   const disabled = working || busy;
+  const rows =
+    kind === "csv" && !preview?.columns.some((column) => column.field === "host")
+      ? []
+      : (preview?.rows ?? []);
+  const columns: ReactNode[] = [];
+  const locked: ReactNode[] = [];
+  if (kind === "csv") {
+    preview?.columns.forEach((column, i) => {
+      (column.locked ? locked : columns).push(
+        <div
+          // oxlint-disable-next-line react/no-array-index-key -- CSV headers can repeat. Their positions identify mappings.
+          key={i}
+          className="grid grid-cols-[minmax(0,45%)_minmax(0,1fr)] items-center gap-[1%]"
+        >
+          <span className="break-words">{column.name}</span>
+          <Select
+            aria-label={`Column ${i + 1}: ${column.name}`}
+            disabled={disabled || column.locked}
+            reason={column.locked ? "Credential columns cannot be imported" : "Import in progress"}
+            value={column.field ?? ""}
+            onChange={(value) => void run(() => remap(i, isField(value) ? value : null))}
+            options={[
+              { value: "", label: column.locked ? "Ignore credential" : "Ignore" },
+              ...Object.entries(DESTINATIONS).map(([value, label]) => ({ value, label })),
+            ]}
+          />
+        </div>,
+      );
+    });
+  }
   return (
-    <div className="mt-2 space-y-2">
+    <div className="mt-2 space-y-2 empty:hidden">
       {ref ? null : (
         <div className="flex flex-wrap gap-1">
           <Button size="sm" disabled={disabled} onClick={() => void run(() => choose("putty"))}>
@@ -174,50 +205,43 @@ export function FileImportForm({
       {preview && (
         <section
           aria-label={(kind === "csv" ? "CSV" : IMPORT_SOURCES[kind]) + " import preview"}
-          className="space-y-2 text-sm"
+          className="tm-file-preview space-y-2"
         >
           {kind === "csv" && (
-            <fieldset className="grid gap-1">
-              <legend>Map CSV columns</legend>
-              <Button
-                size="sm"
-                disabled={disabled}
-                onClick={() =>
-                  void run(async () => {
-                    await receive(
-                      await store.csvRemap(
-                        preview.previewId,
-                        preview.columns.map((column) => column.field),
-                      ),
-                      preview,
-                    );
-                  })
-                }
-              >
-                Refresh preview
-              </Button>
-              {preview.columns.map((column, i) => (
-                // oxlint-disable-next-line react/no-array-index-key -- CSV headers can repeat; the source column position identifies each mapping
-                <label key={i} className="flex flex-wrap items-center gap-2">
-                  <span>{column.name}</span>
-                  <select
-                    aria-label={`Column ${i + 1}: ${column.name}`}
-                    disabled={disabled || column.locked}
-                    value={column.field ?? ""}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      void run(() => remap(i, isField(value) ? value : null));
-                    }}
-                  >
-                    <option value="">{column.locked ? "Ignore credential" : "Ignore"}</option>
-                    {Object.entries(DESTINATIONS).map(([value, label]) => (
-                      <option key={value} value={value}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
+            <fieldset className="tm-file-mapping grid min-w-0" aria-label="Map CSV columns">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h3>CSV import preview</h3>
+                  Map CSV columns
+                </div>
+                <Button
+                  size="sm"
+                  className="mb-0.5"
+                  disabled={disabled}
+                  onClick={() =>
+                    void run(async () => {
+                      await receive(
+                        await store.csvRemap(
+                          preview.previewId,
+                          preview.columns.map((column) => column.field),
+                        ),
+                        preview,
+                      );
+                    })
+                  }
+                >
+                  Refresh preview
+                </Button>
+              </div>
+              {columns}
+              {locked.length > 0 && (
+                <details className="mt-1">
+                  <summary className="cursor-pointer py-1.5">
+                    Ignored credential columns ({locked.length})
+                  </summary>
+                  <div className="grid gap-1">{locked}</div>
+                </details>
+              )}
             </fieldset>
           )}
           {preview.omittedColumns > 0 && (
@@ -240,7 +264,7 @@ export function FileImportForm({
                   : "No host rows in this file."}
               </p>
             )}
-            {preview.rows.slice(page * PAGE, (page + 1) * PAGE).map((row, offset) => {
+            {rows.slice(page * PAGE, (page + 1) * PAGE).map((row, offset) => {
               const i = page * PAGE + offset;
               const selected = chosen.get(row.name);
               const identity =
@@ -291,7 +315,7 @@ export function FileImportForm({
               );
             })}
           </fieldset>
-          {preview.rows.length > PAGE && (
+          {rows.length > PAGE && (
             <div className="flex gap-2">
               <Button size="sm" disabled={page === 0 || disabled} onClick={() => setPage(page - 1)}>
                 Previous hosts
@@ -305,17 +329,19 @@ export function FileImportForm({
               </Button>
             </div>
           )}
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={disabled || chosen.size === 0}
-            onClick={() => void run(apply)}
-          >
-            Import selected hosts
-          </Button>
-          <Button size="sm" disabled={disabled} onClick={() => void run(discard)}>
-            Cancel preview
-          </Button>
+          <div className="tm-file-actions flex flex-wrap gap-2 border-t border-line pt-3">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={disabled || chosen.size === 0}
+              onClick={() => void run(apply)}
+            >
+              Import selected hosts
+            </Button>
+            <Button size="sm" disabled={disabled} onClick={() => void run(discard)}>
+              Cancel preview
+            </Button>
+          </div>
         </section>
       )}
     </div>

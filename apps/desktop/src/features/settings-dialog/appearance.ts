@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { InterfaceLanguage } from "@/app/language.ts";
+import type { InterfaceLanguage } from "@/design/language.ts";
 import { applyTheme, type ThemePreference } from "@/app/theme.ts";
 import { type SettingValue, type SettingView, settingFromSpec } from "@/ipc/index.ts";
 

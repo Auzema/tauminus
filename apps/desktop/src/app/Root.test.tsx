@@ -279,6 +279,32 @@ describe("Root", () => {
     await expect.element(view.getByRole("main", { name: "Start" })).toBeVisible();
   });
 
+  it("keeps long palette labels and endpoints readable with keyboard focus", async () => {
+    const hosts = fakeHosts();
+    const label = "warehouse".repeat(11);
+    const address = "storage.".repeat(12) + "example.test";
+    await hosts.saveHost({ label, address, protocol: "telnet" });
+    const app = shell(fakeSessions, hosts);
+    await app.hosts.load();
+    app.workspace.newTab(HOME_TERMINAL);
+    const view = await render(<Root shell={app} />);
+    await userEvent.click(
+      view.getByRole("banner").getByRole("button", { name: "Search commands" }),
+    );
+    const search = view.getByRole("combobox", { name: "Search commands" });
+    await expect.element(search).toHaveFocus();
+    await userEvent.keyboard("warehouse");
+    const result = view.getByRole("option", { name: /Connect to warehouse/u });
+    await expect.element(result).toBeVisible();
+    for (const text of [label, address]) {
+      const part = result.getByText(text, { exact: false }).element();
+      expect.soft(part.scrollWidth).toBeLessThanOrEqual(part.clientWidth);
+    }
+    const field = getComputedStyle(search.element().parentElement!);
+    expect(field.outlineStyle).toBe("solid");
+    expect(field.borderRadius).toBe("7px");
+  });
+
   it("opens the palette from the header and explains unavailable sync under Settings", async () => {
     const app = shell();
     app.workspace.newTab(HOME_TERMINAL);

@@ -47,16 +47,17 @@ interface FolderIndex {
   readonly names: readonly Candidate[];
   readonly visibleEntries: readonly FsEntryView[];
   /** Postings of entries whose raw name does not start with a dot. */
-  readonly grams: ReadonlyMap<string, readonly number[]>;
+  readonly grams: ReadonlyMap<Gram, readonly number[]>;
   /** Postings of dot-prefixed entries; only consulted when hidden files are shown. */
-  readonly hiddenGrams: ReadonlyMap<string, readonly number[]>;
+  readonly hiddenGrams: ReadonlyMap<Gram, readonly number[]>;
   readonly dirs: ReadonlyMap<string, number>;
 }
 interface IndexedFolder {
   readonly hidden: boolean;
   readonly index: FolderIndex;
 }
-type FolderSets = Map<string, Set<string>>;
+type Gram = number | string;
+type FolderSets = Map<Gram, Set<string>>;
 export interface TreeIndex {
   readonly marks: ReadonlyMap<string, string>;
   readonly counts: ReadonlyMap<string, number>;
@@ -79,16 +80,27 @@ const composedFolders = new WeakMap<ReadonlyMap<string, Folder>, Composed>();
 const folderIndices = new WeakMap<readonly FsEntryView[], FolderIndex>();
 const queryIndices = new WeakMap<TreeIndex["folders"], Map<string, Matched>>();
 
-function addGrams(grams: Map<string, number[]>, name: string, ordinal: number): void {
+/** Pack up to four ASCII characters into 29 bits, with a leading 1 to distinguish lengths. */
+function gramAt(name: string, start: number, length: number): Gram {
+  let key = 1;
+  for (let i = start; i < start + length; i++) {
+    const code = name.charCodeAt(i);
+    if (code >= 128) return name.slice(start, start + length);
+    key = key * 128 + code;
+  }
+  return key;
+}
+
+function addGrams(grams: Map<Gram, number[]>, name: string, ordinal: number): void {
   for (let length = 1; length <= GRAM_MAX; length++)
     for (let start = 0; start + length <= name.length; start++) {
-      const gram = name.slice(start, start + length);
+      const gram = gramAt(name, start, length);
       let postings = grams.get(gram);
       if (!postings) {
         postings = [];
         grams.set(gram, postings);
       }
-      if (postings.at(-1) !== ordinal) postings.push(ordinal);
+      if (postings[postings.length - 1] !== ordinal) postings.push(ordinal);
     }
 }
 
@@ -97,8 +109,8 @@ function indexFolder(entries: readonly FsEntryView[]): FolderIndex {
   if (index) return index;
   const names: Candidate[] = [];
   const visibleEntries: FsEntryView[] = [];
-  const grams = new Map<string, number[]>();
-  const hiddenGrams = new Map<string, number[]>();
+  const grams = new Map<Gram, number[]>();
+  const hiddenGrams = new Map<Gram, number[]>();
   const dirs = new Map<string, number>();
   for (const [ordinal, entry] of entries.entries()) {
     const raw = entry.rawName;
@@ -121,7 +133,7 @@ function updateSets(
   folder: IndexedFolder,
   add: boolean,
 ): void {
-  const place = (sets: FolderSets, grams: ReadonlyMap<string, unknown>) => {
+  const place = (sets: FolderSets, grams: ReadonlyMap<Gram, unknown>) => {
     for (const gram of grams.keys()) {
       let set = sets.get(gram);
       if (add) {
@@ -248,9 +260,8 @@ function match(index: TreeIndex, q: string, hidden: boolean): Matched {
       ancestor = up;
     }
   };
-  const grams = new Set<string>();
-  for (let start = 0; start + length <= q.length; start++)
-    grams.add(q.slice(start, start + length));
+  const grams = new Set<Gram>();
+  for (let start = 0; start + length <= q.length; start++) grams.add(gramAt(q, start, length));
   // Folder candidates come from the inverted maps; hidden folders/entries are only consulted
   // when hidden files are shown, so they never spend the budget otherwise.
   const lookups = [...grams].map((gram) => [

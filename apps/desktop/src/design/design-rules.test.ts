@@ -7,6 +7,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
+import { parseSync, Visitor } from "vite";
 import { expect, test } from "vitest";
 
 const src = join(import.meta.dirname, "..");
@@ -126,6 +127,61 @@ test("no stylesheet except tokens.css writes a color value", () => {
     .filter((path) => !path.endsWith(join("design", "tokens.css")))
     .map((path) => [path, rawColors(readFileSync(path, "utf8"))] as const)
     .filter(([, colors]) => colors.length > 0);
+  expect(offenders).toEqual([]);
+});
+
+function jsxColors(source: string): string[] {
+  const found: string[] = [];
+  const { program } = parseSync("view.tsx", source);
+  let inline = false;
+  function inspect(value: string) {
+    if (inline) found.push(...rawColors(`color: ${value}`));
+    // Utility strings also occur in class maps and conditional branches.
+    for (const match of value.matchAll(/(?:-\[|\[[\w-]+:)([^\]\s]+)\]/gu)) {
+      found.push(...rawColors(`color: ${match[1]?.replaceAll("_", " ")}`));
+    }
+  }
+  new Visitor({
+    JSXAttribute(node) {
+      inline =
+        node.name.type === "JSXIdentifier" && /^(style|fill|stroke|color)$/u.test(node.name.name);
+    },
+    "JSXAttribute:exit"() {
+      inline = false;
+    },
+    Literal(node) {
+      if (typeof node.value === "string") inspect(node.value);
+    },
+    TemplateElement(node) {
+      inspect(node.value.raw);
+    },
+  }).visit(program);
+  return found;
+}
+
+test.each([
+  '<div style={{color: "#fff"}} />',
+  '<div style={{background: active ? "red" : "transparent"}} />',
+  '<path stroke="rgb(1 2 3)" />',
+  '<div className="hover:bg-[#123456]" />',
+  '<div className={active ? "[color:blue]" : "text-muted"} />',
+  "const classes = `shadow-[0_0_2px_red] ${size}`;",
+])("rejects literal UI colors in %s", (source) => {
+  expect(jsxColors(source)).not.toEqual([]);
+});
+
+test("JSX permits token references, inherited marks, dynamic themes and non-color text", () => {
+  expect(
+    jsxColors(
+      '<div title="red" className="text-[13px] bg-[var(--tm-red)]" style={{color: theme.text}}><svg fill="currentColor" /></div>',
+    ),
+  ).toEqual([]);
+});
+
+test("production JSX uses semantic colors", () => {
+  const offenders = files(src, /\.tsx$/u)
+    .filter((path) => !path.endsWith(".test.tsx"))
+    .flatMap((path) => jsxColors(readFileSync(path, "utf8")).map((color) => [path, color]));
   expect(offenders).toEqual([]);
 });
 

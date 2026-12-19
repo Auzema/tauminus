@@ -19,7 +19,15 @@ import {
 import { Button, IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { type MenuEntry, Menu, useMenu } from "@/design/Menu.tsx";
-import { Connected, GitBranch, PanelLeft, PanelRight, Search } from "@/design/icons.tsx";
+import {
+  Connected,
+  GitBranch,
+  PanelLeft,
+  PanelLeftClosed,
+  PanelRight,
+  PanelRightClosed,
+  Search,
+} from "@/design/icons.tsx";
 import { Sheet } from "@/design/Sheet.tsx";
 import { type Platform, detectPlatform } from "@/features/keymap/keymap.ts";
 
@@ -46,10 +54,7 @@ import {
   statusText,
 } from "./frame.ts";
 
-/**
- * The header's search button sits at the header's centre, whatever the
- * controls on either side, as in the UI reference (tau.css `.td-palette-btn`).
- */
+const PANEL_TOGGLE = "text-faint";
 const PALETTE_CENTRE = "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2";
 
 /** What the frame tells what sits in its sidebar slot. */
@@ -346,7 +351,7 @@ export function Frame({
           data-tauri-drag-region
           data-platform={platform}
           className={cx(
-            "tm-desktop-titlebar relative isolate flex h-(--tm-caption-height) shrink-0 items-center gap-1 bg-surface-1 pr-1.5 [&>.tm-icon-btn[aria-pressed=false]]:text-faint [&>.tm-icon-btn[aria-pressed=true]:not(:hover)]:bg-transparent",
+            "tm-desktop-titlebar relative isolate flex h-(--tm-caption-height) shrink-0 items-center gap-1 bg-surface-1 pr-1.5",
             mac ? "pl-3.5" : "pl-1.5",
           )}
         >
@@ -355,11 +360,10 @@ export function Frame({
             // The sidebar toggle's glyph and the logo sit 14 px apart; with
             // the sidebar folded to the rail, the toggle centres over the
             // rail's icon column.
-            className={cx("-mr-[3px]", !mac && railDocked && "ml-[9px]")}
+            className={cx(PANEL_TOGGLE, "-mr-[3px]", !mac && railDocked && "ml-[9px]")}
             label={toggleLabel}
-            icon={<PanelLeft />}
-            // A narrow window's button opens and closes the hosts sheet: expanded, not pressed.
-            {...(mode === "narrow" ? { "aria-expanded": navShown } : { pressed: navShown })}
+            icon={navShown ? <PanelLeft /> : <PanelLeftClosed />}
+            aria-expanded={navShown}
             {...(shortcuts?.sidebar ? { kbd: shortcuts.sidebar } : {})}
             onClick={() =>
               mode === "narrow"
@@ -383,10 +387,7 @@ export function Frame({
             <Button
               size="sm"
               icon={<Search />}
-              className={cx(
-                PALETTE_CENTRE,
-                "tm-palette-btn justify-start pointer-coarse:h-10 max-[1100px]:min-w-0",
-              )}
+              className={cx(PALETTE_CENTRE, "tm-search-trigger")}
               aria-label="Search commands"
               {...(shortcuts?.palette ? { kbd: shortcuts.palette } : {})}
               onClick={onSearch}
@@ -396,8 +397,9 @@ export function Frame({
           )}
           <IconButton
             label={inspectorShown ? "Hide Inspector" : "Show Inspector"}
-            icon={<PanelRight />}
-            pressed={inspectorShown}
+            className={PANEL_TOGGLE}
+            icon={inspectorShown ? <PanelRight /> : <PanelRightClosed />}
+            aria-expanded={inspectorShown}
             disabled={!hasInspector}
             {...(inspectorReason ? { reason: inspectorReason } : {})}
             onClick={() => {

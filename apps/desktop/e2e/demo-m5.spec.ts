@@ -154,6 +154,7 @@ test("M5 keeps the agent across detach, answers its question and opens its compl
   await expect(ui.tabs).toHaveAttribute("aria-selected", "true");
   await expect(completed).not.toHaveAccessibleName(/Not opened yet/u);
   await ui.tabList.getByRole("button", { name: /^More actions/u }).click();
+  await page.getByRole("menuitem", { name: "Session", exact: true }).click();
   await page.getByRole("menuitem", { name: "Session Info", exact: true }).click();
   const dialog = page.getByRole("dialog");
   const status = dialog.getByRole("region", { name: "Agent status", exact: true });
@@ -302,6 +303,7 @@ async function openSessionAccess(page: Page) {
     .tabList.getByRole("button", { name: /^More actions/u })
     .last()
     .click();
+  await page.getByRole("menuitem", { name: "Session", exact: true }).click();
   await page.getByRole("menuitem", { name: "Session Info", exact: true }).click();
   const dialog = page.getByRole("dialog");
   const close = dialog

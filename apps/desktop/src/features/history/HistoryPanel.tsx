@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { FieldControl, TextInput } from "@/design/Field.tsx";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -239,9 +240,8 @@ export function HistoryPanel({
         </p>
       )}
       <div className="tm-tt-bar">
-        <span className="tm-tt-search">
-          <Search />
-          <input
+        <FieldControl icon={<Search />}>
+          <TextInput
             ref={searchRef}
             type="search"
             aria-label="Search commands and output"
@@ -249,9 +249,8 @@ export function HistoryPanel({
             value={text}
             onChange={(e) => setText(e.target.value)}
             spellCheck={false}
-            className={FIELD}
           />
-        </span>
+        </FieldControl>
         <input
           aria-label="Project filter"
           placeholder="All projects"

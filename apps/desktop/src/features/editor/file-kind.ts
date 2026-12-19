@@ -22,9 +22,6 @@ export function binaryKind(name: string): string {
   return KINDS.find(([re]) => re.test(n))?.[1] ?? "Binary file";
 }
 
-/** An archive draws the archive icon. */
-export const isArchive = (name: string) => /\.(gz|tgz|zip|tar|7z|jar)$/iu.test(name);
-
 /**
  * The cause of a failed save without the path the error repeats: "Permission
  * denied: /srv/app/x" reads "Permission denied". No trailing full stop.

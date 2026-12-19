@@ -5,6 +5,7 @@
 // It renders the store's identity, dirty flag and save state; the text is in
 // the CodeMirror view the store mounts into the body element.
 
+import { FileIcon } from "@/design/FileIcon.tsx";
 import {
   type ReactNode,
   useCallback,
@@ -24,8 +25,6 @@ import {
   Copy,
   Download,
   Eye,
-  File,
-  FileZip,
   Locked,
   Reveal,
   SendTo,
@@ -54,7 +53,7 @@ import { PdfPreview } from "./PdfPreview.tsx";
 import { RangeControls } from "./RangeControls.tsx";
 import { effectiveIndent, indentLabel } from "./languages.ts";
 import { savePill } from "./save-state.ts";
-import { binaryKind, isArchive, saveErrorCause } from "./file-kind.ts";
+import { binaryKind, saveErrorCause } from "./file-kind.ts";
 import "./editor.css";
 
 /** The header's save state (spec 11-R14), or none before there is text. */
@@ -442,7 +441,7 @@ function DocumentView({
             aria-label={`${name}, ${kindOf(doc.body, name)}. ${doc.body.reason}`}
           >
             <span className="tm-editor-nopreview-icon" aria-hidden="true">
-              {isArchive(name) ? <FileZip /> : <File />}
+              <FileIcon name={name} />
             </span>
             <strong>{name}</strong>
             <span className="tm-editor-nopreview-kind">

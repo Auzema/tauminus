@@ -53,25 +53,8 @@
   font-size: var(--tm-fs-xs);
 }
 
-/* A search field with its glass inside. */
-.tm-tt-search {
-  position: relative;
-  display: flex;
+.tm-tt-bar > .tm-field-control {
   flex: 3 1 160px;
-  align-items: center;
-  min-width: 0;
-}
-.tm-tt-search > svg {
-  position: absolute;
-  left: 9px;
-  width: 14px;
-  height: 14px;
-  color: var(--tm-dim);
-  pointer-events: none;
-}
-.tm-tt-search > input {
-  width: 100%;
-  padding-left: 28px;
 }
 .tm-tt-bar > .tm-select,
 .tm-tt-bar > .tm-tt-field {
@@ -84,13 +67,19 @@
   flex: 0 1 150px;
 }
 
+.tm-tt-no-results {
+  margin: 0;
+  padding-block: min(20vh, 150px);
+  text-align: center;
+  font-size: var(--tm-fs-md);
+}
 .tm-tt-empty {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: var(--tm-space-2);
   padding: var(--tm-space-4);
-  border: 1px dashed var(--tm-line);
+
   border-radius: var(--tm-radius);
   color: var(--tm-muted);
   font-size: var(--tm-fs-sm);

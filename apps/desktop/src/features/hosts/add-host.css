@@ -1,30 +1,34 @@
 /* SPDX-FileCopyrightText: 2026 Tauminus contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Add host's import tabs, kept minimal as the reference's are: a short
-   heading with an info mark for what it does, sources as one tidy list, and
-   the cloud choices on one row. */
+/* Connection sources and account selection. */
 .tm-ah-section {
   min-width: 0;
-  margin: 0 0 var(--tm-space-4);
-  padding: 0;
+  margin: 0 0 10px;
+  padding: var(--tm-space-3) var(--tm-space-4) 14px;
   border: 0;
+  border-radius: var(--tm-field-radius);
+  background: var(--tm-elev);
 }
 .tm-ah-section > legend {
+  float: left;
   display: inline-flex;
   align-items: center;
   gap: var(--tm-space-1);
-  margin-bottom: var(--tm-space-2);
+  margin-bottom: 6px;
   padding: 0;
   color: var(--tm-muted);
   font-size: var(--tm-fs-sm);
   font-weight: 600;
 }
+.tm-ah-section > legend + * {
+  clear: both;
+}
 .tm-ah-about {
   display: inline-grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: var(--tm-touch-target);
+  height: var(--tm-touch-target);
   padding: 0;
   border: 0;
   border-radius: var(--tm-radius-sm);
@@ -41,26 +45,24 @@
 
 .tm-ah-sources {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--tm-space-1);
+  gap: 1px;
 }
 .tm-ah-source {
   display: flex;
   align-items: center;
   gap: var(--tm-space-2);
   min-width: 0;
-  height: var(--tm-ctl-h);
-  padding: 0 var(--tm-space-3);
-  border: 1px solid var(--tm-line);
+  height: var(--tm-field-h);
+  padding: 0 var(--tm-space-2);
+  border: 0;
   border-radius: var(--tm-radius);
-  background: var(--tm-fill);
+  background: transparent;
   color: var(--tm-text);
   font-size: var(--tm-fs-sm);
   text-align: left;
   cursor: pointer;
 }
 .tm-ah-source:hover:not([aria-disabled="true"]) {
-  border-color: var(--tm-line-strong);
   background: var(--tm-hover);
 }
 .tm-ah-source[aria-disabled="true"] {
@@ -71,7 +73,7 @@
   flex: none;
   width: 15px;
   height: 15px;
-  color: var(--tm-accent);
+  color: var(--tm-muted);
 }
 .tm-ah-source > span {
   overflow: hidden;
@@ -95,8 +97,8 @@
   gap: var(--tm-space-3);
 }
 .tm-ah-row {
-  display: flex;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
   gap: var(--tm-space-3);
 }
 .tm-ah-pick {
@@ -108,22 +110,78 @@
   color: var(--tm-muted);
   font-size: var(--tm-fs-sm);
 }
-.tm-ah-pick .tm-select {
-  min-width: 170px;
-}
-.tm-ah-address {
-  display: flex;
+.tm-ah-actions > .tm-ah-pick {
   flex-direction: row;
   align-items: center;
+  margin-inline-end: auto;
   gap: var(--tm-space-3);
+}
+.tm-ah-section:has(.tm-file-preview) {
+  margin-bottom: var(--tm-validation-height);
+}
+.tm-ah-section:has(.tm-file-preview) .tm-ah-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--tm-space-1);
+}
+.tm-ah-section:has(.tm-file-preview) .tm-ah-source {
+  background: var(--tm-field-bg);
   height: var(--tm-ctl-h);
-  color: var(--tm-text);
+}
+.tm-ah-section:has(.tm-file-preview) .tm-ah-source-detail {
+  display: none;
+}
+.tm-ah-address {
+  flex-direction: row;
+  gap: 2px;
+  background: var(--tm-field-bg);
+  border-radius: var(--tm-field-radius);
+  padding: 3px;
 }
 .tm-ah-address .tm-choice {
-  min-height: 0;
+  position: relative;
+  padding-inline: var(--tm-space-3);
+  border-radius: var(--tm-row-radius);
+}
+@media (forced-colors: none) {
+  .tm-ah-address .tm-radio {
+    position: absolute;
+    opacity: 0;
+  }
+  .tm-ah-address .tm-choice:has(:checked) {
+    color: var(--tm-select-text);
+    background: var(--tm-elev);
+    box-shadow: var(--tm-elev-1);
+    font-weight: 600;
+  }
+  .tm-ah-address .tm-choice:has(:focus-visible) {
+    outline: var(--tm-focus-ring);
+  }
+  .tm-ah-address .tm-choice:has([aria-disabled="true"]) {
+    opacity: 0.6;
+  }
+}
+.tm-file-preview {
+  margin-top: 14px;
+  padding-top: var(--tm-space-3);
+  border-top: 1px solid var(--tm-line);
+  font-size: var(--tm-fs-sm);
+  line-height: calc(10 / 7);
+}
+.tm-file-preview h3 {
+  font-size: var(--tm-fs-md);
+  font-weight: 550;
+}
+.tm-file-preview .tm-file-actions {
+  --tm-ctl-h-sm: var(--tm-ctl-h);
+}
+.tm-file-mapping {
+  --tm-field-h: var(--tm-ctl-h);
+  gap: 5px;
 }
 .tm-ah-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--tm-space-2);
 }
@@ -145,4 +203,149 @@
 }
 .tm-ah-listed[data-tone="off"] > summary {
   color: var(--tm-dim);
+}
+
+.tm-ah-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: var(--tm-space-1);
+  margin-inline: -8px;
+  padding-bottom: 10px;
+  background: var(--tm-dialog-surface);
+}
+.tm-connection-dialog:has(.tm-ah-fileOrCloud) {
+  --tm-form-header-gap: var(--tm-space-3);
+}
+.tm-ah-tabs > button {
+  flex: 1;
+  min-height: 32px;
+  border-radius: var(--tm-field-radius);
+  font-size: var(--tm-fs-md);
+  color: var(--tm-muted);
+}
+.tm-ah-tabs > button[aria-selected="true"] {
+  background: var(--tm-elev);
+  font-weight: 600;
+  color: var(--tm-text);
+}
+.tm-ah-panel {
+  margin-inline: -8px;
+  margin-top: 10px;
+}
+.tm-ah-fileOrCloud {
+  margin-top: 0;
+}
+.tm-ah-create,
+.tm-ah-sshConfig {
+  position: relative;
+  padding-inline: 18px;
+}
+.tm-ah-create .tm-ah-import {
+  position: absolute;
+  inset-inline-end: 18px;
+  top: -6px;
+  padding-inline: 0;
+}
+.tm-ah-create,
+.tm-ah-create > form {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  align-items: stretch;
+}
+.tm-ah-create > form > button {
+  align-self: flex-start;
+}
+.tm-ah-create .tm-validation {
+  margin-top: auto;
+  align-content: safe end;
+  padding-inline-end: var(--tm-space-2);
+  font-weight: 550;
+}
+.tm-ah-quick input[aria-invalid="true"] {
+  background: var(--tm-danger-bg);
+}
+/* The first section follows the quick field. Subsequent legends sit
+   11px below the preceding control in the desktop form. */
+.tm-ah-quick + fieldset {
+  margin-top: var(--tm-space-3);
+}
+.tm-ah-quick ~ fieldset + fieldset {
+  margin-top: 11px;
+}
+.tm-ah-quick {
+  gap: var(--tm-space-1-5);
+}
+.tm-ah-quick .tm-field-label {
+  color: var(--tm-text);
+  font-weight: 600;
+  font-size: var(--tm-fs-md);
+}
+.tm-ah-name {
+  position: relative;
+}
+.tm-ah-name > .tm-field-hint {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+}
+@container dialog-viewport (width < 480px) {
+  .tm-ah-create .tm-ah-import,
+  .tm-ah-name > .tm-field-hint {
+    position: static;
+  }
+}
+
+.tm-folder-picker {
+  background: var(--tm-dialog-surface);
+  border-radius: var(--tm-field-radius);
+  height: 204px;
+  overflow-y: auto;
+}
+.tm-folder-picker [role="listbox"] {
+  background: var(--tm-elev);
+  border-radius: var(--tm-field-radius);
+  margin-inline: var(--tm-space-1);
+}
+@container dialog-viewport (height >= 742px) {
+  .tm-project-dialog .tm-project-form {
+    padding-top: var(--tm-space-3);
+    gap: 0;
+  }
+  .tm-project-dialog .tm-project-form .tm-folder-picker {
+    height: 226px;
+    margin-block: var(--tm-space-3);
+  }
+  .tm-project-dialog .tm-project-form :is(.tm-path-field, .tm-path-field + .tm-field) {
+    gap: 5px;
+  }
+  .tm-project-dialog .tm-project-form .tm-path-field {
+    line-height: 1.4;
+    height: calc(var(--tm-field-h) + 2lh + 10px + var(--tm-space-3));
+  }
+  .tm-project-dialog .tm-project-form .tm-field-label {
+    font-size: var(--tm-fs-sm);
+  }
+  .tm-project-dialog .tm-project-form [role="listbox"] {
+    margin-inline: 6px;
+  }
+  .tm-project-dialog .tm-project-form [role="option"] {
+    height: var(--tm-field-h);
+  }
+  .tm-project-dialog .tm-project-form .tm-folder-status {
+    min-height: 32px;
+  }
+}
+.tm-folder-picker:has(> button) {
+  display: grid;
+  place-items: center;
+}
+.tm-project-dialog .tm-path-field {
+  height: calc(var(--tm-field-h) + 22px + var(--tm-validation-height));
+}
+.tm-path-field > :is(.tm-field-hint, .tm-field-error) {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }

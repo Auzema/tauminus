@@ -26,13 +26,15 @@ export function HerdrAttachDialog({
 }) {
   return (
     <Dialog
-      size="sm"
+      size="confirmation"
       title={`Attach Herdr terminal ${session.name}?`}
       description={`${session.id} on ${host}, ${sessionDetail(session)}.`}
       onClose={onClose}
       footer={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
           <Button variant="primary" onClick={onAttach}>
             Attach
           </Button>

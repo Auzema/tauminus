@@ -8,7 +8,7 @@ import { composing } from "./focus.ts";
 import { clampAxis } from "./position.ts";
 
 /** Delay before a tooltip shows on pointer hover. Keyboard focus shows it at once. */
-export const TOOLTIP_DELAY_MS = 350;
+export const TOOLTIP_DELAY_MS = 800;
 
 /** Grace period for the pointer to travel from the control onto the tooltip (WCAG 1.4.13, hoverable). */
 export const TOOLTIP_LEAVE_MS = 150;
@@ -16,7 +16,7 @@ export const TOOLTIP_LEAVE_MS = 150;
 interface Tip {
   text: string;
   kbd: string | undefined;
-  preferAbove: boolean;
+  side: string | undefined;
   /** The anchor's box, read when the tooltip was scheduled. */
   left: number;
   right: number;
@@ -62,15 +62,17 @@ function target(node: EventTarget | null): HTMLElement | null {
   if (!(node instanceof Element)) return null;
   // Hovering a choice's label text counts as hovering its control.
   const el =
-    node.closest<HTMLElement>("[data-tip], button[aria-label], [data-reason]") ??
+    node.closest<HTMLElement>("[data-tip], button[aria-label], [data-reason], [data-reason-tip]") ??
     node.closest("label")?.querySelector<HTMLElement>("[data-reason]") ??
     null;
   if (!el) return null;
-  // Menus and listboxes print a reason beside the item; no second copy. A
-  // menu's note is one line, so it shows the whole reason it may cut short.
-  if (el.closest('[role="menu"],[role="listbox"]') && !el.matches(".tm-menu-note > [data-tip]"))
+  // Inline reasons already explain the item. Compact menus delegate to the row.
+  if (
+    el.closest('[role="menu"],[role="listbox"]') &&
+    !el.matches(".tm-menu-note > [data-tip], [data-reason-tip]")
+  )
     return null;
-  if (el.dataset["tip"]) return el;
+  if (el.dataset["tip"] || el.hasAttribute("data-reason-tip")) return el;
   // A control with visible text names itself; it gets a tooltip only for its reason.
   const text = (el.querySelector(".tm-btn-text") ?? el).textContent?.trim() ?? "";
   if (text !== "" && !(unavailable(el) && el.dataset["reason"])) return null;
@@ -95,6 +97,7 @@ export function TooltipLayer() {
     let armed = false;
     // True while a tooltip is on screen: Escape then belongs to the tooltip.
     let visible = false;
+    let owner: HTMLElement | undefined;
     // Only explicit help buttons keep their explanation open after activation.
     let pinned: HTMLElement | null = null;
     let focusedHelp: { anchor: HTMLElement; update: () => void } | undefined;
@@ -106,27 +109,38 @@ export function TooltipLayer() {
       pinned = null;
       armed = false;
       visible = false;
+      owner = undefined;
       clearTimeout(timer);
       clearTimeout(leave);
       setTip(null);
     };
     const show = (el: HTMLElement, delay: number) => {
+      if (armed && owner !== el) hide();
+      owner = el;
       clearTimeout(timer);
       clearTimeout(leave);
       armed = true;
+      const reason = el.hasAttribute("data-reason-tip");
       const update = () => {
+        // A compact action can change availability without another focus or hover event.
+        if (reason && !(unavailable(el) && el.dataset["reason"])) {
+          visible = false;
+          setTip(null);
+          return;
+        }
         const text = tooltipText(el);
         if (text === null) {
           hide();
           return;
         }
         // A stacked group can keep the tooltip clear of all its buttons.
-        const r = (el.closest("[data-tip-bounds]") ?? el).getBoundingClientRect();
+        const anchor = el.closest<HTMLElement>("[data-tip-side]");
+        const r = (el.closest("[data-tip-bounds]") ?? anchor ?? el).getBoundingClientRect();
         visible = true;
         setTip({
           text,
           kbd: el.dataset["kbd"],
-          preferAbove: el.dataset["tipSide"] === "top",
+          side: anchor?.dataset["tipSide"],
           left: r.left,
           right: r.right,
           top: r.top,
@@ -136,18 +150,32 @@ export function TooltipLayer() {
       const open = () => {
         changes?.disconnect();
         focusedHelp = undefined;
-        if (!el.isConnected) {
+        if (!el.isConnected || target(el) !== el) {
           hide();
           return;
         }
         update();
-        if (!el.hasAttribute("data-tip-toggle")) return;
-        if (el.matches(":focus-visible")) focusedHelp = { anchor: el, update };
+        if (el.matches(":focus-visible:is([data-tip-toggle], [data-reason-tip])")) {
+          focusedHelp = { anchor: el, update };
+        }
         changes = new MutationObserver((records) => {
-          if (!el.isConnected || !el.dataset["tip"]) hide();
-          else if (records.some((record) => record.type === "attributes")) update();
+          if (!el.isConnected) hide();
+          else if (records.some((record) => record.type === "attributes")) {
+            if (target(el) === el) update();
+            else hide();
+          }
         });
-        changes.observe(el, { attributes: true, attributeFilter: ["data-tip"] });
+        changes.observe(el, {
+          attributeFilter: [
+            "data-reason",
+            "data-reason-tip",
+            "aria-disabled",
+            "disabled",
+            "data-tip",
+            "data-kbd",
+            "aria-label",
+          ],
+        });
         // A refresh may replace the trigger or its container. Observe direct
         // children only, so output in an unrelated terminal is ignored.
         for (let parent = el.parentElement; parent; parent = parent.parentElement) {
@@ -172,6 +200,9 @@ export function TooltipLayer() {
         clearTimeout(leave);
         leave = setTimeout(hide, TOOLTIP_LEAVE_MS);
       }
+    };
+    const exit = (e: PointerEvent) => {
+      if (!e.relatedTarget && !pinned && !focusedHelp && e.pointerType !== "touch") hide();
     };
     const move = (e: PointerEvent) => {
       if (!focusedHelp || pinned || e.pointerType === "touch" || !(e.target instanceof Node))
@@ -209,6 +240,7 @@ export function TooltipLayer() {
       hide();
     };
     document.addEventListener("pointerover", over);
+    document.addEventListener("pointerout", exit);
     document.addEventListener("pointermove", move);
     document.addEventListener("focusin", focus);
     document.addEventListener("focusout", hide);
@@ -223,7 +255,7 @@ export function TooltipLayer() {
       const { anchor, update } = focusedHelp;
       const pane = event.target instanceof Element ? event.target : null;
       if (pane && !pane.contains(anchor)) return;
-      // Tab can focus the button before its pane scrolls it into view.
+      // Keyboard focus can arrive before the pane scrolls the control into view.
       const rect = anchor.getBoundingClientRect();
       const clip = pane?.getBoundingClientRect();
       if (
@@ -244,6 +276,7 @@ export function TooltipLayer() {
       clearTimeout(timer);
       clearTimeout(leave);
       document.removeEventListener("pointerover", over);
+      document.removeEventListener("pointerout", exit);
       document.removeEventListener("pointermove", move);
       document.removeEventListener("focusin", focus);
       document.removeEventListener("focusout", hide);
@@ -261,18 +294,23 @@ export function TooltipLayer() {
     if (!tip || !el) return;
     const w = el.offsetWidth;
     const h = el.offsetHeight;
+    if (tip.side === "right" && tip.right + 6 + w <= window.innerWidth - 8) {
+      el.style.left = `${tip.right + 6}px`;
+      el.style.top = `${clampAxis((tip.top + tip.bottom - h) / 2, h, window.innerHeight)}px`;
+      return;
+    }
     const above = tip.top - 6 - h;
     const below = tip.bottom + 6;
-    const useAbove = above >= 8 && (tip.preferAbove || below + h + 8 > window.innerHeight);
+    const useAbove = above >= 8 && (tip.side === "top" || below + h + 8 > window.innerHeight);
     el.style.left = `${clampAxis((tip.left + tip.right) / 2 - w / 2, w, window.innerWidth)}px`;
     el.style.top = `${clampAxis(useAbove ? above : below, h, window.innerHeight)}px`;
   }, [tip]);
 
   if (!tip) return null;
   return createPortal(
-    <div ref={box} className="tm-tooltip" role="tooltip">
+    <div ref={box} className="tm-tooltip" data-side={tip.side} role="tooltip">
       {tip.text}
-      {tip.kbd ? <kbd>{tip.kbd}</kbd> : null}
+      {tip.kbd ? <kbd className="tm-keycap">{tip.kbd}</kbd> : null}
     </div>,
     document.body,
   );

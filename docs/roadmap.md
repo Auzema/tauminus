@@ -26,8 +26,7 @@ verification across platforms. The post-release issues are listed in
 - Plan, decisions log D1 to D61, target architecture and coverage: [plan/epic.md](plan/epic.md).
 - Plan ids (`M3-06`) mapped to issue numbers: [plan/issues.md](plan/issues.md).
 - Requirement ids: [plan/requirements.md](plan/requirements.md).
-- Look and behaviour of every screen: the UI reference,
-  [nghiadaulau/remote-workbench](https://github.com/nghiadaulau/remote-workbench).
+- [Desktop design standard and migration authority](design.md).
 - The EPIC closes when the 12 conditions of [plan/epic.md section 1.5](plan/epic.md#15-definition-of-done)
   hold on Linux, macOS and Windows in CI. Each milestone has its own exit
   criteria and demo test in section 4 of the same file.

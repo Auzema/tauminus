@@ -17,10 +17,13 @@ for (const width of [200, 248, 360]) {
     );
     const panel = page.getByRole("region", { name: "Project Inspector" });
     await Promise.all(
-      ["Files", "Changes", "Ports"].map((name) =>
-        expect(panel.getByRole("tab", { name, exact: true })).toHaveCSS("border-radius", "6px"),
+      ["Files", "Ports"].map((name) =>
+        expect(panel.getByRole("tab", { name, exact: true })).toHaveCSS("border-radius", "7px"),
       ),
     );
+    // The default Home project has no repository.
+    await expect(panel.getByRole("tab", { name: "Changes" })).toHaveCount(0);
+    await panel.getByRole("button", { name: "Filter files" }).tap();
     const filter = panel.getByRole("textbox", { name: /Filter files/ });
     expect((await filter.boundingBox())?.width).toBeGreaterThanOrEqual(80);
     await filter.tap();
@@ -29,16 +32,19 @@ for (const width of [200, 248, 360]) {
     await expect(filter).toHaveValue("notes.txt");
 
     const actions = panel.getByRole("toolbar", { name: "File tree actions" });
+    expect(await actions.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+      true,
+    );
     await actions.getByRole("button", { name: "Refresh" }).tap();
     await expect(panel.getByText(/Listed just now/)).toBeVisible();
     await actions.getByRole("button", { name: "Collapse all folders" }).tap();
-    await actions.getByRole("button", { name: "Show hidden files" }).tap();
-    await expect(actions.getByRole("button", { name: "Hide hidden files" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
     await actions.getByRole("button", { name: "Project folder actions" }).tap();
+    await page.getByRole("menuitem", { name: "Show hidden files" }).tap();
+    await actions.getByRole("button", { name: "Project folder actions" }).tap();
+    await expect(page.getByRole("menuitem", { name: "Hide hidden files" })).toBeVisible();
     await expect(page.getByRole("menu", { name: "Project folder actions" })).toBeVisible();
+    const locate = page.getByRole("menuitem", { name: "Locate opened file" });
+    await expect(locate.getByText("No file is open")).toBeVisible();
   });
 }
 
@@ -50,7 +56,15 @@ test("returns focus to the keyboard opener after dismissing the Files inspector 
   const opener = page.getByRole("button", { name: "Show Inspector" });
   await opener.press("Enter");
   const sheet = page.getByRole("dialog", { name: "Inspector" });
+  const filterButton = sheet.getByRole("button", { name: "Filter files" });
+  await filterButton.click();
   await sheet.getByRole("textbox", { name: /Filter files/ }).press("Escape");
+  await expect(filterButton).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveText("Filter files");
+  await filterButton.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+  await filterButton.press("Escape");
   await expect(sheet).toHaveCount(0);
   // A pending terminal focus request can still run after the sheet unmounts.
   await page.evaluate(

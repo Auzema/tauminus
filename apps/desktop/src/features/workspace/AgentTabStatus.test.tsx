@@ -83,6 +83,7 @@ it("keeps tab and list on the same evidence while typing an answer and requestin
     const more = page.getByRole("tablist").getByRole("button", { name: /^More actions/ });
     const cancel = page.getByRole("menuitem", { name: "Cancel Agent Task" });
     await more.click();
+    await page.getByRole("menuitem", { name: "Agent", exact: true }).click();
     await expect.element(cancel).not.toHaveAttribute("aria-disabled", "true");
     fakeAgents.report(key, { activity: "idle", inputKind: null, result: "failed" });
     await checkMarks("Failed");
@@ -96,9 +97,10 @@ it("keeps tab and list on the same evidence while typing an answer and requestin
     expect(count()).toBe(1);
     await checkMarks("Cancelling…");
     await more.click();
+    await page.getByRole("menuitem", { name: "Agent", exact: true }).click();
     await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
     expect(cancel.element().textContent).toContain("Waiting for confirmation");
-    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard("{Escape}{Escape}");
     expect(fakeAgents.rows()[0]).toMatchObject({ activity: "needsInput", result: null });
 
     await page.getByRole("button", { name: "1 needs input", exact: true }).click();
@@ -112,9 +114,10 @@ it("keeps tab and list on the same evidence while typing an answer and requestin
     expect(count()).toBe(0);
     const checkDisabled = async (reason: string) => {
       await more.click();
+      await page.getByRole("menuitem", { name: "Agent", exact: true }).click();
       await expect.element(cancel).toHaveAttribute("aria-disabled", "true");
       expect(cancel.element().textContent).toContain(reason);
-      await userEvent.keyboard("{Escape}");
+      await userEvent.keyboard("{Escape}{Escape}");
     };
     fakeAgents.report(key, { activity: "idle", result: "completed" });
     await checkDisabled("Nothing to cancel: Completed");

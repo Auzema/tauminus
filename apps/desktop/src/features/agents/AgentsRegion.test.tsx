@@ -67,13 +67,12 @@ const follows = (a: Element, b: Element) =>
   (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
 function visibleGroups(list: Element) {
-  return Array.from(list.querySelectorAll("h3"), (heading) => ({
-    heading: heading.textContent,
-    rows: Array.from(
-      heading.closest("section")!.querySelectorAll("li button[data-flyout-row]"),
-      (row) => row.getAttribute("aria-label")?.split(". ")[0],
-    ),
-  }));
+  const groups: { heading: string | null; rows: string[] }[] = [];
+  for (const item of list.querySelectorAll("h3, li button[data-flyout-row]")) {
+    if (item.matches("h3")) groups.push({ heading: item.textContent, rows: [] });
+    else groups.at(-1)!.rows.push(item.getAttribute("aria-label")!.split(". ")[0]!);
+  }
+  return groups;
 }
 
 /** A client whose `list` rejects, so the region shows its load error. */
@@ -91,6 +90,36 @@ class PendingAgents extends FakeAgents {
 }
 
 describe("AgentsRegion", () => {
+  it("keeps the monospace header above an independently scrolling list", async () => {
+    const { app, agents } = await setup();
+    agents.trackHooks(null);
+    await agents.start({
+      hostId: null,
+      cli: "claude",
+      args: [],
+      projectId: null,
+      folder: null,
+      executable: null,
+    });
+    await render(
+      <div style={{ width: 184, height: 68, display: "flex", flexDirection: "column" }}>
+        <AgentsRegion store={app.agentSessions!} shell={app} />
+      </div>,
+    );
+    const heading = region().getByRole("heading", { level: 2 }).element();
+    const top = heading.getBoundingClientRect().top;
+    expect(
+      getComputedStyle(region().getByText("Agents", { exact: true }).element()).fontFamily,
+    ).toContain("Mono");
+    const row = region().getByRole("listitem");
+    await expect.element(row).toBeInTheDocument();
+    row.element().scrollIntoView({ block: "end" });
+    expect(row.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      region().element().getBoundingClientRect().bottom,
+    );
+    expect(heading.getBoundingClientRect().top).toBe(top);
+  });
+
   it("renders the non-empty groups in order and hides the empty ones", async () => {
     const { app, agents } = await setup();
     agents.trackHooks(null);
@@ -113,13 +142,47 @@ describe("AgentsRegion", () => {
     agents.report(a, { activity: "needsInput", inputKind: "permission" });
     await show(app);
     const heading = region().getByRole("heading", { level: 2 });
-    await expect.element(heading.getByRole("button", { name: "Agents" })).toBeVisible();
-    await expect.element(heading.getByRole("img", { name: "1 needs input" })).toBeVisible();
+    const disclosure = heading.getByRole("button", { name: "Agents" });
+    const badge = heading.getByRole("img", { name: "1 needs input" });
+    await expect.element(disclosure).toBeVisible();
+    await expect.element(disclosure).toHaveAccessibleDescription(/1 needs input/u);
+    await userEvent.hover(region().getByRole("heading", { name: "Need attention (1)" }));
+    expect(getComputedStyle(badge.element()).opacity).toBe("0");
+    disclosure.element().focus();
+    expect(getComputedStyle(badge.element()).opacity).toBe("1");
+    disclosure.element().blur();
+    await userEvent.hover(disclosure);
+    await expect.element(badge).toBeVisible();
+    expect(getComputedStyle(badge.element()).opacity).toBe("1");
+    await disclosure.click();
+    await expect.element(disclosure).toHaveAttribute("aria-expanded", "false");
+    await userEvent.unhover(disclosure);
+    disclosure.element().blur();
+    expect(getComputedStyle(badge.element()).opacity).toBe("1");
+    await disclosure.click();
     const groups = region()
       .getByRole("heading", { level: 3 })
       .elements()
       .map((el) => el.textContent);
     expect(groups).toEqual(["Need attention (1)", "In progress (1)"]);
+    const toggle = region().getByRole("button", { name: "Group agents by host" });
+    const sessions = Array.from(region().element().querySelectorAll("[data-flyout-row]"));
+    await toggle.click();
+    await expect
+      .element(region().getByRole("heading", { name: "This computer (2)" }))
+      .toBeVisible();
+    const group = region().getByRole("region", { name: "This computer (2)" }).element();
+    const members = group.querySelector("ul")!.getAttribute("aria-owns")!.split(" ");
+    expect(members).toHaveLength(2);
+    for (const session of sessions) {
+      expect(session.isConnected).toBe(true);
+      expect(members).toContain(session.closest("li")!.id);
+    }
+    await userEvent.keyboard("{Enter}");
+    await expect.element(toggle).toBeVisible();
+    await expect
+      .element(region().getByRole("heading", { name: "Need attention (1)" }))
+      .toBeVisible();
   });
 
   it("keeps the desktop group and row order on the phone and shows the status word for both pointers", async () => {
@@ -466,15 +529,25 @@ describe("AgentsRegion", () => {
     agents.report(b, { activity: "needsInput", inputKind: "permission" });
     agents.report(c, { activity: "idle", result: "failed" });
     await show(app);
+    const row = region().getByRole("listitem").first().element();
+    expect(row.getBoundingClientRect().height).toBe(42);
     const shapes = ["Working", "Needs input: permission", "Failed"].map(
       (name) => svgOf(name)?.outerHTML,
     );
     expect(new Set(shapes).size).toBe(3);
-    expect(svgOf("Needs input: permission")?.getAttribute("class")).toContain(
-      "text-status-attention",
-    );
-    expect(svgOf("Failed")?.getAttribute("class")).toContain("text-danger");
-    expect(svgOf("Working")?.getAttribute("class")).toContain("text-muted");
+    for (const [name, heading] of [
+      ["Needs input: permission", "Need attention"],
+      ["Failed", "Need attention"],
+      ["Working", "In progress"],
+    ] as const) {
+      const header = region()
+        .getByRole("heading", { name: new RegExp(heading, "u") })
+        .element();
+      expect(header.getBoundingClientRect().height).toBe(24);
+      expect(getComputedStyle(svgOf(name)!).color).toBe(getComputedStyle(header).color);
+    }
+    expect(svgOf("Working")?.classList.contains("tm-spinner-arc")).toBe(true);
+    expect(svgOf("Needs input: permission")?.getAttribute("fill")).toBe("currentColor");
   });
 
   it("shows the session name as the main line and names the input kind in the status mark", async () => {

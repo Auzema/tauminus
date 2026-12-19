@@ -19,11 +19,16 @@
   --tm-rail: oklch(0.965 0.004 250);
   --tm-pane: oklch(1 0 0);
   --tm-elev: oklch(1 0 0);
-  --tm-select: oklch(0.92 0.02 250);
+  --tm-dialog-surface: oklch(0.9688 0.0006 250);
+  --tm-select: oklch(0.94 0.0168 255);
+  --tm-select-text: oklch(0.4328 0.11 254.84);
+  --tm-tab-active: var(--tm-pane);
+  --tm-inspector-active: var(--tm-select);
+  --tm-field-selection: color-mix(in oklab, var(--tm-accent) 28%, var(--tm-field-bg));
   --tm-text: oklch(0.22 0.015 250);
   --tm-text2: oklch(0.34 0.015 250);
   --tm-muted: oklch(0.45 0.015 250);
-  --tm-dim: oklch(0.55 0.015 250);
+  --tm-dim: oklch(0.485 0.015 250);
   --tm-accent: oklch(0.5 0.14 255);
   --tm-green: oklch(0.5 0.12 150);
   --tm-amber: oklch(0.55 0.12 65);
@@ -34,6 +39,8 @@
   --tm-share-line: oklch(0.8 0.06 185);
   --tm-primary: oklch(0.52 0.17 258);
   --tm-on-primary: oklch(0.99 0 0);
+  --tm-check-fill: var(--tm-primary);
+  --tm-check-mark: var(--tm-on-primary);
   --tm-danger-bg: oklch(0.96 0.02 20);
   --tm-danger: oklch(0.55 0.19 25);
   --tm-on-danger: oklch(0.99 0 0);
@@ -73,8 +80,9 @@
   --tm-git-new: oklch(0.525 0.13 40);
   --tm-status-attention: oklch(0.515 0.12 65);
   --tm-status-progress: oklch(0.5 0.14 255);
-  --tm-status-completed: oklch(0.5 0.09 190);
+  --tm-status-completed: var(--tm-green);
   --tm-status-idle: oklch(0.51 0.015 250);
+  --tm-status-unknown: oklch(0.48 0.15 300);
   /* Vendor marks drawn in one color (design/brand.ts): the brand hex. */
   --tm-mark-ubuntu: #e95420;
   --tm-mark-debian: #a81d33;
@@ -94,7 +102,7 @@
   --tm-scroll-hover: oklch(0.3 0.02 250 / 0.34);
   --tm-elev-1: 0 1px 2px oklch(0.3 0.02 250 / 0.08);
   --tm-elev-2: 0 8px 24px oklch(0.3 0.02 250 / 0.12);
-  --tm-elev-3: 0 16px 48px oklch(0.3 0.02 250 / 0.18);
+  --tm-elev-3: 0 6px 18px oklch(0.3 0.02 250 / 0.1);
   --tm-red-soft: oklch(0.96 0.02 20);
   --tm-on-accent: oklch(0.99 0 0);
   --tm-prod-fill: oklch(0.5 0.17 25);
@@ -139,11 +147,16 @@
     --tm-rail: oklch(0.165 0 0);
     --tm-pane: oklch(0.18 0 0);
     --tm-elev: oklch(0.225 0 0);
+    --tm-dialog-surface: oklch(0.24615 0 0);
     --tm-select: oklch(0.255 0 0);
+    --tm-select-text: var(--tm-text);
+    --tm-tab-active: color-mix(in oklab, var(--tm-text) 4%, var(--tm-pane));
+    --tm-inspector-active: var(--tm-tab-active);
+    --tm-field-selection: color-mix(in oklab, var(--tm-text) 28%, var(--tm-field-bg));
     --tm-text: oklch(0.93 0 0);
     --tm-text2: oklch(0.82 0 0);
     --tm-muted: oklch(0.7 0 0);
-    --tm-dim: oklch(0.58 0 0);
+    --tm-dim: oklch(0.68 0 0);
     --tm-accent: oklch(0.77 0.07 250);
     --tm-green: oklch(0.8 0.07 150);
     --tm-amber: oklch(0.82 0.09 80);
@@ -154,6 +167,8 @@
     --tm-share-line: oklch(0.45 0.07 185);
     --tm-primary: oklch(0.56 0.15 258);
     --tm-on-primary: oklch(0.99 0 0);
+    --tm-check-fill: var(--tm-text);
+    --tm-check-mark: var(--tm-bg);
     --tm-danger-bg: oklch(0.3 0.04 15);
     --tm-danger: oklch(0.56 0.17 25);
     --tm-on-danger: oklch(0.99 0 0);
@@ -193,8 +208,9 @@
     --tm-git-new: oklch(0.72 0.11 40);
     --tm-status-attention: oklch(0.82 0.09 80);
     --tm-status-progress: oklch(0.77 0.07 250);
-    --tm-status-completed: oklch(0.8 0.08 190);
+    --tm-status-completed: var(--tm-green);
     --tm-status-idle: oklch(0.685 0 0);
+    --tm-status-unknown: oklch(0.78 0.08 300);
     /* Vendor marks: a brand hex too dark to read here takes the text color. */
     --tm-mark-ubuntu: #e95420;
     --tm-mark-debian: currentColor;
@@ -214,7 +230,7 @@
     --tm-scroll-hover: oklch(1 0 0 / 0.3);
     --tm-elev-1: 0 1px 2px oklch(0 0 0 / 0.3);
     --tm-elev-2: 0 8px 24px oklch(0 0 0 / 0.35);
-    --tm-elev-3: 0 16px 48px oklch(0 0 0 / 0.45);
+    --tm-elev-3: 0 6px 18px oklch(0 0 0 / 0.25);
     --tm-red-soft: oklch(0.3 0.04 15);
     --tm-on-accent: oklch(0.2 0.02 270);
     --tm-prod-fill: oklch(0.5 0.17 25);
@@ -258,11 +274,16 @@
   --tm-rail: oklch(0.165 0 0);
   --tm-pane: oklch(0.18 0 0);
   --tm-elev: oklch(0.225 0 0);
+  --tm-dialog-surface: oklch(0.24615 0 0);
   --tm-select: oklch(0.255 0 0);
+  --tm-select-text: var(--tm-text);
+  --tm-tab-active: color-mix(in oklab, var(--tm-text) 4%, var(--tm-pane));
+  --tm-inspector-active: var(--tm-tab-active);
+  --tm-field-selection: color-mix(in oklab, var(--tm-text) 28%, var(--tm-field-bg));
   --tm-text: oklch(0.93 0 0);
   --tm-text2: oklch(0.82 0 0);
   --tm-muted: oklch(0.7 0 0);
-  --tm-dim: oklch(0.58 0 0);
+  --tm-dim: oklch(0.68 0 0);
   --tm-accent: oklch(0.77 0.07 250);
   --tm-green: oklch(0.8 0.07 150);
   --tm-amber: oklch(0.82 0.09 80);
@@ -273,6 +294,8 @@
   --tm-share-line: oklch(0.45 0.07 185);
   --tm-primary: oklch(0.56 0.15 258);
   --tm-on-primary: oklch(0.99 0 0);
+  --tm-check-fill: var(--tm-text);
+  --tm-check-mark: var(--tm-bg);
   --tm-danger-bg: oklch(0.3 0.04 15);
   --tm-danger: oklch(0.56 0.17 25);
   --tm-on-danger: oklch(0.99 0 0);
@@ -312,8 +335,9 @@
   --tm-git-new: oklch(0.72 0.11 40);
   --tm-status-attention: oklch(0.82 0.09 80);
   --tm-status-progress: oklch(0.77 0.07 250);
-  --tm-status-completed: oklch(0.8 0.08 190);
+  --tm-status-completed: var(--tm-green);
   --tm-status-idle: oklch(0.685 0 0);
+  --tm-status-unknown: oklch(0.78 0.08 300);
   /* Vendor marks: a brand hex too dark to read here takes the text color. */
   --tm-mark-ubuntu: #e95420;
   --tm-mark-debian: currentColor;
@@ -333,7 +357,7 @@
   --tm-scroll-hover: oklch(1 0 0 / 0.3);
   --tm-elev-1: 0 1px 2px oklch(0 0 0 / 0.3);
   --tm-elev-2: 0 8px 24px oklch(0 0 0 / 0.35);
-  --tm-elev-3: 0 16px 48px oklch(0 0 0 / 0.45);
+  --tm-elev-3: 0 6px 18px oklch(0 0 0 / 0.25);
   --tm-red-soft: oklch(0.3 0.04 15);
   --tm-on-accent: oklch(0.2 0.02 270);
   --tm-prod-fill: oklch(0.5 0.17 25);
@@ -376,11 +400,16 @@
   --tm-rail: oklch(0.965 0.004 250);
   --tm-pane: oklch(1 0 0);
   --tm-elev: oklch(1 0 0);
-  --tm-select: oklch(0.92 0.02 250);
+  --tm-dialog-surface: oklch(0.9688 0.0006 250);
+  --tm-select: oklch(0.94 0.0168 255);
+  --tm-select-text: oklch(0.4328 0.11 254.84);
+  --tm-tab-active: var(--tm-pane);
+  --tm-inspector-active: var(--tm-select);
+  --tm-field-selection: color-mix(in oklab, var(--tm-accent) 28%, var(--tm-field-bg));
   --tm-text: oklch(0.22 0.015 250);
   --tm-text2: oklch(0.34 0.015 250);
   --tm-muted: oklch(0.45 0.015 250);
-  --tm-dim: oklch(0.55 0.015 250);
+  --tm-dim: oklch(0.485 0.015 250);
   --tm-accent: oklch(0.5 0.14 255);
   --tm-green: oklch(0.5 0.12 150);
   --tm-amber: oklch(0.55 0.12 65);
@@ -391,6 +420,8 @@
   --tm-share-line: oklch(0.8 0.06 185);
   --tm-primary: oklch(0.52 0.17 258);
   --tm-on-primary: oklch(0.99 0 0);
+  --tm-check-fill: var(--tm-primary);
+  --tm-check-mark: var(--tm-on-primary);
   --tm-danger-bg: oklch(0.96 0.02 20);
   --tm-danger: oklch(0.55 0.19 25);
   --tm-on-danger: oklch(0.99 0 0);
@@ -430,8 +461,9 @@
   --tm-git-new: oklch(0.525 0.13 40);
   --tm-status-attention: oklch(0.515 0.12 65);
   --tm-status-progress: oklch(0.5 0.14 255);
-  --tm-status-completed: oklch(0.5 0.09 190);
+  --tm-status-completed: var(--tm-green);
   --tm-status-idle: oklch(0.51 0.015 250);
+  --tm-status-unknown: oklch(0.48 0.15 300);
   /* Vendor marks drawn in one color (design/brand.ts): the brand hex. */
   --tm-mark-ubuntu: #e95420;
   --tm-mark-debian: #a81d33;
@@ -451,7 +483,7 @@
   --tm-scroll-hover: oklch(0.3 0.02 250 / 0.34);
   --tm-elev-1: 0 1px 2px oklch(0.3 0.02 250 / 0.08);
   --tm-elev-2: 0 8px 24px oklch(0.3 0.02 250 / 0.12);
-  --tm-elev-3: 0 16px 48px oklch(0.3 0.02 250 / 0.18);
+  --tm-elev-3: 0 6px 18px oklch(0.3 0.02 250 / 0.1);
   --tm-red-soft: oklch(0.96 0.02 20);
   --tm-on-accent: oklch(0.99 0 0);
   --tm-prod-fill: oklch(0.5 0.17 25);
@@ -515,6 +547,19 @@
   --tm-radius: 6px;
   --tm-radius-lg: 8px;
   --tm-radius-xl: 12px;
+  --tm-row-radius: 5px;
+  --tm-popover-radius: 9px;
+  --tm-dialog-radius: 14px;
+  --tm-workspace-radius: 10px;
+  --tm-split-radius: 2px;
+  --tm-header-height: 32px;
+  --tm-badge-height: 18px;
+  --tm-space-1-5: 6px;
+  --tm-strip-height: calc(var(--tm-header-height) + var(--tm-space-1));
+  --tm-dialog-shadow: 0 14px 44px rgb(0 0 0 / 16%), 0 2px 8px rgb(0 0 0 / 6%);
+  --tm-dialog-blur: 2px;
+  --tm-form-action-gap: 7px;
+  --tm-form-action-tracking: -0.01em;
   --tm-space-1: 4px;
   --tm-space-2: 8px;
   --tm-space-3: 12px;
@@ -533,6 +578,14 @@
   --tm-touch-target: 40px;
   --tm-touch-field-text: 16px;
   --tm-ctl-h: 30px;
+  --tm-field-h: calc(var(--tm-ctl-h) + var(--tm-space-1));
+  --tm-field-radius: 7px;
+  --tm-theme-sample-light: oklch(1 0 0);
+  --tm-theme-sample-dark: oklch(0.25 0.01 250);
+  --tm-theme-sample-rail: oklch(0.88 0.015 250);
+  --tm-theme-sample-rail-dark: oklch(0.39 0.028 250);
+  --tm-field-padding: 11px;
+  --tm-field-bg: color-mix(in oklab, var(--tm-text) 6%, var(--tm-elev));
   --tm-ctl-h-sm: 24px;
   --tm-dur-fast: 120ms;
   --tm-dur: 180ms;
@@ -547,6 +600,12 @@
   --tm-tl-zoom: #28c840;
   --tm-tl-glyph: oklch(0.25 0.03 30 / 0.75);
   --tm-tl-ring: oklch(0 0 0 / 0.15);
+}
+
+@media (pointer: coarse) {
+  :root {
+    --tm-header-height: var(--tm-touch-target);
+  }
 }
 
 /* Settings > Appearance writes these attributes on the root element. */

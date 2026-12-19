@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Small pieces the Settings pages share, after the reference: a section
-// heading with its explanation in a tooltip, status pills, mono chips and a
+// heading with its explanation in a tooltip, mono chips and a
 // list of items with an icon each. Colours come from tokens.css only.
 
 import type { ReactNode } from "react";
@@ -45,25 +45,6 @@ export function SectionHead({
       </h3>
       {children ? <span className="tm-set-head-actions">{children}</span> : null}
     </div>
-  );
-}
-
-export type Tone = "ok" | "off" | "warn" | "bad" | "info";
-
-/** A short status word, tinted by what it means. */
-export function Pill({
-  tone,
-  tip,
-  children,
-}: {
-  tone: Tone;
-  tip?: string | undefined;
-  children: ReactNode;
-}) {
-  return (
-    <span className="tm-set-pill" data-tone={tone} data-tip={tip}>
-      {children}
-    </span>
   );
 }
 

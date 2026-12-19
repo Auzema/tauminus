@@ -192,6 +192,7 @@ it("keeps keyboard re-entry after filtering the last row out of a scrolled virtu
   row("src").focus();
   await userEvent.keyboard("{End}");
   await vi.waitFor(() => expect(document.activeElement).toBe(row("README")));
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.click();
   await userEvent.keyboard("{ArrowDown}");
@@ -220,6 +221,7 @@ it("focuses and opens a nested filter match after its folder was collapsed", asy
   await folder.click();
   await expect.element(folder).toHaveAttribute("aria-expanded", "false");
 
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("missing");
   await userEvent.keyboard("{ArrowDown}");
@@ -271,6 +273,7 @@ it("does no hidden Inspector I/O and uses keyboard, filter Escape, menus and rea
   expect(document.activeElement).toBe(row("src"));
   await userEvent.keyboard("{ArrowLeft}");
   expect(row("src").getAttribute("aria-expanded")).toBe("false");
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("a.txt");
   await expect.element(view.getByRole("treeitem", { name: /a.txt/ })).toBeVisible();
@@ -310,9 +313,11 @@ it("does no hidden Inspector I/O and uses keyboard, filter Escape, menus and rea
   await view.getByRole("button", { name: "Refresh", exact: true }).click();
   await vi.waitFor(() => expect(row("src").textContent).toContain("src"));
   // Collapse all folds the tree to its root row, as the reference does, and
-  // the same button then offers Expand all.
+  // the folder menu offers Expand all.
   await view.getByRole("button", { name: "Collapse all folders" }).click();
-  await expect.element(view.getByRole("button", { name: "Expand all folders" })).toBeVisible();
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await expect.element(view.getByRole("menuitem", { name: "Expand all" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
   expect(row("src")?.checkVisibility()).toBe(false);
   // The root alone opens with its folders closed, and a closed one counts its changes.
   document.querySelector<HTMLElement>(".inspector-root")?.click();
@@ -320,9 +325,27 @@ it("does no hidden Inspector I/O and uses keyboard, filter Escape, menus and rea
   await expect.element(view.getByLabelText("src, 3 changes inside")).toBeVisible();
   // Expand all opens the root and its top folders again.
   await view.getByRole("button", { name: "Collapse all folders" }).click();
-  await view.getByRole("button", { name: "Expand all folders" }).click();
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await view.getByRole("menuitem", { name: "Expand all" }).click();
   await vi.waitFor(() => expect(row("src")?.getAttribute("aria-expanded")).toBe("true"));
   await expect.element(view.getByRole("button", { name: "Collapse all folders" })).toBeVisible();
+});
+
+it("shows a continuation while more than 200 directories await expansion", async () => {
+  const f = await fixture();
+  await Promise.all(
+    Array.from({ length: 200 }, (_, i) => f.files.create("p", "dir" + String(i), "dir")),
+  );
+  await f.files.create("p", "src/nested", "dir");
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await vi.waitFor(() => expect(row("src")).not.toBeNull());
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await view.getByRole("menuitem", { name: "Expand all" }).click();
+  const more = view.getByRole("button", { name: "Continue expanding" });
+  await expect.element(more).toBeVisible();
+  await more.click();
+  await expect.element(more).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(row("src/nested")?.getAttribute("aria-expanded")).toBe("true"));
 });
 
 it.each([false, true])("keeps virtual file rows reachable with phone layout %s", async (phone) => {
@@ -424,6 +447,15 @@ it("disables remote OS Reveal and starts a new project with Files, not previous 
     "Reveal works on This computer only",
   );
   await userEvent.keyboard("{Escape}");
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await expect
+    .element(view.getByRole("menuitem", { name: "Open in VS Code" }))
+    .toHaveAccessibleDescription("Remote launch unavailable");
+  const editorAction = view.getByRole("menuitem", { name: "Open in VS Code" }).element();
+  expect(editorAction.getAttribute("aria-disabled")).toBe("true");
+  const mark = editorAction.querySelector<HTMLImageElement>('img[data-mark="Visual Studio Code"]')!;
+  await expect.poll(() => mark.naturalWidth).toBeGreaterThan(0);
+  await userEvent.keyboard("{Escape}");
   await view.getByRole("button", { name: "Refresh", exact: true }).click();
   await vi.waitFor(() => expect(f.client.status).toHaveBeenCalledOnce());
   await view.getByRole("tab", { name: "Changes" }).click();
@@ -507,11 +539,14 @@ it("keeps medium Inspector sheet open for filter Escape and closes it only once 
   );
   expect(f.client.list).not.toHaveBeenCalled();
   await view.getByRole("button", { name: "Show Inspector" }).click();
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("README");
   await userEvent.keyboard("{Escape}");
   await expect.element(filter).toHaveValue("");
   await expect.element(view.getByRole("dialog", { name: "Inspector", exact: true })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(view.getByRole("button", { name: "Filter files" })).toHaveFocus();
   await userEvent.keyboard("{Escape}");
   await expect
     .element(view.getByRole("dialog", { name: "Inspector", exact: true }))
@@ -808,7 +843,7 @@ it("opens Changes without a Files refresh and supports explicit refresh and Reve
   await vi.waitFor(() => expect(row("src/a.txt")).not.toBeNull());
 });
 
-it("opens Changes for a folder Git cannot verify and says why there, as the reference does", async () => {
+it("skips unverified Changes in the tab order and shows a retry in Files", async () => {
   const f = await fixture();
   const reason = "No Git repository could be verified for this folder. Files are still available.";
   vi.mocked(f.client.status).mockRejectedValue(new Error(reason));
@@ -823,14 +858,11 @@ it("opens Changes for a folder Git cannot verify and says why there, as the refe
     .element(view.getByRole("tab", { name: "Files", exact: true }))
     .toHaveAttribute("aria-selected", "true");
   const changes = view.getByRole("tab", { name: "Changes" });
-  expect(changes.element().hasAttribute("aria-disabled")).toBe(false);
-  // The arrows open each tab in turn, Changes included.
+  expect(changes.query()).toBeNull();
+  await expect.element(view.getByRole("alert")).toHaveTextContent(reason);
   view.getByRole("tab", { name: "Files", exact: true }).element().focus();
   await userEvent.keyboard("{ArrowRight}");
-  await expect.element(changes).toHaveFocus();
-  await expect.element(changes).toHaveAttribute("aria-selected", "true");
-  await expect.element(view.getByRole("alert")).toHaveTextContent(reason);
-  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(view.getByRole("tab", { name: "Ports" })).toHaveFocus();
   await expect
     .element(view.getByRole("tab", { name: "Ports", exact: true }))
     .toHaveAttribute("aria-selected", "true");
@@ -844,6 +876,7 @@ it("keeps the filter and the tree tools on one row in the default 248 px dock", 
     </div>,
   );
   await vi.waitFor(() => expect(row("src")).not.toBeNull());
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view
     .getByRole("textbox", { name: /^Filter files in / })
     .element()
@@ -906,8 +939,8 @@ it("heads Files with the filter, icon tools and the project folder as the first 
     ),
   );
   await expect
-    .element(tools.getByRole("button", { name: "Show hidden files" }))
-    .toHaveAttribute("aria-pressed", "false");
+    .element(tools.getByRole("button", { name: "Filter files" }))
+    .toHaveAttribute("aria-expanded", "false");
   // The root row names the folder and dims its path; its tooltip says where it is.
   const root = view
     .getByRole("tree", { name: "Files in Work" })
@@ -959,7 +992,7 @@ it("says Listing… while the first listing loads, then nothing", async () => {
 
 it("reads and copies the full folder path from the keyboard", async () => {
   const f = await fixture();
-  const path = String.raw`C:\Users\vinh\worktrees\customer-portal-billing-migration\release-candidate`;
+  const path = String.raw`C:\Users\vinh\worktrees\customer portal billing migration\release-candidate`;
   const view = await render(
     <div style={{ height: 600, width: 247 }}>
       <Inspector {...f} project={{ ...project, path }} visible />
@@ -970,8 +1003,11 @@ it("reads and copies the full folder path from the keyboard", async () => {
   trigger.element().focus();
   await userEvent.keyboard("{Enter}");
   const menu = view.getByRole("menu", { name: "Project folder actions" });
-  await expect.element(menu).toHaveAccessibleDescription(`This computer ${path}`);
-  await expect.element(menu.getByText(path, { exact: true })).toBeVisible();
+  await expect.element(view.getByRole("tree").getByText(path, { exact: true })).toBeVisible();
+  expect(menu.getByText(path, { exact: true }).query()).toBeNull();
+  await expect
+    .element(menu.getByRole("menuitem", { name: "Open in VS Code" }))
+    .toHaveAccessibleDescription("No launcher in this build");
   await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
   await userEvent.keyboard("{End}{Enter}");
   expect(f.writeText).toHaveBeenCalledWith(path);
@@ -1017,7 +1053,8 @@ it("shows the listing line only after Refresh", async () => {
   await expect.element(status).toHaveTextContent("Listing…");
   finish();
   await expect.element(status).toHaveTextContent("Listed just now, 2 visible");
-  await view.getByRole("button", { name: "Show hidden files" }).click();
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await view.getByRole("menuitem", { name: "Show hidden files" }).click();
   await expect.element(status).toHaveTextContent("Listed just now, 3 visible");
 });
 
@@ -1030,9 +1067,11 @@ it("toggles hidden files, filters, collapses and opens folder actions from the F
   );
   await vi.waitFor(() => expect(row("src")).not.toBeNull());
   expect(row(".hidden")).toBeNull();
-  await view.getByRole("button", { name: "Show hidden files" }).click();
-  const hide = view.getByRole("button", { name: "Hide hidden files" });
-  await expect.element(hide).toHaveAttribute("aria-pressed", "true");
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  await view.getByRole("menuitem", { name: "Show hidden files" }).click();
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  const hide = view.getByRole("menuitem", { name: "Hide hidden files" });
+  await expect.element(hide).toBeVisible();
   await vi.waitFor(() => expect(row(".hidden")).not.toBeNull());
   await hide.click();
   await vi.waitFor(() => expect(row(".hidden")).toBeNull());
@@ -1043,6 +1082,7 @@ it("toggles hidden files, filters, collapses and opens folder actions from the F
   await vi.waitFor(() => expect(row("src/a.txt")).toBeNull());
   expect(row("src").getAttribute("aria-expanded")).toBe("false");
 
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: "Filter files in Work", exact: true });
   await expect.element(filter).toHaveAttribute("placeholder", "Filter files");
   await filter.fill("READ");
@@ -1056,7 +1096,7 @@ it("toggles hidden files, filters, collapses and opens folder actions from the F
   await expect.element(menu.getByRole("menuitem", { name: "New file", exact: true })).toBeVisible();
 });
 
-it("says in Changes that a plain folder has no Git, as the reference does", async () => {
+it("hides Changes for a plain folder, while the phone can still open the explanation", async () => {
   const f = await fixture();
   f.gitStatus.mockRejectedValue(
     new SessionCommandError({
@@ -1071,7 +1111,8 @@ it("says in Changes that a plain folder has no Git, as the reference does", asyn
   );
   await vi.waitFor(() => expect(row("src")).not.toBeNull());
   expect(view.getByText("main", { exact: true }).query()).toBeNull();
-  await view.getByRole("tab", { name: "Changes" }).click();
+  expect(view.getByRole("tab", { name: "Changes" }).query()).toBeNull();
+  await view.rerender(<Inspector {...f} project={project} visible screenTab="changes" />);
   await expect.element(view.getByText("Not a Git repository")).toBeVisible();
   await expect
     .element(view.getByText(`${project.path} works as a plain folder. Files are in the Files tab.`))
@@ -1104,7 +1145,10 @@ it("opens Changes after a temporary repository check failure and reads Git again
   f.gitStatus.mockRejectedValueOnce(new Error("Temporarily offline"));
   const view = await render(<Inspector {...f} project={project} visible />);
   const changes = view.getByRole("tab", { name: "Changes" });
-  await vi.waitFor(() => expect(f.gitStatus).toHaveBeenCalled());
+  await expect.element(view.getByRole("alert")).toHaveTextContent("Temporarily offline");
+  expect(changes.query()).toBeNull();
+  await view.getByRole("button", { name: "Retry Git status" }).click();
+  await expect.element(changes).toBeVisible();
   view.getByRole("tab", { name: "Files" }).element().focus();
   await userEvent.keyboard("{ArrowRight}");
   await expect.element(changes).toHaveAttribute("aria-selected", "true");
@@ -1130,6 +1174,7 @@ it("tells the user when a filter only checked the first listed names", async () 
   );
   await vi.waitFor(() => expect(f.client.list).toHaveBeenCalledTimes(6));
   await vi.waitFor(() => expect(view.getByRole("tree").elements()).toHaveLength(1));
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("needle-big");
   await expect
@@ -1568,12 +1613,18 @@ it("keeps Changes open and says why after its refresh fails offline", async () =
   await view.getByRole("button", { name: "Refresh", exact: true }).click();
   const changes = view.getByRole("tab", { name: "Changes", exact: true });
   await changes.click();
+  const draft = view.getByRole("textbox", { name: "Commit message for main" });
+  await draft.fill("Local draft");
   f.gitStatus.mockRejectedValueOnce(new Error("Git needs an available connection."));
   await view.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect
     .element(view.getByRole("alert"))
     .toHaveTextContent("Git needs an available connection.");
   await expect.element(changes).toHaveAttribute("aria-selected", "true");
+  await expect.element(draft).toHaveValue("Local draft");
+  await expect.element(view.getByRole("button", { name: "Commit", exact: true })).toBeDisabled();
+  await view.getByRole("button", { name: "Retry Git status" }).click();
+  await expect.element(draft).toHaveValue("Local draft");
   await expect.element(changes).toHaveAttribute("tabindex", "0");
   expect(document.querySelectorAll('[role="tab"][tabindex="0"]')).toHaveLength(1);
   changes.element().focus();
@@ -1603,6 +1654,7 @@ it("Retry restores saved nested descendants after a denied startup listing while
   );
   await expect.element(view.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
   expect(row("src").getAttribute("aria-expanded")).toBe("false");
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("src");
   expect(row("src").getAttribute("aria-expanded")).toBe("false");
@@ -1889,6 +1941,7 @@ it("preserves verified filtered descendants across hiding a pending root revalid
   await userEvent.click(row("src/inner"));
   await vi.waitFor(() => expect(row("src/inner/needle.txt")).not.toBeNull());
   await view.getByRole("button", { name: "Collapse all folders", exact: true }).click();
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("needle");
   await vi.waitFor(() => expect(row("src/inner/needle.txt")).not.toBeNull());
@@ -1995,6 +2048,7 @@ it("keeps visible filter results and cached markers after an offline Refresh", a
   await userEvent.click(row("src/inner"));
   await vi.waitFor(() => expect(row("src/inner/needle.txt")).not.toBeNull());
   await userEvent.click(row("src"));
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("needle");
   await vi.waitFor(() => expect(row("src/inner/needle.txt")).not.toBeNull());
@@ -2031,6 +2085,7 @@ it("preserves a cached filter projection across Ports, offline Files activation,
   await userEvent.click(row("src/inner"));
   await vi.waitFor(() => expect(row("src/inner/needle.txt")).not.toBeNull());
   await userEvent.click(row("src"));
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("needle");
   await vi.waitFor(() => expect(row("src/inner/needle.txt")).not.toBeNull());
@@ -2131,6 +2186,7 @@ it("preserves all eligible offline cache while filters change during delayed con
   await userEvent.click(row("lib/inner"));
   await vi.waitFor(() => expect(row("lib/inner/needle-b.txt")).not.toBeNull());
   await view.getByRole("button", { name: "Collapse all folders", exact: true }).click();
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("needle");
   const disconnected = new SessionCommandError({ code: "connect_failed", message: "Disconnected" });
@@ -2195,6 +2251,7 @@ it("navigates filter-expanded ancestors without saving or relisting them", async
   );
   const view = await render(pane(f.store));
   await vi.waitFor(() => expect(row("src/inner/needle")).not.toBeNull());
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("needle");
   row("src/inner").focus();
@@ -2245,6 +2302,7 @@ it("expands and collapses a filtered ready empty folder after real row clicks", 
       <Inspector {...f} project={project} visible />
     </div>,
   );
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("empty");
   await vi.waitFor(() => expect(row("empty")).not.toBeNull());
@@ -2314,6 +2372,7 @@ it("restores a matching folder expanded without displaying unrelated or hidden c
     </div>
   );
   const view = await render(pane(f.store));
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   const filter = view.getByRole("textbox", { name: /^Filter files in / });
   await filter.fill("docs");
   await vi.waitFor(() => expect(row("docs")?.getAttribute("aria-expanded")).toBe("false"));
@@ -2350,6 +2409,7 @@ it("restores a matching folder expanded without displaying unrelated or hidden c
   await view.unmount();
   const restarted = await render(pane(new InspectorStore(f.client)));
   await vi.waitFor(() => expect(row("docs")?.getAttribute("aria-expanded")).toBe("true"));
+  await restarted.getByRole("button", { name: "Filter files", exact: true }).click();
   await restarted.getByRole("textbox", { name: /^Filter files in / }).fill("docs");
   expanded();
   await restarted.unmount();
@@ -2440,6 +2500,7 @@ it("renames with F2 and validates names next to the inline input", async () => {
   await expect.element(input).not.toBeInTheDocument();
   await view.getByRole("button", { name: "Project folder actions" }).click();
   await view.getByRole("menuitem", { name: "New file", exact: true }).click();
+  await view.getByRole("button", { name: "Filter files", exact: true }).click();
   await view.getByRole("textbox", { name: /^Filter files in / }).click();
   await expect.element(view.getByRole("textbox", { name: "New file" })).not.toBeInTheDocument();
 });
@@ -2459,7 +2520,8 @@ it.each([
     const view = await render(<Inspector {...f} project={project} visible />);
     await vi.waitFor(() => expect(row("src")).not.toBeNull());
     await userEvent.click(row("src"));
-    await view.getByRole("button", { name: "Show hidden files" }).click();
+    await view.getByRole("button", { name: "Project folder actions" }).click();
+    await view.getByRole("menuitem", { name: "Show hidden files" }).click();
     await vi.waitFor(() => expect(row("src/" + raw)).not.toBeNull());
     await userEvent.click(row(raw).querySelector("button")!);
     await view.getByRole("menuitem", { name: operation, exact: true }).click();
@@ -2600,6 +2662,7 @@ it.each(["copy", "rename"] as const)(
       .element(view.getByRole("menuitem", { name: /New folder/ }))
       .toHaveAttribute("aria-disabled", "true");
     await userEvent.keyboard("{Escape}");
+    await view.getByRole("button", { name: "Filter files", exact: true }).click();
     await view.getByRole("textbox", { name: /^Filter files in / }).fill("only-unrelated-paths");
     reject(new Error("Host refused operation."));
     await expect.element(view.getByRole("alert")).toHaveTextContent("Host refused operation.");
@@ -2892,8 +2955,10 @@ it("marks the open file, locates it and colours names by Git state", async () =>
     </div>,
   );
   await vi.waitFor(() => expect(row("src")).not.toBeNull());
-  const locate = view.getByRole("button", { name: "Locate opened file" });
+  await view.getByRole("button", { name: "Project folder actions" }).click();
+  const locate = view.getByRole("menuitem", { name: "Locate opened file" });
   await expect.element(locate).toHaveAccessibleDescription("No file is open");
+  await userEvent.keyboard("{Escape}");
   await view.getByRole("button", { name: "Refresh", exact: true }).click();
   await expect.element(view.getByLabelText("src, 3 changes inside")).toBeVisible();
   expect(row("src").querySelector(".inspector-name")?.classList.contains("vcs-modified")).toBe(
@@ -2910,6 +2975,7 @@ it("marks the open file, locates it and colours names by Git state", async () =>
     files: f.client,
     path: "src/a.txt",
   });
+  await view.getByRole("button", { name: "Project folder actions" }).click();
   await expect.element(locate).toBeEnabled();
   await locate.click();
   await vi.waitFor(() => expect(document.activeElement).toBe(row("src/a.txt")));
@@ -2946,4 +3012,109 @@ it("dims what Git ignores, with the folders below it, and asks once per listing"
   await vi.waitFor(() => expect(row("src/gen/out.js")).not.toBeNull());
   expect(row("src/gen/out.js").classList.contains("vcs-ignored")).toBe(true);
   expect(ignored.mock.calls.length).toBe(asked);
+});
+
+it("rechecks a plain folder when the project menu requests Changes after git init", async () => {
+  const f = await fixture();
+  const pending = deferred<never>();
+  f.gitStatus.mockReturnValueOnce(pending.promise);
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await vi.waitFor(() => expect(f.gitStatus).toHaveBeenCalledTimes(1));
+  pending.reject(new SessionCommandError({ code: "not_a_repository", message: "Plain folder" }));
+  await view.rerender(<Inspector {...f} project={project} visible />);
+  const changes = view.getByRole("tab", { name: "Changes" });
+  expect(changes.query()).toBeNull();
+  f.shell.inspectorRequests.show("p", "changes");
+  await expect.element(changes).toHaveAttribute("aria-selected", "true");
+});
+
+it("keeps focus on Ports when a delayed Git probe confirms a plain folder", async () => {
+  const f = await fixture();
+  const pending = deferred<never>();
+  f.gitStatus.mockReturnValueOnce(pending.promise);
+  const view = await render(<Inspector {...f} project={project} visible />);
+  view.getByRole("tab", { name: "Files" }).element().focus();
+  await userEvent.keyboard("{ArrowRight}");
+  const ports = view.getByRole("tab", { name: "Ports" });
+  await expect.element(ports).toHaveFocus();
+  pending.reject(new SessionCommandError({ code: "not_a_repository", message: "Plain folder" }));
+  await expect.element(ports).toHaveAttribute("aria-selected", "true");
+  await expect.element(ports).toHaveFocus();
+});
+
+it("defers a requested Changes view until verified, then refocuses Files on repository removal", async () => {
+  const f = await fixture();
+  const status = await f.git.status("p", "manual");
+  let finish!: (value: typeof status) => void;
+  const pending = {
+    promise: new Promise<typeof status>((resolve) => {
+      finish = resolve;
+    }),
+  };
+  f.gitStatus.mockReturnValueOnce(pending.promise);
+  f.shell.inspectorRequests.show("p", "changes");
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await expect
+    .element(view.getByRole("tab", { name: "Files" }))
+    .toHaveAttribute("aria-selected", "true");
+  const changes = view.getByRole("tab", { name: "Changes" });
+  expect(changes.query()).toBeNull();
+  finish(status);
+  await expect.element(changes).toHaveAttribute("aria-selected", "true");
+  f.gitStatus.mockRejectedValueOnce(
+    new SessionCommandError({ code: "not_a_repository", message: "No repository" }),
+  );
+  const refresh = view.getByRole("button", { name: "Refresh", exact: true });
+  refresh.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(changes).not.toBeInTheDocument();
+  await expect.element(view.getByRole("tab", { name: "Files" })).toHaveFocus();
+});
+
+it("ignores a late verified repository after switching to another project", async () => {
+  const f = await fixture();
+  const status = await f.git.status("p", "manual");
+  let finish!: (value: typeof status) => void;
+  f.gitStatus
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    )
+    .mockRejectedValueOnce(
+      new SessionCommandError({ code: "not_a_repository", message: "Plain folder" }),
+    );
+  f.shell.inspectorRequests.show("p", "changes");
+  const view = await render(<Inspector {...f} project={project} visible />);
+  await vi.waitFor(() => expect(f.gitStatus).toHaveBeenCalledTimes(2));
+  await view.rerender(
+    <Inspector {...f} project={{ ...project, id: "other", path: "/other" }} visible />,
+  );
+  await vi.waitFor(() => expect(f.gitStatus).toHaveBeenCalledTimes(3));
+  await act(async () => finish(status));
+  expect(view.getByRole("tab", { name: "Changes" }).query()).toBeNull();
+  await expect
+    .element(view.getByRole("tab", { name: "Files" }))
+    .toHaveAttribute("aria-selected", "true");
+});
+
+it("keeps commit edits when switching Inspector tabs or hiding the sidebar", async () => {
+  const f = await fixture();
+  f.shell.inspectorRequests.show("p", "changes");
+  const panel = (visible: boolean) => <Inspector {...f} project={project} visible={visible} />;
+  const view = await render(panel(true));
+  const message = view.getByRole("textbox", { name: /Commit message/u });
+  await message.fill("Do not lose this");
+  await view.getByRole("tab", { name: "Files", exact: true }).click();
+  await expect.element(message).not.toBeInTheDocument();
+  await view.getByRole("tab", { name: "Changes", exact: true }).click();
+  await expect.element(message).toHaveValue("Do not lose this");
+  await view.getByRole("tab", { name: "Ports", exact: true }).click();
+  await expect.element(message).not.toBeInTheDocument();
+  await view.getByRole("tab", { name: "Changes", exact: true }).click();
+  await expect.element(message).toHaveValue("Do not lose this");
+  await view.rerender(panel(false));
+  await expect.element(message).not.toBeInTheDocument();
+  await view.rerender(panel(true));
+  await expect.element(message).toHaveValue("Do not lose this");
 });

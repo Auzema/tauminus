@@ -465,33 +465,10 @@
 
   /* Title bar search: 28 px tall, 280 px wide, 12 px text, filled
      instead of outlined, as the reference has. */
-  .tm-btn.tm-palette-btn {
-    gap: 8px;
-    height: 28px;
-    min-width: 280px;
-    padding: 0 6px 0 10px;
-    border-color: transparent;
-    background: var(--tm-pane);
-    color: var(--tm-muted);
-    font-size: 12px;
-  }
   #pane-layout-menu {
     padding-inline: 7px;
     border-radius: var(--tm-radius-lg);
   }
-  .tm-btn.tm-palette-btn:hover {
-    border-color: transparent;
-    color: var(--tm-text);
-  }
-  .tm-btn.tm-palette-btn svg {
-    width: 14px;
-    height: 14px;
-  }
-  .tm-btn.tm-palette-btn kbd {
-    margin-left: auto;
-    font-size: 11px;
-  }
-
   /* The edges paint nothing at rest. Pointing at one, focusing it or
      dragging it shows a thin line where it is, so the user sees what moves. */
   .tm-sidebar-edge:focus-visible,
@@ -550,10 +527,10 @@
   .broadcast-live:has(~ .tm-terminal-view .tm-find) {
     padding-inline: 2px;
   }
-  .broadcast-live:has(~ .tm-terminal-view .tm-find) > span {
+  .broadcast-live:has(~ .tm-terminal-view .tm-find) > .tm-broadcast-label {
     @apply sr-only;
   }
-  .broadcast-live:has(~ .tm-terminal-view .tm-find) > svg {
+  .broadcast-live:has(~ .tm-terminal-view .tm-find) > .tm-broadcast-icon {
     display: block;
   }
 }
@@ -567,6 +544,7 @@
     margin: 0;
     padding: 0;
     height: 3px;
+    background: currentColor;
     overflow: hidden;
   }
   .broadcast-live svg {
@@ -579,12 +557,13 @@
   margin: 0;
   padding: 0;
   height: 3px;
+  background: currentColor;
   overflow: hidden;
 }
-.broadcast-live:has(~ .tm-terminal-view .tm-find[data-stripe]) > svg {
+.broadcast-live:has(~ .tm-terminal-view .tm-find[data-stripe]) > .tm-broadcast-icon {
   display: none;
 }
-.broadcast-live:has(~ .tm-terminal-view .tm-find[data-stripe]) > span {
+.broadcast-live:has(~ .tm-terminal-view .tm-find[data-stripe]) > .tm-broadcast-label {
   @apply sr-only;
 }
 
@@ -599,12 +578,6 @@
   .terminal-host,
   .pane-size {
     transition: none;
-  }
-}
-
-@media (width > 640px) and (height > 560px) {
-  .tm-dialog.command-palette {
-    max-height: min(520px, 76dvh);
   }
 }
 

@@ -52,6 +52,24 @@ async function open(log?: string[], initial?: string) {
 }
 
 describe("Select", () => {
+  it("shows decorative marks without changing option names or selection", async () => {
+    const screen = await render(
+      <Select
+        aria-label="Role"
+        value="editor"
+        options={OPTIONS.map((o) => ({ ...o, icon: <span>mark</span> }))}
+        onChange={vi.fn<(value: string) => void>()}
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "Role" });
+    expect(trigger.element().querySelector('[aria-hidden="true"]')?.textContent).toBe("mark");
+    await trigger.click();
+    const selected = screen.getByRole("option", { name: "Editor", exact: true });
+    expect(selected.element().getAttribute("aria-selected")).toBe("true");
+    expect(selected.element().querySelector(".tm-select-icon")?.textContent).toBe("mark");
+    await userEvent.keyboard("{Escape}");
+    expect(list()).toBeNull();
+  });
   it("is an app-drawn listbox with the roles and states a screen reader needs", async () => {
     const { trigger } = await open();
     const t = trigger.element();

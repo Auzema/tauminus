@@ -87,12 +87,12 @@
 [data-pane-id]:has([data-pane-controls] button) .tm-find {
   --tm-find-right: 64px;
 }
-/* A split's live Broadcast badge already leaves room for REC on its right.
+/* Both live and paused Broadcast leave room for REC on the right.
    Otherwise keep REC beside the pane buttons, even after Escape. */
 [data-pane-id]:has([data-pane-controls] button):has(.tm-find)
   > [data-block-obstacle]:not([data-pane-controls], .broadcast-live),
 [data-pane-id]:has([data-pane-controls] button) .tm-terminal-view:has(.tm-find) > [data-connecting],
-[data-pane-id]:has([data-pane-controls] button):not(:has(> .broadcast-live))
+[data-pane-id]:has([data-pane-controls] button):not([data-broadcast="true"])
   .tm-terminal-view
   > [data-recording] {
   right: 64px;

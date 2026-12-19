@@ -81,7 +81,7 @@ const findHere: MakeRunner = (reply) => {
   };
 };
 
-function setup(hosts = fakeHosts(), folders: string[] = []) {
+function setup(hosts = fakeHosts(), folders: string[] = [], renderer: "dom" | "auto" = "auto") {
   const projects = fakeProjects({
     home: "/home/me",
     folders: [{ host: null, path: "/home/me" }, ...folders.map((path) => ({ host: null, path }))],
@@ -89,6 +89,7 @@ function setup(hosts = fakeHosts(), folders: string[] = []) {
   const sessions = recording(fakeSessionsOver(projects));
   const app = new Workbench({
     sessions: sessions.client,
+    renderer,
     projects,
     hosts,
     vault: fakeVault(),
@@ -103,8 +104,8 @@ function setup(hosts = fakeHosts(), folders: string[] = []) {
 }
 
 /** The app with one terminal tab in Home, shown in a 1400 by 700 px window. */
-async function opened() {
-  const made = setup();
+async function opened(renderer: "dom" | "auto" = "auto") {
+  const made = setup(undefined, [], renderer);
   await made.app.projects.load();
   const home = made.app.projects.getSnapshot().projects.find((p) => p.id === "home");
   if (!home) throw new Error("no Home");
@@ -259,6 +260,22 @@ function checkOverlays(pane: Element, overlays: Element[]) {
 }
 
 describe("the look of a split", () => {
+  it("reveals the actions for keyboard focus inside the controls only", async () => {
+    const { app } = await opened();
+    await split(app, "row");
+    const [left, right] = paneIds(tab(app).root);
+    await userEvent.hover(section(left!));
+    const controls = section(right!).querySelector<HTMLElement>("[data-pane-controls]")!;
+    const terminal = app.workspace.terminal(right!)!.terminal.textarea!;
+    terminal.focus();
+    expect(document.activeElement).toBe(terminal);
+    await expect.poll(() => getComputedStyle(controls).opacity).toBe("0");
+    controls.querySelector("button")!.focus();
+    await expect.poll(() => getComputedStyle(controls).opacity).toBe("1");
+    terminal.focus();
+    await expect.poll(() => getComputedStyle(controls).opacity).toBe("0");
+  });
+
   it.each([
     { name: "Maximize pane", atStart: false, both: false },
     { name: "Close pane", atStart: false, both: false },
@@ -294,6 +311,7 @@ describe("the look of a split", () => {
         expect(pane.querySelector(".tm-block-sticky")).toBeNull();
       };
       await document.fonts.ready;
+      await userEvent.hover(pane);
       await vi.waitFor(visible);
       const target = pane.querySelector(
         name === "Broadcast"
@@ -449,6 +467,7 @@ describe("the look of a split", () => {
           done,
         ),
       );
+      await userEvent.hover(pane);
       const cells = grid.getBoundingClientRect();
       grid.dispatchEvent(
         new PointerEvent("pointermove", {
@@ -543,6 +562,7 @@ describe("the look of a split", () => {
       await userEvent.hover(pane);
       const corner = pane.querySelector<HTMLElement>("[data-pane-controls]")!;
       await vi.waitFor(() => expect(getComputedStyle(corner).pointerEvents).toBe("auto"));
+      await userEvent.hover(pane);
       const cells = grid.getBoundingClientRect();
       grid.dispatchEvent(
         new PointerEvent("pointermove", {
@@ -594,11 +614,14 @@ describe("the look of a split", () => {
       expect(style.borderTopWidth).toBe("0px");
       expect(style.outlineStyle).toBe("none");
     }
-    // No frame round the tab: every pane is a 10 px rounded card, 4 px apart.
+    // The shared perimeter clips the outside, with smaller radii facing the gap.
     const outer = getComputedStyle(container());
     expect(outer.borderTopWidth).toBe("0px");
     expect(outer.backgroundColor).toBe("rgba(0, 0, 0, 0)");
-    expect(getComputedStyle(section(left!)).borderTopLeftRadius).toBe("10px");
+    expect(outer.borderTopLeftRadius).toBe("10px");
+    expect(outer.overflow).toBe("hidden");
+    expect(getComputedStyle(section(left!)).borderTopRightRadius).toBe("2px");
+    expect(getComputedStyle(section(right!)).borderTopLeftRadius).toBe("2px");
     const gap =
       section(right!).getBoundingClientRect().left - section(left!).getBoundingClientRect().right;
     expect(gap).toBeCloseTo(4, 0);
@@ -649,6 +672,58 @@ describe("the look of a split", () => {
 });
 
 describe("separators", () => {
+  it("retains a bottom prompt while shrinking a stacked DOM terminal", async () => {
+    const { app, sessions } = await opened("dom");
+    const id = paneIds(tab(app).root)[0]!;
+    const term = app.workspace.terminal(id)!.terminal;
+    const full = term.rows;
+    await split(app, "column");
+    await expect.poll(() => term.rows).toBeLessThan(full);
+    const rows = section(id).querySelector(".xterm-rows")!;
+    const initial = term.rows;
+    const output = "\r\n".repeat(initial) + "W".repeat(term.cols + 1) + "bottom-prompt";
+    await new Promise<void>((done) => term.write(output, done));
+    await expect.poll(() => rows.lastElementChild?.textContent).toContain("bottom-prompt");
+    const frames: string[] = [];
+    const sub = term.onResize(() => frames.push(rows.lastElementChild?.textContent ?? ""));
+    onTestFinished(() => sub.dispose());
+    let writes = 0;
+    const stream = window.setInterval(() => {
+      term.write("\rWbottom-prompt " + ++writes);
+    }, 16);
+    onTestFinished(() => window.clearInterval(stream));
+    await expect.poll(() => writes).toBeGreaterThan(0);
+    focusOn(page.getByRole("separator", { name: SEPARATOR_LABEL.column }));
+    await userEvent.keyboard("{ArrowUp}");
+    await expect.poll(() => term.rows).toBeLessThan(initial);
+    window.clearInterval(stream);
+    await expect.poll(() => sessionSize(app, sessions.sizes, id)).toEqual(gridOf(app, id));
+    await expect
+      .poll(() => rows.lastElementChild?.textContent)
+      .toContain("bottom-prompt " + writes);
+    expect(frames.length).toBeGreaterThan(0);
+    for (const frame of frames) expect(frame).toContain("bottom-prompt");
+  });
+
+  it("keeps the last rendered DOM prompt through a split grid resize until repaint", async () => {
+    const { app, sessions } = await opened("dom");
+    await split(app, "row");
+    const id = paneIds(tab(app).root)[0]!;
+    const term = app.workspace.terminal(id)!.terminal;
+    const rows = section(id).querySelector(".xterm-rows")!;
+    await new Promise<void>((done) => term.write("steady-prompt", done));
+    await expect.poll(() => rows.textContent).toContain("steady-prompt");
+    const frames: string[] = [];
+    const sub = term.onResize(() => frames.push(rows.textContent ?? ""));
+    onTestFinished(() => sub.dispose());
+    focusOn(page.getByRole("separator", { name: SEPARATOR_LABEL.row }));
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.poll(() => frames.length).toBeGreaterThan(0);
+    await expect.poll(() => sessionSize(app, sessions.sizes, id)).toEqual(gridOf(app, id));
+    for (const frame of frames) expect(frame).toContain("steady-prompt");
+    await expect.poll(() => rows.textContent).toContain("steady-prompt");
+  });
+
   it("are separators with a name and a value that arrow keys move", async () => {
     const { app } = await opened();
     await split(app, "row");
@@ -930,6 +1005,7 @@ describe("maximise and restore", () => {
     expect(app.getState().maximized).toBe(tabId);
     // The pane fills the tab; the other stays mounted, inert and hidden.
     await expect.poll(() => section(right).dataset["maximized"]).toBe("true");
+    expect(getComputedStyle(section(right)).borderTopRightRadius).toBe("10px");
     const box = container().getBoundingClientRect();
     await expect.poll(() => section(right).getBoundingClientRect().width).toBe(box.width);
     expect(section(left).hasAttribute("inert")).toBe(true);
@@ -1060,6 +1136,7 @@ describe("maximise and restore", () => {
       await document.fonts.ready;
       pane.style.width = width + "px";
       pane.style.height = (height === 111 ? 112 : height) + "px";
+      await userEvent.hover(pane);
       const screen = pane.querySelector(".xterm-screen")!;
       await vi.waitFor(() => {
         expect(screen.getBoundingClientRect().width).toBeLessThan(width);
@@ -1383,13 +1460,26 @@ describe("maximise and restore", () => {
         }
       }
 
+      app.workspace.terminal(right!)!.setRecording(activeRecording);
+      const rec = page.getByTestId("recording-status");
+      await expect.element(rec).toBeVisible();
+      const checkBadges = () => {
+        const badge = pane.querySelector('[data-testid="broadcast-badge"]')!;
+        checkOverlays(pane, [badge, rec.element()]);
+        for (const item of [badge, rec.element()]) {
+          expect(item.getBoundingClientRect().height).toBe(18);
+        }
+      };
       await checkStatus("Broadcast", "Maximize pane");
+      checkBadges();
       app.tabs.toggleMaximize();
       await expect.poll(() => pane.dataset["maximized"]).toBe("true");
       app.workspace.terminal(left!)!.terminal.write("\u0007");
       const alert = page.getByRole("button", { name: hiddenLabel("waiting", 1) });
       await expect.element(alert).toBeVisible();
       await checkStatus("Broadcast paused", "Restore panes", [alert.element()]);
+      expect(alert.element().getBoundingClientRect().height).toBe(18);
+      checkBadges();
     },
   );
 

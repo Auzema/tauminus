@@ -25,7 +25,9 @@ import {
   Folder,
   Server,
   Settings,
-  TerminalTab,
+  SplitDown,
+  SplitPane,
+  TerminalMark,
   Wrench,
 } from "@/design/icons.tsx";
 import { composing } from "@/design/focus.ts";
@@ -225,40 +227,29 @@ function PaletteSearch({
       anchor="top"
       bare
       label={scoped ? "Find a project or tab" : "Command palette"}
-      className="command-palette"
+
       onClose={close}
       footer={
-        <div className="w-full text-[11px] text-muted [&_kbd]:mr-0.5">
+        <div className="w-full text-[12px] text-muted">
           <output className="block">{status}</output>
           {!status && (
             <div aria-hidden="true" className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
-                  ↑
-                </kbd>
-                <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
-                  ↓
-                </kbd>{" "}
-                move
+                <kbd className="tm-keycap">↑</kbd>
+                <kbd className="tm-keycap">↓</kbd> move
               </span>
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
-                  Enter
-                </kbd>{" "}
-                run
+                <kbd className="tm-keycap">Enter</kbd> run
               </span>
               <span className="flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-4 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
-                  Esc
-                </kbd>{" "}
-                close
+                <kbd className="tm-keycap">Esc</kbd> close
               </span>
             </div>
           )}
         </div>
       }
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-3">
+      <div className="tm-field-focus flex shrink-0 items-center gap-2 mx-2.5 mt-2.5 rounded-[var(--tm-field-radius)] bg-[var(--tm-elev)] px-3">
         <IconButton className="tm-palette-back" label="Back" icon={<ArrowLeft />} onClick={close} />
         <input
           data-autofocus
@@ -269,7 +260,7 @@ function PaletteSearch({
           aria-controls={listId}
           aria-activedescendant={selected?.id}
           placeholder={scoped ? "Find a project or tab…" : "Type a command, host or project…"}
-          className="h-[46px] min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-muted focus-visible:outline-none pointer-coarse:text-[length:var(--tm-touch-field-text)]"
+          className="h-[46px] min-w-0 flex-1 bg-transparent text-[15px] font-medium placeholder:text-muted pointer-coarse:text-[length:var(--tm-touch-field-text)]"
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
@@ -285,20 +276,17 @@ function PaletteSearch({
         id={listId}
         role="listbox"
         aria-label={scoped ? "Projects and tabs" : "Commands"}
-        className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2 [scroll-padding-block:6px]"
+        className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2 [scroll-padding-block:6px]"
       >
         {groups.map(({ group, headingId, rows: items }) => (
           <div key={group} role="group" aria-labelledby={headingId}>
-            <div
-              id={headingId}
-              className="px-2 pt-2 pb-1 text-[10px] font-semibold tracking-[0.06em] text-faint uppercase"
-            >
+            <div id={headingId} className="px-2.5 pt-2.5 pb-1 text-[12px] font-semibold text-muted">
               {group}
             </div>
             <WindowedRows
               rows={items}
               scroller={scroller}
-              estimatedRowHeight={30}
+              estimatedRowHeight={34}
               activeIndex={selected ? items.indexOf(selected) : -1}
               renderRow={({ command, id, position, reason: unavailable }) => {
                 const chord = keymap.chords(command.id)[0];
@@ -315,7 +303,7 @@ function PaletteSearch({
                     aria-posinset={position}
                     aria-selected={active}
                     aria-disabled={unavailable !== undefined ? true : undefined}
-                    className="flex min-h-[30px] w-full cursor-default items-center gap-2 rounded-sm px-2 py-0.5 text-left text-[12px] text-foreground aria-disabled:text-faint aria-selected:bg-select [&>svg]:size-[15px] [&>svg]:shrink-0 [&>svg]:text-muted aria-selected:[&>svg]:text-foreground pointer-coarse:min-h-[var(--tm-touch-target)]"
+                    className="flex min-h-[34px] w-full cursor-default items-center gap-2.5 rounded-[var(--tm-radius-lg)] px-2.5 py-1.5 text-left leading-[18px] text-[13px] font-medium text-foreground aria-disabled:text-muted aria-selected:bg-select aria-selected:font-semibold aria-selected:text-[color:var(--tm-select-text)] [&>svg]:size-[15px] [&>svg]:shrink-0 [&>svg]:text-muted aria-selected:[&>svg]:text-[color:var(--tm-select-text)] pointer-coarse:min-h-[var(--tm-touch-target)]"
                     onMouseDown={(event) => event.preventDefault()}
                     onPointerMove={() => {
                       if (!active) {
@@ -330,20 +318,20 @@ function PaletteSearch({
                   >
                     <CommandIcon command={command} />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate">{command.label}</span>
+                      <span className="block [overflow-wrap:anywhere]">{command.label}</span>
                       {unavailable && (
-                        <span className="block text-[11px] text-faint italic">{unavailable}</span>
+                        <span className="block text-[11px] leading-4 text-muted italic [overflow-wrap:anywhere]">
+                          {unavailable}
+                        </span>
                       )}
                     </span>
                     {command.target && (
-                      <span className="max-w-[40%] truncate text-[11px] text-muted">
+                      <span className="max-w-[40%] text-[11px] text-muted [overflow-wrap:anywhere]">
                         {command.target}
                       </span>
                     )}
                     {chord && (
-                      <kbd className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-[3px] border border-b-2 border-line px-1 font-sans text-[10px] leading-4 text-muted">
-                        {displayChord(chord, shell.platform)}
-                      </kbd>
+                      <kbd className="tm-keycap">{displayChord(chord, shell.platform)}</kbd>
                     )}
                   </button>
                 );
@@ -353,7 +341,7 @@ function PaletteSearch({
         ))}
       </div>
       {!rows.length && !projectStatus && (
-        <output className="block px-3 py-6 text-center text-[13px] text-muted">
+        <output className="block overflow-y-auto px-3 py-6 [overflow-wrap:anywhere] text-center text-[13px] text-muted">
           {query.trim() ? (
             <>
               No {scoped ? "project or tab" : "command or project"} matches “{query.trim()}”.{" "}
@@ -370,13 +358,15 @@ function PaletteSearch({
 
 function CommandIcon({ command }: { command: Command }) {
   const className = "size-4 shrink-0 text-muted";
+  if (command.id === "pane.splitRight") return <SplitPane className={className} />;
+  if (command.id === "pane.splitDown") return <SplitDown className={className} />;
   if (command.group === "Settings") return <Settings className={className} />;
   if (command.id.startsWith("nav.host.") || command.id === "hosts.add") {
     return <Server className={className} />;
   }
   const Glyph = {
     Navigate: CommandKey,
-    "Terminal & agents": TerminalTab,
+    "Terminal & agents": TerminalMark,
     "Project & sessions": Folder,
     "Host tools": Wrench,
   }[command.group];

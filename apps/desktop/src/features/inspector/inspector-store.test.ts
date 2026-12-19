@@ -127,6 +127,97 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+describe("Expand all", () => {
+  it("reaches later siblings and nested directories after 201 visible children", async () => {
+    const { client, rows } = fixture();
+    rows.set("", [
+      entry("src", "dir"),
+      entry("tests", "dir"),
+      entry(".private", "dir"),
+      entry("loop", "link"),
+    ]);
+    rows.set("src", [
+      ...Array.from({ length: 201 }, (_, i) => entry(String(i))),
+      entry("nested", "dir"),
+    ]);
+    rows.set("tests", [entry("suite", "dir")]);
+    const tree = new ProjectTree(project, client);
+    await tree.load();
+    await tree.toggle("src");
+    await tree.expandAll(false);
+    expect([...tree.getSnapshot().open]).toEqual(["src", "tests", "src/nested", "tests/suite"]);
+    expect(vi.mocked(client.list).mock.calls.map(([, path]) => path)).toEqual([
+      "",
+      "src",
+      "tests",
+      "src/nested",
+      "tests/suite",
+    ]);
+    await tree.expandAll(true);
+    expect(tree.getSnapshot().open.has(".private")).toBe(true);
+    expect(client.list).not.toHaveBeenCalledWith("p", "loop");
+  });
+
+  it("continues past a full batch without re-listing or re-saving each folder", async () => {
+    const { client, rows } = fixture();
+    rows.set(
+      "",
+      Array.from({ length: 201 }, (_, i) => entry(String(i), "dir")),
+    );
+    const tree = new ProjectTree(project, client);
+    await tree.load();
+    const notify = vi.fn<() => void>();
+    tree.subscribe(notify);
+    await tree.expandAll(false);
+    // Publish the busy state and the batch, never every child listing.
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(tree.getSnapshot().expansion).toBe("partial");
+    expect(tree.getSnapshot().open.size).toBe(200);
+    expect(client.list).toHaveBeenCalledTimes(201);
+    await tree.expandAll(false);
+    expect(tree.getSnapshot().expansion).toBe("idle");
+    expect(tree.getSnapshot().open.size).toBe(201);
+    expect(client.list).toHaveBeenCalledTimes(202);
+    await vi.waitFor(() => expect(client.saveBranches).toHaveBeenCalledTimes(2));
+  });
+
+  it.each(["collapse", "deactivate", "suspend", "dispose"] as const)(
+    "stops after %s even if a listing arrives late",
+    async (cancel) => {
+      const { client, rows } = fixture();
+      rows.set("", [entry("src", "dir"), entry("tests", "dir")]);
+      const tree = new ProjectTree(project, client);
+      await tree.load();
+      const pending = deferred<FsListingView>();
+      vi.mocked(client.list).mockReturnValueOnce(pending.promise);
+      const expanding = tree.expandAll(false);
+      expect(tree.getSnapshot().expansion).toBe("running");
+      tree[cancel]();
+      pending.resolve({ path: "src", entries: [entry("nested", "dir")] });
+      await expanding;
+      expect(client.list).toHaveBeenCalledTimes(2);
+      expect(tree.getSnapshot().open.size).toBe(0);
+      expect(
+        vi.mocked(client.saveBranches).mock.calls.every(([, paths]) => paths.length === 0),
+      ).toBe(true);
+    },
+  );
+
+  it("respects filtered results and the saved branch limit", async () => {
+    const { client, rows } = fixture();
+    rows.set("", [entry("src", "dir"), entry("tests", "dir")]);
+    vi.mocked(client.branches).mockResolvedValue({ ...branches(), maxCount: 1 });
+    const tree = new ProjectTree(project, client);
+    await tree.load();
+    await tree.expandAll(false, new Set(["tests"]));
+    expect([...tree.getSnapshot().open]).toEqual(["tests"]);
+    await tree.expandAll(false);
+    expect([...tree.getSnapshot().open]).toEqual(["tests"]);
+    expect(tree.getSnapshot().notice).toContain("Open-folder limit reached");
+    expect(client.list).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("Inspector tree", () => {
   it("settles an explicitly requested Git refresh after hide and allows later refresh", async () => {
     const { client } = fixture();
@@ -660,6 +751,20 @@ describe("Inspector filter index scale", () => {
     const { folders: visited, rows } = visits(folders, "gamma-300.txt");
     expect(visited).toBeLessThanOrEqual(2);
     expect(rows.map((r) => r.path)).toEqual(["d300", "d300/gamma-300.txt"]);
+  });
+  it("matches ASCII and Unicode substrings across index key boundaries", () => {
+    const names = ["File-001.txt", "FILE-002.Đỗ", "📄file-003", "Đỗ-file", ".file-004"];
+    const entries = names.map((name) => entry(name));
+    const folders = new Map([["", { entries, state: "ready" as const }]]);
+    const index = createTreeIndex(folders, []);
+    for (const query of ["F", "LE", "e-0", "file", "FILE-00", "📄fi", "02.đỗ", "Đỗ-file"]) {
+      const rows = flatten(folders, new Set(), false, query, index);
+      expect(rows.map((row) => row.path)).toEqual(
+        names.filter(
+          (name) => !name.startsWith(".") && name.toLowerCase().includes(query.toLowerCase()),
+        ),
+      );
+    }
   });
   it("keeps the incremental gram index equal to a fresh one as listings change", () => {
     const first = manyFolders(8);

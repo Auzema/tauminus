@@ -737,17 +737,15 @@ export function GuardHelperSection({
   const manual = failure === undefined ? removeStep(helper) : null;
   return (
     <section aria-label="Guard helper">
-      <dl>
-        <dt>Guard helper</dt>
-        <dd>
-          {failure ??
-            (helper
-              ? helperText(helper)
-              : current.kind === "pending" || answer
-                ? CHECKING_LOGIN
-                : "Reading the host...")}
-        </dd>
-      </dl>
+      <h4>Guard helper</h4>
+      <p>
+        {failure ??
+          (helper
+            ? helperText(helper)
+            : current.kind === "pending" || answer
+              ? CHECKING_LOGIN
+              : "Reading the host...")}
+      </p>
       {manual ? <ManualStep step={manual} /> : null}
       {action ? (
         <button

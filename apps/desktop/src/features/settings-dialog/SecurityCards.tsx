@@ -7,7 +7,8 @@ import { KeyMark, Locked, Server } from "@/design/icons.tsx";
 import { Button } from "@/design/index.ts";
 import type { VaultStore } from "@/features/vault/vault-store.ts";
 
-import { Card, Pill } from "./parts.tsx";
+import { Pill } from "@/design/Pill.tsx";
+import { Card } from "./parts.tsx";
 
 /** The vault's state and the way into it, then where secrets come from. */
 export function SecurityCards({
@@ -25,9 +26,9 @@ export function SecurityCards({
     void vault?.refresh().catch((error: unknown) => console.warn("vault status failed", error));
   }, [vault]);
   const pill = !status ? (
-    <Pill tone="off">Unknown</Pill>
+    <Pill>Unknown</Pill>
   ) : !status.exists ? (
-    <Pill tone="off">Not created</Pill>
+    <Pill>Not created</Pill>
   ) : status.unlocked ? (
     <Pill tone="ok">Unlocked</Pill>
   ) : (

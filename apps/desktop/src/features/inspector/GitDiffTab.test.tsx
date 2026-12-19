@@ -204,6 +204,7 @@ it("reloads the active diff after a commit and preserves unstaged changes", asyn
       <GitDiffTab git={git} project="p" path="new name.txt" />
       <GitDiffTab git={git} project="p" path="README.md" scope="unstaged" />
       <ChangesPanel
+        checkoutContext="local"
         git={git}
         project="p"
         projectRoot="/demo"
@@ -629,6 +630,7 @@ it("refreshes an open staged deletion after an external commit and keeps connect
   const view = await render(
     <>
       <ChangesPanel
+        checkoutContext="local"
         git={git}
         project="p"
         projectRoot="/demo"

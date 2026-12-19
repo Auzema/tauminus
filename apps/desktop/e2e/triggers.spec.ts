@@ -76,6 +76,7 @@ test("a capture rule keeps the line, with the secret hidden", async ({ page }) =
   await run(page, "echo login ok token=abc123");
   await expect(screen(page)).toContainText("login ok token=abc123");
   await frame(page).tabs.first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Session", exact: true }).click();
   await page.getByRole("menuitem", { name: "Captured Lines" }).click();
   const panel = page.getByRole("region", { name: "Captured lines" });
   await expect(panel.getByRole("button", { name: "Close" })).toBeFocused();

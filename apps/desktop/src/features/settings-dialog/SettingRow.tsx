@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useUiText } from "@/app/language.ts";
+import { useUiText } from "@/design/language.ts";
 import { type CSSProperties, useId, useState } from "react";
 
 import { composing, shown as onScreen } from "@/design/focus.ts";
@@ -169,7 +169,11 @@ export function SettingRow({
               const reason = entry.unavailableOptions?.[value];
               const base = entry.optionLabels?.[value] ?? value;
               const label = entry.font && !fontAvailable(value) ? `${base} (not installed)` : base;
-              return { value, label, ...(reason ? { disabled: true, reason } : {}) };
+              const icon =
+                entry.id === "appearance.theme" ? (
+                  <span className="tm-theme-sample" data-theme-sample={value} />
+                ) : undefined;
+              return { value, label, icon, ...(reason ? { disabled: true, reason } : {}) };
             })
           : identityOptions(identities ?? [], String(shown));
       return (
@@ -210,9 +214,6 @@ export function SettingRow({
         <label htmlFor={controlId} className="tm-set-label">
           {entry.label}
         </label>
-        <p className="tm-set-desc" data-tip={entry.description}>
-          {entry.description}
-        </p>
         <p id={noteId} className="tm-set-meta">
           {source ? (
             <span className={view.source === "host" ? "tm-set-over" : undefined}>
@@ -229,12 +230,15 @@ export function SettingRow({
             )}
           </span>
           {effect ? <span>{t(effect)}</span> : null}
-          {pending !== undefined ? <span className="tm-set-pending">Not applied yet</span> : null}
+          {pending !== undefined ? <span>Not applied yet</span> : null}
           {missing ? (
             <span className="tm-set-warn">
               Not installed on this device. Showing {entry.fontFallback ?? FONT_FALLBACK}.
             </span>
           ) : null}
+        </p>
+        <p className="tm-set-desc" data-tip={entry.description}>
+          {entry.description}
         </p>
         {error ? (
           <p className="tm-set-error" role="alert">

@@ -46,7 +46,13 @@ function input(field: HTMLElement, value: string) {
 }
 
 const frame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve));
-const metric = (name: string, value: number, under: number) => ({ name, value, under });
+const metric = (key: string, name: string, value: number, under: number, samples = [value]) => ({
+  key,
+  name,
+  value,
+  under,
+  samples,
+});
 
 export async function hosts() {
   const projects = await (await fakeSeededProjects()).list();
@@ -70,9 +76,12 @@ export async function hosts() {
   const lastMounted = () => tree.querySelector("[data-key]:last-child")?.getAttribute("data-key");
   const initialLast = lastMounted();
   const frames = new FrameCounter();
+  const timestamps: number[] = [];
   await frame();
   for (let i = 0; i < 181; i++) {
-    frames.tick(await frame());
+    const at = await frame();
+    frames.tick(at);
+    timestamps.push(at);
     scroller.scrollTop += 84;
   }
   if (scroller.scrollTop === 0 || initialLast === lastMounted())
@@ -80,8 +89,14 @@ export async function hosts() {
   scroller.scrollTop = scroller.scrollHeight;
   await until(() => !!tree.querySelector('[aria-label="host-09999"]'), "last host");
   return [
-    metric("host search p95 (ms)", summarize(samples).p95, 60),
-    metric("tree scroll dropped frames (%)", 100 * frames.droppedShare, 5),
+    metric("hostP95", "host search p95 (ms)", summarize(samples).p95, 60, samples),
+    metric(
+      "scrollDrop",
+      "tree scroll dropped frames (%)",
+      100 * frames.droppedShare,
+      5,
+      timestamps,
+    ),
   ];
 }
 
@@ -114,7 +129,7 @@ export async function palette() {
       throw new Error("The ranked result is missing");
     samples.push(performance.now() - start);
   }
-  return [metric("palette keystroke p95 (ms)", summarize(samples).p95, 16)];
+  return [metric("paletteP95", "palette keystroke p95 (ms)", summarize(samples).p95, 16, samples)];
 }
 
 export async function agents() {
@@ -132,18 +147,27 @@ export async function agents() {
     Array.from(region.querySelectorAll("[data-flyout-row]"), (row) =>
       row.getAttribute("aria-label"),
     );
-  await until(() => region.querySelectorAll("li").length === 500, "500 sessions");
+  await until(() => region.querySelectorAll("[data-flyout-row]").length === 500, "500 sessions");
   const initial = labels();
   if (new Set(initial).size !== 500) throw new Error("Agent fixture has duplicate labels");
   const sent: number[] = [];
   const samples: number[] = [];
   const order = new Map(keys.map((key, i) => [key.runtimeId, i]));
   let unstable = false;
+  const groupedRows = () => {
+    const groups = new Map<string, Element[]>();
+    let current: Element[] = [];
+    for (const item of region.querySelectorAll('h3[id^="agents-group-"], [data-flyout-row]')) {
+      if (item.matches("h3")) {
+        current = [];
+        groups.set(item.id, current);
+      } else current.push(item);
+    }
+    return groups;
+  };
   const observer = new MutationObserver(() => {
-    const groups = region.querySelectorAll('section[aria-labelledby^="agents-group-"]');
-    const count =
-      region.querySelector("#agents-group-progress")?.parentElement?.querySelectorAll("li")
-        .length ?? 0;
+    const groups = groupedRows();
+    const count = groups.get("agents-group-progress")?.length ?? 0;
     const now = performance.now();
     while (samples.length < count) {
       const started = sent.at(samples.length);
@@ -154,14 +178,13 @@ export async function agents() {
       samples.push(now - started);
     }
     const seen = new Set<number>();
-    for (const group of groups) {
+    for (const [group, rows] of groups) {
       let previous = -1;
-      for (const row of group.querySelectorAll("[data-flyout-row]")) {
+      for (const row of rows) {
         const id = row.getAttribute("aria-label")?.split(". ")[0] ?? "";
         const index = order.get(id) ?? -1;
         if (index <= previous || seen.has(index)) unstable = true;
-        if (group.getAttribute("aria-labelledby") === "agents-group-progress" && index >= count)
-          unstable = true;
+        if (group === "agents-group-progress" && index >= count) unstable = true;
         seen.add(index);
         previous = index;
       }
@@ -180,10 +203,69 @@ export async function agents() {
     await until(() => unstable || samples.length === 50, "50 rendered status changes");
     if (unstable)
       throw new Error("Regrouping lost, duplicated or reordered sessions during the burst");
-    return [metric("agent regroup p95 (ms)", summarize(samples).p95, 16)];
   } finally {
     observer.disconnect();
   }
+  // Keep the common measurement when this probe runs on pre-toggle main.
+  // lists.perf.ts writes the raw result and fails the missing sample count.
+  const regroup = metric(
+    "regroupP95",
+    "agent regroup p95 (ms)",
+    summarize(samples).p95,
+    16,
+    samples,
+  );
+  if (!region.querySelector('button[aria-label="Group agents by host"]')) return [regroup];
+  const orderedLabels = () =>
+    labels().toSorted((a, b) => (a === b ? 0 : (a ?? "") < (b ?? "") ? -1 : 1));
+  const expected = orderedLabels();
+  const membership = () =>
+    Array.from(groupedRows(), ([id, rows]) => {
+      const heading = element("#" + id, region);
+      const count = "(" + String(rows.length) + ")";
+      if (
+        !heading.textContent?.endsWith(count) ||
+        !heading.getAttribute("aria-label")?.endsWith(count)
+      )
+        throw new Error("Incorrect agent group count for " + id);
+      return [id, rows.map((row) => row.getAttribute("aria-label"))] as const;
+    });
+  const byStatus = JSON.stringify(membership());
+  const toggles: number[] = [];
+  for (let i = 0; i < 50; i++) {
+    const byHost = i % 2 === 0;
+    const button = element(
+      `button[aria-label="Group agents by ${byHost ? "host" : "status"}"]`,
+      region,
+    );
+    const start = performance.now();
+    button.click();
+    await until(
+      () => !!region.querySelector(byHost ? "#agents-group-local" : "#agents-group-progress"),
+      "regrouped headings",
+    );
+    element("[data-flyout-row]", region).getBoundingClientRect();
+    toggles.push(performance.now() - start);
+    const groups = membership();
+    if (
+      byHost
+        ? groups.length !== 1 ||
+          groups[0]?.[0] !== "agents-group-local" ||
+          groups[0][1].length !== keys.length
+        : JSON.stringify(groups) !== byStatus
+    )
+      throw new Error("Changing grouping changed group membership or status order");
+    const actual = orderedLabels();
+    if (
+      actual.length !== expected.length ||
+      actual.some((label, index) => label !== expected[index])
+    )
+      throw new Error("Changing grouping lost a session or changed its status");
+  }
+  return [
+    regroup,
+    metric("toggleP95", "agent status/host toggle p95 (ms)", summarize(toggles).p95, 16, toggles),
+  ];
 }
 
 export async function files() {
@@ -204,7 +286,7 @@ export async function files() {
     const tree = element('[role=tree][aria-label="Files in Bench project"]');
     tree.scrollTop = tree.scrollHeight;
     await until(() => !!tree.querySelector('[data-file-path="file-4999.txt"]'), "last file");
-    return [metric("5,000-entry folder open (ms)", opened, 100)];
+    return [metric("files", "5,000-entry folder open (ms)", opened, 100)];
   } finally {
     FakeProjectFilesClient.prototype.list = original;
   }
@@ -245,7 +327,7 @@ export async function changes() {
     const scroller = tree.parentElement!;
     scroller.scrollTop = scroller.scrollHeight;
     await until(() => !!tree.querySelector(changeRow("file-4999.txt")), "last change");
-    return [metric("5,000-file Changes open (ms)", opened, 100)];
+    return [metric("changes", "5,000-file Changes open (ms)", opened, 100)];
   } finally {
     git.status = original;
   }

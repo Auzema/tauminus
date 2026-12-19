@@ -1,6 +1,7 @@
-// SPDX-FileCopyrightText: 2026 Tauminus contributors
+﻿// SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { choose as chooseColumn } from "@/design/select-testing.ts";
 import "@/app/styles.css";
 
 import { StrictMode } from "react";
@@ -97,6 +98,7 @@ function open(
 }
 
 const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+const sshImport = () => page.getByRole("button", { name: "Import from SSH config" });
 const tabs = () => page.getByRole("tablist", { name: "Add host mode" });
 const row = (target: string) =>
   page.getByRole("listitem").filter({ hasText: target }).getByRole("checkbox");
@@ -127,14 +129,18 @@ describe("Add host modes", () => {
     await tab("Create connection").click();
     // The arrows move along the tabs, as in any tab list.
     await userEvent.keyboard("{ArrowRight}");
-    await expect.element(tab("Import from SSH config")).toHaveAttribute("aria-selected", "true");
-    await expect.element(tab("Import from SSH config")).toHaveFocus();
+    await expect.element(tab("File or cloud")).toHaveFocus();
+    await userEvent.keyboard("{Home}");
+    await sshImport().click();
+    await expect.element(sshImport()).toHaveAttribute("aria-pressed", "true");
+    await expect.element(sshImport()).toHaveFocus();
     // Passing through runs nothing: ssh -G waits for the Read button, below
     // the warning that it runs Match exec lines.
     await expect.element(readButton()).toHaveAccessibleDescription(/Match exec lines/);
     await expect
       .element(page.getByRole("list", { name: "Hosts in ~/.ssh/config" }))
       .not.toBeInTheDocument();
+    await tab("Create connection").click();
     await userEvent.keyboard("{End}");
     await expect.element(tab("File or cloud")).toHaveAttribute("aria-selected", "true");
     await expect.element(page.getByRole("button", { name: "List hosts" })).toBeVisible();
@@ -366,9 +372,9 @@ describe("An import under way", () => {
     // Neither a click nor the arrows leave it while it saves.
     await expect.element(tab("Create connection")).toHaveAttribute("aria-disabled", "true");
     await tab("Create connection").click({ force: true });
-    await tab("Import from SSH config").click({ force: true });
+    await sshImport().click({ force: true });
     await userEvent.keyboard("{Home}");
-    await expect.element(tab("Import from SSH config")).toHaveAttribute("aria-selected", "true");
+    await expect.element(sshImport()).toHaveAttribute("aria-pressed", "true");
     await expect
       .element(page.getByRole("textbox", { name: "Quick connect" }))
       .not.toBeInTheDocument();
@@ -632,7 +638,7 @@ describe("An import under way", () => {
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await expect.poll(() => release.go).toBeDefined();
     await expect.element(tab("Create connection")).toHaveAttribute("aria-disabled", "true");
-    await tab("Import from SSH config").click({ force: true });
+    await expect.element(sshImport()).not.toBeInTheDocument();
     await expect.element(tab("File or cloud")).toHaveAttribute("aria-selected", "true");
     release.go?.();
     await expect.poll(() => made.closed).toEqual(["closed"]);
@@ -642,7 +648,7 @@ describe("An import under way", () => {
     const made = await setup();
     await open(made);
     await page.getByRole("textbox", { name: "Quick connect" }).fill("vinh@build.internal");
-    await tab("Import from SSH config").click();
+    await sshImport().click();
     await readConfig();
     await row("kbd → bob@kbd.test:22").click();
     await importButton().click();
@@ -682,7 +688,7 @@ describe("An import under way", () => {
     const made = await setup();
     await open(made);
     await page.getByRole("textbox", { name: "Quick connect" }).fill("vinh@build.internal");
-    await tab("Import from SSH config").click();
+    await sshImport().click();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(page.getByText("Discard unsaved input?")).toBeVisible();
     expect(made.closed).toEqual([]);
@@ -691,7 +697,7 @@ describe("An import under way", () => {
     await expect
       .element(page.getByRole("textbox", { name: "Quick connect" }))
       .toHaveValue("vinh@build.internal");
-    await tab("Import from SSH config").click();
+    await sshImport().click();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("button", { name: "Discard" }).click();
     expect(made.closed).toEqual(["closed"]);
@@ -728,7 +734,7 @@ describe("An import under way", () => {
     const made = await setup({ wrap: gated(release) });
     await open(made);
     await page.getByRole("textbox", { name: "Quick connect" }).fill("vinh@build.internal");
-    await tab("Import from SSH config").click();
+    await sshImport().click();
     await readConfig();
     await row("kbd → bob@kbd.test:22").click();
     await importButton().click();
@@ -856,7 +862,7 @@ describe("File or cloud", () => {
     });
     await open(made, { mode: "fileOrCloud", identities: cached });
     await page.getByRole("button", { name: "A CSV file…" }).click();
-    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await chooseColumn(page.getByRole("button", { name: "Column 2: Machine" }), "host");
     const selected = page.getByRole("checkbox", { name: /first\.example:2222/ });
     await expect.element(selected).toBeChecked();
     await expect.element(selected).toHaveAccessibleName(/deploy@first\.example:2222/);
@@ -864,7 +870,7 @@ describe("File or cloud", () => {
     const read = vi.spyOn(made.vault, "identities");
     const remap = vi.spyOn(made.app.hosts, "csvRemap");
     // The selected web and db rows keep their effective ports after unmapping.
-    await page.getByRole("combobox", { name: "Column 4: Port" }).selectOptions("");
+    await chooseColumn(page.getByRole("button", { name: "Column 4: Port" }), "");
     await expect.element(selected).not.toBeChecked();
     await expect.element(selected).toHaveAccessibleName(/admin@first\.example:2222/);
     expect(read).toHaveBeenCalledWith((await remap.mock.results[0]!.value).previewId);
@@ -1212,6 +1218,10 @@ describe("File or cloud", () => {
     await page.getByRole("button", { name: "A CSV file…" }).click();
     const apply = page.getByRole("button", { name: "Import selected hosts" });
     await expect.element(apply).toHaveAttribute("aria-disabled", "true");
+    await expect.element(page.getByRole("heading", { name: "CSV import preview" })).toBeVisible();
+    const ignored = page.getByText("Ignored credential columns (7)");
+    await expect.element(page.getByText("Gateway PIN", { exact: true })).not.toBeVisible();
+    await ignored.click();
     await Promise.all(
       [
         "Password",
@@ -1223,11 +1233,11 @@ describe("File or cloud", () => {
         "backupPwdValue",
       ].map((name, i) =>
         expect
-          .element(page.getByRole("combobox", { name: "Column " + (i + 6) + ": " + name }))
-          .toBeDisabled(),
+          .element(page.getByRole("button", { name: "Column " + (i + 6) + ": " + name }))
+          .toHaveAttribute("aria-disabled", "true"),
       ),
     );
-    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await chooseColumn(page.getByRole("button", { name: "Column 2: Machine" }), "host");
     const alternate = "Item 2: web, dev@second.example:2200, folder lab (duplicate of item 1)";
     await expect.element(page.getByText(alternate, { exact: true })).toBeVisible();
     await expect
@@ -1235,11 +1245,11 @@ describe("File or cloud", () => {
       .not.toBeChecked();
     await page.getByRole("checkbox", { name: /Item 2/ }).click();
     await page.getByRole("checkbox", { name: /Item 3/ }).click();
-    const folder = page.getByRole("combobox", { name: "Column 5: Folder" });
-    await folder.selectOptions("");
+    const folder = page.getByRole("button", { name: "Column 5: Folder" });
+    await chooseColumn(folder, "");
     await expect.element(page.getByRole("checkbox", { name: /Item 2/ })).toBeChecked();
     await expect.element(page.getByRole("checkbox", { name: /Item 3/ })).not.toBeChecked();
-    await folder.selectOptions("group");
+    await chooseColumn(folder, "group");
     expect(savedHosts(made)).toEqual([]);
     await apply.click();
     await expect
@@ -1280,7 +1290,7 @@ describe("File or cloud", () => {
     await made.vault.saveIdentity({ id: "prod-key", name: "Operations", user: "vault-user" });
     await open(made, { mode: "fileOrCloud", identities: await made.vault.identities() });
     await page.getByRole("button", { name: "A CSV file…" }).click();
-    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await chooseColumn(page.getByRole("button", { name: "Column 2: Machine" }), "host");
     const preview = page.getByRole("region", { name: "CSV import preview" });
     const host = (identity: string) =>
       preview.getByRole("checkbox", {
@@ -1289,7 +1299,7 @@ describe("File or cloud", () => {
         ),
       });
     await expect.element(host("prod-key")).toBeChecked();
-    await page.getByRole("combobox", { name: "Column 5: Folder" }).selectOptions("");
+    await chooseColumn(page.getByRole("button", { name: "Column 5: Folder" }), "");
     await expect.element(host("root-key")).not.toBeChecked();
     await expect
       .element(
@@ -1352,11 +1362,11 @@ describe("File or cloud", () => {
     });
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "A CSV file…" }).click();
-    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await chooseColumn(page.getByRole("button", { name: "Column 2: Machine" }), "host");
     await expect
       .element(page.getByRole("checkbox", { name: /first.example:2201.*Blue/ }))
       .toBeChecked();
-    await page.getByRole("combobox", { name: "Column 3: User" }).selectOptions("group");
+    await chooseColumn(page.getByRole("button", { name: "Column 3: User" }), "group");
     const changed = page.getByRole("checkbox", { name: /first.example:2202.*Green/ });
     await expect.element(changed).not.toBeChecked();
     await expect
@@ -1399,7 +1409,7 @@ describe("File or cloud", () => {
     });
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "A CSV file…" }).click();
-    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await chooseColumn(page.getByRole("button", { name: "Column 2: Machine" }), "host");
     await expect
       .element(
         page.getByRole("checkbox", {
@@ -1407,7 +1417,7 @@ describe("File or cloud", () => {
         }),
       )
       .toBeChecked();
-    await page.getByRole("combobox", { name: "Column 3: User" }).selectOptions("group");
+    await chooseColumn(page.getByRole("button", { name: "Column 3: User" }), "group");
     const changed = page.getByRole("checkbox", {
       name: /first.example:2201.*vault identity green-account-ref.*fallback operator.*Green/,
     });
@@ -1456,7 +1466,7 @@ describe("File or cloud", () => {
     });
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "A CSV file…" }).click();
-    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await chooseColumn(page.getByRole("button", { name: "Column 2: Machine" }), "host");
     await expect
       .element(page.getByRole("checkbox", { name: /first.example:2201.*source folder shortened/ }))
       .toBeChecked();
@@ -1495,7 +1505,7 @@ describe("File or cloud", () => {
     });
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "A CSV file…" }).click();
-    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await chooseColumn(page.getByRole("button", { name: "Column 2: Machine" }), "host");
     await page.getByRole("button", { name: "Import selected hosts" }).click();
     await expect
       .element(page.getByRole("alert"))
@@ -1508,11 +1518,11 @@ describe("File or cloud", () => {
     const made = await setup();
     await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "A CSV file…" }).click();
-    const address = page.getByRole("combobox", { name: "Column 2: Machine" });
-    await address.selectOptions("host");
+    const address = page.getByRole("button", { name: "Column 2: Machine" });
+    await chooseColumn(address, "host");
     await expect.element(page.getByRole("checkbox", { name: /first.example/ })).toBeChecked();
-    await address.selectOptions("");
-    await address.selectOptions("host");
+    await chooseColumn(address, "");
+    await chooseColumn(address, "host");
     await expect.element(page.getByRole("checkbox", { name: /first.example/ })).not.toBeChecked();
     await expect
       .element(page.getByRole("button", { name: "Import selected hosts" }))
@@ -1581,7 +1591,7 @@ describe("File or cloud", () => {
     });
     const opened = await open(made, { mode: "fileOrCloud" });
     await page.getByRole("button", { name: "A CSV file…" }).click();
-    await page.getByRole("combobox", { name: "Column 2: Machine" }).selectOptions("host");
+    await chooseColumn(page.getByRole("button", { name: "Column 2: Machine" }), "host");
     await expect.element(page.getByRole("checkbox", { name: /first.example/ })).toBeChecked();
     await page.getByRole("button", { name: "Done", exact: true }).click();
     await opened.unmount();

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { FieldControl, TextInput } from "@/design/Field.tsx";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { type IMarker, Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
@@ -599,14 +600,13 @@ export function OutputViewer({
       onClose={onClose}
     >
       <div className="tm-tt-bar">
-        <span className="tm-tt-search">
-          <Search />
-          <input
+        <FieldControl icon={<Search />}>
+          <TextInput
             ref={findField}
             type="search"
             aria-label="Find in output"
             placeholder="Find"
-            className="tm-input"
+
             spellCheck={false}
             value={find}
             disabled={!ready}
@@ -625,7 +625,7 @@ export function OutputViewer({
               void findNext(event.shiftKey);
             }}
           />
-        </span>
+        </FieldControl>
         <IconButton
           size="sm"
           label="Previous match"

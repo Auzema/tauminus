@@ -22,6 +22,7 @@ import type {
   PromptKind,
 } from "@/ipc/index.ts";
 import { Dialog } from "@/design/Dialog.tsx";
+import { HostSelect } from "./HostSelect.tsx";
 import { Select, type SelectOption } from "@/design/Select.tsx";
 import {
   FolderOpen,
@@ -33,6 +34,7 @@ import {
   Server,
   Star,
   TerminalMark,
+  Trash,
   TunnelMark,
 } from "@/design/icons.tsx";
 import type { InventoryView, PreflightClient } from "@/ipc/preflight.ts";
@@ -487,16 +489,17 @@ export function HostToolsDialog({
       }
     >
       <div className="tm-host-tools-target">
-        <span className="tm-host-tools-pick">
+        <div className="tm-host-tools-pick">
           <span id={`${titleId}-target`}>Target host</span>
-          <Select
+          <HostSelect
+            context="target"
             aria-labelledby={`${titleId}-target`}
             disabled={Boolean(editing) || tunnelEditing || snippetEditing}
             value={target}
             options={targetOptions}
             onChange={changeTarget}
           />
-        </span>
+        </div>
         {host && !editing && (
           <button
             className="tm-host-tools-icon"
@@ -604,7 +607,20 @@ export function HostToolsDialog({
               {section === "Hosts" && (
                 <>
                   <div className="tm-ht-head">
-                    <h3>{host?.label ?? (missing ? "Saved host unavailable" : "This computer")}</h3>
+                    <div>
+                      <h3>
+                        {host?.label ?? (missing ? "Saved host unavailable" : "This computer")}
+                      </h3>
+                      {!missing && (
+                        <div className="tm-ht-mono">
+                          {host
+                            ? host.protocol === "ssh" && host.target
+                              ? hostPort(hostAddress(host), host.target.destination.port)
+                              : hostAddress(host)
+                            : "Local, no SSH"}
+                        </div>
+                      )}
+                    </div>
                     <button
                       className="tm-btn"
                       type="button"
@@ -616,17 +632,7 @@ export function HostToolsDialog({
                     </button>
                   </div>
                   {!missing && (
-                    // As the reference: one list of eight rows, where it
-                    // connects first; the protocol only when it is not SSH.
                     <dl>
-                      <dt>Address</dt>
-                      <dd className="tm-ht-mono">
-                        {host
-                          ? host.protocol === "ssh" && host.target
-                            ? hostPort(hostAddress(host), host.target.destination.port)
-                            : hostAddress(host)
-                          : "Local, no SSH"}
-                      </dd>
                       {!host && (
                         <>
                           <dt>Identity</dt>
@@ -699,7 +705,7 @@ export function HostToolsDialog({
                   <div className="tm-ht-actions">
                     {!missing && (
                       <button
-                        className="tm-btn"
+                        className="tm-btn tm-btn-primary"
                         type="button"
                         disabled={hostDisabled}
                         onClick={() => void openTerminal()}
@@ -798,10 +804,11 @@ export function HostToolsDialog({
                         disabled={deleting}
                         onClick={() => askDelete(host.id)}
                       >
-                        Delete host…
+                        <Trash aria-hidden="true" /> Delete host…
                       </button>
                     )}
                   </div>
+                  {!missing && (!host || host.protocol === "ssh") && <h3>Access</h3>}
                   {!missing && host?.protocol === "ssh" ? (
                     <GuardHelperSection
                       key={`guard-helper-${host.id}`}
@@ -871,11 +878,7 @@ export function HostToolsDialog({
               {section === "Terminal tools" && (
                 <>
                   <div className="tm-tt-head">
-                    <div
-                      role="tablist"
-                      aria-label="Terminal tools"
-                      className="tm-keys-seg tm-tt-tabs"
-                    >
+                    <div role="tablist" aria-label="Terminal tools" className="tm-ht-tabs">
                       {(["Snippets", "Session logs", "History"] as const).map((tab) => (
                         <button
                           key={tab}

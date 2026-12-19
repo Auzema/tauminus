@@ -18,8 +18,18 @@ import {
 import type { Workbench } from "@/app/workbench.ts";
 import { Button } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
-import { Field, TextInput } from "@/design/Field.tsx";
-import { Download, File, Folder, Info, Search, Server, Warning } from "@/design/icons.tsx";
+import { Field, FieldControl, TextInput } from "@/design/Field.tsx";
+import {
+  UserMark,
+  WebPage,
+  Download,
+  File,
+  Folder,
+  Info,
+  Search,
+  Server,
+  Warning,
+} from "@/design/icons.tsx";
 import { Select } from "@/design/Select.tsx";
 import type { CloudAsk, CloudPreview, ImportKind, PreviewImportKind } from "@/ipc/index.ts";
 
@@ -78,7 +88,11 @@ const FILE_SOURCES: readonly {
   },
   { kind: "csv", label: "A CSV file…", name: "CSV", detail: ".csv", icon: "file" },
 ];
-const SOURCE_ICON = { local: <Server />, file: <File />, folder: <Folder /> } as const;
+const SOURCE_ICON = {
+  local: <Server className="tm-ah-source-detail" />,
+  file: <File className="tm-ah-source-detail" />,
+  folder: <Folder className="tm-ah-source-detail" />,
+} as const;
 
 /** What a section is for, kept out of the way: an info mark whose tooltip says it. */
 function About({ topic, text }: { topic: string; text: string }) {
@@ -247,7 +261,7 @@ export function useFileOrCloudImport({
             >
               {SOURCE_ICON[source.icon]}
               <span>{source.name}</span>
-              <small>{source.detail}</small>
+              <small className="tm-ah-source-detail">{source.detail}</small>
             </button>
           ))}
         </div>
@@ -287,34 +301,43 @@ export function useFileOrCloudImport({
           <div className="tm-ah-row">
             <div className="tm-ah-pick">
               <span id={providerId}>Provider</span>
-              <Select
-                aria-labelledby={providerId}
-                value={provider}
-                disabled={busy !== undefined}
-                options={PROVIDERS.map((p) => ({ value: p.value, label: `${p.label} (${p.cli})` }))}
-                onChange={(value) => {
-                  const picked = PROVIDERS.find((p) => p.value === value);
-                  if (picked) setProvider(picked.value);
-                  changed();
-                }}
-              />
-            </div>
-            <Field className="min-w-0 flex-1" label={chosen?.scope ?? "Scope"}>
-              {(control) => (
-                <TextInput
-                  {...control}
-                  placeholder="CLI default"
-                  value={scope}
-                  readOnly={busy !== undefined}
-                  spellCheck={false}
-                  autoComplete="off"
-                  onChange={(e) => {
-                    setScope(e.target.value);
+              <FieldControl icon={<WebPage />}>
+                <Select
+                  aria-labelledby={providerId}
+                  value={provider}
+                  disabled={busy !== undefined}
+                  options={PROVIDERS.map((p) => ({
+                    value: p.value,
+                    label: `${p.label} (${p.cli})`,
+                  }))}
+                  onChange={(value) => {
+                    const picked = PROVIDERS.find((p) => p.value === value);
+                    if (picked) setProvider(picked.value);
                     changed();
                   }}
                 />
+              </FieldControl>
+            </div>
+            <Field className="min-w-0 flex-1" label={chosen?.scope ?? "Scope"}>
+              {(control) => (
+                <FieldControl icon={<UserMark />}>
+                  <TextInput
+                    {...control}
+                    placeholder="CLI default"
+                    value={scope}
+                    readOnly={busy !== undefined}
+                    spellCheck={false}
+                    autoComplete="off"
+                    onChange={(e) => {
+                      setScope(e.target.value);
+                      changed();
+                    }}
+                  />
+                </FieldControl>
               )}
             </Field>
+          </div>
+          <div className="tm-ah-actions">
             <div className="tm-ah-pick" data-tip="Private reaches hosts through a VPN or jump host">
               <span aria-hidden="true">Address</span>
               <RadioGroup label="Address" className="tm-ah-address">
@@ -333,8 +356,6 @@ export function useFileOrCloudImport({
                 ))}
               </RadioGroup>
             </div>
-          </div>
-          <div className="tm-ah-actions">
             <Button
               type="submit"
               variant={preview ? "secondary" : "primary"}

@@ -1,7 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 
 import { cx, uniqueKeys } from "./cx.ts";
@@ -11,9 +19,19 @@ import { Check, ChevronDown } from "./icons.tsx";
 import { placeConstrained } from "./position.ts";
 import { EMPTY, typeaheadMatch, typeaheadPush } from "./typeahead.ts";
 
+function optionIcon(icon: ReactNode) {
+  return icon == null ? null : (
+    <span aria-hidden="true" className="tm-select-icon">
+      {icon}
+    </span>
+  );
+}
+
 export interface SelectOption {
   value: string;
   label: string;
+  /** Decorative mark shown with the text in both the trigger and the list. */
+  icon?: ReactNode;
   /** Text matched when typing in the list. Defaults to the visible label. */
   searchLabel?: string;
   disabled?: boolean;
@@ -224,6 +242,7 @@ export function Select({
           }
         }}
       >
+        {optionIcon(options[current]?.icon)}
         <span id={valueId} className="tm-select-value">
           {options[current]?.label ?? placeholder}
         </span>
@@ -265,6 +284,7 @@ export function Select({
                   }}
                   onClick={() => pick(i)}
                 >
+                  {optionIcon(o.icon)}
                   <span className="tm-trunc">{o.label}</span>
                   {o.disabled && o.reason ? <small>{o.reason}</small> : null}
                   {i === current ? <Check className="tm-select-check" /> : null}

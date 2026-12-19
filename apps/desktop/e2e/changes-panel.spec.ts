@@ -22,7 +22,31 @@ test("opens a project diff from Changes without launching another terminal", asy
   const inspector = page.getByRole("region", { name: "Project Inspector" });
   if (!(await inspector.isVisible()))
     await page.getByRole("button", { name: "Show Inspector" }).click();
-  await inspector.getByRole("tab", { name: "Changes" }).click();
+  const changesTab = inspector.getByRole("tab", { name: "Changes" });
+  await expect(changesTab).toHaveCSS("border-radius", "7px");
+  await changesTab.click();
+  const disclosure = inspector.getByRole("button", { name: "Draft pull request" });
+  await expect(disclosure).toHaveCSS("height", "32px");
+  await disclosure.press("Enter");
+  const centers = await disclosure.evaluate((button) =>
+    [...button.querySelectorAll("svg")].map((icon) => {
+      const rect = icon.getBoundingClientRect();
+      return rect.y + rect.height / 2;
+    }),
+  );
+  expect(centers).toHaveLength(2);
+  expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
+  const generate = inspector.getByRole("button", { name: "Generate from committed changes" });
+  await page.setViewportSize({ width: 1120, height: 720 });
+  await page.getByRole("separator", { name: "Resize Inspector" }).press("Home");
+  await page.evaluate(() => document.fonts.ready);
+  await expect(generate).toHaveCSS("width", "180px");
+  expect((await generate.boundingBox())?.height).toBeCloseTo(49.59, 0);
+  await expect(inspector.getByRole("textbox", { name: "Base branch" })).toHaveCSS(
+    "padding-left",
+    "8px",
+  );
+  await disclosure.press("Enter");
   // Unversioned Files starts closed; a box includes a file without staging it.
   const changes = inspector.getByRole("tree", { name: "Changes" });
   await changes.getByRole("treeitem", { name: /^Unversioned Files,/u }).dblclick();
@@ -30,6 +54,11 @@ test("opens a project diff from Changes without launching another terminal", asy
     name: "Include new notes.txt in the commit",
     exact: true,
   });
+  await expect(notes).toHaveCSS("width", "18px");
+  await expect(changes.getByRole("treeitem", { name: /^new notes.txt,/u })).toHaveCSS(
+    "height",
+    "28px",
+  );
   await notes.click();
   await expect(notes).toBeChecked();
   await inspector.getByTitle("new notes.txt", { exact: true }).dblclick();

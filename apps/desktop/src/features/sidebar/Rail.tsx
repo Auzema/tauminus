@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useUiText } from "@/app/language.ts";
+import { useUiText } from "@/design/language.ts";
 import {
   type KeyboardEvent,
   useCallback,

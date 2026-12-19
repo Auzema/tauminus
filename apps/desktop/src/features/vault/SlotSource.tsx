@@ -5,14 +5,13 @@
 
 import { type ReactNode, useId } from "react";
 
+import { TextInput } from "@/design/Field.tsx";
 import { Select } from "@/design/Select.tsx";
 
 import type { SecretRefSpec } from "@/ipc/index.ts";
 
 import { Info } from "./Info.tsx";
 import { blankReference, MANAGERS, managersFor, type Slot } from "./references.ts";
-
-const FIELD = "tm-input";
 
 /**
  * One slot's source. With "This vault" chosen it shows `children`, the
@@ -138,7 +137,7 @@ function Text({
         <label htmlFor={id}>{label}</label>
         {hint && <Info label="Where to find it" text={hint} />}
       </span>
-      <input
+      <TextInput
         id={id}
         required
         value={value}
@@ -146,7 +145,6 @@ function Text({
         spellCheck={false}
         autoComplete="off"
         onChange={(e) => onChange(e.target.value)}
-        className={FIELD}
       />
     </div>
   );

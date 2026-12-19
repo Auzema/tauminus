@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ReactNode } from "react";
-import { useUiText } from "@/app/language.ts";
+import { useUiText } from "@/design/language.ts";
 import { ArrowLeft, Plus } from "@/design/icons.tsx";
 import type { AgentGroupRows } from "@/features/agents/agents-list.ts";
 import type { MainScreen, SubScreen } from "./phone-routes.ts";

@@ -98,7 +98,7 @@ export function Button({
       >
         {busy ? <Spinner /> : icon}
         <span className="tm-btn-text">{children}</span>
-        {kbd ? <kbd>{kbd}</kbd> : null}
+        {kbd ? <kbd className="tm-keycap">{kbd}</kbd> : null}
       </button>
       {disabled && reason ? <Reason id={reasonId}>{reason}</Reason> : null}
     </>

@@ -51,6 +51,16 @@ export function Field({ label, hint, error, children, className }: FieldProps) {
   );
 }
 
+/** A decorative leading mark for an input or a Select. Keep the label on the control. */
+export function FieldControl({ icon, children }: { icon: ReactNode; children: ReactNode }) {
+  return (
+    <div className="tm-field-control">
+      <span aria-hidden="true">{icon}</span>
+      {children}
+    </div>
+  );
+}
+
 export function TextInput({ className, type = "text", ...rest }: ComponentPropsWithRef<"input">) {
   return <input {...rest} type={type} className={cx("tm-input", className)} />;
 }

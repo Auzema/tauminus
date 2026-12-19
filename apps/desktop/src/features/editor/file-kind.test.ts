@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { binaryKind, isArchive, saveErrorCause } from "./file-kind.ts";
+import { binaryKind, saveErrorCause } from "./file-kind.ts";
 
 it("names a binary file's kind from its name", () => {
   expect(binaryKind("backup.tar.gz")).toBe("Compressed tar archive");
@@ -11,8 +11,6 @@ it("names a binary file's kind from its name", () => {
   expect(binaryKind("state.db")).toBe("Database file");
   expect(binaryKind("main.wasm")).toBe("Compiled binary");
   expect(binaryKind("blob")).toBe("Binary file");
-  expect(isArchive("a.tgz")).toBe(true);
-  expect(isArchive("a.png")).toBe(false);
 });
 
 it("keeps the cause of a failed save and drops the path it repeats", () => {

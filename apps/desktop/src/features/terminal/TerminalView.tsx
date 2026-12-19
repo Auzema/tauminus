@@ -217,7 +217,8 @@ export function TerminalView({
       {status.kind === "starting" && remote && !prompt && (
         <output
           data-connecting
-          className="absolute top-2 right-3 flex items-center gap-2 rounded-full border border-line bg-surface-3 px-3 py-1 text-xs text-muted shadow-lg"
+          data-block-obstacle
+          className="tm-pane-badge tm-pane-badge-lined absolute top-2 right-3 gap-2 border-line bg-surface-3 text-muted"
         >
           <span aria-hidden className="size-1.5 rounded-full bg-accent" />
           Connecting to {controller.defaultTitle}…
@@ -420,9 +421,8 @@ export function TerminalView({
           data-testid="recording-status"
           data-recording
           data-block-obstacle
-          // Below the Broadcast badge when the pane has one, so both show; above a
-          // command's header.
-          className="inline-flex items-center rounded-full px-1.5 text-xs bg-prod-fill font-bold text-on-primary absolute top-2 right-3 z-[4] in-data-[broadcast=true]:top-9"
+          // Beside Broadcast and below the pane controls.
+          className="tm-pane-badge bg-danger-bg text-error absolute top-2 right-3 z-[4] in-data-[broadcast=true]:top-9"
           title="This pane is being recorded"
         >
           ● REC

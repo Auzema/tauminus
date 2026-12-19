@@ -1,27 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type ReactElement, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { Button } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
 import { Dialog } from "@/design/Dialog.tsx";
 import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
   CapturesMark,
-  Close,
-  CloseAll,
-  CloseLeft,
-  CloseOthers,
-  CloseRight,
   Copy,
   Info,
-  Maximize,
-  Pencil,
   RecordMark,
-  Restore,
   Share,
   SplitDown,
   SplitPane,
@@ -33,20 +22,14 @@ import type { Workbench } from "@/app/workbench.ts";
 
 import { isRelocatedAgentPane, paneAgent } from "@/features/agents/pane-agent.ts";
 import { cancelAgentAction, cancelReason } from "@/features/agents/cancel-action.tsx";
-import {
-  HOME_PROJECT,
-  MAX_TAB_NAME_BYTES,
-  mergeReason,
-  splitReason,
-  type Tab,
-} from "./workspace.ts";
+import { HOME_PROJECT, MAX_TAB_NAME_BYTES, splitReason, type Tab } from "./workspace.ts";
 
 /** Why Share session is unavailable (D23). */
 export const NO_RELAY = "Sharing needs a relay, which this build does not have";
 const ONE_PANE = "Only one pane in this tab";
 const ONE_PANE_CLOSE = "Only one pane; close the tab instead";
 
-const withHint = (hint: string | undefined) => (hint ? { hint } : {});
+const withShortcut = (kbd: string | undefined) => (kbd ? { kbd } : {});
 const unpinned = (list: readonly Tab[]) => list.filter((t) => !t.pinned).map((t) => t.id);
 
 export function tabCancelReason(
@@ -61,10 +44,7 @@ export function tabCancelReason(
 
 /** What the menu needs beyond the tab: the Copy Path/Reference level and Rename Pane…. */
 interface TabMenuExtras {
-  /** The menu shows the Copy Path/Reference items instead of its own. */
-  copyOpen?: boolean;
-  /** Opens or leaves the Copy Path/Reference level. */
-  onCopy?: (open: boolean) => void;
+  includeCopy?: boolean;
   /** Opens Rename Pane… for the tab's focused pane. */
   onRenamePane?: () => void;
 }
@@ -78,8 +58,8 @@ function hostPathRef(shell: Workbench, hostId: string | null, path: string): str
   return `${user ? `${user}@` : ""}${host.address || host.label}:${path}`;
 }
 
-/** The Copy Path/Reference level of the menu: Back, then what can be copied. */
-function copyEntries(shell: Workbench, tab: Tab, onBack: () => void): MenuEntry[] {
+/** The Copy Path/Reference level of the menu: what can be copied. */
+function copyEntries(shell: Workbench, tab: Tab): MenuEntry[] {
   const terminal = shell.workspace.terminal(tab.focused);
   const project = shell.projects.getSnapshot().projects.find((p) => p.id === tab.project);
   const cwd = terminal?.folder ?? tab.folder ?? project?.path ?? "";
@@ -95,8 +75,6 @@ function copyEntries(shell: Workbench, tab: Tab, onBack: () => void): MenuEntry[
     ...(value ? { run: copy(value) } : { reason: "Not known yet" }),
   });
   return [
-    { label: "Back", icon: <ArrowLeft />, expanded: true, run: onBack },
-    "sep",
     item("Copy working directory", cwd),
     item("Copy host and path", ref),
     session
@@ -116,10 +94,6 @@ export function tabActions(
   unavailable = tabCancelReason(shell, tab, agent),
   extras: TabMenuExtras = {},
 ): MenuEntry[] {
-  if (extras.copyOpen && extras.onCopy) {
-    const back = extras.onCopy;
-    return copyEntries(shell, tab, () => back(false));
-  }
   const currentAgent = () => {
     const current = shell.workspace.getSnapshot().tabs.find((item) => item.id === tab.id);
     return current && paneAgent(shell, current.focused);
@@ -153,15 +127,14 @@ export function tabActions(
   // Bulk closes leave pinned tabs; their reason says when only pinned ones are left.
   const bulk = (
     label: string,
-    icon: ReactElement,
     list: readonly Tab[],
     none: string,
     onlyPinned: string,
   ): MenuEntry => {
     const ids = unpinned(list);
     return ids.length
-      ? { label, icon, run: () => shell.tabs.requestCloseTabs(ids) }
-      : { label, icon, reason: list.length ? onlyPinned : none };
+      ? { label, run: () => shell.tabs.requestCloseTabs(ids) }
+      : { label, reason: list.length ? onlyPinned : none };
   };
   const others = strip.filter((t) => t.id !== tab.id);
   const left = strip.slice(0, Math.max(0, at));
@@ -177,163 +150,130 @@ export function tabActions(
       }),
     };
   };
-  // Split and Move: this tab's panes join the active tab of its strip.
-  const active = shell.workspace.activeTab;
-  const target = active && shell.workspace.groupKey(active) === group ? active : undefined;
-  const moveEntry = (label: string, icon: ReactElement, direction: "row" | "column") => {
-    const why = mergeReason(tab, target, (t) => shell.workspace.specOf(t.focused));
-    return why || !target
-      ? { label, icon, reason: why ?? "No active tab in this project" }
-      : {
-          label,
-          icon,
-          run: () => {
-            const done = shell.workspace.mergeTab(tab.id, target.id, direction);
-            if (!done.ok) shell.toast(done.reason);
-            else
-              shell.toast(
-                `Moved ${shell.tabNames.nameOf(tab.id) || "Terminal"} into ${shell.tabNames.nameOf(target.id) || "Terminal"}`,
-              );
-          },
-        };
-  };
   const recording = shell.workspace.terminal(tab.focused)?.getRecording();
-  return [
-    ...(session
-      ? ([
+  const sessionItems: MenuEntry[] = [
+    {
+      label: "Share Session Preview…",
+      icon: <Share />,
+      run: showFirst(() => shell.tabs.showShare(tab.id)),
+    },
+    { label: "Session Info", icon: <Info />, run: () => shell.tabs.showSessionInfo(tab.id) },
+    ...(shell.recordings
+      ? [
           {
-            label: maximized ? "Restore Panes" : "Maximize Pane",
-            icon: maximized ? <Restore /> : <Maximize />,
-            ...withHint(chord("pane.maximize")),
-            ...(split
-              ? { run: showFirst(() => shell.commands.run("pane.maximize")) }
-              : { reason: ONE_PANE }),
+            label: recording ? "Stop Recording" : "Start Recording",
+            icon: <RecordMark />,
+            ...(shell.workspace.terminal(tab.focused)?.getStatus().kind === "running"
+              ? { run: () => void shell.terminalTools.toggleRecording(tab.focused) }
+              : { reason: "Only a running session can be recorded" }),
           },
-          {
-            label: "Close Pane",
-            icon: <Close />,
-            ...withHint(chord("pane.close")),
-            ...(split
-              ? { run: showFirst(() => shell.commands.run("pane.close")) }
-              : { reason: ONE_PANE_CLOSE }),
-          },
-          {
-            label: "Share Session Preview…",
-            icon: <Share />,
-            run: showFirst(() => shell.tabs.showShare(tab.id)),
-          },
-          { label: "Session Info", icon: <Info />, run: () => shell.tabs.showSessionInfo(tab.id) },
-          ...(agent || shell.workspace.terminal(tab.focused)?.spec.kind === "plain-agent"
-            ? [
-                cancelAgentAction(
-                  shell,
-                  agent,
-                  "Cancel Agent Task",
-                  shell.tabNames.nameOf(tab.id) || "agent",
-                  unavailable,
-                  currentAgent,
-                ),
-              ]
-            : []),
-          // Kept from before the reference: recording, captured lines and uploads.
-          ...(shell.recordings
-            ? [
-                {
-                  label: recording ? "Stop Recording" : "Start Recording",
-                  icon: <RecordMark />,
-                  ...(shell.workspace.terminal(tab.focused)?.getStatus().kind === "running"
-                    ? { run: () => void shell.terminalTools.toggleRecording(tab.focused) }
-                    : { reason: "Only a running session can be recorded" }),
-                },
-              ]
-            : []),
-          {
-            label: "Captured Lines",
-            icon: <CapturesMark />,
-            run: showFirst(() => shell.terminalTools.openCaptures()),
-          },
-          ...(uploadTarget
-            ? [
-                {
-                  label: "Upload File for Agent",
-                  icon: <Upload />,
-                  ...(shell.files?.uploadForAgent
-                    ? { run: () => shell.agentContext.showAgentUpload(uploadProject, uploadTarget) }
-                    : { reason: "The native file picker is unavailable" }),
-                },
-              ]
-            : []),
-          "sep",
-        ] satisfies MenuEntry[])
+        ]
       : []),
+    {
+      label: "Captured Lines",
+      icon: <CapturesMark />,
+      run: showFirst(() => shell.terminalTools.openCaptures()),
+    },
+  ];
+  const agentItems: MenuEntry[] = [
+    ...(agent || shell.workspace.terminal(tab.focused)?.spec.kind === "plain-agent"
+      ? [
+          cancelAgentAction(
+            shell,
+            agent,
+            "Cancel Agent Task",
+            shell.tabNames.nameOf(tab.id) || "agent",
+            unavailable,
+            currentAgent,
+          ),
+        ]
+      : []),
+    ...(uploadTarget
+      ? [
+          {
+            label: "Upload File for Agent",
+            icon: <Upload />,
+            ...(shell.files?.uploadForAgent
+              ? { run: () => shell.agentContext.showAgentUpload(uploadProject, uploadTarget) }
+              : { reason: "The native file picker is unavailable" }),
+          },
+        ]
+      : []),
+  ];
+  const items: MenuEntry[] = [
     {
       // It asks first when that ends what runs in the tab.
       label: "Close",
-      icon: <Close />,
-      ...withHint(chord("tab.close")),
+      ...withShortcut(chord("tab.close")),
       run: () => shell.tabs.requestCloseTab(tab.id),
     },
-    bulk("Close Other Tabs", <CloseOthers />, others, "No other tabs", "No other unpinned tabs"),
-    bulk("Close All Tabs", <CloseAll />, strip, "No tabs", "All tabs are pinned"),
-    bulk(
-      "Close Tabs to the Left",
-      <CloseLeft />,
-      left,
-      "No tabs to the left",
-      "Only pinned tabs to the left",
-    ),
-    bulk(
-      "Close Tabs to the Right",
-      <CloseRight />,
-      right,
-      "No tabs to the right",
-      "Only pinned tabs to the right",
-    ),
-    ...(extras.onCopy
-      ? ([
-          "sep",
-          {
-            label: "Copy Path/Reference…",
-            icon: <Copy />,
-            expanded: false,
-            run: () => extras.onCopy?.(true),
-          },
-        ] satisfies MenuEntry[])
-      : []),
+    bulk("Close Other Tabs", others, "No other tabs", "No other unpinned tabs"),
+    bulk("Close All Tabs", strip, "No tabs", "All tabs are pinned"),
+    bulk("Close Tabs to the Left", left, "No tabs to the left", "Only pinned tabs to the left"),
+    bulk("Close Tabs to the Right", right, "No tabs to the right", "Only pinned tabs to the right"),
+  ];
+  if (extras.includeCopy) {
+    items.push("sep", {
+      label: "Copy Path/Reference…",
+      submenu: copyEntries(shell, tab),
+    });
+  }
+  items.push(
     "sep",
     {
       label: "Split Right",
       icon: <SplitPane />,
-      ...withHint(chord("pane.splitRight")),
+      ...withShortcut(chord("pane.splitRight")),
       ...splitEntry("pane.splitRight"),
     },
-    moveEntry("Split and Move Right", <ArrowRight />, "row"),
     {
       label: "Split Down",
       icon: <SplitDown />,
-      ...withHint(chord("pane.splitDown")),
+      ...withShortcut(chord("pane.splitDown")),
       ...splitEntry("pane.splitDown"),
     },
-    moveEntry("Split and Move Down", <ArrowDown />, "column"),
+  );
+  if (session) {
+    items.push(
+      {
+        label: maximized ? "Restore Panes" : "Maximize Pane",
+        ...withShortcut(chord("pane.maximize")),
+        ...(split
+          ? { run: showFirst(() => shell.commands.run("pane.maximize")) }
+          : { reason: ONE_PANE }),
+      },
+      {
+        label: "Close Pane",
+        ...withShortcut(chord("pane.close")),
+        ...(split
+          ? { run: showFirst(() => shell.commands.run("pane.close")) }
+          : { reason: ONE_PANE_CLOSE }),
+      },
+    );
+  }
+  items.push(
     "sep",
     {
       label: tab.pinned ? "Unpin Tab" : "Pin Tab",
       run: () => shell.workspace.togglePin(tab.id),
     },
-    "sep",
-    { label: "Rename Tab…", icon: <Pencil />, hint: "F2", run: onRename },
+    { label: "Rename Tab…", kbd: "F2", run: onRename },
     ...(extras.onRenamePane
       ? [
           session
-            ? { label: "Rename Pane…", icon: <Pencil />, run: extras.onRenamePane }
+            ? { label: "Rename Pane…", run: extras.onRenamePane }
             : {
                 label: "Rename Pane…",
-                icon: <Pencil />,
                 reason: "Only terminal and agent tabs have panes",
               },
         ]
       : []),
-  ];
+  );
+  if (session) {
+    items.push("sep", { label: "Session", submenu: sessionItems });
+    if (agentItems.length) items.push({ label: "Agent", submenu: agentItems });
+  }
+  return items;
 }
 
 /**

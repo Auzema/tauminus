@@ -1932,6 +1932,7 @@ describe("TerminalController with TerminalView", () => {
         .getByRole("status")
         .filter({ hasText: "Type after the session opens." });
       await expect.element(connecting).toBeVisible();
+      expect(connecting.element().getBoundingClientRect().height).toBe(18);
       await view.getByTestId("terminal-host").click();
       await userEvent.keyboard("early{Enter}");
       expect(sessions.session.write).not.toHaveBeenCalled();

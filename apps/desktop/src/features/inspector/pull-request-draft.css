@@ -1,22 +1,15 @@
 /* SPDX-FileCopyrightText: 2026 Tauminus contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* The pull request draft: a quiet secondary button, then its fields stacked. */
+/* The pull request draft: a disclosure button, then its fields stacked. */
 .tm-pr-draft {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--tm-space-2);
+  gap: 10px;
   margin: 0;
-  padding: 6px 12px;
+  padding: var(--tm-space-1) 10px 16px;
   border: 0;
   min-width: 0;
-}
-.tm-pr-draft .tm-field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-self: stretch;
 }
 .tm-pr-draft output {
   color: var(--tm-muted);

@@ -106,6 +106,12 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2021 Hercules Labs Inc. (Fig)", "2026 Tauminus contributors"]
 SPDX-License-Identifier = "MIT"
 
+[[annotations]]
+path = ["apps/desktop/public/logos/vscode.svg"]
+precedence = "override"
+SPDX-FileCopyrightText = "Microsoft Corporation"
+SPDX-License-Identifier = "LicenseRef-VSCode-Brand"
+
 # Vendor marks of operating systems, agent CLIs and Git forges, kept as
 # their sources publish them. They are their owners' trademarks, shown
 # only to say which system, CLI or forge a row refers to. Sources are in
@@ -119,6 +125,7 @@ path = [
   "apps/desktop/public/logos/debian.svg",
   "apps/desktop/public/logos/github.svg",
   "apps/desktop/public/logos/gitlab.svg",
+  "apps/desktop/public/logos/linux.svg",
   "apps/desktop/public/logos/raspberrypi.svg",
   "apps/desktop/public/logos/ubuntu.svg",
 ]
@@ -162,8 +169,9 @@ precedence = "override"
 SPDX-FileCopyrightText = [
   "2016 The Inter Project Authors",
   "2020 The JetBrains Mono Project Authors",
+  "2025 Hugeicons",
 ]
-SPDX-License-Identifier = "OFL-1.1"
+SPDX-License-Identifier = "OFL-1.1 AND MIT"
 
 # A signing key made for the updater tests, and a bundle it signed; it
 # signs nothing anyone installs.
@@ -188,4 +196,10 @@ SPDX-License-Identifier = "GPL-3.0-or-later AND MIT"
 path = ["apps/desktop/src/app/pager-native/MUSL-COPYRIGHT"]
 precedence = "override"
 SPDX-FileCopyrightText = "2005-2020 Rich Felker, et al."
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["apps/desktop/public/file-icons/*.svg"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2023 Catppuccin", "2023 thang-nm"]
 SPDX-License-Identifier = "MIT"

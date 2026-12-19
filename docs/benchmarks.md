@@ -3,6 +3,195 @@
 Measurements that back performance claims. Each entry records the build, the
 machine, and the exact command, so it can be repeated.
 
+## Desktop release parity
+
+Use the frozen main revision `94b6def6afbbeca9811d505b7056a967562864e6`
+for [#1013](https://github.com/KKloudTarus/tauminus/issues/1013).
+Repeat the complete comparison with the exact unmodified merge base if it
+differs. Use the integrated candidate SHA for sign-off. Apply the same
+measurement-only probes on both builds, and publish their diff and hash.
+Keep the release assets measurement free of probes. An unavailable baseline
+(including an absent host-group toggle) blocks that comparison. Record the
+gap on the issue. A status update cannot stand in for a grouping change.
+
+### Collection protocol
+
+On each OS, pin one machine, toolchain, WebView, actual renderer, GPU, power
+mode, 60 Hz refresh, scale, 1440 by 900 CSS px window, light theme, input
+dataset, cache protocol and background load. Record actual values and the
+commands with each trace. Keep separate batches for other configurations.
+Run ten pairs per workload, alternating baseline first on odd pairs and
+candidate first on even pairs. Keep all attempts. Cold starts use an isolated
+fresh profile. Warm starts use one untimed launch with the same build and
+dataset before measurement. No other run-level warmups. Keep the existing
+harness setup and timing windows below.
+
+- Measure launch from process start to first usable shell output. During
+  the 10 s full shell idle window sample app and WebView RSS once a second
+  and report medians and CPU time divided by wall time as percent of a core.
+  Report peaks over the complete run. Sum simultaneous process readings
+  before reducing totals. Measure built frontend, installed assets, startup
+  JS and gzipped startup JS separately. Use the editor bundle test's uncached
+  gzip closures for each editor and language download.
+- Keep each native scenario in `ci/bench_summary.py` separate. Use raw times,
+  rendered frames per second, parsed PTY bytes per elapsed second, percentage
+  drops, maximum frame gap, input p50/p95/p99/max, app and WebView RSS
+  before start and 25 s after completion, peak WebView RSS and the WebView
+  range from 5 to 25 s after completion. Follow the sampler windows in
+  `bench_summary.py` before rounding. Compare the absolute post-round change.
+  Keep the 30 s process tree RSS from `ci/idle.sh` on Linux and macOS and
+  mapped window latency on Linux. Retain all existing checks, including Linux
+  session load and any tracked misses. In mixed load use the timed flood
+  interval for parsed PTY and downloaded bytes per second, rendered FPS,
+  maximum frame gap, idle and peak WebView RSS, input p50/p95/p99/max and
+  each drop percentage (per-gap, missing, empty and stalled). Record their
+  maximum per run as `droppedShare` before taking medians. Include the full
+  typing summary (p50/p95/p99/max) for the editor.
+  Take the maximum absolute WebView deviation from the idle median.
+- Keep list results in the production Chromium fixture harness. In addition
+  to the existing burst, alternate host and status grouping 50 times with
+  the same 500 sessions. Measure dispatch through layout of the new groups
+  and check identities and counts after each change.
+- For native interactions, start with four local terminal tabs on the
+  same fixture project. Alternate tabs 1 and 2 and independently open
+  Settings, Add host and SFTP (fixed loopback target) 24 times each. Restore
+  the starting tab and dismiss each surface between observations. Record
+  input through the first painted result, excluding tooltip delay.
+- Under mixed load replay 24 alternating forward and reverse drags per
+  axis and layout (nested three-way subdivision of one side and equal
+  four-way). Start on the central divider. Move 120 CSS px over 30 equal
+  steps at 60 Hz using the same timestamped path. Record pointer to painted
+  divider and terminal repaint separately, frame gaps and dropped share at
+  60 Hz, and release to final fit. Keep input and coalescing counts. Check
+  grid and PTY sizes, cancellation and subsequent response. Window resize
+  and handler timing are insufficient.
+- Use nearest-rank p95 for new probes. Keep existing percentiles unchanged.
+  Missing samples, failed integrity or continuity, changed inputs, process
+  churn, external load or timing noise that prevents a reliable verdict
+  block the batch. Publish the cause before repeating a whole invalid batch.
+  Retain every genuine budget failure, including inherited failures.
+
+### Production list evidence
+
+Keep the existing 1200 by 760 list suite. For the additional frozen light
+1440 by 900 batch set both `TAUMINUS_LIST_BENCH=1` and
+`TAUMINUS_LIST_PARITY=1`. Apply the
+same Playwright config, list test and fixture to both trees. On builds
+without a grouping toggle, retain the measured status burst and require
+the missing toggle count to fail the test.
+
+Run the desktop list harness with a fresh Playwright `--output` directory per
+revision and pair. Each test writes its surface JSON before checking the
+budget. Keep those files with the test report, exact SHA and machine record.
+The `key` matches the comparator's lists workload and `value` is unrounded.
+For `scrollDrop`, samples are animation-frame timestamps in milliseconds.
+The other samples are elapsed milliseconds. Require successful workload
+checks and complete files before comparison. Never reconstruct values from
+the two-decimal console output. Apply identical probes to the baseline and
+candidate. Missing baseline actions remain open.
+
+### Split drag traces
+
+The [split analyzer](../ci/bench_resize.mjs) generates inputs and reduces
+observations from one native run. Node 24 runs it outside the app bundle.
+The OS input driver and presented-frame capture are still required. Without
+those artifacts the workload remains blocked.
+
+```sh
+node --test ci/bench_resize.test.mjs
+node ci/bench_resize.mjs nested-horizontal > path.json
+node ci/bench_resize.mjs nested-horizontal trace.json > resize.json
+```
+
+Repeat for `nested-vertical`, `four-horizontal` and `four-vertical`. Use
+the label in the path to find the central `Separator` in
+[PaneTree](../apps/desktop/src/features/workspace/PaneTree.tsx). Horizontal
+means moving along x, so the separator itself is vertical. The 4 px gap
+is transparent. Track its edges between adjacent pane surfaces. Inject
+OS pointer input relative to the original center, retaining the offset
+between drags. Keep the same four sessions under the mixed workload.
+
+Follow the [synthetic fixture](../ci/bench_resize.test.mjs) for the JSON
+shape. Keep the raw native trace at `artifact` with the mixed-load report.
+Verify the declared layout, handle, ordered session IDs and complete mixed
+checks against those artifacts. Before the timed series drag and cancel,
+verify capture release and test a subsequent drag. Reset the starting
+geometry. Record actual outcomes for both cancellation flags.
+
+For each drag use a single monotonic clock in milliseconds from pointer
+down. Record actual injected events in `inputs`. Reject events outside
+their nearest 60 Hz slot. In `frames` include every distinct presented
+app frame through final fit, with its timestamp `at`. Use compositor
+presentation evidence correlated with the visible pane edges and terminal
+content. Animation callbacks, DOM rectangles and xterm render callbacks
+alone cannot establish presentation. Keep uncorrelatable traces blocked.
+
+- `moves` lists the number of injected moves represented by each delivered
+  pointer move since the previous frame. A single ordinary event gives
+  `[1]`, one event containing three inputs gives `[3]`.
+- `divider` and `repaint` are independent cumulative input indices, starting
+  at zero. Record the latest move visibly reflected by the divider and
+  by all affected terminals respectively. Retain the previous index during
+  unrelated redraws. A jump charges all covered inputs to that presentation.
+- `fitAt` is the earliest time at or after release when the final layout is
+  presented and all four terminal and PTY sizes agree with measured pane
+  capacity. In `panes` record session identity and [columns, rows] separately
+  for expected capacity, visible grid and independently observed PTY size.
+  [The controller](../apps/desktop/src/features/terminal/controller.ts)
+  schedules fitting and sends resize requests asynchronously. A request
+  cannot prove that the PTY accepted it.
+
+Keep raw inputs, delivered counts, coalescing and timings. Frame intervals
+include the initial delay and any tail to final fit. Sum the largest of
+gap losses, empty slots and elapsed frame deficit for each drag and divide
+by total complete 60 Hz slots. A drop percentage of 5 or above fails.
+Use the returned `values` in the matching parity workload only after
+checking the original capture and input records.
+
+### Comparing the evidence
+
+Store raw reports, traces, commands and logs under
+`<candidate>/<baseline>/<platform>/<workload>/<pair>/<sha>/` in the
+published artifacts. Keep the original Bench, Mixed-load bench and List
+performance checks. Their existing output requires normalization before
+comparison. Verify the raw evidence and its links separately.
+
+```sh
+python -B ci/bench_parity_test.py
+python -B ci/bench_parity.py batch.json --baseline "$BASE_SHA" --candidate "$INTEGRATED_SHA" > parity.csv
+```
+
+Set the expected SHAs independently from the frozen revision or merge
+base and the integrated Git revision. The JSON root has `baseline` and `candidate` (full lowercase commit hashes)
+and `platforms`, keyed by Linux, Windows and macOS. Each platform maps every
+workload returned by [workloads](../ci/bench_parity.py) to an object with
+`pins` (nonempty strings for every key in `PINS`) and `pairs`. Use `60`, `1440x900` and `light` for
+refresh, geometry and theme. Keep machine identifier, toolchain, GPU,
+power and scale fixed per OS across workloads. Use the sum of the
+`floodPanes[].parsedBytes` deltas divided by the scenario duration in
+seconds for `pty`. Check the number of panes, positive deltas and unchanged
+renderer against the runtime evidence. For plain text also compare
+`producer` as 500 MiB divided by `textSeconds`, in bytes per second. Use `cold` and `warm` for `cacheProtocol` on
+the corresponding startup workloads and describe the cache preparation
+for each other workload. Each pair
+contains two run objects in execution order. Each run supplies its `sha`,
+observed `pins`, unique `evidence` path, `valid` (sample quality),
+`checksPassed` (all source gates including integrity) and `values` keyed
+by the exact metric names. Use unrounded JSON numbers in the indicated
+units, including percentages on a 0 to 100 scale for drops. Never substitute
+zero for missing data. See the [synthetic fixture](../ci/bench_parity_test.py)
+for the complete structure.
+
+The comparator fails on incomplete input, a failed check, a per-run budget
+miss on either side or any worse median. Higher is better for FPS and
+throughput. All other metrics are costs. The CSV reports each metric
+independently with candidate minus baseline differences in pair order,
+their range and the difference of batch medians. Keep the original JSON
+alongside the CSV. The comparator checks the declared run metadata and
+values. It cannot establish that the underlying captures are genuine or
+that an environment was uncontended.
+
+
 ## Four-pane mixed load
 
 The opt-in `Mixed-load bench` workflow builds the release desktop on Linux,

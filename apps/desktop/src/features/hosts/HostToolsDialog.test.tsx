@@ -1536,6 +1536,7 @@ describe("Host tools guard helper", () => {
     const { app, guard, shown } = await helperTools();
     guard.setHost(shown.id, { older: "0.0.5" });
     await render(<HostToolsDialog shell={app} initialHost={shown.id} onClose={() => {}} />);
+    await expect.element(page.getByRole("heading", { name: "Access" })).toBeVisible();
     const part = page.getByRole("region", { name: "Guard helper" });
     await expect.element(part).toMatchTextContent("the host has 0.0.5");
     await part.getByRole("button", { name: "Update helper" }).click();

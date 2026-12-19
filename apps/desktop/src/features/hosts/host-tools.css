@@ -1,8 +1,37 @@
 /* SPDX-FileCopyrightText: 2026 Tauminus contributors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 
-/* Host tools, laid out as the reference: the target bar, then the section
-   nav beside the page. */
+.tm-host-tools {
+  --tm-dlg-w: 980px;
+  border: 0;
+}
+
+/* Keep the target on the title line when there is room for it. */
+@container dialog-viewport (width >= 900px) and (height >= 560px) {
+  .tm-host-tools .tm-dialog-main:not([hidden]):has(.tm-host-tools-layout) {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr) 48px;
+    grid-template-rows: minmax(58px, auto) minmax(0, 1fr);
+  }
+  .tm-host-tools .tm-dialog-main:has(.tm-host-tools-layout) > .tm-dialog-head {
+    grid-area: 1 / 1 / 2 / -1;
+    align-items: center;
+    padding: 0 var(--tm-space-3) 0 20px;
+  }
+  .tm-host-tools .tm-dialog-body:has(> .tm-host-tools-layout) {
+    display: contents;
+  }
+  .tm-host-tools-target:has(~ .tm-host-tools-layout) {
+    grid-area: 1 / 2 / 2 / 3;
+    z-index: 1;
+    padding-inline: var(--tm-space-2);
+  }
+  .tm-host-tools-layout {
+    grid-area: 2 / 1 / 3 / -1;
+    padding: 0 var(--tm-space-4) var(--tm-space-4) 0;
+  }
+}
+
 .tm-host-tools .tm-dialog-body {
   display: flex;
   flex-direction: column;
@@ -14,10 +43,8 @@
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--tm-space-2);
+  gap: var(--tm-space-1-5);
   padding: 6px var(--tm-space-4);
-  border-top: 1px solid var(--tm-line);
-  border-bottom: 1px solid var(--tm-line);
   color: var(--tm-muted);
   font-size: var(--tm-fs-xs);
 }
@@ -25,11 +52,14 @@
 .tm-host-tools-pick {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  font-size: var(--tm-fs-sm);
 }
-.tm-host-tools-target .tm-select {
-  width: auto;
-  max-width: 240px;
+.tm-host-tools-pick {
+  font-weight: 500;
+}
+.tm-host-tools-pick > .tm-field-control {
+  width: 190px;
 }
 .tm-host-tools-target .tm-choice {
   min-height: 0;
@@ -52,24 +82,23 @@
 .tm-ht-nav {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 3px;
   min-height: 0;
   overflow: auto;
-  padding: 6px;
-  border-right: 1px solid var(--tm-line);
+  padding: 0 10px;
 }
 .tm-ht-nav > button {
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: var(--tm-ctl-h);
-  padding: 0 6px;
+  gap: 10px;
+  padding: 9px var(--tm-space-3);
   border: 0;
-  border-radius: var(--tm-radius-sm);
+  border-radius: var(--tm-field-radius);
   background: transparent;
   color: var(--tm-muted);
   font: inherit;
-  font-size: var(--tm-fs-sm);
+  font-size: var(--tm-fs-md);
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
   transition:
@@ -82,8 +111,8 @@
 }
 .tm-ht-nav > button[aria-current="page"] {
   background: var(--tm-select);
-  color: var(--tm-text);
-  font-weight: 500;
+  color: var(--tm-select-text);
+  font-weight: 600;
 }
 .tm-ht-nav > button:disabled {
   opacity: 0.5;
@@ -91,19 +120,25 @@
 }
 .tm-ht-nav svg {
   flex: none;
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
 }
 
 .tm-ht-page {
   display: flex;
   flex-direction: column;
-  gap: var(--tm-space-2);
+  gap: 10px;
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: var(--tm-space-3) var(--tm-space-4);
-  font-size: var(--tm-fs-sm);
+  padding: 22px var(--tm-space-6);
+  background: var(--tm-elev);
+  border-radius: var(--tm-radius-xl);
+  font-size: var(--tm-fs-md);
+}
+.tm-ht-page:has(> .sftp-page) {
+  padding: 3px 0 0 var(--tm-space-1);
+  background: transparent;
 }
 .tm-ht-page:focus-visible {
   outline: none;
@@ -134,12 +169,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-}
-.tm-ht-head > .tm-btn,
-.tm-ht-actions .tm-btn {
-  gap: var(--tm-space-1);
-  border-color: var(--tm-line-strong);
+  gap: var(--tm-space-2);
+  margin-top: 10px;
 }
 .tm-ht-head > .tm-btn svg,
 .tm-ht-actions .tm-btn svg {
@@ -151,7 +182,7 @@
    gap, label and value on one baseline. */
 .tm-host-tools-layout dl {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
+  grid-template-columns: minmax(100px, min(160px, 30%)) minmax(0, 1fr);
   align-items: baseline;
   gap: var(--tm-space-2) var(--tm-space-3);
   margin: 0;
@@ -169,9 +200,18 @@
   font-weight: 500;
   overflow-wrap: anywhere;
 }
-.tm-host-tools-layout dd.tm-ht-mono {
+.tm-ht-head > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tm-ht-mono {
+  font-size: var(--tm-fs-sm);
+  color: var(--tm-muted);
   font-family: var(--tm-font-mono);
   font-weight: 400;
+}
+.tm-ht-page > output:empty {
+  position: absolute;
 }
 .tm-host-tools-layout output {
   display: block;
@@ -183,7 +223,6 @@
   }
   .tm-ht-nav {
     padding: var(--tm-space-2) var(--tm-space-3);
-    border-right: 0;
   }
   .tm-ht-nav > button {
     min-height: var(--tm-touch-target, 44px);
@@ -199,13 +238,10 @@
 
 /* The top bar, as the reference draws it: Target host, then the host's
    state in mono with a dot. Favourite and the filters are icon buttons. */
-.tm-host-tools-target .tm-host-tools-pick .tm-select {
-  min-width: 180px;
-}
 .tm-host-tools-icon {
   display: inline-grid;
-  width: var(--tm-ctl-h-sm);
-  height: var(--tm-ctl-h-sm);
+  width: var(--tm-field-h);
+  height: var(--tm-field-h);
   place-items: center;
   border: 0;
   border-radius: var(--tm-radius);
@@ -249,11 +285,10 @@
   align-items: center;
   gap: var(--tm-space-2);
   min-width: 0;
-  margin-left: 0;
+  margin-left: auto;
   overflow: hidden;
   color: var(--tm-muted);
-  font-family: var(--tm-font-mono);
-  font-size: var(--tm-fs-xs);
+  font-size: var(--tm-fs-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -295,29 +330,58 @@
   align-items: center;
   gap: var(--tm-space-3);
 }
-.tm-tt-tabs > button[aria-selected="true"] {
+.tm-ht-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin: 0;
+  align-self: flex-start;
+  gap: var(--tm-space-1);
+  padding: 0;
+  border: 0;
+}
+.tm-ht-tabs > button {
+  min-height: 32px;
+  padding: 0 var(--tm-space-2);
+  border-radius: var(--tm-field-radius);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-md);
+  white-space: nowrap;
+}
+.tm-ht-tabs > button:hover {
+  color: var(--tm-text);
+}
+.tm-ht-tabs > button:is([aria-selected="true"], [aria-pressed="true"]) {
   background: var(--tm-select);
   color: var(--tm-text);
   font-weight: 500;
 }
-.tm-tt-tabs > button:disabled {
+.tm-ht-tabs > button:disabled {
   opacity: 0.5;
 }
 
 /* The guard helper and the agent tokens sit under the host's actions, each
    apart from what is above it. */
-.tm-ht-actions ~ section:is([aria-label="Guard helper"], [aria-label="Agent tokens"]) {
-  margin-top: var(--tm-space-3);
-  padding-top: var(--tm-space-3);
-  border-top: 1px solid var(--tm-line);
-}
-/* Heading, note and controls one step apart, the controls at their own width. */
+.tm-ht-actions + h3,
 .tm-ht-actions ~ section[aria-label="Agent tokens"] {
+  margin-top: var(--tm-space-3);
+}
+.tm-ht-actions ~ section {
   display: grid;
   justify-items: start;
   gap: var(--tm-space-2);
 }
-.tm-ht-actions ~ section[aria-label="Agent tokens"] > :is(h4, p) {
+@container dialog-viewport (width >= 900px) {
+  .tm-ht-actions ~ section:has(> h4 + p + button) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: var(--tm-space-1);
+  }
+  .tm-ht-actions ~ section > h4 + p + button {
+    grid-area: 1 / 2 / 3 / 3;
+    align-self: center;
+  }
+}
+.tm-ht-actions ~ section > :is(h4, p) {
   margin: 0;
 }
 .tm-ht-actions ~ section[aria-label="Agent tokens"] > h4 {
@@ -325,7 +389,8 @@
   align-items: center;
   gap: var(--tm-space-1);
 }
-.tm-ht-actions ~ section[aria-label="Agent tokens"] > p {
+.tm-ht-actions ~ section > h4 + p {
+  font-size: var(--tm-fs-sm);
   color: var(--tm-muted);
 }
 

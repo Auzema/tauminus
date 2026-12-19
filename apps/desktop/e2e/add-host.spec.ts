@@ -231,7 +231,7 @@ test("Import from SSH config marks a host already added and imports the chosen o
   // Saved first, at prompt's address, under another name and user.
   await frame(page).addHost({ name: "prompt-box", address: "prompt.test", user: "carol" });
   await frame(page).addHostButton.click();
-  await dialog(page).getByRole("tab", { name: "Import from SSH config" }).click();
+  await dialog(page).getByRole("button", { name: "Import from SSH config" }).click();
   await button(page, "Read ~/.ssh/config").click();
   await expect(dialog(page).getByText("4 hosts in ~/.ssh/config on This computer")).toBeVisible();
   const list = dialog(page).getByRole("list", { name: "Hosts in ~/.ssh/config" });
@@ -258,10 +258,9 @@ test("the palette's Import hosts from ~/.ssh/config opens Add host on its mode, 
   const input = palette(page).input;
   await input.fill("Import hosts from ~/.ssh/config");
   await input.press("Enter");
-  await expect(dialog(page).getByRole("tab", { name: "Import from SSH config" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    dialog(page).getByRole("button", { name: "Import from SSH config" }),
+  ).toHaveAttribute("aria-pressed", "true");
   const list = dialog(page).getByRole("list", { name: "Hosts in ~/.ssh/config" });
   // Nothing runs before the warning about Match exec was shown.
   await expect(list).toHaveCount(0);

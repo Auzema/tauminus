@@ -500,7 +500,8 @@ test("reports a truncated PNG in the editor and recovers on the next image", asy
 test("retries the embedded JavaScript grammar after a failed request and another Markdown edit", async ({
   page,
 }) => {
-  const scriptChunk = /\/@codemirror_lang-javascript\.js(?:\?|$)/u;
+  // Vite serves the dependency by name in dev and emits the lazy grammar with a hash.
+  const scriptChunk = /\/(?:@codemirror_lang-javascript|assets\/grammar-[\w-]{8})\.js(?:\?|$)/u;
   let available = false;
   let failures = 0;
   let retries = 0;

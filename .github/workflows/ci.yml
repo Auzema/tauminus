@@ -311,6 +311,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm --filter @tauminus/desktop test:exports
+      - run: pnpm --filter @tauminus/desktop check:inventory
       - name: Test the frontend and verify the diagnostics receiver
         id: receivers
         run: |

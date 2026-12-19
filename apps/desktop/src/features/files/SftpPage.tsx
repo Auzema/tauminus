@@ -554,7 +554,7 @@ export function SftpPage({
                 }
                 onClick={() => void copy("Destination")}
               >
-                <ArrowRight />
+                <ArrowRight size={18} />
               </button>
               <button
                 className="tm-icon-btn tm-icon-btn-sm"
@@ -566,7 +566,7 @@ export function SftpPage({
                 }
                 onClick={() => void copy("Source")}
               >
-                <ArrowLeft />
+                <ArrowLeft size={18} />
               </button>
             </div>
             {pane("Destination", destination, setDestination)}

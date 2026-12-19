@@ -386,36 +386,43 @@ it("does not count a timed-out input's late echo as the next probe", async () =>
   expect(await probe(pane)).toMatchObject({ ambiguous: false, rendered: true });
 }, 10_000);
 
-it("starts the next probe only after the current progress note and its shell prompt", async () => {
-  const pane = await readyPane();
-  const markers: string[] = [];
-  const keys: string[] = [];
-  pane.terminal.onData((input) => {
-    const marker = / (note\d+)\r$/.exec(input)?.[1];
-    if (marker) markers.push(marker);
-    else if (input !== "\u007f") {
-      keys.push(input);
-      output(pane, input);
-    }
-  });
-  note(pane, "earlier progress");
-  note(pane, "current progress");
-  expect(new Set(markers).size).toBe(2);
-  const write = (s: string) => new Promise<void>((done) => pane.terminal.write(s, done));
-  await write(`\r\nflood-done ${markers[0]}\r\nready> `);
-  const timing = probe(pane);
-  await write(`X\r\nflood-done ${markers[1]}\r\n`);
-  await new Promise<void>((done) => setTimeout(done, 150));
-  expect(keys).toEqual([]);
-  expect(pane.benchmarkOutput).toBeUndefined();
-  const beforePrompt = performance.timeOrigin + performance.now();
-  await write("ready> ");
-  const sample = await timing;
-  expect(keys).toEqual([sample.key]);
-  expect(sample.rendered).toBe(true);
-  expect(sample.inputAt).toBeGreaterThanOrEqual(beforePrompt);
-  expect(sample.firstOutputAt).toBeGreaterThanOrEqual(sample.inputAt);
-});
+it.each([false, true])(
+  "requires the current progress note and prompt (ConPTY padding: %s)",
+  async (padded) => {
+    const pane = await readyPane();
+    const markers: string[] = [];
+    const keys: string[] = [];
+    pane.terminal.onData((input) => {
+      const marker = / (note\d+)\r$/.exec(input)?.[1];
+      if (marker) markers.push(marker);
+      else if (input !== "\u007f") {
+        keys.push(input);
+        output(pane, input);
+      }
+    });
+    note(pane, "earlier progress");
+    note(pane, "current progress");
+    expect(new Set(markers).size).toBe(2);
+    const write = (s: string) => new Promise<void>((done) => pane.terminal.write(s, done));
+    await write(`\r\nflood-done ${markers[0]}\r\nready> `);
+    const timing = probe(pane);
+    const marker = `flood-done ${markers[1]}`;
+    await write(`\r\n${marker}0\r\n${marker} extra\r\nready> `);
+    await new Promise<void>((done) => setTimeout(done, 150));
+    expect(keys).toEqual([]);
+    await write(`X\r\n${padded ? marker.padEnd(pane.terminal.cols) : marker}\r\n`);
+    await new Promise<void>((done) => setTimeout(done, 150));
+    expect(keys).toEqual([]);
+    expect(pane.benchmarkOutput).toBeUndefined();
+    const beforePrompt = performance.timeOrigin + performance.now();
+    await write("ready> ");
+    const sample = await timing;
+    expect(keys).toEqual([sample.key]);
+    expect(sample.rendered).toBe(true);
+    expect(sample.inputAt).toBeGreaterThanOrEqual(beforePrompt);
+    expect(sample.firstOutputAt).toBeGreaterThanOrEqual(sample.inputAt);
+  },
+);
 
 it("measures the session client's echo through the controller in benchmark builds", async () => {
   const host = document.createElement("div");
@@ -574,15 +581,22 @@ it("records when the quiet pane receives each input throughout a mixed scenario"
       output(pane, "\b \b");
     }
   });
+  const flood = { outputSeen: 123, rendererKind: "dom" as const };
   const result = await scenario(
     "probe coverage",
     pane,
     undefined,
-    () => {},
+    () => {
+      flood.outputSeen += 456;
+    },
     () => at.length === 3,
     8000,
     true,
+    [flood],
   );
+  expect(result.floodPanes).toEqual([
+    { parsedBytes: 456, rendererStart: "dom", rendererEnd: "dom" },
+  ]);
   const coverage = result.coverage!;
   expect(result.completed).toBe(true);
   expect(coverage.observedInputs).toBe(3);

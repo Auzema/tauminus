@@ -612,18 +612,25 @@ export function Launcher({
       : []),
   ];
   const items = taskCheckout ? agents : launcherEntries(place, shells, actions, agents);
-  const head = (
+  const showLocation = screen || taskCheckout || target.kind !== "project";
+  const locationSummary = (
     <>
       <strong>{place.host}</strong>
       <span>{taskCheckout?.path ?? place.path ?? "No project"}</span>
-      {windowsProject && <span>Terminals start in the host's default folder</span>}
-      {explainCodex && (
-        <span id={adviceId}>
-          <CodexApprovalNote />
-        </span>
-      )}
     </>
   );
+  const head =
+    showLocation || windowsProject || explainCodex ? (
+      <>
+        {showLocation && locationSummary}
+        {windowsProject && <span>Terminals start in the host's default folder</span>}
+        {explainCodex && (
+          <span id={adviceId}>
+            <CodexApprovalNote />
+          </span>
+        )}
+      </>
+    ) : null;
   if (screen) {
     const keys = uniqueKeys(
       items.map((item) =>
@@ -670,8 +677,10 @@ export function Launcher({
       opener={at.opener}
       label={`New tab on ${place.host}`}
       head={head}
+      description={showLocation ? undefined : locationSummary}
       items={items}
       focusDisabled
+      disabledReason="tooltip"
       refocusOnOutside
       onClose={(refocus) => shell.tabs.closeTabLauncher(refocus)}
     />

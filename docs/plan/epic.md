@@ -2,6 +2,11 @@
 
 This plan follows `docs/spec.md` and the ADRs at commit `0ac58f0` and the UI reference at commit `9760bbc`. It was written after a full review of the documents, the existing code and the UI reference.
 
+The pinned prototype below is historical. The [desktop design standard](../design.md)
+supersedes its presentation rules for #1013. D39 remains the record of the
+removed external editor flow. A project launcher requires separate capability
+review and must preserve in-app editing.
+
 Conventions:
 
 - A requirement ID such as `4.6-R3` is this plan's label for a line of `docs/spec.md`; [requirements.md](requirements.md) lists every one. `25.4` is a rule of spec section 25.

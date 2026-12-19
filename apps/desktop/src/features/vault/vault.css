@@ -46,34 +46,6 @@
 }
 
 /* Identities | Known hosts: one segmented control. */
-.tm-keys-seg {
-  display: inline-flex;
-  min-width: 0;
-  margin: 0;
-  align-self: flex-start;
-  gap: 1px;
-  padding: 2px;
-  border: 1px solid var(--tm-line);
-  border-radius: var(--tm-radius);
-  background: var(--tm-bg);
-}
-.tm-keys-seg > button {
-  min-height: var(--tm-ctl-h-sm);
-  padding: 0 var(--tm-space-2);
-  border-radius: var(--tm-radius-sm);
-  color: var(--tm-muted);
-  font-size: var(--tm-fs-xs);
-  white-space: nowrap;
-}
-.tm-keys-seg > button:hover {
-  color: var(--tm-text);
-}
-.tm-keys-seg > button[aria-pressed="true"] {
-  background: var(--tm-select);
-  color: var(--tm-text);
-  font-weight: 500;
-}
-
 /* A vault: header line, then its body. */
 .tm-vault {
   display: flex;
@@ -135,7 +107,7 @@
   align-items: flex-end;
   gap: var(--tm-space-2);
 }
-.tm-keys-row > .tm-keys-field,
+.tm-keys-row > .tm-field,
 .tm-keys-row > .tm-select {
   flex: 1 1 220px;
 }
@@ -383,6 +355,7 @@
   padding: 0;
   border: 0;
 }
+.tm-keys-slot > .tm-field,
 .tm-keys-slot > .tm-keys-field {
   flex: 1 1 220px;
 }

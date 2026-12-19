@@ -34,7 +34,7 @@ export function PasteConfirmDialog({
   const title = `Paste ${request.lines} lines?`;
   return (
     <Dialog
-      size="sm"
+      size="confirmation"
       title={title}
       destructive
       onClose={() => onAnswer(false)}

@@ -30,24 +30,42 @@ export interface FileChange {
   readonly entries: readonly GitStatusEntryView[];
 }
 
+function append<T>(groups: Map<string, T[]>, key: string, item: T) {
+  const items = groups.get(key);
+  if (items) items.push(item);
+  else groups.set(key, [item]);
+}
+
 /** Each path once; the working tree's state names it when both parts exist. O(n). */
 export function mergeEntries(entries: readonly GitStatusEntryView[]): FileChange[] {
   const by = new Map<string, GitStatusEntryView[]>();
-  for (const entry of entries) by.set(entry.path, [...(by.get(entry.path) ?? []), entry]);
-  return [...by].map(([path, parts]) => {
-    const conflicted = parts.some((e) => e.state === "conflicted");
-    const work = parts.find((e) => !e.staged);
-    const named = conflicted ? parts.find((e) => e.state === "conflicted")! : (work ?? parts[0]!);
-    return {
-      path,
-      origPath: parts.find((e) => e.origPath !== null)?.origPath ?? null,
-      state: named.state,
-      staged: !conflicted && parts.some((e) => e.staged),
-      unstaged: conflicted || !!work,
-      exactPath: parts.every((e) => e.exactPath),
+  for (const entry of entries) append(by, entry.path, entry);
+  const changes: FileChange[] = [];
+  for (const parts of by.values()) {
+    const first = parts[0]!;
+    let { state, origPath, staged, exactPath } = first;
+    let unstaged = !staged;
+    for (let i = 1; i < parts.length; i++) {
+      const part = parts[i]!;
+      if (part.state === "conflicted" || (!unstaged && !part.staged && state !== "conflicted"))
+        state = part.state;
+      origPath ??= part.origPath;
+      staged ||= part.staged;
+      unstaged ||= !part.staged;
+      exactPath &&= part.exactPath;
+    }
+    const conflicted = state === "conflicted";
+    changes.push({
+      path: first.path,
+      origPath,
+      state,
+      staged: !conflicted && staged,
+      unstaged: conflicted || unstaged,
+      exactPath,
       entries: parts,
-    };
-  });
+    });
+  }
+  return changes;
 }
 
 const groupOf = (c: FileChange): ChangeGroupId =>
@@ -65,13 +83,17 @@ interface ChangeGroup {
 
 /** Non-empty lists in the reference's order, files by path. O(n log n). */
 export function changeGroups(changes: readonly FileChange[]): ChangeGroup[] {
-  return ORDER.map((id) => ({
+  const lists: Record<ChangeGroupId, FileChange[]> = {
+    conflicts: [],
+    changes: [],
+    unversioned: [],
+  };
+  for (const change of changes) lists[groupOf(change)].push(change);
+  return ORDER.filter((id) => lists[id].length).map((id) => ({
     id,
     label: GROUP_LABEL[id],
-    items: changes
-      .filter((c) => groupOf(c) === id)
-      .toSorted((a, b) => a.path.localeCompare(b.path)),
-  })).filter((g) => g.items.length > 0);
+    items: lists[id].toSorted((a, b) => a.path.localeCompare(b.path)),
+  }));
 }
 
 /** A conflicted file, or one Git cannot name exactly, cannot go into a commit from here. */
@@ -110,12 +132,14 @@ export function groupCheck(
   picked: ReadonlyMap<string, boolean>,
   index: boolean,
 ): Check {
-  const states = items
-    .filter((c) => includable(c) || c.staged)
-    .map((c) => fileCheck(c, picked, index));
-  if (!states.length) return "off";
-  if (states.every((s) => s === "on")) return "on";
-  return states.every((s) => s === "off") ? "off" : "mixed";
+  let state: Check | undefined;
+  for (const item of items) {
+    if (!includable(item) && !item.staged) continue;
+    const check = fileCheck(item, picked, index);
+    if (check === "mixed" || (state && state !== check)) return "mixed";
+    state = check;
+  }
+  return state ?? "off";
 }
 
 /** Files that go into the commit, fully or in part. */
@@ -124,7 +148,9 @@ export function includedCount(
   picked: ReadonlyMap<string, boolean>,
   index: boolean,
 ): number {
-  return changes.filter((c) => fileCheck(c, picked, index) !== "off").length;
+  let count = 0;
+  for (const change of changes) if (fileCheck(change, picked, index) !== "off") count++;
+  return count;
 }
 
 /**
@@ -181,7 +207,7 @@ export const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** Files by parent folder: root files first, then folders by name. */
 function byDirectory(items: readonly FileChange[]): { dir: string; items: FileChange[] }[] {
   const m = new Map<string, FileChange[]>();
-  for (const c of items) m.set(dirOf(c.path), [...(m.get(dirOf(c.path)) ?? []), c]);
+  for (const c of items) append(m, dirOf(c.path), c);
   return [...m]
     .toSorted(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))
     .map(([dir, list]) => ({ dir, items: list }));

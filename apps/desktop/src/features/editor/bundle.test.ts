@@ -234,7 +234,7 @@ test.each([
   },
 );
 
-// Both the editor budget and the capability inventory use the same production build.
+// Share one production build across the budget, capability and design checks.
 async function buildChunks(): Promise<Chunk[]> {
   const result = await build({
     root: desktop,
@@ -252,6 +252,45 @@ let bundle: Promise<Chunk[]> | undefined;
 function productionChunks() {
   return (bundle ??= buildChunks());
 }
+
+function developmentOnly(id: string) {
+  const path = normalizePath(id).replace(normalizePath(desktop) + "/", "/");
+  if (path.includes("/node_modules/")) return false;
+  // The isolated browser view is a production feature.
+  if (
+    path === "/src/features/preview/WebPreview.tsx" ||
+    path === "/src/features/preview/preview-controller.ts" ||
+    path === "/src/ipc/preview.ts"
+  )
+    return false;
+  return /\/(?:e2e|__tests__|fixtures?|gallery|design-gallery|design-preview|preview|preview-ui|test-support|select-testing|fake-[^/]+|[^/]+\.(?:test|spec))(?:[./?]|$)/u.test(
+    path,
+  );
+}
+
+test("distinguishes design experiments and fixtures from product previews", () => {
+  for (const path of [
+    "src/design/gallery.tsx",
+    "src/design/preview.css",
+    "src/preview/index.ts",
+    "src/ipc/fake-hosts.ts",
+    "src/app/Root.test.tsx",
+    "e2e/fixtures/list.ts",
+  ])
+    expect(developmentOnly(join(desktop, path))).toBe(true);
+  for (const path of [
+    "src/features/preview/WebPreview.tsx",
+    "src/ipc/preview.ts",
+    "src/design/Dialog.tsx",
+  ])
+    expect(developmentOnly(join(desktop, path))).toBe(false);
+});
+
+test("production chunks exclude galleries, UI previews and test adapters", async () => {
+  const modules = (await productionChunks()).flatMap((chunk) => chunk.moduleIds);
+  expect(modules.some((id) => normalizePath(id).endsWith("/src/main.tsx"))).toBe(true);
+  expect(modules.filter(developmentOnly)).toEqual([]);
+}, 600_000);
 
 test("the main capability grants exactly the commands used by the shipped desktop", async () => {
   const chunks = await productionChunks();

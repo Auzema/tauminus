@@ -259,10 +259,6 @@
   background: var(--tm-pane);
   color: var(--tm-muted);
 }
-.tm-editor-nopreview-icon svg {
-  width: 22px;
-  height: 22px;
-}
 .tm-editor-nopreview-card > strong {
   font-size: 14px;
   font-weight: 500;

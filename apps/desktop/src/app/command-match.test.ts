@@ -109,6 +109,34 @@ describe("palette ranking", () => {
     expect(groupCommands([cafe], " CÁFE ", [])[0]?.rows[0]?.score).toBe(100);
   });
 
+  it("reads current search text and availability when reusing a command", () => {
+    let label = "Restore panes";
+    let reason: string | undefined;
+    const keywords = ["split"];
+    const command: Command = {
+      ...makeCommand("pane", "Navigate"),
+      get label() {
+        return label;
+      },
+      target: "local",
+      keywords,
+      available: () => reason,
+    };
+    const match = (query: string) => groupCommands([command], query, [])[0]?.rows[0];
+    expect(match("restore")?.score).toBe(100);
+    reason = "Busy";
+    expect(match("restore")?.reason).toBe("Busy");
+    label = "Maximise pane";
+    expect(match("restore")).toBeUndefined();
+    expect(match("maximise")?.score).toBe(85);
+    keywords[0] = "fullscreen";
+    expect(match("split")).toBeUndefined();
+    expect(match("fullscreen")?.score).toBe(35);
+    command.target = "remote";
+    expect(match("local")).toBeUndefined();
+    expect(match("remote")?.score).toBe(5);
+  });
+
   it("deducts 15 points from disabled matches and keeps even negative scores visible", () => {
     const commands = [
       makeCommand("word", "Navigate", { label: "Open terminal", available: disabled }),

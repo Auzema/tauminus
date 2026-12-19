@@ -16,16 +16,22 @@ export type PillTone = "neutral" | "ok" | "warn" | "err" | "prod" | "busy";
 export function Pill({
   tone = "neutral",
   icon,
+  tip,
   children,
   className,
 }: {
   tone?: PillTone;
   icon?: ReactNode;
+  /** Supplementary context. Keep the status visible in the label. */
+  tip?: string;
   children: ReactNode;
   className?: string;
 }) {
   return (
-    <span className={cx("tm-pill", tone !== "neutral" && `tm-pill-${tone}`, className)}>
+    <span
+      data-tip={tip}
+      className={cx("tm-pill", tone !== "neutral" && `tm-pill-${tone}`, className)}
+    >
       {tone === "busy" ? <Spinner /> : icon}
       {children}
     </span>

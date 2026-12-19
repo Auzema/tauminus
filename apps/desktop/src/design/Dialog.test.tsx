@@ -266,6 +266,7 @@ describe("dirty Dialog", () => {
 describe("Dialog sizes", () => {
   const sizes: [DialogSize, number][] = [
     ["sm", 440],
+    ["confirmation", 464],
     ["md", 540],
     ["lg", 900],
     ["palette", 600],

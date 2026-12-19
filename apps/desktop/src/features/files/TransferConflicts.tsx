@@ -6,7 +6,7 @@ import { Button } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Folder } from "@/design/icons.tsx";
-import { FileIcon } from "@/features/inspector/FileIcon.tsx";
+import { FileIcon } from "@/design/FileIcon.tsx";
 import { MAX_SHOWN, visibleRouteText, visibleText } from "@/features/terminal/visible-text.ts";
 import type { ConflictChoice, CopyConflict, Picked } from "./sftp-copy.ts";
 import { sizeText } from "./transfer-text.ts";

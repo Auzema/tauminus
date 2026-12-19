@@ -55,7 +55,7 @@ export default defineConfig({
             message: "Import from @/ipc; bindings.ts is generated and wrapped there.",
           },
           {
-            group: ["@phosphor-icons/**"],
+            group: ["@hugeicons/**"],
             message:
               "Import icons from @/design/icons.tsx, the single adapter of the icon package.",
           },

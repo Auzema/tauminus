@@ -11,6 +11,8 @@ async function forwardService(page: Page) {
   await frame(page).project("cloudops-copilot").click();
   await page.getByRole("tab", { name: "Ports", exact: true }).click();
   const services = page.getByRole("region", { name: "Project services" });
+  await expect(services.getByText("No services declared")).toHaveCSS("text-align", "center");
+  await expect(services.getByRole("button", { name: "Add forward" })).toHaveCSS("height", "34px");
   await services.getByRole("button", { name: "Scan ports" }).click();
   const listeners = services.getByRole("list", { name: "Listening ports" });
   await listeners.getByRole("button", { name: "Forward" }).click();

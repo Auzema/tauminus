@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Refresh } from "@/design/icons.tsx";
 import { Button } from "@/design/index.ts";
 import { SessionCommandError } from "@/ipc/sessions.ts";
-import { Pill } from "./parts.tsx";
+import { Pill } from "@/design/Pill.tsx";
 import type { AgentsClient, LaunchModeView } from "@/ipc/agents.ts";
 
 const modeLabels = { supervised: "Supervised", fullAccess: "Full access" };

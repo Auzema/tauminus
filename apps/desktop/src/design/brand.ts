@@ -14,7 +14,7 @@
 //   anomalyco/opencode (MIT), as opencode.ai/favicon.svg serves it.
 // - oh-my-pi: site/public/favicon.svg in can1357/oh-my-pi (MIT), unchanged.
 // - Pi: pi.dev/logo-auto.svg, the logo of earendil-works/pi (MIT), unchanged.
-// - Ubuntu, Debian, Alpine Linux, Apple, Raspberry Pi, GitHub, GitLab,
+// - Linux, Ubuntu, Debian, Alpine Linux, Apple, Raspberry Pi, GitHub, GitLab,
 //   Bitbucket: simple-icons 16.39.0 (CC0-1.0), unchanged; their brand hex is
 //   a --tm-mark-* token in tokens.css.
 // - Windows: four panes in #0078D4, drawn for Tauminus.
@@ -40,6 +40,12 @@ const mark = (file: string, label: string, extra: Omit<Mark, "src" | "label"> = 
   label,
   ...extra,
 });
+
+/** Unmodified stable action mark from https://code.visualstudio.com/brand. */
+export const vsCodeMark = mark("vscode", "Visual Studio Code");
+
+/** This computer when no distribution was identified. */
+export const linuxMark = mark("linux", "Linux", { mono: true });
 
 /** Agent CLIs by the name the agents list shows (`cliName`). */
 const AGENT_MARKS: Readonly<Record<string, Mark>> = {

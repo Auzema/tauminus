@@ -7,7 +7,8 @@ import { AgentMark } from "@/design/icons.tsx";
 import { Button } from "@/design/index.ts";
 import type { AgentsClient } from "@/ipc/agents.ts";
 
-import { Chip, Item, Pill, SectionHead } from "./parts.tsx";
+import { Pill } from "@/design/Pill.tsx";
+import { Chip, Item, SectionHead } from "./parts.tsx";
 
 export function HookEntries({
   agents,

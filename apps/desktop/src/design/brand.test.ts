@@ -6,7 +6,15 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "vitest";
 
-import { type Mark, agentMark, forgeMark, osMark, shellMark } from "./brand.ts";
+import {
+  type Mark,
+  agentMark,
+  forgeMark,
+  linuxMark,
+  osMark,
+  shellMark,
+  vsCodeMark,
+} from "./brand.ts";
 
 const desktop = join(import.meta.dirname, "..", "..");
 const logos = join(desktop, "public", "logos");
@@ -89,11 +97,13 @@ describe("the vendored files", () => {
       agentMark(agent),
     ),
     ...(["github", "gitlab", "bitbucket"] as const).map((forge) => forgeMark(forge)),
+    linuxMark,
+    vsCodeMark,
     shellMark("pwsh"),
   ].filter((mark) => mark !== undefined);
 
   test("every mark is a bundled SVG, never a URL", () => {
-    expect(marks).toHaveLength(17);
+    expect(marks).toHaveLength(19);
     for (const mark of marks) {
       expect(mark.src).toMatch(/^\/logos\/[a-z]+\.svg$/u);
       expect(existsSync(join(desktop, "public", mark.src))).toBe(true);

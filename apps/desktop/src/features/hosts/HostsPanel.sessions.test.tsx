@@ -396,6 +396,7 @@ it("bounds and escapes oversized questions, transfer paths, and status explanati
     .getByRole("tablist")
     .getByRole("button", { name: /^More actions/ })
     .click();
+  await page.getByRole("menuitem", { name: "Session", exact: true }).click();
   await page.getByRole("menuitem", { name: "Session Info", exact: true }).click();
   const dialog = page.getByRole("dialog");
   const status = dialog.getByRole("region", { name: "Agent status", exact: true });
@@ -1052,6 +1053,7 @@ describe("a Herdr space", () => {
     await expect
       .element(dialog.getByText(/The Herdr command starts the Herdr core when it is stopped/u))
       .toBeVisible();
+    expect(getComputedStyle(dialog.element()).width).toBe("464px");
     // Nothing ran on the host and nothing opened while it asks.
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect.element(dialog).not.toBeInTheDocument();

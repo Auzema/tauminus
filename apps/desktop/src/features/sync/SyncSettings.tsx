@@ -4,18 +4,19 @@
 import { type FormEvent, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { Workbench } from "@/app/workbench.ts";
+import { Radio } from "@/design/Controls.tsx";
 import { Button } from "@/design/Button.tsx";
 import { countText } from "@/design/count.ts";
-import { SyncMark } from "@/design/icons.tsx";
-import { Card, Pill } from "@/features/settings-dialog/parts.tsx";
+import { Field, FieldControl, TextInput } from "@/design/Field.tsx";
+import { Locked, SyncMark } from "@/design/icons.tsx";
+import { Pill } from "@/design/Pill.tsx";
+import { Card } from "@/features/settings-dialog/parts.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { RemoveProjectDialog } from "@/features/hosts/ProjectRowMenu.tsx";
 import type { ProjectView, ReportView, ReviewView, S3Input, TargetKind } from "@/ipc/index.ts";
 import type { SyncPreferencesView, SyncStatusView } from "@/ipc/sync.ts";
 
 import type { SyncStore } from "./sync-store.ts";
-
-const FIELD = "tm-input";
 
 /** At least this many characters, as the backend checks. */
 const MIN_PASSPHRASE = 12;
@@ -58,12 +59,12 @@ export function SyncSettings({ store, shell, onOpenVault, onReviewed }: SyncSett
             <Pill tone="ok">On</Pill>
           ) : setup.kind === "locked" ? (
             noVault ? (
-              <Pill tone="off">Needs a vault</Pill>
+              <Pill>Needs a vault</Pill>
             ) : (
               <Pill tone="warn">Vault locked</Pill>
             )
           ) : (
-            <Pill tone="off">Not set up</Pill>
+            <Pill>Not set up</Pill>
           )
         }
       >
@@ -177,22 +178,20 @@ function SetUp({ store }: { store: SyncStore }) {
   const [mode, setMode] = useState<"create" | "join">("create");
   const [error, setError] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  // Count Unicode code points, matching the backend.
+  const short = Array.from(passphrase).length < MIN_PASSPHRASE;
+  const mismatch = mode === "create" && passphrase !== confirm;
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    // Characters as the backend counts them: code points.
-    if (Array.from(passphrase).length < MIN_PASSPHRASE) {
-      setError(`The passphrase needs at least ${MIN_PASSPHRASE} characters`);
-      return;
-    }
-    if (mode === "create" && passphrase !== confirm) {
-      setError("The passphrases do not match");
-      return;
-    }
-    setBusy(true);
+    setSubmitted(true);
     setError(undefined);
+    if (short || mismatch) return;
+    setBusy(true);
     const target = kind === "s3" ? { kind, s3: bucket } : { kind, address };
     (mode === "create" ? store.create(target, passphrase) : store.join(target, passphrase))
       .then(() => {
+        setSubmitted(false);
         setPassphrase("");
         setConfirm("");
         setBucket(NO_BUCKET);
@@ -207,7 +206,7 @@ function SetUp({ store }: { store: SyncStore }) {
         on this device with a key only your passphrase opens; the folder, remote or bucket sees
         ciphertext only. A vault identity syncs only once you share it from the vault.
       </p>
-      <fieldset className="mb-3 flex gap-4">
+      <fieldset className="mb-3 flex flex-wrap gap-4">
         <legend className="mb-1.5 text-[13px] font-medium text-muted">Sync through</legend>
         {(
           [
@@ -216,92 +215,102 @@ function SetUp({ store }: { store: SyncStore }) {
             ["s3", "An S3 bucket"],
           ] as const
         ).map(([value, label]) => (
-          <label key={value} className="flex items-center gap-1.5">
-            <input
-              type="radio"
-              name="sync-kind"
-              checked={kind === value}
-              onChange={() => setKind(value)}
-            />
-            {label}
-          </label>
+          <Radio
+            key={value}
+            label={label}
+            name="sync-kind"
+            checked={kind === value}
+            onChange={() => setKind(value)}
+          />
         ))}
       </fieldset>
       {kind === "s3" ? (
         <BucketFields bucket={bucket} onChange={setBucket} />
       ) : (
         <Field
+          className="mb-3"
           label={kind === "folder" ? "Folder (Syncthing, Dropbox, a network share)" : "Remote"}
         >
-          <span className="flex gap-2">
-            <input
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder={
-                kind === "folder" ? "/home/me/Sync/tauminus" : "git@github.com:me/sync.git"
-              }
-              spellCheck={false}
-              autoComplete="off"
-              className={FIELD}
-            />
-            {kind === "folder" && (
-              <button
-                type="button"
-                className="tm-btn"
-                onClick={() => {
-                  store
-                    .chooseFolder()
-                    .then((path) => {
-                      if (path !== null) setAddress(path);
-                    })
-                    .catch((failure: unknown) => setError(messageOf(failure)));
-                }}
-              >
-                Choose…
-              </button>
-            )}
-          </span>
+          {(control) => (
+            <span className="flex gap-2">
+              <TextInput
+                {...control}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder={
+                  kind === "folder" ? "/home/me/Sync/tauminus" : "git@github.com:me/sync.git"
+                }
+                spellCheck={false}
+                autoComplete="off"
+              />
+              {kind === "folder" && (
+                <Button
+                  type="button"
+                  onClick={() => {
+                    store
+                      .chooseFolder()
+                      .then((path) => {
+                        if (path !== null) setAddress(path);
+                      })
+                      .catch((failure: unknown) => setError(messageOf(failure)));
+                  }}
+                >
+                  Choose…
+                </Button>
+              )}
+            </span>
+          )}
         </Field>
       )}
-      <fieldset className="mb-3 flex gap-4">
+      <fieldset className="mb-3 flex flex-wrap gap-4">
         <legend className="mb-1.5 text-[13px] font-medium text-muted">This device</legend>
-        <label className="flex items-center gap-1.5">
-          <input
-            type="radio"
-            name="sync-mode"
-            checked={mode === "create"}
-            onChange={() => setMode("create")}
-          />
-          Starts a new sync
-        </label>
-        <label className="flex items-center gap-1.5">
-          <input
-            type="radio"
-            name="sync-mode"
-            checked={mode === "join"}
-            onChange={() => setMode("join")}
-          />
-          Joins one another device started
-        </label>
-      </fieldset>
-      <Field label="Sync passphrase">
-        <input
-          type="password"
-          autoComplete={mode === "create" ? "new-password" : "current-password"}
-          value={passphrase}
-          onChange={(e) => setPassphrase(e.target.value)}
-          className={FIELD}
+        <Radio
+          label="Starts a new sync"
+          name="sync-mode"
+          checked={mode === "create"}
+          onChange={() => setMode("create")}
         />
+        <Radio
+          label="Joins one another device started"
+          name="sync-mode"
+          checked={mode === "join"}
+          onChange={() => setMode("join")}
+        />
+      </fieldset>
+      <Field
+        className="mb-3"
+        label="Sync passphrase"
+        error={submitted && short && `The passphrase needs at least ${MIN_PASSPHRASE} characters`}
+      >
+        {(control) => (
+          <FieldControl icon={<Locked />}>
+            <TextInput
+              {...control}
+              type="password"
+              autoComplete={mode === "create" ? "new-password" : "current-password"}
+              value={passphrase}
+              onChange={(e) => setPassphrase(e.target.value)}
+            />
+          </FieldControl>
+        )}
       </Field>
       {mode === "create" && (
-        <Field label="Repeat it">
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={confirm}
-            onChange={(e) => setConfirm(e.target.value)}
-            className={FIELD}
-          />
+        <Field
+          className="mb-3"
+          label="Repeat it"
+          error={submitted && !short && mismatch && "The passphrases do not match"}
+        >
+          {(control) => (
+            <FieldControl icon={<Locked />}>
+              <TextInput
+                {...control}
+                type="password"
+                autoComplete="new-password"
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+              />
+            </FieldControl>
+          )}
         </Field>
       )}
       <p className="mb-3 text-xs opacity-70">
@@ -355,16 +364,21 @@ function BucketFields({
   onChange: (bucket: S3Input) => void;
 }) {
   const field = (name: keyof S3Input, label: string, placeholder: string, secret = false) => (
-    <Field label={label}>
-      <input
-        type={secret ? "password" : "text"}
-        value={bucket[name] ?? ""}
-        onChange={(e) => onChange({ ...bucket, [name]: e.target.value })}
-        placeholder={placeholder}
-        spellCheck={false}
-        autoComplete={secret ? "new-password" : "off"}
-        className={FIELD}
-      />
+    <Field className="mb-3" label={label}>
+      {(control) => {
+        const input = (
+          <TextInput
+            {...control}
+            type={secret ? "password" : "text"}
+            value={bucket[name] ?? ""}
+            onChange={(e) => onChange({ ...bucket, [name]: e.target.value })}
+            placeholder={placeholder}
+            spellCheck={false}
+            autoComplete={secret ? "new-password" : "off"}
+          />
+        );
+        return secret ? <FieldControl icon={<Locked />}>{input}</FieldControl> : input;
+      }}
     </Field>
   );
   return (
@@ -443,24 +457,22 @@ function Syncing({
                 This device: {visible(choice.local)} · {visible(choice.device)}:{" "}
                 {visible(choice.remote)}
               </p>
-              <button
+              <Button
                 type="button"
-                className="tm-btn"
                 aria-label={`Keep this device for ${name}`}
                 disabled={busy || running}
                 onClick={() => act(() => store.resolve(choice.id, false))}
               >
                 Keep this device
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="tm-btn"
                 aria-label={`Use ${visible(choice.device)} for ${name}`}
                 disabled={busy || running}
                 onClick={() => act(() => store.resolve(choice.id, true))}
               >
                 Use {visible(choice.device)}
-              </button>
+              </Button>
             </li>
           );
         })}
@@ -666,14 +678,5 @@ function Reviews({
         </button>
       )}
     </section>
-  );
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="mb-3 block">
-      <span className="mb-1.5 block text-[13px] font-medium text-muted">{label}</span>
-      {children}
-    </label>
   );
 }

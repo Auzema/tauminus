@@ -233,10 +233,13 @@ it.each(["OpenCode", "Custom command"])(
       const row = view.getByRole("menuitem", { name, exact: true });
       await expect.element(access).not.toBeChecked();
       await expect.element(row).not.toHaveAttribute("aria-disabled", "true");
+      const height = row.element().clientHeight;
       await access.click();
       await expect.element(access).toBeChecked();
       await expect.element(row).toHaveAttribute("aria-disabled", "true");
       await expect.element(row).toHaveAccessibleDescription(/cannot enforce the run mode/u);
+      expect(row.element().clientHeight).toBe(height);
+      await expect.element(row).toHaveAttribute("data-reason-tip", "");
       await expect
         .element(view.getByRole("menuitem", { name: "Codex", exact: true }))
         .not.toHaveAttribute("aria-disabled", "true");

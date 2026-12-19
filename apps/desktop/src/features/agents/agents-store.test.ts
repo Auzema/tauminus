@@ -163,7 +163,9 @@ describe("AgentsStore", () => {
     client.attach(key);
     await client.seen(key);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(desktop.getSnapshot().groups.map((group) => group.id)).toEqual(["progress"]);
+    expect(desktop.getSnapshot().groups.map((group) => group.id)).toEqual(["attention"]);
+    expect(desktop.getSnapshot().rows[0]?.cancelling).toBe(true);
+    expect(phone.getSnapshot().rows[0]?.cancelling).toBeUndefined();
     expect(desktop.isCancelling(id)).toBe(true);
     expect(desktop.getSnapshot().needsInput).toBe(1);
     expect(phone.isCancelling(id)).toBe(false);

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { LanguageContext, uiText } from "@/app/language.ts";
+import { LanguageContext, uiText } from "@/design/language.ts";
 import { translatedCatalog } from "./catalog-language.ts";
 import { useContext } from "react";
 import { ManagedServiceSettings } from "./ManagedServiceSettings.tsx";
@@ -19,8 +19,26 @@ import { HookEntries } from "./HookEntries.tsx";
 import type { AgentsClient } from "@/ipc/agents.ts";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { Button, Dialog, Select, TextInput } from "@/design/index.ts";
-import { Search, Undo } from "@/design/icons.tsx";
+import { Button, Dialog, IconButton, Select, TextInput } from "@/design/index.ts";
+import { FieldControl } from "@/design/Field.tsx";
+import {
+  Search,
+  Undo,
+  Close,
+  Preferences,
+  PaneLayout,
+  TerminalMark,
+  Server,
+  AgentMark,
+  Folder,
+  BroadcastIcon,
+  CommandKey,
+  Locked,
+  History,
+  Refresh,
+  Info,
+  Monitor,
+} from "@/design/icons.tsx";
 import {
   type IdentityView,
   type InstallClient,
@@ -52,6 +70,7 @@ import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
 
 import { SecurityCards } from "./SecurityCards.tsx";
 import { CATALOG, catalogForTray, type Entry, GROUPS, type GroupId } from "./catalog.ts";
+
 import { readKeymap } from "./readers.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
 import { SettingRow } from "./SettingRow.tsx";
@@ -62,6 +81,21 @@ import { TAG_COLOR_SETTING, TAG_SETTING } from "@/features/hosts/host-tag.ts";
 import { isProd } from "@/features/hosts/hosts-store.ts";
 import { TagEditor } from "./TagEditor.tsx";
 import "./settings-dialog.css";
+
+const GROUP_ICONS = {
+  appearance: Preferences,
+  workspace: PaneLayout,
+  terminal: TerminalMark,
+  connections: Server,
+  agents: AgentMark,
+  files: Folder,
+  notifications: BroadcastIcon,
+  shortcuts: CommandKey,
+  security: Locked,
+  history: History,
+  updates: Refresh,
+  about: Info,
+} satisfies Record<GroupId, typeof Preferences>;
 
 export interface HostChoice {
   id: string;
@@ -844,7 +878,6 @@ export function SettingsDialog({
               <Button
                 size="sm"
                 variant="ghost"
-                className="tm-set-reset"
                 ref={resetButton}
                 icon={<Undo />}
                 disabled={n === 0}
@@ -1023,6 +1056,7 @@ export function SettingsDialog({
   const dialog = (
     <Dialog
       size="lg"
+      bare={!compact}
       title={t("Settings")}
       backLabel={t(backToMore && !showGroup && !searching ? "Back to More" : "Back")}
       className="tm-settings"
@@ -1079,7 +1113,8 @@ export function SettingsDialog({
       }
     >
       <div className="tm-set" data-page={showGroup || searching}>
-        <div className="tm-set-top">
+        <div className="tm-set-top tm-dialog-toolbar">
+          {!compact && <h2>{t("Settings")}</h2>}
           <div
             className="tm-set-scope"
             data-tip={
@@ -1097,13 +1132,16 @@ export function SettingsDialog({
                 setHostId(v === "" ? undefined : v);
               }}
               options={[
-                { value: "", label: t("App: This computer and synced devices") },
-                ...hosts.map((h) => ({ value: h.id, label: `Host: ${h.name}` })),
+                {
+                  value: "",
+                  label: t("App: This computer and synced devices"),
+                  icon: <Monitor />,
+                },
+                ...hosts.map((h) => ({ value: h.id, label: `Host: ${h.name}`, icon: <Server /> })),
               ]}
             />
           </div>
-          <span className="tm-set-search">
-            <Search aria-hidden="true" />
+          <FieldControl icon={<Search />}>
             <TextInput
               type="search"
               aria-label={t("Search all settings")}
@@ -1112,12 +1150,21 @@ export function SettingsDialog({
               value={query}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
-          </span>
+          </FieldControl>
+          {!compact && (
+            <IconButton
+              label={t("Close")}
+              icon={<Close />}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => leave.current?.(onClose)}
+            />
+          )}
         </div>
         <nav ref={groupNav} className="tm-set-nav" aria-label={t("Settings groups")}>
           {GROUPS.map((g) => {
             const n = views ? changedIn(g.id) : 0;
             const here = !searching && group === g.id;
+            const Icon = GROUP_ICONS[g.id];
             return (
               <button
                 key={g.id}
@@ -1126,6 +1173,7 @@ export function SettingsDialog({
                 data-on={here || undefined}
                 onClick={() => goto(g.id)}
               >
+                <Icon />
                 <span className="tm-set-trunc">{t(g.label)}</span>
                 {n > 0 ? (
                   <span

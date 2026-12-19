@@ -8,8 +8,9 @@ import type { GitClient } from "@/ipc/git.ts";
 import type { InspectorClient, Change, BranchSnapshot } from "@/ipc/inspector.ts";
 import type { ProjectView } from "@/ipc/projects.ts";
 import { SessionCommandError } from "@/ipc/sessions.ts";
-import { type Folder, type TreeIndex, createTreeIndex, sorted, traversable } from "./tree.ts";
+import { type Folder, type TreeIndex, createTreeIndex, join, sorted, traversable } from "./tree.ts";
 
+const EXPAND_LIMIT = 200;
 const UNSAVED_NOTICE =
   "Open folders are kept for this session only. Saved preferences could not be read; changes will not be saved until they can be read.";
 
@@ -32,6 +33,7 @@ interface TreeSnapshot {
   readonly git: "unknown" | "loading" | "ready" | "unavailable";
   readonly gitReason: string;
   readonly notice: string;
+  readonly expansion: "idle" | "running" | "partial";
   readonly branch: string | null;
   readonly skipped: number;
 }
@@ -51,6 +53,7 @@ export class ProjectTree {
   readonly #unreadClosed = new Set<string>();
   #active = true;
   #activation = 0;
+  #expandRun = 0;
   #writes: Promise<void> = Promise.resolve();
   #revision = 0;
   #intent = 0;
@@ -68,6 +71,7 @@ export class ProjectTree {
     git: "unknown",
     gitReason: "Refresh to check Git for this folder.",
     notice: "",
+    expansion: "idle",
     branch: null,
     skipped: 0,
   };
@@ -82,14 +86,14 @@ export class ProjectTree {
     return () => this.#listeners.delete(fn);
   };
   getSnapshot = (): TreeSnapshot => this.#state;
-  #set(next: Partial<TreeSnapshot>) {
+  #set(next: Partial<TreeSnapshot>, publish = true) {
     this.#state = { ...this.#state, ...next };
     if (next.folders || next.changes)
       this.#state = {
         ...this.#state,
         index: createTreeIndex(this.#state.folders, this.#state.changes, this.#state.index),
       };
-    for (const fn of this.#listeners) fn();
+    if (publish) for (const fn of this.#listeners) fn();
   }
   dispose(): void {
     this.#disposed = true;
@@ -97,6 +101,7 @@ export class ProjectTree {
     this.#intent++;
   }
   deactivate(): void {
+    this.cancelExpansion();
     this.#active = false;
     this.#intent++;
     this.#desired.clear();
@@ -113,6 +118,7 @@ export class ProjectTree {
   }
   /** Visible but not on Files: stops automatic listing; explicit user actions still run. */
   suspend(): void {
+    this.cancelExpansion();
     this.#active = true;
     this.#activation++;
   }
@@ -238,6 +244,7 @@ export class ProjectTree {
   }
   /** Force-lists a folder; on success resumes restoring saved open folders beneath it. */
   async relist(path: string): Promise<boolean> {
+    this.cancelExpansion();
     const targetCurrent = this.captureIntent();
     const recovery = [...this.#state.folders.values()].some((folder) => folder.offline);
     const pass = this.#pass(recovery);
@@ -274,7 +281,7 @@ export class ProjectTree {
     if (restored) this.#finish(pass);
     return pass.current();
   }
-  list(path: string, force = false, activation?: number): Promise<boolean> {
+  list(path: string, force = false, activation?: number, batch?: number): Promise<boolean> {
     if (
       this.#disposed ||
       !this.#active ||
@@ -308,7 +315,10 @@ export class ProjectTree {
     const prior = this.#state.folders.get(path);
     const loadingFolders = new Map(this.#state.folders);
     loadingFolders.set(path, { entries: prior?.entries ?? [], state: "loading" });
-    this.#set({ folders: loadingFolders });
+    // Expansion publishes once with the resulting open set. A cancellation
+    // publishes pending listings and later replies resume normal notifications.
+    const publish = () => batch === undefined || batch !== this.#expandRun;
+    this.#set({ folders: loadingFolders }, publish());
     const revision = this.#revision;
     const task = this.client
       .list(this.project.id, path)
@@ -350,7 +360,7 @@ export class ProjectTree {
           more: Math.max(0, listing.entries.length - 5000),
           dirs,
         });
-        this.#set({ folders });
+        this.#set({ folders }, publish());
         return true;
       })
       .catch((error: unknown) => {
@@ -413,13 +423,16 @@ export class ProjectTree {
         }
         // Failed folders render closed, while desired branches survive Retry and later saves.
         if (!offline) this.#cancelBelow(path);
-        this.#set({
-          folders,
-          git: "unavailable",
-          gitReason: offline
-            ? "Offline. Git badges show the last known status."
-            : "The folder cannot be read. Git badges show the last known status.",
-        });
+        this.#set(
+          {
+            folders,
+            git: "unavailable",
+            gitReason: offline
+              ? "Offline. Git badges show the last known status."
+              : "The folder cannot be read. Git badges show the last known status.",
+          },
+          offline || publish(),
+        );
         return false;
       })
       .finally(() => {
@@ -428,7 +441,80 @@ export class ProjectTree {
     this.#pending.set(path, { revision, task });
     return task;
   }
+  cancelExpansion(): void {
+    if (this.#state.expansion === "idle") return;
+    this.#expandRun++;
+    this.#set({ expansion: "idle" });
+  }
+  /** Breadth first. Rebuild the queue from verified listings on continuation:
+   * already open folders cost no requests and no stale paths survive a refresh. */
+  async expandAll(hidden: boolean, matches?: ReadonlySet<string>): Promise<void> {
+    if (this.#state.expansion === "running" || this.#state.folders.get("")?.state !== "ready")
+      return;
+    const pass = this.#pass();
+    if (!pass.current()) return;
+    const run = ++this.#expandRun;
+    const before = this.#state.open;
+    const current = () => run === this.#expandRun && pass.current() && this.#state.open === before;
+    const open = new Set(before);
+    const parents = [""];
+    let remaining = EXPAND_LIMIT;
+    let partial = false;
+    this.#set({ expansion: "running" });
+    try {
+      scan: for (const parent of parents) {
+        if (!current()) return;
+        // The index contains only real directories. Links are explicit user actions.
+        const listing = this.#verified.get(parent);
+        if (!listing || this.#state.folders.get(parent)?.state !== "ready") continue;
+        for (const name of listing.dirs) {
+          if (
+            !name ||
+            name === "." ||
+            name === ".." ||
+            name.includes("/") ||
+            (!hidden && name.startsWith("."))
+          )
+            continue;
+          const path = join(parent, name);
+          if (matches && !matches.has(path)) continue;
+          const folder = this.#state.folders.get(path);
+          // A failed folder already exposes its own Retry action.
+          if (folder?.state === "failed") continue;
+          if (!open.has(path) || folder?.state !== "ready") {
+            if (remaining === 0) {
+              partial = true;
+              break scan;
+            }
+            remaining--;
+            const alreadyOpen = open.has(path);
+            open.add(path);
+            if (this.#limits && !this.#canOpen(open)) {
+              if (!alreadyOpen) open.delete(path);
+              break scan;
+            }
+            const listed = await this.list(path, false, undefined, run);
+            if (!current()) return;
+            if (!listed) {
+              if (!alreadyOpen) open.delete(path);
+              continue;
+            }
+          }
+          parents.push(path);
+        }
+      }
+      if (current() && open.size !== before.size) {
+        this.#set({ open }, false);
+        this.#save();
+      }
+    } finally {
+      if (run === this.#expandRun && !this.#disposed)
+        this.#set({ expansion: partial ? "partial" : "idle" });
+    }
+  }
+
   async toggle(path: string): Promise<void> {
+    this.cancelExpansion();
     const current = this.captureIntent();
     const pass = this.#pass();
     const expanded = this.#state.open.has(path) && traversable(this.#state.folders.get(path));
@@ -499,6 +585,7 @@ export class ProjectTree {
     return open;
   }
   collapse(): void {
+    this.cancelExpansion();
     this.#branchesApplied = true;
     this.#intent++;
     this.#desired.clear();
@@ -560,6 +647,7 @@ export class ProjectTree {
     return new Map([...fallback].filter(([path]) => this.#cached(fallback, path, eligible)));
   }
   async #doRefresh(): Promise<void> {
+    this.cancelExpansion();
     this.#intent++;
     this.#desired.clear();
     // Old replies cannot mark a listing current after Refresh invalidates its generation.

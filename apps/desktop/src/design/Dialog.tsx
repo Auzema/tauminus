@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useUiText } from "@/app/language.ts";
+import { useUiText } from "./language.ts";
 import {
   type MouseEvent,
   type ReactNode,
@@ -19,8 +19,8 @@ import { initialFocusTarget, LAYER_ATTR, useModalFocus } from "./focus.ts";
 import { ArrowLeft, Close } from "./icons.tsx";
 import { useDialogViewport } from "./dialog-viewport.ts";
 
-/** Widths in px: sm 440, md 540, lg 900, palette 600. The sizes live in primitives.css. */
-export type DialogSize = "sm" | "md" | "lg" | "palette";
+/** Widths in px: sm 440, confirmation 464, md 540, lg 900, palette 600. The sizes live in primitives.css. */
+export type DialogSize = "sm" | "confirmation" | "md" | "lg" | "palette";
 
 interface DialogProps {
   /** Mount inside the invoking native dialog when it owns the browser top layer. */
