@@ -16,7 +16,7 @@ import { paneIds } from "@/features/workspace/layout.ts";
  * the device, so no later launch shows it, whether or not it was
  * dismissed. Each button only opens something; none connects by itself.
  */
-export function FirstLaunchHint({ shell }: { shell: Workbench }) {
+export function FirstLaunchHint({ shell, phone }: { shell: Workbench; phone: boolean }) {
   const { firstLaunch, hintHidden } = useSyncExternalStore(
     shell.start.subscribe,
     shell.start.getSnapshot,
@@ -34,26 +34,32 @@ export function FirstLaunchHint({ shell }: { shell: Workbench }) {
   return (
     <section
       aria-label="Getting started"
-      className="tm-first-launch-hint mx-2 mt-2 flex flex-wrap items-center gap-2.5 rounded-md border border-line bg-surface-1 px-2.5 py-[7px] text-[11px] text-muted [&_.tm-btn]:rounded-sm [&_.tm-btn]:font-normal [&_.tm-btn]:text-foreground"
+      className={
+        phone
+          ? "tm-first-launch-hint mx-2 mt-2 flex flex-wrap items-center gap-2.5 rounded-md border border-line bg-surface-1 px-2.5 py-[7px] text-[11px] text-muted [&_.tm-btn]:rounded-sm [&_.tm-btn]:font-normal [&_.tm-btn]:text-foreground"
+          : "tm-notice tm-first-launch-hint"
+      }
     >
-      <div className="contents">
+      <div className={phone ? "contents" : "tm-notice-content"}>
         <span>Local shell ready. Optional:</span>
-        <Button size="sm" onClick={() => run("hosts.add")}>
-          Connect SSH host
-        </Button>
-        {/* Only when the config names hosts: an import that finds none would offer nothing. */}
-        {configAliases > 0 && (
-          <Button
-            size="sm"
-            title="Each host is read with ssh -G, as ssh itself would: Match exec lines in your config run too."
-            onClick={() => run("hosts.import")}
-          >
-            Import from ~/.ssh/config
+        <div className={phone ? "contents" : "tm-notice-actions"}>
+          <Button size="sm" onClick={() => run("hosts.add")}>
+            Connect SSH host
           </Button>
-        )}
-        <Button size="sm" onClick={() => run("palette.projects")}>
-          Open a project
-        </Button>
+          {/* Only when the config names hosts: an import that finds none would offer nothing. */}
+          {configAliases > 0 && (
+            <Button
+              size="sm"
+              title="Each host is read with ssh -G, as ssh itself would: Match exec lines in your config run too."
+              onClick={() => run("hosts.import")}
+            >
+              Import from ~/.ssh/config
+            </Button>
+          )}
+          <Button size="sm" onClick={() => run("palette.projects")}>
+            Open a project
+          </Button>
+        </div>
       </div>
       <IconButton
         size="sm"

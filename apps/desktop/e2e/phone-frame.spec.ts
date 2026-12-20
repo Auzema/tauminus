@@ -65,6 +65,27 @@ test("keeps phone controls inside the viewport safe area", async ({ page }) => {
   expect(await buttons.first().evaluate((el) => el.getBoundingClientRect().bottom)).toBe(844 - 34);
   const search = page.getByRole("button", { name: "Search commands", exact: true });
   expect(await search.evaluate((el) => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(24);
+
+  await nav.getByRole("button", { name: "Hosts" }).click();
+  await page.getByRole("banner").getByRole("button", { name: "Add host" }).click();
+  const form = page.getByRole("dialog", { name: "Add host" });
+  await expect(form.locator(".tm-dialog-head")).toHaveCSS("padding-top", "24px");
+  await expect(form.locator(".tm-dialog-foot")).toHaveCSS("padding-bottom", "34px");
+});
+
+test("an open project form respects phone insets after resizing", async ({ page }) => {
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Add project on This computer" }).click();
+  const form = page.getByRole("dialog", { name: "Add project" });
+  await expect(form).toBeVisible();
+  const device = await page.context().newCDPSession(page);
+  await device.send("Emulation.setSafeAreaInsetsOverride", {
+    insets: { top: 24, right: 9, bottom: 34, left: 7 },
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(form.locator(".tm-dialog-head")).toHaveCSS("padding-top", "24px");
+  await expect(form.locator(".tm-dialog-foot")).toHaveCSS("padding-bottom", "34px");
 });
 
 test("reads desktop panel widths only after leaving the phone frame", async ({ page }) => {

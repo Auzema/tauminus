@@ -15,7 +15,7 @@ import {
 import type { Workbench } from "@/app/workbench.ts";
 import { IconButton } from "@/design/Button.tsx";
 import { cx } from "@/design/cx.ts";
-import { AsksInput, Wrench, Plus, Preferences, TerminalMark, Warning } from "@/design/icons.tsx";
+import { AgentMark, Wrench, Plus, Preferences, TerminalMark, Warning } from "@/design/icons.tsx";
 import { Menu } from "@/design/Menu.tsx";
 import { Reason, describedBy } from "@/design/reason.tsx";
 import { hostNodes, useTabRefs } from "@/features/hosts/host-nodes.ts";
@@ -144,7 +144,16 @@ export function Rail({ shell }: RailProps) {
   // does not drop the attach or the Herdr confirm dialog with it.
   const agentsRow = useOpenRow(shell, () => closeAgents(false));
   const focusFirst = useCallback(() => {
-    list.current?.querySelector<HTMLElement>(HOST)?.focus();
+    const hostList = list.current;
+    if (!hostList) return;
+    // Losing a scrolled-out opener must not pull the host list back to the top.
+    const bounds = hostList.getBoundingClientRect();
+    const buttons = Array.from(hostList.querySelectorAll<HTMLElement>(HOST));
+    const visible = buttons.find((button) => {
+      const box = button.getBoundingClientRect();
+      return box.top >= bounds.top && box.bottom <= bounds.bottom;
+    });
+    (visible ?? buttons[0])?.focus({ preventScroll: true });
   }, []);
 
   const rovingKey =
@@ -247,14 +256,13 @@ export function Rail({ shell }: RailProps) {
                   {host.id !== null && <span className="tm-rail-dot" aria-hidden="true" />}
                 </span>
                 <span className="tm-rail-name" aria-hidden="true">
-                  {host.label}
+                  {host.id === null ? "Local" : host.label}
                 </span>
               </button>
             </li>
           );
         })}
       </ul>
-      <div className="tm-rail-sep" aria-hidden="true" />
       <button
         type="button"
         className="tm-icon-btn tm-rail-btn tm-rail-agents"
@@ -276,7 +284,7 @@ export function Rail({ shell }: RailProps) {
         }}
       >
         <span className="tm-rail-ico">
-          <AsksInput />
+          <AgentMark />
           {needsInput > 0 && (
             <span className="tm-rail-badge" aria-hidden="true">
               {needsInput > 99 ? "99+" : needsInput}
@@ -306,6 +314,8 @@ export function Rail({ shell }: RailProps) {
           onClick={() => shell.commands.run("app.settings")}
         />
         <IconButton
+          id="rail-add-host"
+          data-restore-on-remount=""
           label="Add host"
           icon={<Plus />}
           className="tm-rail-btn"

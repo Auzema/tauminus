@@ -181,7 +181,12 @@ export function useModalFocus(
       returnFocusRef.current();
       if (!focusFellBack()) return;
     }
-    (opener?.isConnected ? opener : fallbackTarget())?.focus();
+    // Responsive layouts can remount an equivalent launcher while a modal is open.
+    const replacement =
+      !opener?.isConnected && opener?.hasAttribute("data-restore-on-remount")
+        ? document.getElementById(opener.id)
+        : null;
+    (opener?.isConnected ? opener : (replacement ?? fallbackTarget()))?.focus();
   });
   useKeepFocusOnCaptionPress();
   useEffect(() => {

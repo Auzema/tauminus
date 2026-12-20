@@ -9,7 +9,7 @@ import { AgentMark, AsksInput } from "@/design/icons.tsx";
 import { AgentIcon } from "@/design/BrandMark.tsx";
 import { connectionDetail, connectionOf } from "@/features/hosts/host-status.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
-import { useFlyout } from "@/features/sidebar/HostFlyout.tsx";
+import { useFlyout } from "@/features/sidebar/Flyout.tsx";
 import { visibleText } from "@/features/terminal/visible-text.ts";
 import { agentKeyId, type FilesClient, type TransferView } from "@/ipc/index.ts";
 

@@ -381,8 +381,27 @@ describe("Add host, Connection", () => {
     });
     await open(made);
     await quick("vinh@build.internal");
+    const dialog = button("Save host").element().closest('[role="dialog"],dialog')!;
+    await Promise.all(
+      dialog
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+        .map((animation) => animation.finished),
+    );
+    const footerPositions = () =>
+      Array.from(dialog.querySelectorAll(".tm-dialog-foot button"), (el) => [
+        el.getBoundingClientRect().x,
+        el.getBoundingClientRect().width,
+      ]);
+    const before = footerPositions();
+    expect(before.length).toBeGreaterThanOrEqual(3);
     await button("Save host").click();
-    await expect.element(page.getByText("Saving build…")).toBeVisible();
+    await expect.element(page.getByText("Saving build…")).toHaveClass("sr-only");
+    await expect.element(button("Save host")).toHaveAttribute("aria-busy", "true");
+    expect(footerPositions()).toEqual(before);
+    await expect
+      .element(button("Connect & check environment"))
+      .not.toHaveAttribute("aria-busy", "true");
     await expect.element(field("Name")).toHaveAttribute("readonly");
     await expect.element(field("User name")).toHaveAttribute("readonly");
     for (const resolve of opened) resolve();

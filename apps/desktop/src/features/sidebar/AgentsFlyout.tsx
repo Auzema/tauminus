@@ -1,23 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The Agents flyout beside the rail's Agents button: a non-modal dialog that
-// lists the same groups and rows as the sidebar region, with the Needs input
-// count in its head and a Pin button when the tree can show the Agents
-// region. Its placement, focus and close behaviour come from
-// `useFlyout`, shared with `HostFlyout`.
-
-import { useRef, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
-
-import { IconButton } from "@/design/Button.tsx";
-import { PanelLeft } from "@/design/icons.tsx";
+import { useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
-import { AgentsList, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
+import { AgentsList, AgentGrouping, type OpenRow } from "@/features/agents/AgentsRegion.tsx";
 import { inputCountLabel } from "@/features/agents/agents-list.ts";
 import type { AgentsStore } from "@/features/agents/agents-store.ts";
 
-import { FLYOUT_WIDTH, useFlyout } from "./HostFlyout.tsx";
+import { Flyout } from "./Flyout.tsx";
 
 interface AgentsFlyoutProps {
   store: AgentsStore;
@@ -54,36 +44,44 @@ export function AgentsFlyout({
   onClose,
   onFocusLost,
 }: AgentsFlyoutProps) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const menuId = useFlyout(ref, opener, onClose, onFocusLost);
+  const { byHost } = useSyncExternalStore(store.subscribeChrome, store.getChrome);
   const canPin = useSyncExternalStore(
     shell.settings.subscribeApp,
     () => shell.settings.agentsRegion,
   );
 
-  return createPortal(
-    // Shown without a backdrop: the rail and the work area stay usable.
-    <dialog
-      ref={ref}
-      open
-      aria-label="Agent sessions on all hosts"
-      className="tm-flyout"
-      tabIndex={-1}
-      style={{ left: 0, top: 0, width: FLYOUT_WIDTH, visibility: "hidden" }}
+  return (
+    <Flyout
+      label="Agent sessions on all hosts"
+      opener={opener}
+      onClose={onClose}
+      onFocusLost={onFocusLost}
+      onPin={canPin ? onPin : undefined}
+      heading={
+        <>
+          <strong className="min-w-0 flex-1 truncate font-mono text-sm font-semibold tracking-[0.06em] text-faint uppercase">
+            Agents
+          </strong>
+          {needsInput > 0 && (
+            <span className="shrink-0 text-xs text-status-attention">
+              {inputCountLabel(needsInput)}
+            </span>
+          )}
+
+          <AgentGrouping store={store} byHost={byHost} />
+        </>
+      }
     >
-      <div className="tm-flyout-head">
-        <strong className="min-w-0 flex-1 truncate">Agents</strong>
-        {needsInput > 0 && (
-          <span className="shrink-0 text-[12px] text-faint">{inputCountLabel(needsInput)}</span>
-        )}
-        {canPin && (
-          <IconButton size="sm" label="Pin sidebar open" icon={<PanelLeft />} onClick={onPin} />
-        )}
-      </div>
-      <div className="tm-flyout-body">
-        <AgentsList store={store} shell={shell} open={open} opening={opening} menuId={menuId} />
-      </div>
-    </dialog>,
-    document.body,
+      {(menuId) => (
+        <AgentsList
+          byHost={byHost}
+          store={store}
+          shell={shell}
+          open={open}
+          opening={opening}
+          menuId={menuId}
+        />
+      )}
+    </Flyout>
   );
 }

@@ -150,7 +150,9 @@ it.each(["0.148.0", "0.177.4"])(
       );
       const shell = view.getByRole("menuitem", { name: "Default shell" });
       await expect.element(shell).toHaveFocus();
-      await expect.element(view.getByRole("menuitem", { name: "Coding agent" })).toBeVisible();
+      const pendingAgent = view.getByRole("menuitem", { name: "Coding agent" });
+      await expect.element(pendingAgent).toBeVisible();
+      await expect.element(pendingAgent.getByText("Checking...", { exact: true })).toBeVisible();
       release(inventory);
       const item = view.getByRole("menuitem", { name: "Codex", exact: true });
       await expect.element(item).toBeVisible();
@@ -246,6 +248,73 @@ it.each(["OpenCode", "Custom command"])(
       await access.click();
       await expect.element(access).not.toBeChecked();
       await expect.element(row).not.toHaveAttribute("aria-disabled", "true");
+    } finally {
+      app.dispose();
+    }
+  },
+);
+
+it.each([
+  { hostId: null, empty: false },
+  { hostId: "build-id", empty: false },
+  { hostId: "build-id", empty: true },
+])(
+  "reports agent inventory on $hostId without remote sign-in (empty $empty)",
+  async ({ hostId, empty }) => {
+    const preflight = new FakeInventory();
+    const unchecked = await preflight.get(hostId);
+    let finish!: () => void;
+    vi.spyOn(preflight, "get").mockReturnValue(
+      new Promise<typeof unchecked>((resolve, reject) => {
+        finish = () => (empty ? resolve(unchecked) : reject(new Error("unavailable")));
+      }),
+    );
+    const run = vi.spyOn(preflight, "run");
+    const app = new Workbench({
+      sessions: fakeSessions,
+      hosts: fakeHosts(),
+      vault: fakeVault(),
+      preflight,
+      userAgent: "Windows",
+      storage: undefined,
+      root: document.documentElement,
+      clipboard: undefined,
+    });
+    vi.spyOn(app.tabs, "launchPlace").mockReturnValue({
+      host: hostId ?? "This computer",
+      hostId,
+      path: "/work",
+      unavailable: undefined,
+    });
+    try {
+      const view = await render(
+        <Launcher
+          shell={app}
+          launcher={{
+            at: { x: 0, y: 0, opener: document.body },
+            target: hostId ? { kind: "host", hostId, hostLabel: "build" } : { kind: "local" },
+            menuId: undefined,
+            fromStrip: true,
+          }}
+        />,
+      );
+      const row = view.getByRole("menuitem", { name: "Coding agent" });
+      await expect
+        .element(row)
+        .toHaveAccessibleDescription(
+          hostId ? /Loading saved agent inventory/u : /Checking for installed agent CLIs/u,
+        );
+      finish();
+      const result = empty ? view.getByRole("menuitem", { name: "Codex", exact: true }) : row;
+      const message = empty ? "Codex" : hostId ? "Load failed" : "Check failed";
+      await expect.element(result.getByText(message, { exact: true })).toBeVisible();
+      await expect
+        .element(result)
+        .toHaveAccessibleDescription(
+          empty ? /inventory has not been checked/u : /Rescan in Settings/u,
+        );
+      await expect.element(result).toHaveAttribute("aria-disabled", "true");
+      expect(run).not.toHaveBeenCalled();
     } finally {
       app.dispose();
     }

@@ -38,6 +38,8 @@ interface DialogProps {
   onBack?: (() => void) | undefined;
   backBlocked?: string | undefined;
   onCompactChange?: (compact: boolean) => void;
+  /** Navigation that stays visible while the body scrolls. */
+  navigation?: ReactNode;
   footer?: ReactNode;
   children?: ReactNode;
   /** Accessible name. Defaults to the title when it is a string. */
@@ -91,6 +93,7 @@ export function Dialog({
   onBack,
   backBlocked,
   onCompactChange,
+  navigation,
   footer,
   children,
   label,
@@ -284,6 +287,7 @@ export function Dialog({
               />
             </div>
           )}
+          {navigation}
           <div className="tm-dialog-body">{children}</div>
           {footer ? <div className="tm-dialog-foot">{footer}</div> : null}
         </div>

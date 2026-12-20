@@ -10,7 +10,101 @@
  * infinite animation in the app is .tm-spinner-arc.
  */
 
+@layer base {
+  /* Keep the default weak so drag handles and editable content can specialize it. */
+  :where(
+    button,
+    summary,
+    select,
+    input:is([type="button"], [type="submit"], [type="reset"], [type="checkbox"], [type="radio"]),
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="menuitemcheckbox"],
+    [role="menuitemradio"],
+    [role="checkbox"],
+    [role="radio"],
+    [role="switch"],
+    [role="option"],
+    [role="treeitem"],
+    tr[aria-selected]
+  ) {
+    cursor: pointer;
+
+    &:is(:disabled, [aria-disabled="true"]) {
+      cursor: not-allowed;
+    }
+
+    &[aria-busy="true"] {
+      cursor: progress;
+    }
+  }
+}
+
 @layer components {
+  /* Notices sit between a region header and its independently scrolling content. */
+  .tm-notice-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--tm-space-2);
+    margin-block: var(--tm-space-2);
+    max-height: 50%;
+    overflow-y: auto;
+  }
+  .tm-notice {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--tm-space-1-5);
+    margin-inline: var(--tm-space-2);
+    padding: var(--tm-space-1-5) var(--tm-space-2) var(--tm-space-1-5) var(--tm-space-3);
+    border-radius: var(--tm-field-radius);
+    background: var(--tm-elev);
+    color: var(--tm-muted);
+    font-size: var(--tm-fs-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .tm-notice-error {
+    background: var(--tm-danger-bg);
+    color: var(--tm-red);
+  }
+  .tm-notice .tm-btn-secondary {
+    flex: none;
+    padding-inline: 10px;
+    border-color: transparent;
+    font-size: inherit;
+    font-weight: 500;
+  }
+  .tm-notice .tm-btn-secondary:not(:hover, :active) {
+    background: var(--tm-field-bg);
+  }
+  .tm-notice-content,
+  .tm-notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    min-width: 0;
+    gap: var(--tm-space-1-5);
+  }
+  .tm-notice-content {
+    column-gap: 10px;
+  }
+  .tm-notice.tm-first-launch-hint {
+    container: launch-hint / inline-size;
+    /* The tab strip already includes the first 4 px. */
+    margin-block: var(--tm-space-1) var(--tm-space-2);
+  }
+  @container launch-hint (width < 600px) {
+    .tm-notice-content > span {
+      flex-basis: 100%;
+    }
+  }
+  @media (forced-colors: active) {
+    .tm-notice .tm-btn-secondary {
+      border-color: ButtonText;
+    }
+  }
   .tm-pane-badge {
     display: inline-flex;
     align-items: center;
@@ -143,7 +237,6 @@
     font-weight: 500;
     line-height: 1;
     white-space: nowrap;
-    cursor: pointer;
     transition:
       background var(--tm-dur-fast) var(--tm-ease),
       border-color var(--tm-dur-fast) var(--tm-ease),
@@ -246,6 +339,27 @@
   .tm-btn[aria-busy="true"] {
     cursor: progress;
   }
+  /* Fit the busy mark and gap inside the existing horizontal padding.
+     An icon button already has a slot for the mark. */
+  .tm-btn.tm-btn-busy-text[aria-busy="true"] {
+    --busy-space: var(--tm-space-2);
+    column-gap: var(--tm-space-1);
+  }
+  .tm-btn.tm-btn-busy-text.tm-btn-sm[aria-busy="true"] {
+    --busy-space: var(--tm-space-1-5);
+  }
+  .tm-btn-busy-text > .tm-spinner {
+    width: calc(2 * var(--busy-space) - var(--tm-space-1));
+    height: auto;
+    margin-inline-start: calc(-1 * var(--busy-space));
+  }
+  .tm-btn-busy-text > .tm-spinner svg {
+    width: 100%;
+    height: auto;
+  }
+  .tm-btn-busy-text > .tm-btn-text {
+    margin-inline-end: calc(-1 * var(--busy-space));
+  }
   /* A button given min-width: 0 shrinks by cutting its label, never its icon or shortcut. */
   .tm-btn-text {
     min-width: 0;
@@ -309,7 +423,6 @@
     border-radius: var(--tm-radius);
     background: transparent;
     color: var(--tm-muted);
-    cursor: pointer;
     transition:
       background var(--tm-dur-fast) var(--tm-ease),
       color var(--tm-dur-fast) var(--tm-ease);
@@ -471,7 +584,6 @@
     justify-content: space-between;
     gap: var(--tm-space-2);
     text-align: left;
-    cursor: pointer;
   }
   .tm-select[aria-disabled="true"] {
     cursor: not-allowed;
@@ -525,7 +637,6 @@
     min-height: 26px;
     padding: 0 var(--tm-space-2);
     border-radius: var(--tm-row-radius);
-    cursor: pointer;
   }
   .tm-select-opt:where(:has(.tm-select-icon)) {
     min-height: 32px;
@@ -592,7 +703,6 @@
     font-size: var(--tm-fs-md);
     font-weight: 450;
     text-align: left;
-    cursor: pointer;
   }
   @media (pointer: fine) {
     .tm-menu {
@@ -634,8 +744,8 @@
   }
   .tm-menu-note {
     display: flex;
-    flex-direction: column;
-    align-items: flex-end;
+    align-items: center;
+    gap: var(--tm-space-1);
     min-width: 0;
     margin-left: auto;
   }
@@ -656,11 +766,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .tm-menu-note > small[data-tip] {
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: right;
-  }
   .tm-menu-item > small {
     margin-left: auto;
     color: var(--tm-muted);
@@ -670,7 +775,6 @@
      colour, the icon faded, the row still readable for its reason. */
   .tm-menu-item[aria-disabled="true"] {
     color: var(--tm-dim);
-    cursor: default;
   }
   .tm-menu-item[aria-disabled="true"] > small {
     color: var(--tm-dim);
@@ -857,7 +961,7 @@
     --tm-form-header-gap: var(--tm-space-2);
     height: clamp(640px, calc(100cqh - 80px), 646px);
   }
-  .tm-project-dialog {
+  .tm-form-stacked {
     height: clamp(625px, calc(100cqh - 95px), 646.73px);
   }
   .tm-form-dialog .tm-dialog-head {
@@ -879,10 +983,21 @@
     gap: var(--tm-space-1) 20px;
   }
   @container dialog-viewport (height >= 742px) {
-    .tm-project-dialog .tm-dialog-head {
-      padding: 20px 23px var(--tm-space-2);
+    .tm-form-stacked .tm-dialog-head {
+      align-items: flex-start;
+      padding: 20px 19px var(--tm-space-2) 23px;
     }
-    .tm-project-dialog .tm-dialog-titles {
+    .tm-form-stacked .tm-dialog-head h2 {
+      font-size: var(--tm-fs-xl);
+    }
+    .tm-form-stacked .tm-dialog-head p {
+      line-height: 1.4;
+    }
+    .tm-form-stacked label.tm-field-label {
+      font-size: var(--tm-fs-sm);
+      color: var(--tm-text);
+    }
+    .tm-form-stacked .tm-dialog-titles {
       flex-direction: column;
     }
   }
@@ -897,6 +1012,11 @@
     padding: var(--tm-space-3) var(--tm-space-4);
     border: 0;
     background: transparent;
+  }
+  @container dialog-viewport (height >= 742px) {
+    .tm-form-stacked .tm-dialog-foot {
+      padding: var(--tm-space-3) 23px 19px;
+    }
   }
   .tm-form-dialog .tm-btn {
     border-radius: var(--tm-radius);
@@ -1012,7 +1132,7 @@
       border-radius: 0;
       padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
     }
-    .tm-dialog-head {
+    .tm-dialog .tm-dialog-head {
       align-items: center;
       padding-top: max(var(--tm-space-3), env(safe-area-inset-top));
     }
@@ -1027,7 +1147,7 @@
     .tm-palette-close {
       display: none;
     }
-    .tm-dialog-foot {
+    .tm-dialog .tm-dialog-foot {
       padding-bottom: max(var(--tm-space-3), env(safe-area-inset-bottom));
     }
     .tm-dialog .tm-switch {
@@ -1121,7 +1241,6 @@
     border: 1px solid var(--tm-off);
     border-radius: 999px;
     background: var(--tm-off);
-    cursor: pointer;
     transition:
       background var(--tm-dur-fast) var(--tm-ease),
       border-color var(--tm-dur-fast) var(--tm-ease);
@@ -1163,6 +1282,9 @@
   .tm-choice {
     cursor: pointer;
   }
+  .tm-choice:has(:disabled, [aria-disabled="true"]) {
+    cursor: not-allowed;
+  }
   .tm-checkbox,
   .tm-radio {
     appearance: none;
@@ -1174,7 +1296,6 @@
     margin: 0;
     border: 1px solid var(--tm-line-strong);
     background: var(--tm-pane);
-    cursor: pointer;
     transition:
       background var(--tm-dur-fast) var(--tm-ease),
       border-color var(--tm-dur-fast) var(--tm-ease);
@@ -1291,38 +1412,51 @@
   .tm-toasts {
     position: fixed;
     right: var(--tm-space-4);
-    bottom: var(--tm-space-4);
+    --toast-bottom: calc(var(--tm-status-bar-height) + var(--tm-space-2));
+    bottom: var(--toast-bottom);
     z-index: 80;
-    display: flex;
-    flex-direction: column;
-    gap: var(--tm-space-2);
     width: min(360px, calc(100vw - 2 * var(--tm-space-4)));
     pointer-events: none;
   }
+  .tm-toast-stack {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--tm-space-2);
+    /* Keep the shadow inside the scrollport, even at the smallest window size. */
+    box-sizing: content-box;
+    max-height: calc(100dvh - var(--toast-bottom) - var(--tm-space-4));
+    padding: var(--tm-space-4);
+    margin: calc(-1 * var(--tm-space-4));
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
   .tm-toast {
     display: flex;
+    flex: none;
     align-items: center;
-    gap: var(--tm-space-2);
-    padding: 10px var(--tm-space-3);
-    border: 1px solid var(--tm-line-strong);
-    border-radius: var(--tm-radius);
+    width: fit-content;
+    max-width: 100%;
+    min-height: 36px;
+    gap: 7px;
+    padding: var(--tm-space-1) var(--tm-space-1) var(--tm-space-1) 10px;
+    border-radius: var(--tm-field-radius);
     background: var(--tm-elev);
     color: var(--tm-text);
-    box-shadow: var(--tm-elev-2);
+    box-shadow: var(--tm-toast-shadow);
     font-size: var(--tm-fs-sm);
     pointer-events: auto;
     animation: tm-pop var(--tm-dur) var(--tm-ease);
   }
   .tm-toast-text {
-    flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .tm-toast-ok > svg:first-child {
-    color: var(--tm-green);
+  .tm-toast > :is(svg, button) {
+    flex: none;
   }
-  .tm-toast-error {
-    border-color: var(--tm-danger-line);
+  .tm-toast-ok > svg:first-child {
+    color: var(--tm-muted);
   }
   .tm-toast-error > svg:first-child {
     color: var(--tm-red);

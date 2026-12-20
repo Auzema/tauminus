@@ -158,7 +158,7 @@ export function useSshConfigImport({
         config run too. Nothing connects, and an import only saves.
       </p>
       {finalizing && (
-        <output>
+        <output className="sr-only">
           The saved host list is still finalizing. You can close this dialog. The import result will
           appear in Hosts.
         </output>
@@ -258,14 +258,26 @@ export function useSshConfigImport({
 
   const footer = (
     <>
-      <Button disabled={importing && !finalizing} onClick={onClose}>
+      <Button
+        disabled={importing && !finalizing}
+        onClick={onClose}
+        data-tip={
+          finalizing
+            ? "The saved host list is still finalizing. The result will appear in Hosts."
+            : undefined
+        }
+      >
         {finalizing ? "Close" : "Cancel"}
       </Button>
       <Button
         variant="primary"
         disabled={picked.length === 0 || finalizing}
-        reason="Select at least one host that is not added yet"
-        busy={importing && !finalizing}
+        reason={
+          finalizing
+            ? "The saved host list is still finalizing"
+            : "Select at least one host that is not added yet"
+        }
+        busy={importing || finalizing}
         onClick={() => void importChosen()}
       >
         {`Import selected${picked.length > 0 ? ` (${picked.length})` : ""}`}

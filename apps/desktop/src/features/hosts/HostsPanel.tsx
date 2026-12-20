@@ -23,7 +23,6 @@ import {
 import { flushSync } from "react-dom";
 
 import { Button, IconButton } from "@/design/Button.tsx";
-import { focusFellBack } from "@/design/focus.ts";
 import {
   Close,
   CollapseAll,
@@ -183,7 +182,7 @@ export function HostsPanel({
     shell.workspace.getSnapshot,
   );
   // Picking a project with no tab changes the shell's state, not the workspace's.
-  const { maximized, pickedProject, addingHost, addHostMode, treeFocus } = useSyncExternalStore(
+  const { maximized, pickedProject, treeFocus } = useSyncExternalStore(
     shell.subscribe,
     shell.getState,
   );
@@ -325,21 +324,13 @@ export function HostsPanel({
     });
   }, [matches, deferredQuery, saved, tabRefs, hostLabels, state.status, state.error, inventory]);
 
-  // Add host chosen on the rail: the frame docks this tree (or opens its
-  // sheet), then Add host opens here, where its dialog is in the page.
   const aside = useRef<HTMLElement>(null);
-  const addFromRail = useRef(false);
   // The mode Add host shows, while it is open.
   const [adding, setAdding] = useState<AddHostMode>();
   // A saved host Add host checks: its fields filled, its ProxyCommand read-only.
   const [checking, setChecking] = useState<HostView>();
   // A host whose changed key is verified: its Check dialog connects at once.
   const [verifying, setVerifying] = useState<HostView>();
-  useEffect(() => {
-    if (!addingHost || addFromRail.current || !aside.current?.isConnected) return;
-    addFromRail.current = true;
-    setAdding(addHostMode);
-  }, [addingHost, addHostMode]);
   // The tree was asked to take the keyboard as it showed: its search does.
   const search = useRef<HTMLInputElement>(null);
   const focusSeen = useRef(treeFocus);
@@ -361,20 +352,6 @@ export function HostsPanel({
     focusSeen.current = treeFocus;
     takeFocus();
   }, [treeFocus]);
-  const closeAdd = () => {
-    setAdding(undefined);
-    if (addFromRail.current) {
-      addFromRail.current = false;
-      shell.hostActions.addHostDone();
-      // The dialog gives focus back to what opened it: a row, or the pane the
-      // palette focused before it ran Add host. When that is gone, focus
-      // falls to the page: it goes to the pane, or the view over it, as
-      // after a Host tools dialog.
-      requestAnimationFrame(() => {
-        if (focusFellBack()) shell.focusActivePane();
-      });
-    }
-  };
   // A pane's session kind never changes, so the set follows the tabs. O(panes).
   const sessionTabs = useMemo(
     () =>
@@ -797,8 +774,16 @@ export function HostsPanel({
       return undefined;
     });
   const notice = state.notice && (
-    <output className="mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-line bg-surface-2 py-2 pr-1 pl-2.5 text-xs">
-      <span className="flex-1 pt-0.5 wrap-anywhere">{state.notice}</span>
+    <output
+      className={
+        phone
+          ? "mx-2.5 mb-2 flex items-start gap-2 rounded-lg border border-line bg-surface-2 py-2 pr-1 pl-2.5 text-xs"
+          : "tm-notice"
+      }
+    >
+      <span className={phone ? "flex-1 pt-0.5 wrap-anywhere" : "min-w-0 flex-1 wrap-anywhere"}>
+        {state.notice}
+      </span>
       <IconButton
         size="sm"
         label="Dismiss"
@@ -808,6 +793,7 @@ export function HostsPanel({
     </output>
   );
 
+  const hostErrorOnly = state.status === "failed" && !notice && projects.status !== "failed";
   const renderDesktop = () => (
     <>
       <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
@@ -886,21 +872,32 @@ export function HostsPanel({
               />
             </div>
           )}
-          {notice}
+          {(notice || state.status === "failed" || projects.status === "failed") && (
+            <section
+              className="tm-notice-stack"
+              aria-label="Host notices"
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scroll a long error with the keyboard when there is no action to focus
+              tabIndex={hostErrorOnly ? 0 : undefined}
+            >
+              {notice}
+              {state.status === "failed" && (
+                <div role="alert" className="tm-notice tm-notice-error">
+                  Saved hosts are unavailable: {state.error}. The file is left as it is.
+                </div>
+              )}
+              {projects.status === "failed" && (
+                <div className="tm-notice tm-notice-error">
+                  <span role="alert" className="min-w-0 flex-1">
+                    Projects are unavailable: {projects.error}
+                  </span>
+                  <Button size="sm" onClick={() => void shell.projects.load()}>
+                    Retry
+                  </Button>
+                </div>
+              )}
+            </section>
+          )}
           {state.status === "loading" && <p className="px-4 text-faint">Loading…</p>}
-          {state.status === "failed" && (
-            <p role="alert" className="px-4 text-error">
-              Saved hosts are unavailable: {state.error}. The file is left as it is.
-            </p>
-          )}
-          {projects.status === "failed" && (
-            <div className="mx-2.5 mb-2 flex items-start gap-2 text-xs">
-              <p role="alert" className="flex-1 pt-1 text-error">
-                Projects are unavailable: {projects.error}
-              </p>
-              <Button onClick={() => void shell.projects.load()}>Retry</Button>
-            </div>
-          )}
           {query.trim() && matches.length === 0 && (
             <p className="px-4 py-2 text-faint">No host matches.</p>
           )}
@@ -1272,7 +1269,7 @@ export function HostsPanel({
           shell={shell}
           identities={identities}
           mode={adding}
-          onClose={closeAdd}
+          onClose={() => setAdding(undefined)}
           onOpened={onHostOpened}
         />
       )}

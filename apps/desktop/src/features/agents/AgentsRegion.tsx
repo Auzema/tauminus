@@ -15,6 +15,7 @@ import {
   useMemo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -610,7 +611,7 @@ const AgentRow = memo(function AgentRow({
       )}
       <span className="inline-flex shrink-0 flex-col items-end gap-1">
         {!phone && (
-          <span className="min-w-[30px] text-right font-mono text-[11px] leading-none text-faint group-focus-within:invisible group-hover:invisible pointer-coarse:invisible">
+          <span className="min-w-[30px] text-right font-mono text-[11px] leading-none text-faint pointer-fine:group-focus-within:invisible pointer-fine:group-hover:invisible">
             {when}
           </span>
         )}
@@ -643,7 +644,7 @@ const AgentRow = memo(function AgentRow({
   return (
     <li
       id={rowId}
-      className="group relative mx-1 flex items-center rounded-(--tm-row-radius) hover:bg-hover [content-visibility:auto] [contain-intrinsic-block-size:auto_42px]"
+      className="group relative mx-1 flex items-center rounded-(--tm-row-radius) hover:bg-hover pointer-coarse:pr-6 [content-visibility:auto] [contain-intrinsic-block-size:auto_42px]"
     >
       {content}
       <span
@@ -702,6 +703,13 @@ export function AgentsList({
   phone = false,
 }: AgentsListProps) {
   const listId = useId();
+  const listRef = useRef<HTMLUListElement>(null);
+  const previousGrouping = useRef(byHost);
+  useLayoutEffect(() => {
+    const body = listRef.current?.parentElement;
+    if (body && !phone && previousGrouping.current !== byHost) body.scrollTop = 0;
+    previousGrouping.current = byHost;
+  }, [byHost, phone]);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   // Re-read the names around a row whenever the hosts, projects or inventory change.
   const hosts = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
@@ -805,7 +813,7 @@ export function AgentsList({
   return phone ? (
     <>{items}</>
   ) : (
-    <ul aria-label="Agent sessions" className="m-0 list-none p-0">
+    <ul ref={listRef} aria-label="Agent sessions" className="m-0 list-none p-0">
       {items}
     </ul>
   );
@@ -816,8 +824,8 @@ export function AgentsList({
  * it says so on a muted line. It shows no search and no filter (9.2).
  */
 export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Workbench }) {
-  const [byHost, setByHost] = useState(false);
   const chrome = useSyncExternalStore(store.subscribeChrome, store.getChrome);
+  const { byHost } = chrome;
   const waiting = useSyncExternalStore(store.subscribe, () => store.getSnapshot().needsInput);
   // The count shows once the list has loaded; before that it would say 0 for a while.
   const count = useSyncExternalStore(store.subscribe, () => {
@@ -854,12 +862,7 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
         )
       }
     >
-      <IconButton
-        size="sm"
-        label={byHost ? "Group agents by status" : "Group agents by host"}
-        icon={byHost ? <Server /> : <Layers />}
-        onClick={() => setByHost(!byHost)}
-      />
+      <AgentGrouping store={store} byHost={byHost} />
     </RegionHead>
   );
 
@@ -889,3 +892,14 @@ export function AgentsRegion({ store, shell }: { store: AgentsStore; shell: Work
 }
 
 const noSubscribe = (): (() => void) => () => {};
+
+export function AgentGrouping({ store, byHost }: { store: AgentsStore; byHost: boolean }) {
+  return (
+    <IconButton
+      size="sm"
+      label={byHost ? "Group agents by status" : "Group agents by host"}
+      icon={byHost ? <Server /> : <Layers />}
+      onClick={() => store.toggleGrouping()}
+    />
+  );
+}

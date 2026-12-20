@@ -52,6 +52,11 @@ export interface SeedAgentQuestion {
 }
 
 export interface Seed {
+  /** Session evidence available at startup, including rows without an open terminal. */
+  agentSessions?: readonly Pick<
+    AgentRowView,
+    "key" | "cli" | "activity" | "result" | "projectId"
+  >[];
   agentQuestions?: readonly SeedAgentQuestion[];
   /** A fake CLI that reports idle from its hook after launch. */
   idleAgent?: Pick<AgentStartView, "hostId" | "projectId" | "cli">;

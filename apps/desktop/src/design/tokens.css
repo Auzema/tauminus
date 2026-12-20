@@ -556,6 +556,8 @@
   --tm-badge-height: 18px;
   --tm-space-1-5: 6px;
   --tm-strip-height: calc(var(--tm-header-height) + var(--tm-space-1));
+  --tm-status-bar-height: 24px;
+  --tm-toast-shadow: 0 3px 12px rgb(0 0 0 / 14%), var(--tm-elev-1);
   --tm-dialog-shadow: 0 14px 44px rgb(0 0 0 / 16%), 0 2px 8px rgb(0 0 0 / 6%);
   --tm-dialog-blur: 2px;
   --tm-form-action-gap: 7px;

@@ -596,7 +596,9 @@ describe("An import under way", () => {
       const source = page.getByRole("button", { name: "A PuTTY .reg export…" });
       await source.click();
       await expect.poll(() => writes).toBe(1);
-      await expect.element(page.getByText(/You can close this dialog/)).toBeVisible();
+      await expect
+        .element(page.getByRole("status").filter({ hasText: /You can close this dialog/ }))
+        .toHaveClass("sr-only");
       await page.getByRole("button", { name: "Done", exact: true }).click();
       expect(made.closed).toEqual(["closed"]);
       await first.unmount();
@@ -1634,7 +1636,9 @@ describe("File or cloud", () => {
     const source = page.getByRole("button", { name: "A CSV file…" });
     await source.click();
     await expect.poll(() => reads).toBe(1);
-    await expect.element(page.getByText(/You can close this dialog/)).toBeVisible();
+    await expect
+      .element(page.getByRole("status").filter({ hasText: /You can close this dialog/ }))
+      .toHaveClass("sr-only");
     await expect
       .element(page.getByRole("button", { name: "Done", exact: true }))
       .not.toHaveAttribute("aria-disabled", "true");
@@ -1644,6 +1648,10 @@ describe("File or cloud", () => {
     // Reopened while it runs: no second import starts.
     const reopened = await open(made, { mode: "fileOrCloud" });
     await expect.element(source).toHaveAttribute("aria-disabled", "true");
+    await expect.element(source).toHaveAttribute("aria-busy", "true");
+    await expect
+      .element(page.getByRole("button", { name: "Done", exact: true }))
+      .toHaveAccessibleDescription(/You can close this dialog/u);
     await page.getByRole("button", { name: "Done", exact: true }).click();
     expect(made.closed).toEqual(["closed", "closed"]);
     await reopened.unmount();
@@ -1678,7 +1686,9 @@ describe("File or cloud", () => {
     await page.getByRole("button", { name: "List hosts" }).click();
     await page.getByRole("button", { name: "Import", exact: true }).click();
     await expect.poll(() => saves).toBe(1);
-    await expect.element(page.getByText(/You can close this dialog/)).toBeVisible();
+    await expect
+      .element(page.getByRole("status").filter({ hasText: /You can close this dialog/ }))
+      .toHaveClass("sr-only");
     await expect
       .element(page.getByRole("button", { name: "Done", exact: true }))
       .not.toHaveAttribute("aria-disabled", "true");
@@ -1687,6 +1697,9 @@ describe("File or cloud", () => {
     await first.unmount();
     // Reopened while it saves: no second import starts, and Done closes.
     const reopened = await open(made, { mode: "fileOrCloud" });
+    await expect
+      .element(page.getByRole("button", { name: "Import", exact: true }))
+      .toHaveAttribute("aria-busy", "true");
     await expect
       .element(page.getByRole("button", { name: "A CSV file…" }))
       .toHaveAttribute("aria-disabled", "true");

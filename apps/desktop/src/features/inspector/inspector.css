@@ -292,7 +292,6 @@
   padding-right: 6px;
   font-size: 13px;
   color: var(--tm-text2);
-  cursor: default;
   user-select: none;
 }
 .inspector-row:hover {
@@ -634,7 +633,6 @@ output.inspector-note {
   font-size: 13px;
   color: var(--tm-text2);
   white-space: nowrap;
-  cursor: default;
   user-select: none;
   outline: none;
 }

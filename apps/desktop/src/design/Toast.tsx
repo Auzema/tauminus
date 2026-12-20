@@ -7,35 +7,31 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 
 import { Button, IconButton } from "./Button.tsx";
 import { cx } from "./cx.ts";
-import { CheckCircle, Close, Info, WarningCircle } from "./icons.tsx";
+import { Check, Close, WarningCircle } from "./icons.tsx";
 
-type ToastKind = "info" | "ok" | "error";
+import {
+  enqueueToast,
+  type ToastNotice,
+  type ToastListener,
+  type ToastOptions,
+} from "./toast-queue.ts";
 
-interface ToastOptions {
-  kind?: ToastKind;
-  /** One action, such as Undo or Retry. */
-  action?: { label: string; run: () => void };
-  /** Milliseconds before it goes away. An error stays until dismissed unless this is set. */
-  duration?: number;
-}
-
-interface Item extends ToastOptions {
+interface Item extends ToastNotice {
   id: number;
-  message: string;
 }
 
 const TOAST_MS = 5000;
 /** Longest message kept; a toast is a glance, not a log. */
 export const TOAST_MAX_CHARS = 280;
-const MAX_VISIBLE = 4;
 
-const ToastContext = createContext<(message: string, options?: ToastOptions) => void>(() => {});
+const ToastContext = createContext<ToastListener>(() => {});
 
 /** Shows a toast: `const toast = useToast(); toast("Copied host name")`. */
 export function useToast() {
@@ -44,7 +40,9 @@ export function useToast() {
 
 function ToastItem({ item, dismiss }: { item: Item; dismiss: (id: number) => void }) {
   const kind = item.kind ?? "info";
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
   const { id, duration } = item;
   // The timer depends on this toast only: pushing or dismissing another one
   // does not restart it. Hover or focus pauses it; leaving starts it over.
@@ -54,15 +52,15 @@ function ToastItem({ item, dismiss }: { item: Item; dismiss: (id: number) => voi
     const timer = setTimeout(() => dismiss(id), ms);
     return () => clearTimeout(timer);
   }, [id, duration, kind, paused, dismiss]);
-  const icon = kind === "ok" ? <CheckCircle /> : kind === "error" ? <WarningCircle /> : <Info />;
+  const icon = kind === "ok" ? <Check size={14} /> : kind === "error" ? <WarningCircle /> : null;
   return (
     <div
       className={cx("tm-toast", `tm-toast-${kind}`)}
       role={kind === "error" ? "alert" : "status"}
-      onPointerEnter={() => setPaused(true)}
-      onPointerLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
-      onBlur={() => setPaused(false)}
+      onPointerEnter={(event) => setHovered(event.pointerType !== "touch")}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
     >
       {icon}
       <span className="tm-toast-text">{item.message}</span>
@@ -86,12 +84,19 @@ function ToastItem({ item, dismiss }: { item: Item; dismiss: (id: number) => voi
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<Item[]>([]);
   const next = useRef(0);
+  const stack = useRef<HTMLDivElement>(null);
+  const newest = items.at(-1)?.id;
+  useLayoutEffect(() => {
+    if (newest === undefined) return;
+    const region = stack.current;
+    if (region && !region.matches(":focus-within, :hover")) region.scrollTop = region.scrollHeight;
+  }, [newest]);
   const push = useCallback((message: string, options: ToastOptions = {}) => {
     next.current += 1;
     const text =
       message.length > TOAST_MAX_CHARS ? `${message.slice(0, TOAST_MAX_CHARS - 1)}…` : message;
     const item: Item = { ...options, id: next.current, message: text };
-    setItems((all) => [...all, item].slice(-MAX_VISIBLE));
+    setItems((all) => enqueueToast(all, item));
   }, []);
   const dismiss = useCallback((id: number) => {
     setItems((all) => all.filter((x) => x.id !== id));
@@ -100,9 +105,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext value={push}>
       {children}
       <section className="tm-toasts" aria-label="Notifications">
-        {items.map((item) => (
-          <ToastItem key={item.id} item={item} dismiss={dismiss} />
-        ))}
+        <div className="tm-toast-stack" ref={stack}>
+          {items.map((item) => (
+            <ToastItem key={item.id} item={item} dismiss={dismiss} />
+          ))}
+        </div>
       </section>
     </ToastContext>
   );

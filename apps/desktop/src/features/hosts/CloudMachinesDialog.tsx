@@ -170,6 +170,7 @@ export function CloudMachinesDialog({
     }
   }
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const pending = useRef(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -183,9 +184,10 @@ export function CloudMachinesDialog({
     setPinned(undefined);
   }
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, refresh = false) {
     if (pending.current || store.getSnapshot().loading) return;
     pending.current = true;
+    setRefreshing(refresh);
     setBusy(true);
     setError("");
     setNotice("");
@@ -200,6 +202,7 @@ export function CloudMachinesDialog({
       }
     } finally {
       pending.current = false;
+      setRefreshing(false);
       setBusy(false);
     }
   }
@@ -429,14 +432,24 @@ export function CloudMachinesDialog({
                   {label}
                 </Button>
               ))}
-              <Button disabled={locked} onClick={() => void run(() => store.refresh())}>
+              <Button
+                busy={refreshing}
+                disabled={locked}
+                onClick={() => void run(() => store.refresh(), true)}
+              >
                 Refresh inventory
               </Button>
             </div>
-            {inventory.loading && <output>Checking tagged instances…</output>}
-            {!inventory.loading && !inventory.errors.length && !inventory.machines.length && (
-              <p>No tagged instances found in the checked cloud scopes.</p>
+            {inventory.loading && (
+              <output className={refreshing ? "sr-only" : undefined}>
+                Checking tagged instances…
+              </output>
             )}
+            {(!inventory.loading || refreshing) &&
+              !inventory.errors.length &&
+              !inventory.machines.length && (
+                <p>No tagged instances found in the checked cloud scopes.</p>
+              )}
             {inventory.errors.map((failure) => (
               <p key={failure} role="alert">
                 {failure}

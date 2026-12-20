@@ -50,8 +50,7 @@ for (const theme of ["light", "dark"]) {
     await nextAgent("Gemini CLI");
     await page.keyboard.press("Escape");
     await expect(tip).toBeHidden();
-    await expect(menu).toBeVisible();
-    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
     await expect(ui.newTabButton).toBeFocused();
   });
 }

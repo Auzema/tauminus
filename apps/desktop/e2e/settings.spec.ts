@@ -77,7 +77,7 @@ test("host labels update on the collapsed rail and keep their setting after relo
   const ui = frame(page);
   const prefs = settings(page);
   const host = ui.railHost("This computer");
-  const label = host.getByText("This computer", { exact: true });
+  const label = host.getByText("Local", { exact: true });
   const toggle = prefs.dialog.getByRole("switch", { name: "Host names under rail icons" });
   const changeLabels = async (enabled: boolean) => {
     await prefs.openWithShortcut();

@@ -6,8 +6,8 @@
 ## Context
 
 A field can look different in a tunnel form and Settings despite both using
-`.tm-input`. The icon adapter exports its vendor's prop type. Replacing that
-package also affects phone navigation. A pane badge can carry a restore
+`.tm-input`. The original icon adapter exposed its vendor's prop type. The shared
+adapter now owns IconProps for desktop and phone callers. A pane badge can carry a restore
 action or report recording state, with different safety implications.
 [The control map](../design-controls.md) records these callers and their
 migration checks.

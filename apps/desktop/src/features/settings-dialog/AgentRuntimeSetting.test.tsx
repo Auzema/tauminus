@@ -238,7 +238,9 @@ describe("agent session runtime", () => {
         onClose={() => {}}
       />,
     );
-    await view.getByRole("button", { name: "Rescan" }).click();
+    const scan = view.getByRole("button", { name: "Rescan" });
+    await scan.click();
+    await expect.element(scan).toHaveAttribute("aria-busy", "true");
     await view.getByRole("button", { name: "Settings scope" }).click();
     await view.getByRole("option", { name: "Host: Other" }).click();
     await expect.element(view.getByText("Host scope for Other.", { exact: false })).toBeVisible();

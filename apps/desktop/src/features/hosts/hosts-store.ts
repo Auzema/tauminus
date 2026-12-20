@@ -46,7 +46,7 @@ export interface HostsState {
    * started detached, or while an SSH write was finalizing.
    */
   readonly backgroundImport?:
-    | { kind: "pending"; text: string }
+    | { kind: "pending"; control: ImportKind | "cloud"; text: string }
     | { kind: "report"; text: string; partial: boolean }
     | { kind: "failed"; text: string }
     | undefined;
@@ -436,6 +436,7 @@ export class HostsStore {
   ): Promise<ImportResult | null> {
     const from = IMPORT_SOURCES[kind] ?? kind;
     return this.#importOther(
+      kind,
       from,
       async () => {
         const result = await this.#client.importFrom(kind);
@@ -448,6 +449,7 @@ export class HostsStore {
   async filePreview(kind: PreviewImportKind): Promise<CsvPreview | null> {
     let preview: CsvPreview | null = null;
     await this.#importOther(
+      kind,
       IMPORT_SOURCES[kind],
       async () => {
         const method = {
@@ -477,6 +479,7 @@ export class HostsStore {
     chosen: number[],
   ): Promise<void> {
     await this.#importOther(
+      kind,
       IMPORT_SOURCES[kind],
       async () => {
         const done = await this.#client.csvImport(token, chosen);
@@ -527,6 +530,7 @@ export class HostsStore {
    */
   async cloudImport(token: number, from: string, detached = false): Promise<void> {
     await this.#importOther(
+      "cloud",
       from,
       async () => {
         const done = await this.#client.cloudImport(token);
@@ -551,6 +555,7 @@ export class HostsStore {
    * change in whichever order the replies arrive.
    */
   async #importOther(
+    control: ImportKind | "cloud",
     from: string,
     write: () => Promise<{ result: ImportResult; notice: string; partial?: boolean } | null>,
     detached = false,
@@ -563,7 +568,7 @@ export class HostsStore {
       this.#set({
         ...this.#state,
         backgroundImport: background
-          ? { kind: "pending", text: `Importing from ${from}… You can close this dialog.` }
+          ? { kind: "pending", control, text: `Importing from ${from}… You can close this dialog.` }
           : undefined,
       });
     }

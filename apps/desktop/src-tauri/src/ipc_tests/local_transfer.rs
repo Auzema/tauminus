@@ -192,6 +192,48 @@ fn acknowledge_copy(app: &App<MockRuntime>, id: u64, revision: u64) {
 }
 
 #[test]
+fn paused_directory_cancellation_dispatches_cleanup_off_the_ui_thread() {
+    let (app, scratch, _prompts) = app_with_events("cancel-paused-directory");
+    let source = scratch.0.join("sample.txt");
+    let into = scratch.0.join("out");
+    fs::write(&source, b"source").unwrap();
+    fs::create_dir(&into).unwrap();
+    let grants = app.state::<crate::files::grants::TransferGrants>();
+    let plan = grants.selected_plan(&source, &into);
+    for name in ["single", "group"] {
+        let row = call(
+            &app,
+            "local_change",
+            json!({"plan": plan, "change": {"kind": "transferMkdir", "parent": into,
+                "name": name, "local_source": true, "mode": null, "modified": null}}),
+        )
+        .unwrap();
+        let id = row["id"].as_u64().unwrap();
+        let work = Path::new(row["workPath"].as_str().unwrap());
+        call(&app, "transfer_pause", json!({"id": id})).unwrap();
+        assert_eq!(transfer_row(&app, id)["status"]["kind"], "paused");
+        if name == "single" {
+            assert_eq!(
+                call(&app, "transfer_cancel", json!({"id": id})).unwrap(),
+                true
+            );
+        } else {
+            assert_eq!(
+                call(&app, "transfer_cancel_group", json!({"ids": [id]})).unwrap(),
+                1
+            );
+        }
+        let started = Instant::now();
+        while work.exists() {
+            assert!(started.elapsed() < WAIT, "cancelled staging folder remains");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!into.join(name).exists());
+    }
+    assert_eq!(fs::read(source).unwrap(), b"source");
+}
+
+#[test]
 fn local_project_transfer_reports_progress_and_preserves_both_copies() {
     let canaries = SecretFlowCanaries(vec![MASTER, PASSWORD, TOKEN, BODY_ONLY]);
     if canaries.checked_child(local_project_transfer_reports_progress_and_preserves_both_copies) {

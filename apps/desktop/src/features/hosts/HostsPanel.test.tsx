@@ -953,7 +953,7 @@ describe("HostsPanel", () => {
     expect(app.hosts.getSnapshot().notice).toBeUndefined();
   });
 
-  it("shows touch-sized host, project and tab rows, connection actions and the full-screen Add host form", async () => {
+  it("shows touch-sized host, project and tab rows, and connection actions", async () => {
     const links = new DrivenLinks();
     const { app, web, api } = await setup({ alpha: true, links, prod: true });
     const done = vi.fn<() => void>();
@@ -1019,6 +1019,20 @@ describe("HostsPanel", () => {
       .click();
     await expect.element(page.getByRole("dialog", { name: "Add project" })).toBeVisible();
     await userEvent.keyboard("{Escape}");
+  });
+
+  it("opens the full-screen Add host form from both phone entry points", async ({
+    onTestFinished,
+  }) => {
+    const { app } = await setup();
+    const { innerWidth, innerHeight } = window;
+    onTestFinished(() => page.viewport(innerWidth, innerHeight));
+    await page.viewport(390, 844);
+    await render(<Root shell={app} />);
+    await page
+      .getByRole("navigation", { name: "Workspace views" })
+      .getByRole("button", { name: "Hosts" })
+      .click();
     const addButtons = page.getByRole("button", { name: "Add host", exact: true });
     expect(addButtons.elements()).toHaveLength(2);
     for (const add of addButtons.elements()) {
@@ -1471,7 +1485,7 @@ describe("HostsPanel", () => {
   });
   it("gives focus back to what opened Add host, and to the pane only once that is gone", async () => {
     const { app } = await setup();
-    await show(app);
+    await render(<Root shell={app} />);
     const focusPane = vi.spyOn(app, "focusActivePane");
     const dialog = page.getByRole("dialog", { name: "Add host" });
     // Its shortcut over a focused row of the docked tree: focus comes back to the row.
@@ -2680,6 +2694,66 @@ describe("HostsPanel", () => {
     expect(app.workspace.getSnapshot().tabs).toBe(before);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect.poll(() => document.activeElement).toBe(item("api").element());
+  });
+
+  it("keeps long load errors, Retry and notice dismissal independent at minimum width", async () => {
+    let failing = false;
+    const detail = "unreadable-".repeat(40);
+    const projects = fakeProjects({ home: "/home/me" });
+    const { app } = await setup({
+      hostsClient: (client) => ({
+        ...client,
+        list: () => (failing ? Promise.reject(new Error(detail)) : client.list()),
+      }),
+      list: () => (failing ? Promise.reject(new Error("state.db is locked")) : projects.list()),
+    });
+    failing = true;
+    await Promise.all([app.hosts.load(), app.projects.load()]);
+    app.hosts.notify("Imported 1 saved workspace: Development");
+    await render(
+      <div style={{ width: 184, height: 480, display: "flex", flexDirection: "column" }}>
+        <HostsPanel shell={app} onConnect={() => {}} />
+      </div>,
+    );
+    const hostError = page.getByRole("alert").filter({ hasText: "Saved hosts are unavailable" });
+    const projectError = page.getByRole("alert").filter({ hasText: "Projects are unavailable" });
+    expect(hostError.element().textContent).toContain(detail);
+    await expect
+      .element(projectError)
+      .toHaveTextContent("Projects are unavailable: state.db is locked");
+    const stack = document.querySelector(".tm-notice-stack");
+    if (!stack) throw new Error("Missing notice stack");
+    expect(stack.scrollWidth).toBe(stack.clientWidth);
+    expect(stack.scrollHeight).toBeGreaterThan(stack.clientHeight);
+    const more = page.getByRole("button", { name: "More host actions" }).element();
+    if (!(more instanceof HTMLButtonElement)) throw new Error("Expected host actions");
+    more.focus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(page.getByRole("button", { name: "Dismiss", exact: true })).toHaveFocus();
+    await userEvent.keyboard("{PageDown}");
+    await expect.poll(() => stack.scrollTop).toBeGreaterThan(0);
+    await userEvent.keyboard("{Home}");
+    await userEvent.keyboard("{Enter}");
+    expect(app.hosts.getSnapshot().notice).toBeUndefined();
+    await expect.element(hostError).toBeInTheDocument();
+    await expect.element(projectError).toBeInTheDocument();
+    failing = false;
+    more.focus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(page.getByRole("button", { name: "Retry" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(projectError).not.toBeInTheDocument();
+    await expect.element(hostError).toBeInTheDocument();
+    more.focus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(page.getByRole("region", { name: "Host notices" })).toHaveFocus();
+    await userEvent.keyboard("{Home}");
+    await expect.poll(() => stack.scrollTop).toBe(0);
+    await userEvent.keyboard("{PageDown}");
+    await expect.poll(() => stack.scrollTop).toBeGreaterThan(0);
+    await app.hosts.load();
+    await expect.element(hostError).not.toBeInTheDocument();
+    expect(document.querySelector(".tm-notice-stack")).toBeNull();
   });
 
   it("says when the projects cannot be read, offers Retry and hides Add project", async () => {

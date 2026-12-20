@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cdp, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
@@ -35,6 +35,9 @@ function Timed() {
   const toast = useToast();
   return (
     <>
+      <button type="button" onClick={() => toast("Retry sync.", { kind: "error", duration: 500 })}>
+        Timed error
+      </button>
       <button type="button" onClick={() => toast("First", { duration: 500 })}>
         Push first
       </button>
@@ -198,7 +201,8 @@ describe("Pill", () => {
   });
 });
 
-function Notifier() {
+const noop = () => undefined;
+function Notifier({ undo = noop }: { undo?: () => void }) {
   const toast = useToast();
   return (
     <>
@@ -210,7 +214,7 @@ function Notifier() {
       </button>
       <button
         type="button"
-        onClick={() => toast("Host removed", { action: { label: "Undo", run: () => undefined } })}
+        onClick={() => toast("Host removed", { action: { label: "Undo", run: undo } })}
       >
         Remove
       </button>
@@ -235,13 +239,15 @@ describe("Toast", () => {
   });
 
   it("runs an action and closes", async () => {
+    const undo = vi.fn<() => void>();
     const screen = await render(
       <ToastProvider>
-        <Notifier />
+        <Notifier undo={undo} />
       </ToastProvider>,
     );
     await screen.getByRole("button", { name: "Remove" }).click();
     await screen.getByRole("button", { name: "Undo" }).click();
+    expect(undo).toHaveBeenCalledTimes(1);
     await expect.element(screen.getByText("Host removed")).not.toBeInTheDocument();
   });
 });
@@ -448,6 +454,40 @@ describe("Toast timing", () => {
     await sleep(1800);
     await expect.element(screen.getByText("Held")).toBeVisible();
     await userEvent.hover(screen.getByTestId("away"));
+    await expect.element(screen.getByText("Held")).not.toBeInTheDocument();
+  });
+
+  it("expires only the error with an explicit timeout", async () => {
+    const screen = await render(
+      <ToastProvider>
+        <Notifier />
+        <Timed />
+      </ToastProvider>,
+    );
+    await screen.getByRole("button", { name: "Fail" }).click();
+    await screen.getByRole("button", { name: "Timed error" }).click();
+    await expect.element(screen.getByText("Retry sync.")).toBeVisible();
+    await expect.element(screen.getByText("Retry sync.")).not.toBeInTheDocument();
+    await sleep(4800);
+    await expect.element(screen.getByRole("alert")).toHaveTextContent("Could not connect");
+  });
+
+  it("keeps keyboard focus paused after the pointer leaves", async () => {
+    const screen = await render(
+      <ToastProvider>
+        <Timed />
+      </ToastProvider>,
+    );
+    await screen.getByRole("button", { name: "Push held" }).click();
+    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    await userEvent.hover(screen.getByText("Held"));
+    html(screen.getByRole("button", { name: "Push long" }).element()).focus();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(dismiss).toHaveFocus();
+    await userEvent.hover(screen.getByTestId("away"));
+    await sleep(1800);
+    await expect.element(dismiss).toHaveFocus();
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
     await expect.element(screen.getByText("Held")).not.toBeInTheDocument();
   });
 

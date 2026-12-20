@@ -1,7 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { Select } from "@/design/Select.tsx";
 import { Button } from "@/design/Button.tsx";
@@ -35,11 +43,13 @@ export type FileImportHandle = { open: (kind: PreviewImportKind) => void };
 export function FileImportForm({
   store,
   busy,
+  onApplying,
   vault,
   ref,
 }: {
   store: HostsStore;
   busy: boolean;
+  onApplying?: (active: boolean) => void;
   vault: VaultStore;
   /** Given, the caller draws the source picker and opens a preview with `open`. */
   ref?: Ref<FileImportHandle>;
@@ -48,6 +58,12 @@ export function FileImportForm({
   const [preview, setPreview] = useState<ReviewedPreview>();
   const [chosen, setChosen] = useState(new Map<string, number>());
   const [page, setPage] = useState(0);
+  const [importing, setImporting] = useState(false);
+  useLayoutEffect(() => {
+    if (!importing || !onApplying) return undefined;
+    onApplying(true);
+    return () => onApplying(false);
+  }, [importing, onApplying]);
   const [working, setWorking] = useState(false);
   const selectionStarted = useRef(false);
   const [error, setError] = useState<string>();
@@ -150,7 +166,14 @@ export function FileImportForm({
   };
   const apply = async () => {
     if (!preview) return;
-    await store.importSelectedFile(kind, preview.previewId, [...chosen.values()]);
+    setImporting(true);
+    try {
+      await store.importSelectedFile(kind, preview.previewId, [...chosen.values()]);
+    } finally {
+      if (owner.current.alive) {
+        setImporting(false);
+      }
+    }
     delete owner.current.token;
     if (owner.current.alive) setPreview(undefined);
   };
@@ -333,6 +356,7 @@ export function FileImportForm({
             <Button
               size="sm"
               variant="primary"
+              busy={importing}
               disabled={disabled || chosen.size === 0}
               onClick={() => void run(apply)}
             >

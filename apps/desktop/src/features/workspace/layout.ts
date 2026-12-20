@@ -189,7 +189,13 @@ export const LAYOUT_CHOICES: readonly { readonly id: LayoutChoice; readonly labe
   { id: "main", label: "Main and Side" },
 ];
 
-const MIN_PANES: Record<LayoutChoice, number> = { single: 1, cols: 2, rows: 2, grid: 3, main: 3 };
+export const MIN_PANES: Record<LayoutChoice, number> = {
+  single: 1,
+  cols: 2,
+  rows: 2,
+  grid: 3,
+  main: 3,
+};
 /** The order the next-layout shortcut steps through. */
 const CYCLE: readonly Exclude<LayoutChoice, "single">[] = ["cols", "rows", "grid", "main"];
 /** The main pane's share in Main and Side. */

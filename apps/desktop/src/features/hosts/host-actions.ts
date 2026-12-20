@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { connectionOf, linkReason } from "@/features/hosts/host-status.ts";
+import { phoneLayout } from "@/app/phone-layout.ts";
 import { environmentSummary } from "@/app/preflight-summary.ts";
 import { type PaneId, paneIds } from "@/features/workspace/layout.ts";
 import { HOME_PROJECT, type Tab } from "@/features/workspace/workspace.ts";
@@ -274,17 +275,14 @@ export class HostActions {
     this.#app.settings.open({ group: "terminal", ...(hostId === null ? {} : { host: hostId }) });
   }
 
-  /**
-   * Add host from where the tree is not shown: the tree shows, in the
-   * sheet of a narrow window, and its dialog opens in `mode`.
-   */
+  /** On phones the wizard returns to Hosts. Desktop keeps its current layout. */
   addHost(mode: AddHostMode = "create"): void {
     if (this.#state.addingHost) return;
     this.#app.setState({
       ...this.#state,
       addingHost: true,
       addHostMode: mode,
-      navSheet: this.#state.frameMode === "narrow" || this.#state.navSheet,
+      navSheet: phoneLayout() || this.#state.navSheet,
     });
   }
 

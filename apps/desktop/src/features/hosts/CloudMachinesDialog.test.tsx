@@ -98,7 +98,18 @@ it("gates each launch on its own installed CLI and rechecks on refresh", async (
     if (!("team" in saved)) throw new Error("aws is not installed");
     return { machines: [droplet], incomplete: false };
   });
+  let resume!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  client.scopes.mockImplementationOnce(async () => {
+    await pending;
+    return [scope, droplet.scope];
+  });
   await button("Refresh inventory").click();
+  await expect.element(button("Refresh inventory")).toHaveAttribute("aria-busy", "true");
+  await expect.element(page.getByText(/Checking tagged instances/u)).toHaveClass("sr-only");
+  resume();
   await expect.element(button("New DigitalOcean Droplet")).toBeEnabled();
   await expect.element(button("New EC2 machine")).toBeDisabled();
   await expect.element(button("New Google Cloud machine")).toBeDisabled();

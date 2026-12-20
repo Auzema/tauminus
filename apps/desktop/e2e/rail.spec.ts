@@ -16,6 +16,13 @@ async function width(page: Page): Promise<number> {
   return Math.round(box?.width ?? 0);
 }
 
+function edgePosition(page: Page) {
+  return frame(page).sidebarEdge.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return Math.round(rect.left + rect.width / 2);
+  });
+}
+
 /** Drags the sidebar's edge to `x` px from the window's left, in steps. */
 async function dragEdge(page: Page, ...xs: number[]): Promise<void> {
   const box = await frame(page).sidebarEdge.boundingBox();
@@ -84,10 +91,76 @@ test("resizes the tree from its edge, switches to the rail and back, and keeps t
   await expect(f.sidebar).toHaveCount(0);
   await expect(f.sidebarEdge).toHaveAttribute("aria-valuetext", "Icon rail");
 
+  // The previous pull must settle before we grab the handle again.
+  await expect.poll(() => edgePosition(page)).toBe(60);
+
   // Above 200 px the tree comes back, as wide as the drag.
   await dragEdge(page, 150, 260);
   await expect(f.sidebar).toBeVisible();
   expect(await width(page)).toBe(260);
+});
+
+test("the sidebar follows the pointer between stops and settles without changing the saved width", async ({
+  page,
+}) => {
+  const f = frame(page);
+  await page.keyboard.press("Control+Shift+H");
+  await expect(f.rail).toBeVisible();
+  const edge = f.sidebarEdge;
+  const pull = async (x: number) => {
+    await page.mouse.move(x, 300);
+    await expect(edge).toHaveAttribute("aria-valuenow", String(x));
+    expect(await edgePosition(page)).toBe(x);
+  };
+  await page.mouse.move(60, 300);
+  await page.mouse.down();
+  await pull(92);
+  await pull(150);
+  await pull(200);
+  await expect(f.rail).toBeVisible();
+  await page.mouse.up();
+  await expect(edge).toHaveAttribute("aria-valuetext", "Icon rail");
+  expect(await edgePosition(page)).toBe(60);
+  expect(await f.rail.evaluate((rail) => rail.parentElement?.getAnimations().length)).toBe(0);
+  await page.keyboard.press("Control+Shift+H");
+  await expect.poll(() => width(page)).toBe(232);
+
+  await page.mouse.move(232, 300);
+  await page.mouse.down();
+  await pull(143);
+  await expect(f.sidebar).toBeVisible();
+  await pull(119);
+  await expect(f.rail).toBeVisible();
+  await pull(178);
+  await pull(201);
+  await expect(f.sidebar).toBeVisible();
+  await pull(155);
+  await page.mouse.up();
+  await expect(edge).toHaveAttribute("aria-valuenow", "184");
+  expect(await edgePosition(page)).toBe(184);
+  await f.sidebarToggle.click();
+  await expect(f.rail).toBeVisible();
+  expect(await edgePosition(page)).toBe(60);
+  await f.sidebarToggle.click();
+  await expect(f.sidebar).toBeVisible();
+  expect(await edgePosition(page)).toBe(184);
+  await page.reload();
+  await f.ready();
+  expect(await width(page)).toBe(184);
+});
+
+test("reduced motion returns the pulled rail immediately", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const f = frame(page);
+  await page.keyboard.press("Control+Shift+H");
+  await expect(f.rail).toBeVisible();
+  await page.mouse.move(60, 300);
+  await page.mouse.down();
+  await page.mouse.move(167, 300);
+  await expect.poll(() => edgePosition(page)).toBe(167);
+  await page.mouse.up();
+  await expect(f.sidebarEdge).toHaveAttribute("aria-valuetext", "Icon rail");
+  expect(await edgePosition(page)).toBe(60);
 });
 
 test("opens a host's flyout from the rail and shows the tab picked there", async ({ page }) => {

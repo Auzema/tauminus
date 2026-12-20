@@ -54,6 +54,7 @@ export function reportedInputLabel(snapshot: AgentsSnapshot | undefined): string
 
 /** The region's own chrome: the divider share and whether the region is collapsed. Memory only. */
 interface AgentsChrome {
+  readonly byHost: boolean;
   readonly share: number;
   readonly collapsed: boolean;
 }
@@ -114,7 +115,7 @@ export class AgentsStore {
   /** The rows with the backend's own unseen mark, ignoring the memory-only override. O(1) to read. */
   #rawRows: AgentRowView[] = [];
   #snapshot: AgentsSnapshot = EMPTY;
-  #chrome: AgentsChrome = { share: AGENTS_DEFAULT, collapsed: false };
+  #chrome: AgentsChrome = { byHost: false, share: AGENTS_DEFAULT, collapsed: false };
   #stop: (() => void) | undefined;
   #disposed = false;
   readonly #cancels = new Map<
@@ -199,6 +200,11 @@ export class AgentsStore {
   };
 
   readonly getChrome = (): AgentsChrome => this.#chrome;
+
+  toggleGrouping(): void {
+    this.#chrome = { ...this.#chrome, byHost: !this.#chrome.byHost };
+    for (const listener of this.#chromeListeners) listener();
+  }
 
   /** Sets the divider share (percent) and notifies the chrome listeners. */
   setShare(share: number): void {

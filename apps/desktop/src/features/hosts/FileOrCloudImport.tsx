@@ -16,7 +16,7 @@ import {
 } from "react";
 
 import type { Workbench } from "@/app/workbench.ts";
-import { Button } from "@/design/Button.tsx";
+import { Button, Spinner } from "@/design/Button.tsx";
 import { Radio, RadioGroup } from "@/design/Controls.tsx";
 import { Field, FieldControl, TextInput } from "@/design/Field.tsx";
 import {
@@ -127,6 +127,10 @@ export function useFileOrCloudImport({
   const [localBusy, setBusy] = useState<string>();
   const { backgroundImport } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const pending = backgroundImport?.kind === "pending";
+  const [applying, setApplying] = useState(false);
+  // A reopened import has no preview. Mark the original source until it settles.
+  const pendingControl = pending && !applying ? backgroundImport.control : undefined;
+  const progressId = useId();
   const busy = pending ? backgroundImport.text : localBusy;
   const [cloudError, setCloudError] = useState<string>();
   const [preview, setPreview] = useState<CloudPreview>();
@@ -182,14 +186,16 @@ export function useFileOrCloudImport({
     const ask = (asked.current += 1);
     setBusy("Listing…");
     setCloudError(undefined);
-    setPreview(undefined);
     store
       .cloudPreview({ provider, scope: scope.trim() || null, address })
       .then((shown) => {
         if (ask === asked.current) setPreview(shown);
       })
       .catch((failure: unknown) => {
-        if (ask === asked.current) setCloudError(messageOf(failure));
+        if (ask === asked.current) {
+          setPreview(undefined);
+          setCloudError(messageOf(failure));
+        }
       })
       .finally(() => setBusy(undefined));
   };
@@ -233,17 +239,18 @@ export function useFileOrCloudImport({
     [preview],
   );
   const cloudFormId = useId();
+  const sourcesId = useId();
 
   const body = (
-    <div>
-      <fieldset className="tm-ah-section">
-        <legend>
+    <div className="tm-ah-overview">
+      <section className="tm-ah-section" aria-labelledby={sourcesId}>
+        <div id={sourcesId} className="tm-ah-legend">
           From another client
           <About
             topic="importing from another client"
             text="Choose a file or folder, or review the PuTTY and KiTTY sessions saved on this computer. The report lists skipped sessions."
           />
-        </legend>
+        </div>
         <div className="tm-ah-sources">
           {FILE_SOURCES.map((source) => (
             <button
@@ -251,6 +258,7 @@ export function useFileOrCloudImport({
               type="button"
               className="tm-ah-source"
               aria-label={source.label}
+              aria-busy={pendingControl === source.kind || undefined}
               aria-disabled={busy !== undefined || undefined}
               onClick={() => {
                 if (busy !== undefined) return;
@@ -259,7 +267,11 @@ export function useFileOrCloudImport({
                 else void fromFile(source.kind);
               }}
             >
-              {SOURCE_ICON[source.icon]}
+              {pendingControl === source.kind ? (
+                <Spinner className="size-[15px]" />
+              ) : (
+                SOURCE_ICON[source.icon]
+              )}
               <span>{source.name}</span>
               <small className="tm-ah-source-detail">{source.detail}</small>
             </button>
@@ -267,6 +279,7 @@ export function useFileOrCloudImport({
         </div>
         <FileImportForm
           ref={fileForm}
+          onApplying={setApplying}
           store={store}
           busy={busy !== undefined}
           vault={shell.vault}
@@ -288,7 +301,7 @@ export function useFileOrCloudImport({
             {file.text}
           </p>
         )}
-      </fieldset>
+      </section>
       <fieldset className="tm-ah-section">
         <legend>
           From a cloud account
@@ -365,12 +378,15 @@ export function useFileOrCloudImport({
             >
               List hosts
             </Button>
-            {preview && (
+            {(preview || pendingControl === "cloud") && (
               <Button
                 variant="primary"
                 icon={<Download aria-hidden />}
+                busy={pendingControl === "cloud"}
                 disabled={busy !== undefined || changes === 0}
-                reason="The account has nothing to add or change"
+                {...(!pending && changes === 0
+                  ? { reason: "The account has nothing to add or change" }
+                  : {})}
                 onClick={accept}
               >
                 Import
@@ -424,14 +440,23 @@ export function useFileOrCloudImport({
           </section>
         )}
       </fieldset>
-      {busy !== undefined && busy !== "Listing…" && (
-        <output className="mt-2 block text-sm text-muted">{busy}</output>
+      {busy && (
+        <output className="sr-only">
+          <span id={progressId}>{busy}</span>
+        </output>
       )}
     </div>
   );
 
   const footer = (
-    <Button disabled={busy !== undefined && !pending} onClick={onClose}>
+    <Button
+      disabled={busy !== undefined && !pending}
+      onClick={onClose}
+      aria-describedby={pending ? progressId : undefined}
+      data-tip={
+        pending ? "The import continues in the background. Results appear in Hosts." : undefined
+      }
+    >
       Done
     </Button>
   );

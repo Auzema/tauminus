@@ -1,15 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/** The webview's viewport and primary pointer choose the frame (spec 23). */
-const PHONE_QUERY = "(width < 760px), (height < 500px) and (pointer: coarse)";
+/** Only opt-in builds use the phone breakpoints from spec 23. */
+function phoneMedia(): MediaQueryList | undefined {
+  return import.meta.env.VITE_TAUMINUS_PHONE_LAYOUT === "1"
+    ? window.matchMedia("(width < 760px), (height < 500px) and (pointer: coarse)")
+    : undefined;
+}
 
 export function phoneLayout(): boolean {
-  return window.matchMedia(PHONE_QUERY).matches;
+  return phoneMedia()?.matches ?? false;
 }
 
 export function watchPhoneLayout(changed: () => void): () => void {
-  const media = window.matchMedia(PHONE_QUERY);
+  const media = phoneMedia();
+  if (!media) return () => undefined;
   media.addEventListener("change", changed);
   return () => media.removeEventListener("change", changed);
 }

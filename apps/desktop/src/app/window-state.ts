@@ -130,10 +130,7 @@ export interface WindowState {
   frameMode: FrameMode;
   /** Whether the narrow window's tree sheet is open. Never saved. */
   navSheet: boolean;
-  /**
-   * Add host was chosen where the tree is not shown, such as on the rail:
-   * the tree shows until its editor closes. Never saved.
-   */
+  /** The rail or palette opened Add host. Never saved. */
   addingHost: boolean;
   /** The mode that Add host opens in, as `addHost` asked. Never saved. */
   addHostMode: AddHostMode;

@@ -44,7 +44,18 @@ for (const width of [200, 248, 360]) {
     await expect(page.getByRole("menuitem", { name: "Hide hidden files" })).toBeVisible();
     await expect(page.getByRole("menu", { name: "Project folder actions" })).toBeVisible();
     const locate = page.getByRole("menuitem", { name: "Locate opened file" });
-    await expect(locate.getByText("No file is open")).toBeVisible();
+    await expect(locate).toBeDisabled();
+    await expect(locate).toHaveAccessibleDescription("No file is open");
+    const bounds = await locate.boundingBox();
+    if (!bounds) throw new Error("No Locate opened file action");
+    await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    const tip = page.getByRole("tooltip");
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveText(/No file is open/);
+    await expect(locate).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tip).toHaveCount(0);
+    await expect(locate).toHaveCount(0);
   });
 }
 

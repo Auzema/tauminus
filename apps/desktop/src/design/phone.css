@@ -155,7 +155,7 @@
 }
 
 :root:has(.tm-phone-frame) .tm-toasts {
-  bottom: calc(
+  --toast-bottom: calc(
     var(--tm-phone-nav-height) + env(safe-area-inset-bottom) + var(--tm-phone-status-height, 0px) +
       var(--tm-space-4)
   );

@@ -217,6 +217,38 @@ describe("Root", () => {
     expect(view.getByRole("banner").element().getBoundingClientRect().top).toBe(0);
   });
 
+  it("keeps the desktop workspace on launch and resize without the phone flag", async ({
+    onTestFinished,
+  }) => {
+    const { innerWidth, innerHeight } = window;
+    vi.stubEnv("VITE_TAUMINUS_PHONE_LAYOUT", undefined);
+    vi.stubGlobal("isTauri", true);
+    onTestFinished(async () => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await page.viewport(innerWidth, innerHeight);
+    });
+    await page.viewport(683, 760);
+    const app = shell();
+    app.workspace.newTab(HOME_TERMINAL);
+    const view = await render(<Root shell={app} />);
+    const tabs = view.getByRole("tablist", { name: "Terminal tabs" });
+    await expect.element(tabs).toBeVisible();
+    const original = tabs.element();
+    const resize = async (width: number, mode: "wide" | "medium" | "narrow") => {
+      await page.viewport(width, 760);
+      await vi.waitFor(() => expect(app.getState().frameMode).toBe(mode));
+      expect(tabs.element()).toBe(original);
+      expect(app.windowLayout.isPhone).toBe(false);
+      expect(document.querySelector(".tm-phone-frame")).toBeNull();
+      await expect.element(view.getByRole("group", { name: "Window" })).toBeVisible();
+    };
+    await resize(1200, "wide");
+    await resize(759, "medium");
+    await resize(480, "narrow");
+    await resize(1200, "wide");
+  });
+
   it("keeps a title bar with the window buttons in a phone-sized native window", async () => {
     vi.stubGlobal("isTauri", true);
     const app = shell();
@@ -418,7 +450,97 @@ describe("Root", () => {
     );
   });
 
-  it("resets the layout from the sidebar's More menu, names what it reset in a toast, and keeps the tabs", async () => {
+  for (const theme of ["light", "dark"] as const) {
+    it(`sizes independent notifications above the status bar in ${theme}`, async () => {
+      setTheme(theme);
+      const app = shell();
+      const message = "VS Code preview · dev-box · /home/vinh/synapse";
+      app.toast(message);
+      await app.windowLayout.resetLayout();
+      const view = await render(<Root shell={app} />);
+      const stack = view.getByRole("region", { name: "Notifications" });
+      const info = stack.getByRole("status").filter({ hasText: message });
+      const ok = stack.getByRole("status").filter({ hasText: "Layout reset." });
+      await expect.element(ok).toBeVisible();
+      await document.fonts.ready;
+      await Promise.all(
+        stack
+          .element()
+          .getAnimations({ subtree: true })
+          .map((animation) => animation.finished),
+      );
+      const first = info.element().getBoundingClientRect();
+      const second = ok.element().getBoundingClientRect();
+      expect([Math.round(first.width), first.height]).toEqual([315, 36]);
+      expect([Math.round(second.width), second.height]).toEqual([137, 36]);
+      expect(first.right).toBe(second.right);
+      expect(second.top - first.bottom).toBe(8);
+      expect(bar().element().getBoundingClientRect().top - second.bottom).toBe(8);
+      expect(info.element().firstElementChild?.tagName).toBe("SPAN");
+      expect(getComputedStyle(ok.element()).borderRadius).toBe("7px");
+      expect(getComputedStyle(ok.element()).borderTopWidth).toBe("0px");
+      const check = ok.element().querySelector("svg")!;
+      expect(check.getBoundingClientRect().width).toBe(14);
+      expect(getComputedStyle(check).color).toBe(
+        getComputedStyle(ok.getByRole("button").element()).color,
+      );
+    });
+  }
+
+  it("keeps persistent errors through both queue overflows and reachable in a short window", async ({
+    onTestFinished,
+  }) => {
+    const { innerWidth, innerHeight } = window;
+    vi.stubEnv("VITE_TAUMINUS_PHONE_LAYOUT", undefined);
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await page.viewport(innerWidth, innerHeight);
+    });
+    await page.viewport(480, 320);
+    const app = shell();
+    app.toast("Save failed. Retry.", { kind: "error" });
+    for (let i = 0; i < 5; ++i) app.toast("Queued " + i);
+    const view = await render(<Root shell={app} />);
+    const stack = view.getByRole("region", { name: "Notifications" });
+    const alert = stack.getByRole("alert");
+    await expect.element(alert).toHaveTextContent("Save failed. Retry.");
+    for (let i = 0; i < 5; ++i) app.toast("Long " + i + "w".repeat(240));
+    await expect.element(stack.getByText(/^Long 4/u)).toBeVisible();
+    await expect.element(alert).toBeInTheDocument();
+    const region = alert.element().parentElement!;
+    expect(region.scrollHeight).toBeGreaterThan(region.clientHeight);
+    expect(region.getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    const close = alert.getByRole("button", { name: "Dismiss" });
+    close.element().focus();
+    await expect.element(close).toHaveFocus();
+    expect(close.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(0);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(alert).not.toBeInTheDocument();
+  });
+
+  it("announces a queued save failure with recovery and later succeeds", async () => {
+    const layout = fakeLayout();
+    const app = shell(fakeSessions, fakeHosts(), layout);
+    layout.fail(true);
+    await app.windowLayout.resetLayout();
+    const view = await render(<Root shell={app} />);
+    const stack = view.getByRole("region", { name: "Notifications" });
+    const alert = stack.getByRole("alert");
+    await expect
+      .element(alert)
+      .toHaveTextContent(
+        "Layout reset until restart. Some sizes could not be saved. Choose Reset layout again to retry.",
+      );
+    expect(alert.element().querySelector("svg")).not.toBeNull();
+    layout.fail(false);
+    await app.windowLayout.resetLayout();
+    await expect.element(stack.getByRole("status")).toHaveTextContent("Layout reset.");
+    await alert.getByRole("button", { name: "Dismiss" }).click();
+    await expect.element(alert).not.toBeInTheDocument();
+    await expect.element(stack.getByRole("status")).toBeVisible();
+  });
+
+  it("resets the layout from the sidebar's More menu, confirms the reset, and keeps the tabs", async () => {
     setTheme("light");
     const layout = fakeLayout();
     const app = shell(fakeSessions, fakeHosts(), layout);
@@ -438,9 +560,7 @@ describe("Root", () => {
     await userEvent.click(reset);
     await expect
       .element(view.getByRole("status").filter({ hasText: "Layout reset" }))
-      .toHaveTextContent(
-        "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open.",
-      );
+      .toHaveTextContent("Layout reset.");
     expect(app.getState().sidebar).toEqual({ form: "tree", width: 232 });
     expect(app.getState().inspectorWidth).toBe(248);
     expect(app.workspace.getSnapshot().tabs).toHaveLength(2);
@@ -634,7 +754,7 @@ describe("Root", () => {
     expect(dock()).toBeNull();
   });
 
-  it("keeps an editor opened from the rail of a narrow window when the window widens, then shows the rail again", async () => {
+  it("keeps Add host and the rail in place when a narrow window widens", async () => {
     const app = shell();
     app.windowLayout.setSidebar({ form: "rail", width: 256 });
     app.workspace.newTab(HOME_TERMINAL);
@@ -650,22 +770,23 @@ describe("Root", () => {
 
     await view.rerender(box(740));
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("narrow"));
-    // Add host on the rail opens the tree's sheet and its editor.
+    // The dialog belongs to the window, independent of the sidebar.
     await userEvent.click(
       view.getByRole("navigation", { name: "Hosts (collapsed)" }).getByRole("button", {
         name: "Add host",
       }),
     );
     await vi.waitFor(() => expect(name()).not.toBeNull());
-    expect(document.querySelector('[aria-label="Sidebar"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Sidebar"]')).toBeNull();
+    expect(rail()).not.toBeNull();
     await userEvent.type(view.getByRole("textbox", { name: "Name", exact: true }), "db-prod");
     await userEvent.type(view.getByRole("textbox", { name: "Host name or IP" }), "10.0.0.5");
     const addr = view.getByRole("textbox", { name: "Host name or IP" }).element();
 
     await view.rerender(box(1200));
     await vi.waitFor(() => expect(app.getState().frameMode).toBe("wide"));
-    // The user chose the rail, but the editor has nowhere else to show.
-    await vi.waitFor(() => expect(dock()).not.toBeNull());
+    expect(dock()).toBeNull();
+    expect(rail()).not.toBeNull();
     expect(name()?.value).toBe("db-prod");
     expect(modal()).not.toBeNull();
     expect(document.activeElement).toBe(addr);
@@ -673,8 +794,7 @@ describe("Root", () => {
     expect(addr instanceof HTMLInputElement && addr.value).toBe("10.0.0.50");
     expect(name()?.value).toBe("db-prod");
 
-    // Closing the editor returns the sidebar to the rail the user chose. What
-    // was typed is asked about first.
+    // Closing a dirty form still asks before discarding its values.
     await userEvent.keyboard("{Escape}");
     await userEvent.click(view.getByRole("button", { name: "Discard" }));
     await vi.waitFor(() => expect(dock()).toBeNull());

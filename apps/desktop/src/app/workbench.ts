@@ -63,6 +63,12 @@ import { InspectorRequests } from "@/features/inspector/inspector-requests.ts";
 import { AgentActivityController } from "@/features/agents/activity-controller.ts";
 import { AgentSleep } from "@/features/agents/agent-sleep.ts";
 import { createWorkspace } from "@/features/workspace/create-workspace.ts";
+import {
+  enqueueToast,
+  type ToastListener,
+  type ToastNotice,
+  type ToastOptions,
+} from "@/design/toast-queue.ts";
 import { AgentContext } from "@/features/agents/agent-context.ts";
 import { SerialPicker } from "@/features/serial/picker.ts";
 
@@ -72,9 +78,6 @@ function localOsOf(userAgent: string): LocalOs {
   if (/\bWindows\b/u.test(userAgent)) return "Windows";
   return "Linux";
 }
-
-/** Toasts kept for a view that is not drawn yet: as many as the toast shows. */
-const TOASTS_HELD = 4;
 
 /** The dependencies and shared view state of one desktop window. */
 export class Workbench {
@@ -269,7 +272,7 @@ export class Workbench {
       workspace: this.workspace,
       client: this.runtime,
       notify: (message) => this.hosts.notify(message),
-      toast: (message) => this.#toast(message),
+      toast: (message) => this.toast(message),
       folderOf: (tab, hostId) =>
         tab.host === hostId
           ? this.projects
@@ -411,10 +414,10 @@ export class Workbench {
 
   #state: WindowState;
 
-  readonly #toastListeners = new Set<(message: string) => void>();
+  readonly #toastListeners = new Set<ToastListener>();
 
   /** Toast messages raised before a view listened. */
-  readonly #toastsHeld: string[] = [];
+  #toastsHeld: ToastNotice[] = [];
 
   #stopScheme: (() => void) | undefined;
   readonly #stopHostSystems: () => void;
@@ -460,29 +463,19 @@ export class Workbench {
     }
   }
 
-  /**
-   * Hands the app-wide toast a message about the workspace, which shows
-   * whatever form the sidebar has. Held until a view listens, the last
-   * four, as the toast shows. O(l) listeners.
-   */
-  #toast(message: string): void {
+  /** Keep workspace notifications until a view listens. */
+  toast(message: string, options?: ToastOptions): void {
     if (this.#toastListeners.size === 0) {
-      this.#toastsHeld.push(message);
-      this.#toastsHeld.splice(0, this.#toastsHeld.length - TOASTS_HELD);
+      this.#toastsHeld = enqueueToast(this.#toastsHeld, { ...options, message });
       return;
     }
-    for (const listener of this.#toastListeners) listener(message);
-  }
-
-  /** Shows `message` in the app-wide toast, as Settings does for a choice it saved. */
-  toast(message: string): void {
-    this.#toast(message);
+    for (const listener of this.#toastListeners) listener(message, options);
   }
 
   /** Calls `listener` with each workspace message for the toast, held ones first. */
-  onToast = (listener: (message: string) => void): (() => void) => {
+  onToast = (listener: ToastListener): (() => void) => {
     this.#toastListeners.add(listener);
-    for (const message of this.#toastsHeld.splice(0)) listener(message);
+    for (const { message, ...options } of this.#toastsHeld.splice(0)) listener(message, options);
     return () => {
       this.#toastListeners.delete(listener);
     };
@@ -490,7 +483,7 @@ export class Workbench {
 
   /** Says why an open was refused. */
   say(opened: Opened): Opened {
-    if (!opened.ok) this.#toast(opened.reason);
+    if (!opened.ok) this.toast(opened.reason, { kind: "error" });
     return opened;
   }
 

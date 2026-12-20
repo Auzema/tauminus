@@ -46,6 +46,7 @@ interface Setup {
 /** This computer with Home and one tab; web with project api; alpha with no project. */
 async function setup(
   options: {
+    webLabel?: string;
     list?: ProjectsClient["list"];
     load?: boolean;
     userAgent?: string;
@@ -53,9 +54,11 @@ async function setup(
   } = {},
 ): Promise<Setup> {
   const hosts = fakeHosts();
-  await hosts.saveHost({ label: "web", address: "web.test", tags: [] });
+  await hosts.saveHost({ label: options.webLabel ?? "web", address: "web.test", tags: [] });
   await hosts.saveHost({ label: "alpha", address: "alpha.test", tags: [] });
-  const saved = (await hosts.list()).hosts.find((host) => host.label === "web");
+  const saved = (await hosts.list()).hosts.find(
+    (host) => host.label === (options.webLabel ?? "web"),
+  );
   if (!saved) throw new Error("no host");
   let hostIds = (): string[] => [saved.id];
   const projects = fakeProjects({
@@ -164,18 +167,22 @@ describe("Rail", () => {
   });
 
   it("keeps a long host name to one line under its icon, cut with an ellipsis", async () => {
-    const { app } = await setup();
+    const long = "production-workspace-jump-host";
+    const { app } = await setup({ webLabel: long });
     await show(app);
-    const button = hostButton("This computer");
+    const local = hostButton("This computer");
+    expect(local.querySelector(".tm-rail-name")?.textContent).toBe("Local");
+    expect(local.getAttribute("aria-label")).toContain("This computer");
+    const button = hostButton(long);
     const name = button.querySelector<HTMLElement>(".tm-rail-name")!;
     const lineHeight = Number.parseFloat(getComputedStyle(name).lineHeight);
-    expect(name.textContent).toBe("This computer");
+    expect(name.textContent).toBe(long);
     expect(name.getBoundingClientRect().width).toBeLessThanOrEqual(44);
     expect(Math.round(name.getBoundingClientRect().height / lineHeight)).toBe(1);
     expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
     expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
     // The whole name stays in the button's own name.
-    expect(button.getAttribute("aria-label") ?? button.textContent).toContain("This computer");
+    expect(button.getAttribute("aria-label") ?? button.textContent).toContain(long);
   });
 
   it("keeps Agents off with the reason, until the Agents list exists", async () => {
@@ -545,11 +552,15 @@ describe("Rail host marks", () => {
     expect(getComputedStyle(mark).maskImage).toContain("/logos/apple.svg");
   });
 
-  it("keeps the generic marks where no system mark is known", async () => {
+  it("shares the local Linux fallback and keeps unchecked remote hosts generic", async () => {
     // Linux, with no distribution known, and a saved host never checked.
     const { app } = await setup();
     await show(app);
-    expect(markOf(hostButton("This computer"))).toEqual({ mark: null, label: null, os: "Linux" });
+    expect(markOf(hostButton("This computer"))).toEqual({
+      mark: "Linux",
+      label: null,
+      os: "Linux",
+    });
     expect(markOf(hostButton("web"))).toEqual({ mark: null, label: null, os: "" });
   });
 

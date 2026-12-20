@@ -534,7 +534,7 @@ pub const BUILTIN: &[Definition] = &[
     notice("notify.completed", false, true, false),
     notice("notify.failed", true, true, false),
     notice("notify.interrupted", true, true, false),
-    notice("notify.transfer", true, false, false),
+    notice("notify.transfer", !cfg!(windows), false, false),
     notice("notify.connection", true, true, false),
     notice("notify.install", true, true, false),
     notice("notify.sound", false, false, false),

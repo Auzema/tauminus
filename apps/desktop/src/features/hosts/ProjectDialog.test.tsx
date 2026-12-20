@@ -348,6 +348,97 @@ describe("ProjectDialog", () => {
       .toHaveAccessibleDescription("Folder found on web and readable");
   });
 
+  it.each(["light", "dark"])(
+    "keeps picker geometry through recovery and Browse in %s",
+    async (theme) => {
+      const root = document.documentElement;
+      const original = root.className;
+      let frame = 0;
+      await page.viewport(1080, 720);
+      try {
+        root.classList.remove("light", "dark");
+        root.classList.add(theme);
+        const gate = later();
+        const { app, web, projects } = await setup({
+          wrap: (client) => ({
+            ...client,
+            browse: async (host, path) => {
+              await gate.promise;
+              return client.browse(host, path);
+            },
+          }),
+        });
+        projects.setSlow(web, true);
+        await open(app, { kind: "add", host: web });
+        await expect.element(page.getByText(/^Loading folders/u)).toBeVisible();
+        const dialog = page.getByRole("dialog", { name: "Add project" }).element();
+        await document.fonts.ready;
+        await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+        const body = dialog.querySelector(".tm-dialog-body")!;
+        const picker = dialog.querySelector(".tm-folder-picker")!;
+        const footer = dialog.querySelector(".tm-dialog-foot")!;
+        const bounds = () => ({
+          dialog: dialog.getBoundingClientRect().toJSON(),
+          footer: footer.getBoundingClientRect().toJSON(),
+          picker: picker.getBoundingClientRect().toJSON(),
+          field: pathField().element().getBoundingClientRect().toJSON(),
+        });
+        const initial = bounds();
+        expect(initial.dialog).toMatchObject({ width: 588, height: 625 });
+        expect(initial.picker).toMatchObject({ width: 540, height: 204 });
+        const changed = new Set<string>();
+        const sample = () => {
+          const current = bounds();
+          if (JSON.stringify(current) !== JSON.stringify(initial))
+            changed.add(JSON.stringify(current));
+          for (const el of [dialog, body, picker, footer]) {
+            if (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
+              changed.add(el.className);
+            }
+          }
+          frame = requestAnimationFrame(sample);
+        };
+        sample();
+        await pathField().fill("/srv/app");
+        await nameField().fill("My project");
+        gate.resolve(null);
+        await expect.element(page.getByText(/^Cannot list folders on web:/u)).toBeVisible();
+        expect(bounds()).toEqual(initial);
+        await expect.element(pathField()).toHaveValue("/srv/app");
+        projects.setSlow(web, false);
+        await page.getByRole("button", { name: "Try again" }).click();
+        await expect.element(folders("/srv")).toBeVisible();
+        await expect.element(pathField()).toHaveValue("/srv/app");
+        expect(bounds()).toEqual(initial);
+        await expect.element(nameField()).toHaveValue("My project");
+        await option("app").dblClick();
+        await expect.element(page.getByText(/^No folders inside/u)).toBeVisible();
+        expect(bounds()).toEqual(initial);
+        await page.getByRole("button", { name: "Host" }).click();
+        await page.getByRole("option", { name: "This computer" }).click();
+        const browse = page.getByRole("button", { name: /^Browse/u });
+        await expect.element(browse).toBeVisible();
+        expect(bounds()).toEqual(initial);
+        projects.setLocalChoice("/home/me/code/app");
+        await browse.click();
+        await expect.element(pathField()).toHaveValue("/home/me/code/app");
+        expect(bounds()).toEqual(initial);
+        projects.setLocalChoice(null);
+        await browse.click();
+        await expect.poll(() => projects.localChoices().length).toBe(2);
+        await expect.element(browse).toBeEnabled();
+        await expect.element(pathField()).toHaveValue("/home/me/code/app");
+        await new Promise(requestAnimationFrame);
+        expect(bounds()).toEqual(initial);
+        expect([...changed]).toEqual([]);
+      } finally {
+        cancelAnimationFrame(frame);
+        root.className = original;
+        await page.viewport(1200, 760);
+      }
+    },
+  );
+
   it("calls a slow host slow, offers Try again, and never Reconnect", async () => {
     const { app, web, projects } = await setup();
     projects.setSlow(web, true);

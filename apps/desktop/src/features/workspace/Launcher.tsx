@@ -27,6 +27,7 @@ import {
   TerminalMark,
   WebPage,
 } from "@/design/icons.tsx";
+import { Spinner } from "@/design/Button.tsx";
 import { AgentIcon, ShellIcon } from "@/design/BrandMark.tsx";
 import { uniqueKeys } from "@/design/cx.ts";
 import { Menu, type MenuEntry, type MenuItem } from "@/design/Menu.tsx";
@@ -250,7 +251,10 @@ export function Launcher({
     };
   }, [shell, hostId]);
   const customExecutable = preferences?.host === hostId ? preferences.executable : undefined;
-  const [inventory, setInventory] = useState<{ host: string | null; value: InventoryView }>();
+  const [inventory, setInventory] = useState<{
+    host: string | null;
+    value: InventoryView | null;
+  }>();
   useEffect(() => {
     let active = true;
     const preflight = shell.preflight;
@@ -263,7 +267,9 @@ export function Launcher({
         (value) => {
           if (active) setInventory({ host: hostId, value });
         },
-        () => {},
+        () => {
+          if (active) setInventory({ host: hostId, value: null });
+        },
       );
     return () => {
       active = false;
@@ -281,7 +287,30 @@ export function Launcher({
     };
   }, [hostId, shell]);
 
-  const probes = inventory?.host === hostId ? inventory.value.probes : [];
+  const currentInventory = inventory?.host === hostId ? inventory.value : undefined;
+  const probes = currentInventory?.probes ?? [];
+  const pendingAgent: MenuItem =
+    currentInventory === null
+      ? {
+          label: "Coding agent",
+          icon: <AgentMark />,
+          hint: hostId === null ? "Check failed" : "Load failed",
+          reason:
+            hostId === null
+              ? "Check failed. Rescan in Settings > Agents & sessions."
+              : "Could not load saved agent inventory. Rescan in Settings > Agents & sessions.",
+        }
+      : shell.preflight
+        ? {
+            label: "Coding agent",
+            icon: <Spinner />,
+            hint: hostId === null ? "Checking..." : "Loading...",
+            reason:
+              hostId === null
+                ? "Checking for installed agent CLIs"
+                : "Loading saved agent inventory",
+          }
+        : { label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS };
   const adviceId = useId();
   const explainCodex =
     hostId === null &&
@@ -585,9 +614,9 @@ export function Launcher({
           },
         ]
       : []),
-    ...(inventory?.host === hostId
+    ...(currentInventory
       ? agentRows(
-          inventory.value,
+          currentInventory,
           expanded,
           () => setExpanded(!expanded),
           (url) => {
@@ -597,7 +626,7 @@ export function Launcher({
           (group) => void launch(group),
           explainCodex ? adviceId : undefined,
         )
-      : [{ label: "Coding agent", icon: <AgentMark />, reason: NO_AGENTS }]),
+      : [pendingAgent]),
     ...(customExecutable
       ? [
           {
@@ -680,7 +709,6 @@ export function Launcher({
       description={showLocation ? undefined : locationSummary}
       items={items}
       focusDisabled
-      disabledReason="tooltip"
       refocusOnOutside
       onClose={(refocus) => shell.tabs.closeTabLauncher(refocus)}
     />

@@ -1,6 +1,6 @@
 # Desktop change review
 
-Copy this record into the pull request. Link the completed record from
+Use this checklist in the pull request. Link the completed record from
 [#1013](https://github.com/KKloudTarus/tauminus/issues/1013). Keep the
 [task guide](desktop-tasks.md) and [design standard](design.md) current in
 the same change. Repeat affected checks after remediation and again on
@@ -18,7 +18,7 @@ the integrated revision. Keep absent or inconclusive evidence open.
 For a feature change trace its caller first. For a shared default list
 every affected caller and disposition. Inspect the production import
 graph and shipped chunks for duplicate primitives, unused glyphs,
-fixture data, preview dependencies and retired packages. Explain any
+fixture data, gallery and preview dependencies and retired packages. Explain any
 remaining state-specific style, spacing, radius, color, dependency or
 brand exception. Link the review decision for each one.
 
@@ -36,7 +36,7 @@ brand exception. Link the review decision for each one.
 - Dynamic masks with bounds and reason, differences and decision links:
 - Named reviewer approving any reference update, date and explicit approval link:
 
-Compare light and dark at 1440 × 900 and 1120 × 720, then at minimum
+Compare light and dark at 1440 × 900, 1080 × 720 and 1120 × 720, then at minimum
 sidebar widths and phone sizes. Inspect hover, keyboard focus, selection,
 disabled, busy, loading, empty, stale, offline, error and recovery. Check
 accessible names, contrast, touch reachability, scrolling, focus return
@@ -48,7 +48,9 @@ Add host 588 × 640, Add project 588 × 625 and picker 540 × 204 targets
 against measured values. Attach field, dialog and footer rectangles
 through valid, invalid, blur, corrected and late key resolution states.
 Require zero movement for unchanged controls, 36 px reserved validation
-space, accessible long errors and no transient scrollbar. Repeat with
+space, accessible long errors and no transient scrollbar. Repeat the
+[picker route](desktop-tasks.md#preferences-connections-and-transfers)
+with fixture and native chooser results recorded separately. Check
 small windows, assignment, long paths, paste confirmations and palette
 results. Check that wrapping preserves the original payload.
 
@@ -72,9 +74,8 @@ results. Check that wrapping preserves the original payload.
 ### Independent contributor exercise
 
 Record the contributor, fresh checkout revision, setup commands, guidance
-used and any intervention. Ask the contributor to locate a field,
-identify its callers, explain its interaction contract and make a small
-change using only repository guidance. Capture their steps and results
+used and any intervention. Follow the [shared field exercise](desktop-tasks.md#shared-field-exercise)
+using only repository guidance. Capture steps and results
 for Settings, Add host and Vault separately, including both themes and
 keyboard interaction. Record the patch and its removal. If a step needed
 private tooling or author help, update the public instructions and repeat

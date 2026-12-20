@@ -32,6 +32,8 @@ export interface MenuItem {
   toggled?: boolean;
   /** Why the item is unavailable. Announced separately from the label and shortcut. */
   reason?: string;
+  /** Short inline alternative. The full reason remains the accessible description. */
+  shortReason?: string;
   danger?: boolean;
   /** Text at the right edge. */
   hint?: string;
@@ -54,8 +56,6 @@ export type MenuEntry = MenuItem | MenuHeading | "sep";
 export interface MenuProps {
   id?: string;
   focusDisabled?: boolean;
-  /** Tooltip reasons require keyboard stops. Touch devices always show the reason inline. */
-  disabledReason?: "inline" | "tooltip";
   compact?: boolean;
   x: number;
   y: number;
@@ -105,7 +105,6 @@ export function Menu({
   opener,
   refocusOnOutside = false,
   focusDisabled = false,
-  disabledReason = "inline",
   head,
   description,
   align = "start",
@@ -113,8 +112,7 @@ export function Menu({
   const ref = useRef<HTMLDivElement>(null);
   const lastAnchor = useRef<{ x: number; y: number }>(undefined);
   const baseId = useId();
-  const explainOnFocus =
-    disabledReason === "tooltip" &&
+  const hideShortReason =
     window.matchMedia("(hover: hover) and (pointer: fine)").matches &&
     !window.matchMedia("(any-pointer: coarse)").matches;
   const focusable = focusDisabled ? ITEM : `${ITEM}:not([aria-disabled="true"])`;
@@ -211,7 +209,7 @@ export function Menu({
     if (composing(e.nativeEvent)) return;
     // Arrows reach explanations. Home and End keep their existing command targets.
     const arrows = e.key === "ArrowDown" || e.key === "ArrowUp";
-    const selector = explainOnFocus && arrows ? ITEM : focusable;
+    const selector = arrows ? ITEM : focusable;
     const els = Array.from(ref.current?.querySelectorAll<HTMLElement>(selector) ?? []);
     const i = els.findIndex((el) => el === document.activeElement);
     const move = (to: number) => {
@@ -266,7 +264,8 @@ export function Menu({
         )}
         tabIndex={-1}
         data-reason={it.reason}
-        data-reason-tip={explainOnFocus ? "" : undefined}
+        data-reason-tip=""
+        data-tip-toggle={reason ? "" : undefined}
         onClick={() => {
           if (off) return;
           if (it.submenu) {
@@ -281,18 +280,16 @@ export function Menu({
         <span id={`${baseId}-l${i}`} className="shrink-0 whitespace-nowrap">
           {it.label}
         </span>
-        {reason && explainOnFocus ? (
+        {reason && (
           <span hidden id={`${baseId}-${i}`}>
             {reason}
           </span>
-        ) : null}
-        {(reason && !explainOnFocus) || it.hint || it.kbd ? (
+        )}
+        {(reason && it.shortReason && !hideShortReason) || it.hint || it.kbd ? (
           <span className="tm-menu-note">
-            {reason && !explainOnFocus ? (
-              <small id={`${baseId}-${i}`} data-tip={reason}>
-                {reason}
-              </small>
-            ) : null}
+            {reason && it.shortReason && !hideShortReason && (
+              <small aria-hidden>{it.shortReason}</small>
+            )}
             {it.kbd ? <kbd id={`${baseId}-k${i}`}>{it.kbd}</kbd> : null}
             {it.hint ? <small id={`${baseId}-h${i}`}>{it.hint}</small> : null}
           </span>
@@ -342,6 +339,7 @@ export function Menu({
       id={id}
       className={cx("tm-menu", compact && "tm-menu-compact")}
       role="menu"
+      data-tip-side="inline"
       aria-label={label}
       aria-describedby={describedBy(
         description ? `${baseId}-description` : undefined,

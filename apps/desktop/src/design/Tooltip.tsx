@@ -66,12 +66,8 @@ function target(node: EventTarget | null): HTMLElement | null {
     node.closest("label")?.querySelector<HTMLElement>("[data-reason]") ??
     null;
   if (!el) return null;
-  // Inline reasons already explain the item. Compact menus delegate to the row.
-  if (
-    el.closest('[role="menu"],[role="listbox"]') &&
-    !el.matches(".tm-menu-note > [data-tip], [data-reason-tip]")
-  )
-    return null;
+  // Menu reasons belong to the whole row, including the shortcut.
+  if (el.closest('[role="menu"],[role="listbox"]') && !el.matches("[data-reason-tip]")) return null;
   if (el.dataset["tip"] || el.hasAttribute("data-reason-tip")) return el;
   // A control with visible text names itself; it gets a tooltip only for its reason.
   const text = (el.querySelector(".tm-btn-text") ?? el).textContent?.trim() ?? "";
@@ -212,6 +208,17 @@ export function TooltipLayer() {
       over(e);
     };
     const focus = (e: FocusEvent) => {
+      // Returning to the trigger must not immediately replace dismissed menu help.
+      if (
+        e.relatedTarget instanceof Element &&
+        e.relatedTarget.closest('[role="menu"]') &&
+        e.target instanceof Element &&
+        e.target.matches('[aria-haspopup="menu"]') &&
+        !e.target.closest('[role="menu"]')
+      ) {
+        hide();
+        return;
+      }
       const el = target(e.target);
       if (el && e.target instanceof Element && e.target.matches(":focus-visible")) show(el, 0);
       else hide();
@@ -231,13 +238,16 @@ export function TooltipLayer() {
       }
     };
     // On the window in the capture phase, ahead of an enclosing dialog's
-    // listener: the first Escape dismisses the tooltip and goes no further.
+    // listener. Menus handle the same Escape to dismiss their current level.
     const key = (e: KeyboardEvent) => {
       // A composing Escape belongs to the input method and reaches the field untouched.
       if (e.key !== "Escape" || !visible || composing(e)) return;
+      // A single Escape also dismisses the current menu level.
+      const menu = owner?.closest('[role="menu"]');
+      hide();
+      if (menu && e.target instanceof Node && menu.contains(e.target)) return;
       e.preventDefault();
       e.stopPropagation();
-      hide();
     };
     document.addEventListener("pointerover", over);
     document.addEventListener("pointerout", exit);
@@ -294,7 +304,16 @@ export function TooltipLayer() {
     if (!tip || !el) return;
     const w = el.offsetWidth;
     const h = el.offsetHeight;
-    if (tip.side === "right" && tip.right + 6 + w <= window.innerWidth - 8) {
+    // Menu help must leave adjacent actions available to the pointer.
+    if (tip.side === "inline" && tip.left - 6 - w >= 8) {
+      el.style.left = `${tip.left - 6 - w}px`;
+      el.style.top = `${clampAxis((tip.top + tip.bottom - h) / 2, h, window.innerHeight)}px`;
+      return;
+    }
+    if (
+      (tip.side === "right" || tip.side === "inline") &&
+      tip.right + 6 + w <= window.innerWidth - 8
+    ) {
       el.style.left = `${tip.right + 6}px`;
       el.style.top = `${clampAxis((tip.top + tip.bottom - h) / 2, h, window.innerHeight)}px`;
       return;

@@ -201,6 +201,7 @@ export function AddHostDialog({
   const [verify, setVerify] = useState<Verify>();
   const [failure, setFailure] = useState<Failure>();
   const [busy, setBusy] = useState<string>();
+  const [savingOnly, setSavingOnly] = useState(false);
   // A replacement try may write the new key from the moment it is sent until
   // it ends: nothing closes the dialog in that time, as a closed dialog
   // cannot take the write back.
@@ -416,6 +417,7 @@ export function AddHostDialog({
   const connect = async (replace: KeyReplacementSpec | null = null): Promise<void> => {
     if (busy !== undefined) return;
     const mine = ++attempt.current;
+    setSavingOnly(false);
     const checked = await ready();
     if (!checked || mine !== attempt.current) return;
     setBusy(`Connecting to ${targetOf(checked.login)}…`);
@@ -459,6 +461,7 @@ export function AddHostDialog({
   const saveOnly = async (): Promise<void> => {
     if (busy !== undefined) return;
     const mine = ++attempt.current;
+    setSavingOnly(true);
     if (!(await ready()) || mine !== attempt.current) return;
     await persist(hostInput, mine, false);
   };
@@ -592,10 +595,20 @@ export function AddHostDialog({
         <Button variant="ghost" disabled={busy !== undefined} onClick={close}>
           Cancel
         </Button>
-        <Button disabled={busy !== undefined} onClick={() => void saveOnly()}>
+        <Button
+          busy={savingOnly && busy !== undefined}
+          disabled={busy !== undefined}
+          onClick={() => void saveOnly()}
+        >
           Save host
         </Button>
-        <Button variant="primary" type="submit" form={formId} busy={busy !== undefined}>
+        <Button
+          variant="primary"
+          type="submit"
+          form={formId}
+          disabled={busy !== undefined}
+          busy={!savingOnly && busy !== undefined}
+        >
           {failure ? "Connect again" : "Connect & check environment"}
         </Button>
       </>
@@ -613,12 +626,29 @@ export function AddHostDialog({
     failure === undefined;
   const grouped = !phone && !inHostTools && switchable;
   const selectedMode = grouped && mode === "sshConfig" ? "create" : mode;
+  function changeMode(next: AddHostMode) {
+    if (mode === next) return;
+    const scroller = content.current?.closest(".tm-dialog-body");
+    if (scroller) scroller.scrollTop = 0;
+    setMode(next);
+  }
   const modeLocked = busy !== undefined || savingImport || fileOrCloud.holdsMode === true;
   // Once saved, closing loses nothing, so it asks nothing.
   const [stepNow, stepFailed]: [Step, boolean] = environment
     ? [environment.step, environment.failed]
     : [step, failure !== undefined && step === "connection"];
   const stepsShown = environment !== undefined || step !== "connection" || failure !== undefined;
+
+  const navigation = switchable && (
+    <ModeTabs
+      id={tabsId}
+      mode={selectedMode}
+      grouped={grouped}
+      onMode={changeMode}
+      // An import that is saving ends on the mode that started it.
+      disabled={modeLocked}
+    />
+  );
 
   return (
     <Dialog
@@ -648,23 +678,20 @@ export function AddHostDialog({
             ? "Replacing the saved key"
             : undefined)
       }
+      navigation={
+        switchable && !grouped ? (
+          <div className="shrink-0 px-4">
+            {inHostTools && <h3 className="mb-3 font-semibold">Add host</h3>}
+            {navigation}
+          </div>
+        ) : (
+          navigation
+        )
+      }
       footer={footer}
     >
-      <div
-        ref={content}
-        className={grouped && mode === "create" ? "relative flex min-h-full flex-col" : "relative"}
-      >
-        {inHostTools && <h3 className="mb-3 font-semibold">Add host</h3>}
-        {switchable && (
-          <ModeTabs
-            id={tabsId}
-            mode={selectedMode}
-            grouped={grouped}
-            onMode={setMode}
-            // An import that is saving ends on the mode that started it.
-            disabled={modeLocked}
-          />
-        )}
+      <div ref={content} className={grouped ? "relative flex min-h-full flex-col" : "relative"}>
+        {inHostTools && !switchable && <h3 className="mb-3 font-semibold">Add host</h3>}
         {/* Always there, so the first step change is read out too (4.4-R5). */}
         {mode === "create" && (
           <output className="sr-only">
@@ -687,7 +714,7 @@ export function AddHostDialog({
               className="tm-ah-import"
               aria-pressed={mode === "sshConfig"}
               disabled={modeLocked}
-              onClick={() => setMode(mode === "create" ? "sshConfig" : "create")}
+              onClick={() => changeMode(mode === "create" ? "sshConfig" : "create")}
             >
               Import from SSH config
             </Button>
@@ -751,7 +778,7 @@ function ModeTabs({
       className={
         grouped
           ? "tm-ah-tabs"
-          : "mb-3 inline-flex gap-px self-start rounded-md border border-line bg-background p-0.5"
+          : "mb-3 inline-flex max-w-full flex-wrap gap-px self-start rounded-md border border-line bg-background p-0.5"
       }
     >
       {tabs.map(([value, label]) => (
@@ -1086,7 +1113,7 @@ function ConnectionStep({
           </div>
         </div>
       )}
-      {busy && <output className="mb-3 block text-xs text-muted">{busy}</output>}
+      <output className="sr-only">{busy}</output>
       <Field
         className="tm-ah-quick"
         label="Quick connect"

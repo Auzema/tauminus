@@ -324,6 +324,17 @@
 
 /* Terminal tools: the Snippets / Session logs / History switch, as the
    Keys page's segmented control, with the all-hosts box beside it. */
+/* Keep navigation outside the scrolling tool content, including keyboard focus. */
+.tm-ht-page > .tm-keys {
+  min-height: 0;
+}
+.tm-ht-page > [role="tabpanel"],
+.tm-ht-page > .tm-keys > .tm-vault {
+  min-height: 0;
+  overflow: auto;
+  padding-inline: var(--tm-space-1);
+  margin-inline: calc(-1 * var(--tm-space-1));
+}
 .tm-tt-head {
   display: flex;
   flex-wrap: wrap;

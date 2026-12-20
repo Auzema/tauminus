@@ -39,8 +39,7 @@ for (const theme of ["light", "dark"]) {
     expect(await menu.boundingBox()).toMatchObject({ width: 212, height: 242 });
     await page.keyboard.press("Escape");
     await expect(tip).toBeHidden();
-    await expect(menu).toBeVisible();
-    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
     await expect(trigger).toBeFocused();
   });
 }

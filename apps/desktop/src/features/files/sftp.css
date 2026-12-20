@@ -172,7 +172,7 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  background: var(--tm-fill);
+  background: linear-gradient(var(--tm-fill), var(--tm-fill)), var(--tm-elev);
 }
 .sftp-table th {
   padding: 0;
@@ -270,9 +270,6 @@
 }
 svg.sftp-folder {
   color: var(--tm-fi-folder);
-}
-.sftp-row {
-  cursor: default;
 }
 .sftp-row:hover {
   background: var(--tm-hover);

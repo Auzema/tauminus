@@ -1443,9 +1443,11 @@ actions**; there is no "Update all".
   as each device allows; a layout per device, never a shrunken desktop.
   Features that depend on hardware or the OS state their conditions.
 - **Mobile:**
-  - The phone layout is a responsive layout of the same webview, not a second
-    app and not a shell of its own. It applies when the window is under 760 px
-    wide, or under 500 px high on a coarse pointer (a phone in landscape).
+  - Desktop builds keep desktop navigation at every window size. Narrow
+    windows use the icon rail and open Hosts and Inspector as sheets.
+    The phone layout remains available for future web use through the
+    [build flag](design.md). When enabled it applies below 760 px wide,
+    or below 500 px high on a coarse pointer (a phone in landscape).
     Dialogs go full screen under 640 px of container width or 560 px of
     height. Native apps reuse this layout in a later release.
   - Bottom navigation: **Terminal**, **Agents**, **Hosts**, **More**.

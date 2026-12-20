@@ -210,9 +210,12 @@ export class WindowLayout {
       this.#app.setState({ ...this.#state, maximized: undefined });
       try {
         await this.#app.workspace.balanceAll();
-        this.#app.toast("Phone layout reset. Your tabs stay open.");
+        this.#app.toast("Layout reset.", { kind: "ok" });
       } catch {
-        this.#app.toast("Phone layout reset for now, but the pane sizes could not be saved.");
+        this.#app.toast(
+          "Layout reset until restart. Pane sizes could not be saved. Choose Reset layout again to retry.",
+          { kind: "error" },
+        );
       }
       return;
     }
@@ -242,11 +245,14 @@ export class WindowLayout {
       sidebar.width !== DEFAULT_SIDEBAR.width ||
       inspectorWidth !== INSPECTOR_WIDTH;
     if (moved) return;
-    this.#app.toast(
-      saved.every(Boolean)
-        ? "Layout reset: the sidebar, the Inspector and every split are back to their default sizes. Your tabs stay open."
-        : "Layout reset for now, but the panel sizes could not be saved, so a restart brings the old ones back. Choose Reset layout again to retry.",
-    );
+    if (saved.every(Boolean)) {
+      this.#app.toast("Layout reset.", { kind: "ok" });
+    } else {
+      this.#app.toast(
+        "Layout reset until restart. Some sizes could not be saved. Choose Reset layout again to retry.",
+        { kind: "error" },
+      );
+    }
   }
 
   /** The frame's layout changed. A sheet that no longer applies closes. */

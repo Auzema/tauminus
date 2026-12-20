@@ -51,12 +51,20 @@ for (const theme of ["dark", "light"] as const) {
         ),
       );
       expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(1);
+      const toggle = await f.inspectorToggle.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return box.y + box.height / 2;
+      });
+      expect(toggle).toBe(20);
+      expect(centers[0]).toBe(56);
       expect(await f.newTabButton.boundingBox()).toMatchObject({ y: 40, width: 36, height: 32 });
       expect(await f.panes.first().boundingBox()).toMatchObject({ y: 76, height: height - 100 });
       const tab = terminal.locator("..");
       await Promise.all(
         [tab, files].map(async (item) => {
           await expect(item).toHaveCSS("height", "32px");
+          await expect(item).toHaveCSS("border-bottom-width", "0px");
+          await expect(item).toHaveCSS("text-decoration-line", "none");
           await expect(item).toHaveCSS("border-radius", "7px");
         }),
       );
@@ -132,6 +140,36 @@ async function importConfig(page: Page) {
   await expect(toast).toHaveCount(0);
 }
 
+async function expectPointer(control: Locator) {
+  await control.hover();
+  await expect(control).toHaveCSS("cursor", "pointer");
+}
+
+test("desktop cursors distinguish actions, disabled commands, typing and resize", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expectPointer(page.getByRole("button", { name: "More sidebar actions" }));
+  await expectPointer(page.getByRole("treeitem").first());
+  await expectPointer(page.getByRole("tab").first());
+  await expect(page.getByRole("separator", { name: "Resize sidebar" })).toHaveCSS(
+    "cursor",
+    "col-resize",
+  );
+  await page.keyboard.press("Control+Shift+P");
+  await expect(palettePage(page).input).toHaveCSS("cursor", "text");
+  const options = page.getByRole("option");
+  await expect(options.and(page.locator('[aria-disabled="true"]')).first()).toHaveCSS(
+    "cursor",
+    "not-allowed",
+  );
+  await expect(options.and(page.locator(':not([aria-disabled="true"])')).first()).toHaveCSS(
+    "cursor",
+    "pointer",
+  );
+});
+
 for (const width of [1200, 683, 390]) {
   test(`keeps the window controls and drag region usable over Add host at ${width} px`, async ({
     page,
@@ -174,7 +212,12 @@ for (const width of [1200, 683, 390]) {
     const state = () => page.evaluate(() => globalThis.tauminusFakeLifecycle?.windowState);
     await controls.getByRole("button", { name: "Minimize", exact: true }).click();
     await expect.poll(state).toBe("minimized");
-    await controls.getByRole("button", { name: "Close to tray" }).click();
+    const close = controls.getByRole("button", { name: "Close to tray" });
+    await expect(close).toBeVisible();
+    // The last pixel belongs to Close even over a modal.
+    await page.mouse.move(width - 1, 1);
+    expect(await close.evaluate((button) => button.matches(":hover"))).toBe(true);
+    await page.mouse.click(width - 1, 1);
     await expect.poll(state).toBe("tray");
     await expect(address).toBeFocused();
     await expect(address).toHaveValue("draft.test");
@@ -712,6 +755,31 @@ test.describe("frame modes", () => {
       await noSideScroll(page);
     });
   }
+
+  test("undocks Files during a split resize without a resize observer loop", async ({ page }) => {
+    await page.goto("/");
+    const app = frame(page);
+    await app.ready();
+    await page.locator("body").press("Control+Shift+D");
+    await expect(app.panes).toHaveCount(2);
+    const files = page.locator(".inspector-tree");
+    await expect(files).toBeVisible();
+    const errors = await page.evaluateHandle(() => {
+      const messages: string[] = [];
+      window.addEventListener("error", (event) => {
+        if (event.message.includes("ResizeObserver")) messages.push(event.message);
+      });
+      return messages;
+    });
+    await page.setViewportSize({ width: 900, height: 760 });
+    await expect(app.root).toHaveAttribute("data-frame-mode", "medium");
+    await expect(files).toBeHidden();
+    await page.setViewportSize({ width: 1200, height: 760 });
+    await expect(files).toBeVisible();
+    await expect(app.panes).toHaveCount(2);
+    expect(await errors.jsonValue()).toEqual([]);
+    await errors.dispose();
+  });
 
   test("opens the Inspector dock or sheet in every window mode", async ({ page }) => {
     await page.goto("/");

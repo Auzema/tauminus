@@ -1021,14 +1021,16 @@ it("reads and copies the full folder path from the keyboard", async () => {
 it("reports a rejected folder path copy and returns focus to the folder actions button", async () => {
   const f = await fixture();
   f.writeText.mockRejectedValue(new Error("Clipboard write denied."));
-  const toast = vi.fn<(message: string) => void>();
+  const toast = vi.fn<Parameters<typeof f.shell.onToast>[0]>();
   f.shell.onToast(toast);
   const view = await render(<Inspector {...f} project={project} visible />);
   const trigger = view.getByRole("button", { name: "Project folder actions" });
   await trigger.click();
   await view.getByRole("menuitem", { name: "Copy absolute path" }).click();
   expect(f.writeText).toHaveBeenCalledWith(project.path);
-  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("Clipboard write denied."));
+  await vi.waitFor(() =>
+    expect(toast).toHaveBeenCalledWith("Clipboard write denied.", { kind: "error" }),
+  );
   await expect.element(trigger).toHaveFocus();
 });
 

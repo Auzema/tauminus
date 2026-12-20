@@ -85,7 +85,13 @@ export function Button({
       <button
         {...rest}
         type={type}
-        className={cx("tm-btn", `tm-btn-${variant}`, size === "sm" && "tm-btn-sm", className)}
+        className={cx(
+          "tm-btn",
+          `tm-btn-${variant}`,
+          size === "sm" && "tm-btn-sm",
+          busy && !icon && "tm-btn-busy-text",
+          className,
+        )}
         aria-disabled={inert || undefined}
         aria-busy={busy || undefined}
         aria-describedby={describedBy(

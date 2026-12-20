@@ -1063,7 +1063,7 @@ function Item({
         onKeyDown(event);
       }}
       className={cx(
-        "group relative flex shrink-0 cursor-default items-center gap-2 rounded-(--tm-row-radius) pr-1 outline-none select-none pointer-coarse:gap-0.5",
+        "group relative flex shrink-0 items-center gap-2 rounded-(--tm-row-radius) pr-1 outline-none select-none pointer-coarse:gap-0.5",
         "hover:bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-border",
         // One fill at a time, as the reference does: an open project lets
         // its current tab carry the selection.

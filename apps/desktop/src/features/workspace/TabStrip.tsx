@@ -125,7 +125,9 @@ const SECONDARY =
 function tabClass(selected: boolean) {
   return cx(
     "group relative flex h-(--tm-header-height) max-w-[220px] min-w-0 shrink-0 items-center rounded-(--tm-field-radius) font-medium transition-colors",
-    selected ? "bg-(--tm-tab-active) text-foreground" : "text-muted hover:bg-hover hover:text-foreground",
+    selected
+      ? "bg-(--tm-tab-active) text-foreground"
+      : "text-muted hover:bg-hover hover:text-foreground",
   );
 }
 
@@ -649,7 +651,6 @@ function TabItem({
           x={menu.at.x}
           y={menu.at.y}
           compact
-          disabledReason="tooltip"
           label={`Actions for ${name}`}
           items={tabActions(shell, keymap, tab, maximized, onRename, menuAgent, cancelUnavailable, {
             includeCopy: true,

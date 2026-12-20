@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { type Locator, expect, test } from "@playwright/test";
+import { type Locator, type Page, expect, test } from "@playwright/test";
 
 import { TEN_HOSTS } from "./fixtures/index.ts";
 import { frame } from "./pages/index.ts";
@@ -14,13 +14,11 @@ test.beforeEach(async ({ page }) => {
   await frame(page).ready();
 });
 
-test("mouse and keyboard open the same actions and Escape returns to each row", async ({
-  page,
-}) => {
-  const sidebar = frame(page);
-  await sidebar.project("Home").getByRole("button", { name: "Show tabs in Home" }).click();
-  const [tab] = await sidebar.hostTree.locator('[aria-level="3"]').all();
-  if (!tab) throw new Error("Home has no tab");
+async function verifyTriggers(
+  page: Page,
+  row: Locator,
+  overflow = row.getByRole("button", { name: /^More actions for /u }),
+) {
   const menu = page.getByRole("menu");
   const menuLabels = () =>
     menu
@@ -31,29 +29,42 @@ test("mouse and keyboard open the same actions and Escape returns to each row", 
             document.getElementById(item.getAttribute("aria-labelledby") ?? "")?.textContent,
         ),
       );
-  const verifyTriggers = async (row: Locator) => {
-    const verifyOpen = async (labels: readonly (string | null | undefined)[]) => {
-      await expect(menu).toBeVisible();
-      expect(await menuLabels()).toEqual(labels);
-      await page.keyboard.press("Escape");
-      await expect(menu).toHaveCount(0);
-      await expect(row).toBeFocused();
-    };
-    await row.click({ button: "right" });
+
+  const verifyOpen = async (labels: readonly (string | null | undefined)[]) => {
     await expect(menu).toBeVisible();
-    const labels = await menuLabels();
-    expect(labels.length).toBeGreaterThan(0);
-    await verifyOpen(labels);
-    await row.press("Shift+F10");
-    await verifyOpen(labels);
-    await row.press("ContextMenu");
-    await verifyOpen(labels);
-    await row.getByRole("button", { name: /^More actions for /u }).click();
-    await verifyOpen(labels);
+    expect(await menuLabels()).toEqual(labels);
+    const actions = await menu
+      .locator(".tm-menu-item")
+      .evaluateAll((rows) => rows.map((el) => [el.clientHeight, el.scrollWidth <= el.clientWidth]));
+    expect(actions.length).toBeGreaterThan(0);
+    for (const action of actions) expect(action).toEqual([26, true]);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(row).toBeFocused();
   };
-  await verifyTriggers(sidebar.host("dev-box"));
-  await verifyTriggers(sidebar.project("Home"));
-  await verifyTriggers(tab);
+  await row.click({ button: "right" });
+  await expect(menu).toBeVisible();
+  const labels = await menuLabels();
+  expect(labels.length).toBeGreaterThan(0);
+  await verifyOpen(labels);
+  await row.press("Shift+F10");
+  await verifyOpen(labels);
+  await row.press("ContextMenu");
+  await verifyOpen(labels);
+  await overflow.click();
+  await verifyOpen(labels);
+}
+
+test("mouse and keyboard open the same actions and Escape returns to each row", async ({
+  page,
+}) => {
+  const sidebar = frame(page);
+  await sidebar.project("Home").getByRole("button", { name: "Show tabs in Home" }).click();
+  const [tab] = await sidebar.hostTree.locator('[aria-level="3"]').all();
+  if (!tab) throw new Error("Home has no tab");
+  await verifyTriggers(page, sidebar.host("dev-box"));
+  await verifyTriggers(page, sidebar.project("Home"));
+  await verifyTriggers(page, tab);
   await tab.press("Shift+F10");
   await page.getByRole("menuitem", { name: "Rename Tab…" }).click();
   const name = sidebar.hostTree.getByRole("textbox", { name: "Tab name" });
@@ -188,6 +199,11 @@ test("opens the same project and tab actions from the collapsed sidebar", async 
   await host.click();
   const flyout = page.getByRole("dialog", { name: "This computer projects and tabs" });
   const home = flyout.getByRole("button", { name: "Home", exact: true });
+  await verifyTriggers(
+    page,
+    home,
+    flyout.getByRole("button", { name: "More actions for Home", exact: true }),
+  );
   await home.press("Shift+F10");
   const menu = page.getByRole("menu", { name: "Actions for Home" });
   await expect(menu.getByRole("menuitem", { name: "Remove from workspace…" })).toBeDisabled();
@@ -197,7 +213,9 @@ test("opens the same project and tab actions from the collapsed sidebar", async 
 
   const tab = flyout.locator(".tm-flyout-tab").first();
   const name = await tab.innerText();
-  await flyout.getByRole("button", { name: `More actions for ${name}` }).click();
+  const more = flyout.getByRole("button", { name: `More actions for ${name}` });
+  await verifyTriggers(page, tab, more);
+  await more.click();
   await page.getByRole("menuitem", { name: "Rename Tab…" }).click();
   const input = flyout.getByRole("textbox", { name: "Tab name" });
   await input.fill("Renamed from flyout");

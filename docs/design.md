@@ -2,21 +2,16 @@
 
 ## Desktop authority
 
-During migration, [#1013](https://github.com/KKloudTarus/tauminus/issues/1013)
-and the [19 December revision](https://github.com/KKloudTarus/tauminus/issues/1013#issuecomment-7861456892)
-set desktop presentation and interactions. Compare the numbered views in both
-themes using the portable inspector attached to the issue. Use the written
-transitions for states the pictures omit. Record differences and approval on
-the issue before changing a reference. The [spec](spec.md) and accepted
-[ADRs](adr/) govern data, security and lifecycle. Record conflicts before
-changing behavior. Keep phone navigation separate.
+Use [production controls](design-controls.md) and the [theme tokens](../apps/desktop/src/design/tokens.css)
+for desktop UI. The [design README](../apps/desktop/src/design/README.md)
+directs contributors to examples and review guidance.
 
-Find the caller in the [task guide](desktop-tasks.md) and record changes
-with the [review template](desktop-review.md). Start with the [control map](design-controls.md) and
-[proposed boundaries](adr/0050-desktop-controls.md). The sections below
-describe the current implementation. As each surface migrates, update this
-standard, production tokens, components, tests and comparison evidence together.
-Historical prototypes carry no authority. No external service is needed.
+Compare both themes with the [approved views](https://github.com/KKloudTarus/tauminus/issues/1013)
+and [December revision](https://github.com/KKloudTarus/tauminus/issues/1013#issuecomment-7861456892).
+Use the written transitions for states the images omit. Record discrepancies
+and approval on the issue before changing a reference. The [spec](spec.md)
+and accepted [ADRs](adr/) govern data, security and lifecycle. Resolve
+conflicts before changing behavior. Keep phone navigation separate.
 
 Build desktop controls with the components in `apps/desktop/src/design`.
 `design/primitives.css` styles them with the theme values in `design/tokens.css`.
@@ -30,8 +25,8 @@ its WebGL glyph atlas. Light is the default, `.dark` and `.light` force a
 theme, and with neither class the system preference decides. The dark theme
 is a neutral grey scale with no hue: the window is darkest, then the rail
 (header, sidebar, tab strip, Inspector, status bar), then panes and popovers.
-The work area sits on the window color, and each pane is a rounded card with an
-8 px margin at its sides and above it; on the desktop it reaches the status bar.
+The workspace sits on the window color and reaches the status bar.
+See [layout rules](#layout-rules) for clipping and spacing.
 
 | Token | Use |
 |---|---|
@@ -133,13 +128,15 @@ the theme. A system, CLI or forge without a mark keeps its generic icon.
 
 | Primitive | Behaviour |
 |---|---|
-| `Dialog` | Sizes `sm` 440, `md` 540, `lg` 900, `palette` 600. Focus goes to `data-autofocus` (or a child that took it with `autoFocus`), then the first field, then the primary button. Tab wraps and closing returns focus to the opener, or to the main landmark when the opener is gone. With `dirty`, Escape and Close ask Keep editing or Discard inside the same dialog, and so does a press on the visible scrim. Further presses outside leave the question open. With `destructive`, focus lands on Cancel and Enter is ignored for 300 ms after the dialog opens. A `description` is linked with `aria-describedby`. Only the innermost layer takes Tab and Escape, also when focus fell to the page body, and an input method that is composing keeps its keys. While a layer is open, global shortcuts do not run (`layerOpen()` in `design/focus.ts`). |
+| `Dialog` | Choose a [dialog size](design-controls.md) and use the [shared widths](../apps/desktop/src/design/primitives.css). Focus goes to `data-autofocus` (or a child that took it with `autoFocus`), then the first field, then the primary button. Tab wraps and closing returns focus to the opener, or to the main landmark when the opener is gone. With `dirty`, Escape and Close ask Keep editing or Discard inside the same dialog, and so does a press on the visible scrim. Further presses outside leave the question open. With `destructive`, focus lands on Cancel and Enter is ignored for 300 ms after the dialog opens. A `description` is linked with `aria-describedby`. Only the innermost layer takes Tab and Escape, also when focus fell to the page body, and an input method that is composing keeps its keys. While a layer is open, global shortcuts do not run (`layerOpen()` in `design/focus.ts`). |
 | `Sheet` | Edge panel over a scrim with the same focus rules. Not a dialog: a `Dialog` goes full screen on a small window. |
 | `Select` | App-drawn listbox. Up and Down wrap, Home and End jump, Enter and Space pick, Escape closes without a change, letters type ahead, disabled options are skipped. |
-| `Menu`, `useMenu` | Right-click opens at the pointer; Shift+F10, the Menu key and a button open under the row. Arrows wrap. An unavailable item stays in the menu. Its reason appears beside the hint by default. Tab, launcher and project menus use hover and keyboard help on fine pointers and retain inline reasons on touch devices. The same button toggles the menu. A menu with no available item takes focus itself so Escape still closes it. A heading starts a named group up to the next heading or separator, and a `head` above the items describes the menu. With `focusDisabled` the arrows, Home and End stop on unavailable items too, starting on the first item, so each reason is read (24-R4). |
+| `Menu`, `useMenu` | Right-click opens at the pointer; Shift+F10, the Menu key and a button open under the row. Arrows wrap. An unavailable item stays in the menu. Up and Down reach unavailable actions. Hover, focus with the keyboard or tap for the accessible reason. Escape closes the help and the current menu level together. Keep each action on one line. Only Pane layout uses compact pane counts on touch devices. The same button toggles the menu. A menu with no available item takes focus itself so Escape still closes it. A heading starts a named group up to the next heading or separator, and a `head` above the items describes the menu. With `focusDisabled` Home and End stop on unavailable items too, starting on the first item, so each reason is read (24-R4). |
 | `TooltipLayer` | One per window, driven by `data-tip`, `data-reason`, `data-kbd` and the `aria-label` of an icon button. Hover waits 800 ms and cancels on exit. Keyboard focus shows help immediately. Appends the reason of an unavailable control. The pointer can move onto the tooltip (150 ms grace) and Escape dismisses it and goes no further, so the first Escape in a dialog hides the tip and the second closes the dialog. |
 | `Button`, `IconButton` | `busy` shows the busy mark beside the unchanged text. `disabled` with a `reason` keeps the control (also `Select`, `Switch`, `Checkbox`, `Radio`) focusable with `aria-disabled`; the reason is the tooltip text and the control's `aria-describedby`, and stays out of its accessible name. `IconButton` requires `label`. |
 | `Field`, `TextInput`, `Textarea`, `Switch`, `Checkbox`, `Radio`, `RadioGroup`, `Pill`, `ToastProvider` | Label, hint and error wired by id; `role="switch"`; native checkbox and radio; status always in text; `role="status"` and `role="alert"` toasts. |
+
+Enabled buttons, tabs, selectable rows and menu actions inherit the shared pointer cursor from the base layer in `primitives.css`. Use native disabled or ARIA state for unavailable actions. Keep text, drag and resize cursors specific to their interaction.
 
 On a coarse pointer the primitives use `--tm-touch-target` (40 px) for buttons, icon buttons, fields, selects, menu and option rows and choice rows, give the switch a 40 px hit area, and set field text to `--tm-touch-field-text` (16 px).
 
@@ -165,12 +162,13 @@ clamp the box 8 px inside the window (`design/position.ts`).
   buttons take the pointer.
 - Clip the workspace once at 10 px. Keep internal corners at 2 px and gaps at 4 px. Separators paint
   nothing on hover, focus or drag; only the cursor changes. The tab strip and
-  the work area share one 8 px gutter. The selected tab uses `--tm-tab-active` with no underline. "+" follows the last tab, and the
+  the work area share an 8 px side gutter. The selected tab uses `--tm-tab-active` with no underline. "+" follows the last tab, and the
   24 px Pane layout button sits in the same row. A shared pane uses the share
   teal (`--tm-share`).
 - Desktop chrome uses a 40 px title bar and a 24 px status bar at pointer
-  reference sizes. HOSTS, tabs, launcher and Pane layout share a 32 px row
-  below the title bar. Leave 4 px below the tabs. In view 01 the row center
+  reference sizes. Align HOSTS, terminal tabs, launcher, Pane layout and available
+  Inspector tabs within 1 CSS px of the same centerline. The 36 px strip
+  contains 32 px tabs and 4 px of clearance below them. In view 01 the row center
   is at y=56 and the workspace spans y=76 to 876. The Inspector visibility
   button remains in the title bar per the measured HTML. Keep the two sidebar controls neutral. Change the glyph
   and `aria-expanded` together when a tree, dock or sheet opens or closes.
@@ -178,6 +176,10 @@ clamp the box 8 px inside the window (`design/position.ts`).
   scrolling lists. Check [shell geometry](../apps/desktop/e2e/layout.spec.ts)
   at 1440 by 900 with 232 and 248 px docks and at 1120 by 720 with 184 and
   200 px docks. Keep saved widths on restart and clamp them to available space.
+  During a [sidebar drag](../apps/desktop/e2e/rail.spec.ts), follow the pointer
+  between stops. Expand above 200 px and collapse below 120 px. On release
+  snap immediately to the rail or minimum tree width if needed. Save
+  only the settled layout.
 - Sidebar: host and project names use weight 400 at 13 px; secondary sidebar
   text is 12 px. Host tags are mono 11 px, weight 500, on a 16 px line with
   0 5 px padding and no border. Neutral is muted text on an 8% text tint;
@@ -198,15 +200,23 @@ clamp the box 8 px inside the window (`design/position.ts`).
 - Title bar: Search commands is 28 px tall, at least 280 px wide, with 12 px
   text. On macOS the traffic lights (12 px, 8 px apart) sit at the left edge
   and the right holds no window buttons; on Windows and Linux the caption
-  buttons stay at the right. The sidebar toggle's glyph is 14 px from the
+  buttons sit flush right. The Close target and its hover fill reach the top-right
+  corner. The sidebar toggle's glyph is 14 px from the
   logo (and from the last light on macOS); with the sidebar folded to the
   rail it centres over the rail's icon column. Rail labels are one line of
   at most 54 px; a longer name ends in an ellipsis, and the button's name
   and tooltip keep it whole.
 
-- `app/phone-layout.ts` and the `phone.css` import in `app/styles.css` use
-  the same rule. The phone frame applies below 760 px wide, or below 500 px
-  high when the primary pointer is coarse.
+- Right-align notifications 8 px above the desktop status bar and 16 px
+  from the right. Each toast fits its content up to 360 px. A single
+  line is 36 px high with 7 px corners and a subtle shadow. Keep the
+  14 px success check and dismiss control neutral. Wrap long text and
+  preserve touch targets.
+- Desktop builds retain the desktop frame and its saved layout at every
+  width. Set `VITE_TAUMINUS_PHONE_LAYOUT=1` at build time to opt into
+  [phone navigation](../apps/desktop/src/app/phone-layout.ts). The test
+  and e2e modes enable it for regression coverage. Keep the media query
+  for `phone.css` aligned with the [phone breakpoints](spec.md).
 - `Dialog` uses its own container. Below 640 px wide or 560 px high it fills
   the container and shows Back in the header. At 640 × 560 px it still shows
   Close. Use `Sheet` for an edge panel.
@@ -269,7 +279,7 @@ tools, Add host, the editor):
 
 ## Screenshots
 
-`e2e/screens.spec.ts` captures the main screens at 1440 x 900 and 390 x 844,
+`e2e/screens.spec.ts` captures the main screens at 1440 x 900, 1080 x 720 and 390 x 844,
 light and dark:
 
 ```sh

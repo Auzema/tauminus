@@ -80,7 +80,8 @@ export function AgentInventory({
         <Button
           size="sm"
           icon={<Refresh />}
-          disabled={busy || !online}
+          busy={busy}
+          disabled={!online}
           {...(!online ? { reason: "The host is offline" } : {})}
           onClick={rescan}
         >

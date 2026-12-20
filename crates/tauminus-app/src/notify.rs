@@ -57,6 +57,13 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(
+            permitted(&book, "notify.transfer", Some(&other)),
+            !cfg!(windows)
+        );
+        book.write(&Scope::App, "notify.transfer", Value::Bool(true))
+            .await
+            .unwrap();
         for setting in [
             "notify.input",
             "notify.failed",

@@ -506,6 +506,11 @@ export function fakeStartOrder(sequence: number): string {
 
 export const fakeAgents = new FakeAgents(createFakeAgentSession);
 
+for (const { key, cli, activity, result, projectId } of readSeed()?.agentSessions ?? []) {
+  fakeAgents.restore(key, cli);
+  fakeAgents.report(key, { activity, result, projectId });
+}
+
 for (const question of readSeed()?.agentQuestions ?? []) {
   fakeAgents.restore(question.key, question.cli, question.pane);
   fakeAgents.report(question.key, {

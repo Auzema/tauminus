@@ -80,6 +80,76 @@ for (const theme of ["light", "dark"] as const) {
       expect(Math.abs(alert!.y - 701)).toBeLessThanOrEqual(1);
     });
 
+    test("Add host keeps tabs fixed and fills the import overview", async ({ page }) => {
+      const sidebar = frame(page);
+      await sidebar.addHostButton.click();
+      const dialog = sidebar.addHostDialog;
+      const tabs = dialog.getByRole("tablist");
+      const body = dialog.locator(".tm-dialog-body");
+      await settle(dialog);
+      const initial = await tabs.boundingBox();
+      await dialog.getByRole("button", { name: "Advanced" }).click();
+      await body.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(await tabs.boundingBox()).toEqual(initial);
+      await dialog.getByRole("tab", { name: "File or cloud" }).click();
+      expect(await tabs.boundingBox()).toEqual(initial);
+      expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+      const sources = await dialog.locator(".tm-ah-section").first().boundingBox();
+      const csv = await dialog.locator(".tm-ah-source").last().boundingBox();
+      expect(sources!.y + sources!.height - csv!.y - csv!.height).toBeCloseTo(14, 0);
+      const card = await dialog.locator(".tm-ah-section").last().boundingBox();
+      const done = await dialog.getByRole("button", { name: "Done" }).boundingBox();
+      expect(done!.y - card!.y - card!.height).toBeCloseTo(24, 0);
+      await page.keyboard.press("ArrowLeft");
+      await expect(dialog.getByRole("tab", { name: "Create connection" })).toBeFocused();
+      expect(await tabs.boundingBox()).toEqual(initial);
+      expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+    });
+
+    test("compact Add host keeps all modes accessible above the scrolled form", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      await page
+        .getByRole("navigation", { name: "Workspace views" })
+        .getByRole("button", { name: "Hosts", exact: true })
+        .click();
+      await page
+        .getByRole("main", { name: "Hosts" })
+        .getByRole("button", { name: "Add host", exact: true })
+        .click();
+      const dialog = frame(page).addHostDialog;
+      await settle(dialog);
+      const tabs = dialog.getByRole("tablist");
+      const before = await tabs.boundingBox();
+      const modes = tabs.getByRole("tab");
+      await expect(modes).toHaveCount(3);
+      await modes.first().focus();
+      await expect(modes.first()).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("ArrowRight");
+      await expect(modes.nth(1)).toBeFocused();
+      await expect(modes.nth(1)).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("ArrowRight");
+      await expect(modes.last()).toBeFocused();
+      await expect(modes.last()).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Home");
+      await expect(modes.first()).toBeFocused();
+      await dialog.getByRole("button", { name: "Advanced" }).click();
+      const body = dialog.locator(".tm-dialog-body");
+      await body.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(await tabs.boundingBox()).toEqual(before);
+      await expect(tabs).toBeInViewport({ ratio: 1 });
+      await tabs.getByRole("tab", { name: "File or cloud" }).click();
+      await expect(tabs).toBeInViewport({ ratio: 1 });
+      expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+    });
+
     test("CSV mapping keeps the preview actions in view", async ({ page }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
       const sidebar = frame(page);
@@ -95,7 +165,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(apply).toBeInViewport({ ratio: 1 });
       await settle(dialog);
       const tab = dialog.getByRole("tab", { name: "File or cloud" });
-      expect(await tab.boundingBox()).toMatchObject({ y: 201, height: 32 });
+      expect(await tab.boundingBox()).toMatchObject({ y: 193, height: 32 });
       const action = await apply.boundingBox();
       const refresh = preview.getByRole("button", { name: "Refresh preview" });
       const box = await refresh.boundingBox();
@@ -182,6 +252,39 @@ for (const theme of ["light", "dark"] as const) {
       });
       await expect(dialog.getByRole("tab", { name: "File or cloud" })).toBeInViewport({ ratio: 1 });
       await expect(dialog.getByRole("button", { name: "Save host" })).toBeInViewport({ ratio: 1 });
+    });
+
+    test("the stacked form aligns its title, fields and footer at desktop size", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await frame(page)
+        .host("dev-box")
+        .getByRole("button", { name: "Add project on dev-box" })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Add project" });
+      await settle(dialog);
+      const title = dialog.getByRole("heading", { name: "Add project" });
+      await expect(title).toHaveCSS("font-size", "16px");
+      const close = dialog.getByRole("button", { name: "Close", exact: true });
+      expect((await close.boundingBox())?.y).toBeCloseTo((await title.boundingBox())!.y, 1);
+      const foreground = await title.evaluate((el) => getComputedStyle(el).color);
+      const host = dialog.getByText("Host", { exact: true });
+      await expect(host).toHaveCSS("font-size", "11px");
+      await expect(host).not.toHaveCSS("color", foreground);
+      await Promise.all(
+        ["Folder", "Name"].map(async (label) => {
+          const field = dialog.getByText(label, { exact: true });
+          await expect(field).toHaveCSS("color", foreground);
+          await expect(field).toHaveCSS("font-size", "12px");
+        }),
+      );
+      const action = dialog.getByRole("button", { name: "Add project", exact: true });
+      const { panel, overflow } = await geometry(dialog);
+      const button = (await action.boundingBox())!;
+      expect(overflow).toBe(0);
+      expect(panel.x + panel.width - button.x - button.width).toBeCloseTo(24, 1);
+      expect(panel.y + panel.height - button.y - button.height).toBeCloseTo(20, 1);
     });
 
     test("Folder choices retain keyboard focus in forced colors", async ({ page }) => {

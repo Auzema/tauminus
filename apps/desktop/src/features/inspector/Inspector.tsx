@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useId,
   useRef,
@@ -470,14 +471,16 @@ function TreePane({
   const syncScroll = () =>
     setScroll((list.current?.scrollTop ?? 0) - (entries.current?.offsetTop ?? 0));
   const [height, setHeight] = useState(600);
-  useEffect(() => {
-    if (tab !== "files") return undefined;
+  // Disconnect before the dock leaves the document during a frame resize.
+  // A parked tree has no height and must keep its last usable row window.
+  useLayoutEffect(() => {
+    if (!visible || tab !== "files") return undefined;
     const element = list.current;
     if (!element) return undefined;
     const observer = new ResizeObserver(() => setHeight(element.clientHeight));
     observer.observe(element);
     return () => observer.disconnect();
-  }, [tab]);
+  }, [tab, visible]);
   const rows = useMemo(
     () => flatten(state.folders, state.open, hidden, query, state.index),
     [state.folders, state.open, hidden, query, state.index],
@@ -599,7 +602,7 @@ function TreePane({
     }
     pendingLink.current = undefined;
     if (row.entry.kind === "noAccess") {
-      shell.toast("Permission denied. Refresh or Retry the containing folder.");
+      shell.toast("Permission denied. Refresh or Retry the containing folder.", { kind: "error" });
       return;
     }
     if (row.entry.kind === "link") {
@@ -625,6 +628,7 @@ function TreePane({
           if (current())
             shell.toast(
               error instanceof Error ? error.message : "The link target could not be opened.",
+              { kind: "error" },
             );
         })
         .finally(() => {
@@ -664,7 +668,9 @@ function TreePane({
     }
   };
   const notify = (error: unknown) =>
-    shell.toast(error instanceof Error ? error.message : "The action could not finish.");
+    shell.toast(error instanceof Error ? error.message : "The action could not finish.", {
+      kind: "error",
+    });
   const reconnect = async (failedPath: string) => {
     if (!tree.project.host) return;
     const current = tree.captureIntent();
@@ -1362,7 +1368,6 @@ function TreePane({
           x={menu.x}
           y={menu.y}
           id={`${panelId}-folder-menu`}
-          disabledReason={!mobile && !menu.row ? "tooltip" : "inline"}
           items={
             menu.row
               ? actions(menu.row)

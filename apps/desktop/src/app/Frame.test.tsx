@@ -224,6 +224,15 @@ describe("Frame", () => {
     );
     expect(last.slice(-3)).toEqual(["Minimize", "Maximize", "Close to tray"]);
     expect(last[0]).toBe("Collapse sidebar");
+    const bar = win.view.getByRole("banner").element().getBoundingClientRect();
+    const close = win.view
+      .getByRole("button", { name: "Close to tray" })
+      .element()
+      .getBoundingClientRect();
+    expect(close.right).toBe(bar.right);
+    expect(close.top).toBe(bar.top);
+    expect(close.height).toBe(bar.height);
+    expect(close.width).toBe(46);
   });
 
   it("draws no line between the title bar, sidebar, work area, Inspector and status bar", async () => {
@@ -410,15 +419,19 @@ describe("Frame", () => {
     expect(rail()).not.toBeNull();
   });
 
-  it("keeps the tree docked over the rail form while it is held", async () => {
+  it("keeps the rail mounted while a workspace dialog is open", async () => {
     const { view } = await at(1200, {
       sidebarLayout: { form: "rail", width: 256 },
-      treeHeld: true,
+      children: <Native />,
     });
-    await expect
-      .element(view.getByRole("navigation", { name: "Hosts", exact: true }))
-      .toBeVisible();
-    expect(rail()).toBeNull();
+    const original = rail();
+    expect(original).not.toBeNull();
+    await userEvent.click(view.getByRole("button", { name: "Open editor" }));
+    await expect.element(view.getByRole("dialog", { name: "Editor" })).toBeVisible();
+    expect(rail()).toBe(original);
+    expect(tree()).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    expect(rail()).toBe(original);
   });
 
   it("resizes the tree by dragging its edge and saves once, on release", async () => {

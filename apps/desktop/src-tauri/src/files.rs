@@ -1094,9 +1094,11 @@ pub(crate) fn transfers_status(files: State<'_, Arc<Files>>) -> Vec<TransferView
         .collect()
 }
 
+// Cancellation can spawn part-file cleanup, and requeueing can start a worker.
+// Dispatch those operations on the runtime even for synchronous queue APIs.
 /// Stops a transfer for good and removes its part files. False when it
 /// had ended already.
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,
@@ -1108,7 +1110,7 @@ pub(crate) fn transfer_cancel(files: State<'_, Arc<Files>>, id: u32) -> bool {
 
 /// Cancels each transfer of a group. Returns how many were still running
 /// or waiting.
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,
@@ -1131,7 +1133,7 @@ pub(crate) fn transfer_pause(files: State<'_, Arc<Files>>, id: u32) -> Result<()
 }
 
 /// Puts a paused transfer back in the queue at its old place.
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,
@@ -1147,7 +1149,7 @@ pub(crate) fn transfer_resume(
 }
 
 /// Queues a failed transfer again.
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 #[expect(
     clippy::needless_pass_by_value,
