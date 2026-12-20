@@ -156,6 +156,14 @@
     background: var(--tm-scrim);
   }
 
+  /* Leave the opener usable until another modal covers the navigation sheet. */
+  :root:has(.tm-sheet-navigation):not(:has(.tm-scrim, .tm-sheet:not(.tm-sheet-navigation)))
+    .tm-desktop-titlebar
+    .tm-sidebar-toggle {
+    position: relative;
+    z-index: 1;
+  }
+
   /*
    * The sidebar as an icon rail (spec 7.4-R6): 60 px, the host list
    * scrolls, the bottom group stays pinned.

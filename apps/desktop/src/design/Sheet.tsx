@@ -11,6 +11,8 @@ import { Close } from "./icons.tsx";
 
 interface SheetProps {
   side?: "left" | "right" | "bottom";
+  /** Navigation uses its persistent title bar toggle for dismissal. */
+  navigation?: boolean;
   /** Accessible name. */
   label: string;
   onClose: () => void;
@@ -19,7 +21,14 @@ interface SheetProps {
 }
 
 /** A panel that slides in from an edge over a scrim: the host drawer on a narrow window, a side inspector. Same focus rules as Dialog. */
-export function Sheet({ side = "left", label, onClose, children, className }: SheetProps) {
+export function Sheet({
+  side = "left",
+  navigation,
+  label,
+  onClose,
+  children,
+  className,
+}: SheetProps) {
   const ref = useRef<HTMLDivElement>(null);
   useModalFocus(ref, { onEscape: onClose });
   return createPortal(
@@ -37,13 +46,20 @@ export function Sheet({ side = "left", label, onClose, children, className }: Sh
     >
       <div
         ref={ref}
-        className={cx("tm-sheet", `tm-sheet-${side}`, className)}
+        className={cx(
+          "tm-sheet",
+          `tm-sheet-${side}`,
+          navigation && "tm-sheet-navigation",
+          className,
+        )}
         role="dialog"
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
       >
-        <IconButton label="Close" icon={<Close />} className="tm-sheet-close" onClick={onClose} />
+        {!navigation && (
+          <IconButton label="Close" icon={<Close />} className="tm-sheet-close" onClick={onClose} />
+        )}
         {children}
       </div>
     </div>,

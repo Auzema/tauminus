@@ -212,10 +212,6 @@ export class FramePage {
   get inspectorSheet(): Locator {
     return this.page.getByRole("dialog", { name: "Inspector" });
   }
-  /** The Close button of a sheet. */
-  closeSheet(sheet: Locator): Locator {
-    return sheet.getByRole("button", { name: "Close", exact: true });
-  }
 
   // Status bar.
   get statusBar(): Locator {

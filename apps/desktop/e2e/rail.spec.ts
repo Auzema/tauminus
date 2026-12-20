@@ -192,6 +192,36 @@ test("opens a host's flyout from the rail and shows the tab picked there", async
   await expect(f.terminalInput.first()).toBeFocused();
 });
 
+test("narrow navigation aligns with the dock and dismisses from its opener, Escape or scrim", async ({
+  page,
+}) => {
+  const f = frame(page);
+  await page.setViewportSize({ width: 850, height: 700 });
+  await expect(f.sidebar).toBeVisible();
+  const dockTop = await f.sidebar.evaluate((el) => el.getBoundingClientRect().top);
+  // The e2e build opts into phone layout below 760px. Resize the desktop frame itself.
+  await f.root.evaluate((el) => (el.style.width = "680px"));
+  await expect(f.sidebarToggle).toHaveAccessibleName("Show hosts");
+  await f.sidebarToggle.click();
+  await expect(f.sidebarSheet).toBeVisible();
+  await expect(f.sidebarSheet).toHaveCSS("border-right-width", "0px");
+  await expect(f.sidebarSheet.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
+  await expect.poll(() => f.sidebar.evaluate((el) => el.getBoundingClientRect().top)).toBe(dockTop);
+  await f.sidebarToggle.click();
+  await expect(f.sidebarSheet).toHaveCount(0);
+  await expect(f.terminalInput.first()).toBeFocused();
+  await f.sidebarToggle.click();
+  await page.keyboard.press("Escape");
+  await expect(f.sidebarSheet).toHaveCount(0);
+  await expect(f.terminalInput.first()).toBeFocused();
+  await f.sidebarToggle.click();
+  await page.mouse.click(620, 320);
+  await expect(f.sidebarSheet).toHaveCount(0);
+  await expect(f.terminalInput.first()).toBeFocused();
+  await f.root.evaluate((el) => el.style.removeProperty("width"));
+  await expect(f.sidebar).toBeVisible();
+});
+
 test("restores the desktop rail after visiting Hosts on a phone", async ({ page }) => {
   const f = frame(page);
   await page.keyboard.press("Control+Shift+H");

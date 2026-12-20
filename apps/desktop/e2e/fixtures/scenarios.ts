@@ -38,7 +38,7 @@ async function withSidebar(page: Page, look: () => Promise<void>): Promise<void>
   await expect(frame(page).sidebar).toBeVisible();
   await look();
   if (sheet) {
-    await frame(page).closeSheet(frame(page).sidebarSheet).click();
+    await frame(page).sidebarToggle.click();
     await expect(frame(page).sidebarSheet).toHaveCount(0);
     await expect(frame(page).terminalInput.first()).toBeFocused();
   }

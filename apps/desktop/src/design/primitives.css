@@ -1198,8 +1198,10 @@
   }
   .tm-sheet-left {
     left: 0;
-    border-right: 1px solid var(--tm-line-strong);
     animation: tm-slide-left var(--tm-dur) var(--tm-ease);
+  }
+  .tm-sheet-left:not(.tm-sheet-navigation) {
+    border-right: 1px solid var(--tm-line-strong);
   }
   .tm-sheet-bottom {
     inset: auto 0 0;
