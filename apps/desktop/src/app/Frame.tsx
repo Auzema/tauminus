@@ -358,7 +358,12 @@ export function Frame({
           {mac && windowControls}
           <IconButton
             // Keep the rail axis and adjacent app identity fixed across layout changes.
-            className={cx(PANEL_TOGGLE, "tm-sidebar-toggle", "-mr-[3px]", !mac && "ml-[9px]")}
+            className={cx(
+              PANEL_TOGGLE,
+              navSheetOpen && "tm-sheet-toggle",
+              "-mr-[3px]",
+              !mac && "ml-[9px]",
+            )}
             label={toggleLabel}
             icon={navShown ? <PanelLeft /> : <PanelLeftClosed />}
             aria-expanded={navShown}
@@ -397,7 +402,7 @@ export function Frame({
           )}
           <IconButton
             label={inspectorShown ? "Hide Inspector" : "Show Inspector"}
-            className={PANEL_TOGGLE}
+            className={cx(PANEL_TOGGLE, inspectorSheetOpen && "tm-sheet-toggle")}
             icon={inspectorShown ? <PanelRight /> : <PanelRightClosed />}
             aria-expanded={inspectorShown}
             disabled={!hasInspector}
@@ -476,8 +481,8 @@ export function Frame({
           </Sheet>
         )}
         {inspectorSheetOpen && hasInspector && (
-          <Sheet side="right" label="Inspector" onClose={closeInspectorSheet}>
-            <Mount host={inspectorHost} className="flex h-full min-h-0 flex-col pt-10" />
+          <Sheet navigation side="right" label="Inspector" onClose={closeInspectorSheet}>
+            <Mount host={inspectorHost} className="flex h-full min-h-0 flex-col" />
           </Sheet>
         )}
         {createPortal(sidebar, navHost)}

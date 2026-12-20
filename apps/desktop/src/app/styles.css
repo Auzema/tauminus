@@ -157,9 +157,9 @@
   }
 
   /* Leave the opener usable until another modal covers the navigation sheet. */
-  :root:has(.tm-sheet-navigation):not(:has(.tm-scrim, .tm-sheet:not(.tm-sheet-navigation)))
+  :root:not(:has(.tm-scrim, .tm-sheet-scrim ~ .tm-sheet-scrim))
     .tm-desktop-titlebar
-    .tm-sidebar-toggle {
+    .tm-sheet-toggle {
     position: relative;
     z-index: 1;
   }

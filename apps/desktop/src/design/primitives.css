@@ -1212,8 +1212,10 @@
   }
   .tm-sheet-right {
     right: 0;
-    border-left: 1px solid var(--tm-line-strong);
     animation: tm-slide-right var(--tm-dur) var(--tm-ease);
+  }
+  .tm-sheet-right:not(.tm-sheet-navigation) {
+    border-left: 1px solid var(--tm-line-strong);
   }
   .tm-sheet-close {
     position: absolute;

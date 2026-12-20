@@ -37,11 +37,10 @@ export function Sheet({
       role="presentation"
       {...{ [LAYER_ATTR]: "" }}
       // A press on the scrim must not move focus to the page behind.
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) e.preventDefault();
-      }}
       onPointerDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        onClose();
       }}
     >
       <div

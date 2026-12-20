@@ -781,6 +781,36 @@ test.describe("frame modes", () => {
     await errors.dispose();
   });
 
+  test("aligns the Inspector sheet under the title bar and closes it from the same toggle", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 828, height: 760 });
+    await page.goto("/");
+    const app = frame(page);
+    await app.ready();
+    await app.inspectorToggle.click();
+    const sheet = app.inspectorSheet;
+    await expect(sheet).toBeVisible();
+    await expect(sheet).toHaveCSS("border-left-width", "0px");
+    await expect(sheet.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
+    const inspector = sheet.getByRole("region", { name: "Project Inspector" });
+    await expect(inspector).toBeVisible();
+    const top = await sheet.evaluate((el) => el.getBoundingClientRect().top);
+    await expect.poll(() => inspector.evaluate((el) => el.getBoundingClientRect().top)).toBe(top);
+    await app.inspectorToggle.click();
+    await expect(sheet).toHaveCount(0);
+    await expect(app.inspectorToggle).toBeFocused();
+    await app.inspectorToggle.click();
+    await expect(sheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(app.inspectorToggle).toBeFocused();
+    await app.inspectorToggle.click();
+    await expect(sheet).toBeVisible();
+    await page.mouse.click(320, 320);
+    await expect(sheet).toHaveCount(0);
+    await expect(app.inspectorToggle).toBeFocused();
+  });
+
   test("opens the Inspector dock or sheet in every window mode", async ({ page }) => {
     await page.goto("/");
     await frame(page).ready();
