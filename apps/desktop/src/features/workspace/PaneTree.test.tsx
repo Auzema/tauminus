@@ -926,13 +926,20 @@ describe("separators", () => {
       ok: false,
       reason: "No room for another pane side by side",
     });
-    await expect.element(toast("No room for another pane side by side")).toBeVisible();
+    const errors = page.getByRole("alert");
+    const horizontal = errors.filter({ hasText: "No room for another pane side by side" });
+    await expect.element(horizontal).toBeVisible();
     expect(paneIds(tab(app).root)).toHaveLength(2);
     // Room for two stacked panes, not three.
     app.tabs.setWorkArea({ width: 542, height: 300 });
     await split(app, "column");
     expect(app.tabs.splitPane("column").ok).toBe(false);
-    await expect.element(toast("No room for another pane top and bottom")).toBeVisible();
+    const vertical = errors.filter({ hasText: "No room for another pane top and bottom" });
+    await expect.element(vertical).toBeVisible();
+    await expect.element(horizontal).toBeVisible();
+    await horizontal.getByRole("button", { name: "Dismiss" }).click();
+    await expect.element(horizontal).not.toBeInTheDocument();
+    await expect.element(vertical).toBeVisible();
     expect(paneIds(tab(app).root)).toHaveLength(3);
   });
 });

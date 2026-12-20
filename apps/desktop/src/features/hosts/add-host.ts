@@ -289,7 +289,7 @@ export function keyFirst(
  * Whether the form signs in with the SSH agent or a key file on this
  * computer, which a vault key the host inherits goes before.
  */
-export function agentOrKeyFile(form: HostForm): boolean {
+function agentOrKeyFile(form: HostForm): boolean {
   return (
     form.auth === "agent" ||
     ((form.auth === "key" || form.auth === "fido2") && form.identity === KEY_FILE)

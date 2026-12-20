@@ -94,6 +94,7 @@ function Choice({
   reason,
   className,
   onClick,
+  onChange,
   ...rest
 }: ChoiceProps & { kind: "checkbox" | "radio" }) {
   const reasonId = useId();
@@ -117,6 +118,7 @@ function Choice({
           )}
           data-reason={disabled ? reason : undefined}
           onClick={block}
+          onChange={disabled ? (event) => event.stopPropagation() : onChange}
         />
         <span id={labelId}>{label}</span>
       </label>

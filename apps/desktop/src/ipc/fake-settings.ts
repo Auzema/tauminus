@@ -51,7 +51,7 @@ export const BUILTIN_DEFINITIONS: readonly FakeDefinition[] = [
   notice("notify.connection", true, true),
   notice("notify.install", true, true),
   notice("notify.sound", false, false),
-  notice("notify.os", true, false, true),
+  notice("notify.os", false, false, true),
   notice("notify.quiet", false, false),
   notice("notify.mute", false, true),
   {

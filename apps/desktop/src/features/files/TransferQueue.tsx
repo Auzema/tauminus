@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { displayPath } from "@/ipc/file-names.ts";
 import { memo, useId } from "react";
 import { ChevronRight, Close, Refresh, Reveal } from "@/design/icons.tsx";
 import { visibleRouteText, visibleText } from "@/features/terminal/visible-text.ts";
@@ -171,11 +172,11 @@ const TransferRow = memo(function TransferRow({
   const name = visibleRouteText(row.name);
   const dest = transferDestination(row);
   const srcHost = row.direction === "download" ? row.hosts[0] : undefined;
-  const source = visibleRouteText(row.source);
+  const source = visibleRouteText(displayPath(row.source));
   const from = srcHost
     ? visibleRouteText(transferHostName(hostNames, srcHost)) + ": " + source
     : source;
-  const route = `${from} → ${visibleRouteText(transferHostName(hostNames, dest.host))}: ${visibleRouteText(dest.path)}`;
+  const route = `${from} → ${visibleRouteText(transferHostName(hostNames, dest.host))}: ${visibleRouteText(displayPath(dest.path))}`;
   const detail = identifyByRoute ? ", " + route : "";
   return (
     <li data-state={tone(row.status.kind)}>

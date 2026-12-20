@@ -17,6 +17,59 @@ test.beforeEach(async ({ page }) => {
   await dest.getByRole("button", { name: "Connect to browse" }).click();
   await expect(row(page, "Destination", "app.log")).toBeVisible();
 });
+for (const side of ["Source", "Destination"]) {
+  test(`bounds deep ${side} breadcrumbs to two rows without losing the path`, async ({ page }) => {
+    await page.setViewportSize({ width: 1080, height: 720 });
+    const panel = pane(page, side);
+    const trail = panel.getByRole("navigation", { name: side + " breadcrumbs" });
+    const input = panel.getByLabel(side + " path", { exact: true });
+    const base = await input.inputValue();
+    const folder = async (name: string) => {
+      await panel.getByRole("button", { name: "New folder", exact: true }).click();
+      const field = panel.getByRole("textbox", { name: "New folder name" });
+      await field.fill(name);
+      await field.press("Enter");
+      await row(page, side, name).dblclick();
+      await expect(trail.getByRole("button", { name, exact: true })).toHaveAttribute(
+        "aria-current",
+        "location",
+      );
+    };
+    const first = "parent-" + "a".repeat(45);
+    const second = "nested-" + "b".repeat(45);
+    const leaf = "current folder ".repeat(8) + "end";
+    await folder(first);
+    await folder(second);
+    await folder(leaf);
+    const current = trail.getByRole("button", { name: leaf });
+    await expect(current).toBeInViewport({ ratio: 1 });
+    const size = await trail.evaluate((el) => [
+      el.clientHeight,
+      el.scrollHeight,
+      el.scrollWidth - el.clientWidth,
+    ]);
+    expect(size[0]).toBe(56);
+    expect(size[1]).toBeGreaterThan(56);
+    expect(size[2]).toBe(0);
+    await panel.getByRole("button", { name: "Type a path" }).click();
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue([base, first, second, leaf].join("/"));
+    await input.press("Shift+Tab");
+    await expect(current).toBeFocused();
+    await current.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    const ancestor = trail.getByRole("button", { name: first });
+    await expect(ancestor).toBeFocused();
+    await expect(ancestor).toBeInViewport({ ratio: 1 });
+    await expect(ancestor).toHaveCSS("outline-offset", "-1px");
+    await expect.poll(() => trail.evaluate((el) => Math.abs(el.scrollTop) % 28)).toBe(0);
+    await ancestor.press("Enter");
+    await expect(input).toHaveValue(base + "/" + first);
+    await expect(ancestor).toBeFocused();
+    await expect(ancestor).toHaveAttribute("aria-current", "location");
+  });
+}
+
 test("keeps the selected host and tool width through every section and terminal tab", async ({
   page,
 }) => {

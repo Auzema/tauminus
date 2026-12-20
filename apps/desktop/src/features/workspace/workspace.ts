@@ -108,7 +108,7 @@ export interface Tab extends Placement {
  * can: both are terminal tabs of one strip, other tabs, that can split, and
  * together hold at most `MAX_PANES_PER_TAB` panes. O(p).
  */
-export function mergeReason(
+function mergeReason(
   source: Tab | undefined,
   target: Tab | undefined,
   specOf: (tab: Tab) => { kind: string } | undefined,

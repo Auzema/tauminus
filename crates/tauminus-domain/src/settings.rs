@@ -538,7 +538,7 @@ pub const BUILTIN: &[Definition] = &[
     notice("notify.connection", true, true, false),
     notice("notify.install", true, true, false),
     notice("notify.sound", false, false, false),
-    notice("notify.os", true, false, true),
+    notice("notify.os", false, false, true),
     notice("notify.quiet", false, false, false),
     notice("notify.mute", false, true, false),
     Definition {

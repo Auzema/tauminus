@@ -7,6 +7,7 @@
 // only a host id and a path; the backend lists over SFTP or the local file
 // system, and runs no command the webview wrote.
 
+import { displayPath } from "@/ipc/file-names.ts";
 import {
   type FocusEvent,
   type FormEvent,
@@ -422,7 +423,12 @@ function FolderDialog({
     };
     try {
       const chosen = await store.chooseLocalFolder(okPath ?? (text.trim() || null));
-      if (chosen !== null && unchanged()) controller.dispatch({ kind: "edit", text: chosen });
+      if (chosen !== null && unchanged()) {
+        // Only the native chooser can supply an extended drive path. Keep typed
+        // device paths and network shares subject to the existing project policy.
+        const drive = /^\\\\\?\\[A-Za-z]:\\/u.test(chosen);
+        controller.dispatch({ kind: "edit", text: drive ? displayPath(chosen) : chosen });
+      }
     } catch (err) {
       if (unchanged()) setErrors({ at: asked.edit, form: bare(err) });
     } finally {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { displayPath } from "@/ipc/file-names.ts";
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { HostSelect } from "../hosts/HostSelect.tsx";
@@ -20,7 +21,7 @@ import {
   Upload,
   Warning,
 } from "@/design/icons.tsx";
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { connectionOf } from "@/features/hosts/host-status.ts";
 import type { FilesClient, HostView, EntryView, ChangeSpec } from "@/ipc/index.ts";
@@ -51,8 +52,7 @@ function sortEntries(entries: readonly EntryView[], key: Column, asc: boolean) {
  * (`\\?\C:\` reads `C:`, `\\?\UNC\srv\share` reads `\\srv\share`).
  */
 function rootLabel(root: string): string {
-  const unc = /^\\\\[?.]\\UNC\\/u;
-  const clean = unc.test(root) ? "\\\\" + root.replace(unc, "") : root.replace(/^\\\\[?.]\\/u, "");
+  const clean = displayPath(root);
   return /^[A-Za-z]:[\\/]$/u.test(clean)
     ? clean.slice(0, 2)
     : clean.replace(/[\\/]$/u, "") || clean;
@@ -108,6 +108,11 @@ export function FilePane({
   const beginEdit = (action: FileEdit) =>
     setEdit({ ...action, directory: side.path, originalText: action.text });
   if (edit && edit.directory !== side.path) setEdit(undefined);
+  const trail = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    // Reveal the new location without remounting the focused ancestor button.
+    if (side.path && trail.current) trail.current.scrollTop = 0;
+  }, [side.path]);
   const anchor = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<string>();
   const [rowMenu, setRowMenu] = useState(false);
@@ -385,26 +390,29 @@ export function FilePane({
             if (typed) go(typed);
           }}
         >
-          <nav className="sftp-crumbs" aria-label={name + " breadcrumbs"}>
-            {crumbs(side.path).map((c, i, all) => (
-              <span key={c.path}>
-                {i > 0 && <ChevronRight aria-hidden="true" />}
-                <button
-                  type="button"
-                  aria-current={i === all.length - 1 ? "location" : undefined}
-                  onClick={() => go(c.path)}
-                >
-                  {c.name}
-                </button>
-              </span>
-            ))}
+          <nav ref={trail} className="sftp-crumbs" aria-label={name + " breadcrumbs"}>
+            <div>
+              {crumbs(side.path).map((c, i, all) => (
+                <span key={c.path}>
+                  {i > 0 && <ChevronRight aria-hidden="true" />}
+                  <button
+                    type="button"
+                    aria-current={i === all.length - 1 ? "location" : undefined}
+                    data-tip={c.name}
+                    onClick={() => go(c.path)}
+                  >
+                    {c.name}
+                  </button>
+                </span>
+              ))}
+            </div>
           </nav>
           {/* Typing a path: hidden until focused, then it takes the crumbs' place. */}
           <TextInput
             className="sftp-path"
             aria-label={name + " path"}
             spellCheck={false}
-            value={typed ?? side.path}
+            value={typed ?? displayPath(side.path)}
             onChange={(e) => setTyped(e.target.value)}
             onBlur={() => setTyped(undefined)}
             onKeyDown={(e) => {

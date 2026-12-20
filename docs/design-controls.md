@@ -23,8 +23,8 @@ Dialog reads [shared language context](../apps/desktop/src/design/language.ts).
 The shell supplies the provider. Verify English and Vietnamese actions on
 desktop and phone without translating user content.
 
-[ADR 0050](adr/0050-desktop-controls.md) is proposed. Track architecture
-review in [#1014](https://github.com/KKloudTarus/tauminus/issues/1014). Follow [#1016](https://github.com/KKloudTarus/tauminus/issues/1016)
+[ADR 0050](adr/0050-desktop-controls.md) records the reviewed boundaries and
+compatibility with #1012. Track maintainer ratification in [#1014](https://github.com/KKloudTarus/tauminus/issues/1014). Follow [#1016](https://github.com/KKloudTarus/tauminus/issues/1016)
 for inventory generation and drift checks.
 
 ### Shared API review
@@ -68,7 +68,7 @@ callers, removals and exceptions in the [change review](desktop-review.md).
 - **Icons.** The registry owns IconProps (SVG attributes, size, regular,
   bold or fill weight and mirrored panels). Preserve explicit accessible
   attributes, bold phone selection, filled favorites, status dots and
-  origin marks. Check Antigravity executable lookup and attribution.
+  origin marks. When integrating [#1012](https://github.com/KKloudTarus/tauminus/pull/1012), verify its pending Antigravity executable lookup and attribution.
   Use [FileIcon](../apps/desktop/src/design/FileIcon.tsx) for basenames
   with extensions. fileMark checks test suffixes before languages and
   falls back to a generic Catppuccin mask. Update the source notice and

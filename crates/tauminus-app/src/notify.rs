@@ -57,6 +57,23 @@ mod tests {
         )
         .await
         .unwrap();
+        // The OS channel requires explicit opt-in, even for enabled categories.
+        for setting in [
+            "notify.os",
+            "notify.connection",
+            "notify.transfer",
+            "notify.install",
+            "notify.input",
+            "notify.interrupted",
+            "notify.failed",
+            "notify.completed",
+        ] {
+            assert!(!permitted(&book, setting, None));
+            assert!(!permitted(&book, setting, Some(&other)));
+        }
+        book.write(&Scope::App, "notify.os", Value::Bool(true))
+            .await
+            .unwrap();
         assert_eq!(
             permitted(&book, "notify.transfer", Some(&other)),
             !cfg!(windows)

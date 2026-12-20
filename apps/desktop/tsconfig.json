@@ -24,5 +24,13 @@
     "noPropertyAccessFromIndexSignature": true,
     "paths": { "@/*": ["./src/*"] }
   },
+  "files": [
+    "src/app/Frame.tsx",
+    "src/app/Frame.test.tsx",
+    "src/features/sidebar/Rail.tsx",
+    "src/features/sidebar/Rail.test.tsx",
+    "src/design/FileIcon.test.tsx",
+    "src/features/settings-dialog/AboutDiagnostics.test.tsx"
+  ],
   "include": ["src"]
 }

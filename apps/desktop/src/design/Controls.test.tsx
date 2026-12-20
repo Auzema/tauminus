@@ -115,6 +115,34 @@ describe("Switch", () => {
 });
 
 describe("Checkbox and Radio", () => {
+  it("keeps disabled choices out of change handlers for clicks, Space and arrow keys", async () => {
+    const changed: string[] = [];
+    const screen = await render(
+      <form onChange={() => changed.push("form")}>
+        <Checkbox label="Sync" disabled onChange={() => changed.push("box")} />
+        <RadioGroup label="Runtime">
+          <Radio name="runtime" label="Plain" defaultChecked />
+          <Radio name="runtime" label="tmux" disabled onChange={() => changed.push("radio")} />
+        </RadioGroup>
+      </form>,
+    );
+    const box = screen.getByRole("checkbox");
+    const plain = screen.getByRole("radio", { name: "Plain" });
+    const tmux = screen.getByRole("radio", { name: "tmux" });
+    for (const choice of [box, tmux]) {
+      html(choice.element()).click();
+      html(choice.element()).focus();
+      // oxlint-disable-next-line no-await-in-loop -- each input takes focus in turn
+      await userEvent.keyboard("{ }");
+    }
+    html(plain.element()).focus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(changed).toEqual([]);
+    await expect.element(box).not.toBeChecked();
+    await expect.element(plain).toBeChecked();
+    await expect.element(tmux).not.toBeChecked();
+  });
+
   it("toggles a checkbox and shows the indeterminate state", async () => {
     const screen = await render(
       <>

@@ -63,6 +63,25 @@ void test("inventory tracks aliases, private components, test references and dri
   assert.throws(() => check(file, inventory(root)), /Stale component inventory/);
 });
 
+void test("inventory requires both same-stem TS and TSX roots, including tests", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "desktop-inventory-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "src"));
+  const write = (name, text) => writeFileSync(path.join(root, name), text);
+  write("src/frame.ts", "export const width = 200;");
+  write("src/Frame.tsx", "export function Frame(){return null}");
+  write("src/Frame.test.ts", "export const widthTest = true;");
+  write("src/Frame.test.tsx", 'import {Frame} from "./Frame.tsx"; const view = <Frame/>;');
+  const config = { compilerOptions: { jsx: "preserve" }, include: ["src"] };
+  write("tsconfig.json", JSON.stringify(config));
+  assert.throws(() => inventory(root), /Missing TypeScript root src\/Frame(\.test)?\.tsx/);
+  write(
+    "tsconfig.json",
+    JSON.stringify({ ...config, files: ["src/Frame.tsx", "src/Frame.test.tsx"] }),
+  );
+  assert.match(inventory(root), /#Frame .*Frame.test.tsx/);
+});
+
 // Parse the same Markdown links a reader follows, including table cells and
 // reference links. Code samples and the remote issue are outside this check.
 const docs = path.resolve(import.meta.dirname, "../../../docs");

@@ -835,8 +835,8 @@ describe("HostsPanel", () => {
     await localMenu.click();
     await action.click();
     await expect
-      .poll(() => toast.mock.calls.flat().join(" "))
-      .toContain("the folder does not exist");
+      .poll(() => toast.mock.calls.map(([message]) => message))
+      .toContainEqual(expect.stringContaining("the folder does not exist"));
 
     await page.getByRole("button", { name: `More actions for ${api.name}` }).click();
     await expect.element(action).toBeDisabled();

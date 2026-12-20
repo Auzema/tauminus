@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import path from "node:path";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { SyntaxKind as K } from "typescript/unstable/ast";
 import { API } from "typescript/unstable/sync";
 
@@ -33,6 +33,12 @@ const scenarios = {
   updates: "Check for updates",
   vault: "Unlock the vault",
   workspace: "Open and split tabs",
+};
+
+const moduleScenarios = {
+  "src/app/Palette.tsx": "Search commands and run a result with the keyboard",
+  "src/app/PhoneFrame.tsx": "Switch phone views and return to the terminal",
+  "src/features/sidebar/Rail.tsx": "Collapse the sidebar and open a host flyout",
 };
 
 function owner(file) {
@@ -122,6 +128,19 @@ function comparePaths(a, b) {
 
 function scan(project, desktop) {
   const relative = (file) => path.relative(desktop, file).split(path.sep).join("/");
+  // TypeScript globs can drop .tsx when a .ts file shares its stem.
+  // Check test roots too, since missing tests produce false coverage gaps.
+  const roots = new Set(project.rootFiles.map(relative));
+  for (const entry of readdirSync(path.join(desktop, "src"), {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    if (!entry.isFile() || !/\.tsx?$/.test(entry.name)) continue;
+    const file = relative(path.join(entry.parentPath, entry.name));
+    if (!roots.has(file)) {
+      throw new Error("Missing TypeScript root " + file + ". Include it in tsconfig.json files.");
+    }
+  }
   const rows = [];
   for (const root of project.rootFiles) {
     const file = relative(root);
@@ -146,7 +165,7 @@ function scan(project, desktop) {
       const uses = [...callers].toSorted(comparePaths);
       const area = owner(file);
       const context = area === "design" ? uses.find((f) => owner(f) !== "design") : file;
-      const scenario = scenarios[context ? owner(context) : area];
+      const scenario = moduleScenarios[file] ?? scenarios[context ? owner(context) : area];
       const status = !uses.length
         ? "No caller found. Trace entry or adapter"
         : !tests.size

@@ -84,29 +84,54 @@
   padding: 0 10px 2px;
 }
 .sftp-crumbs {
+  --crumb-height: 28px;
   display: flex;
   flex: 1;
-  flex-wrap: wrap;
-  align-items: center;
+  /* Start at the current directory without reversing the buttons or their tab order. */
+  flex-direction: column-reverse;
   min-width: 0;
+  max-height: calc(2 * var(--crumb-height));
+  scroll-snap-type: y mandatory;
+  overflow: auto;
+  overscroll-behavior: contain;
   font-family: var(--tm-font-mono);
   font-size: var(--tm-fs-sm);
 }
-.sftp-crumbs > span {
+@media (pointer: coarse) {
+  .sftp-crumbs {
+    --crumb-height: var(--tm-touch-target);
+  }
+}
+.sftp-crumbs > div {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+}
+.sftp-crumbs span {
+  scroll-snap-align: start;
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
 }
 .sftp-crumbs svg {
+  flex: none;
   margin-inline-start: 2px;
   width: 12px;
   height: 12px;
   color: var(--tm-dim);
 }
 .sftp-crumbs button {
-  min-height: 28px;
+  height: var(--crumb-height);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   padding-inline: var(--tm-space-1-5);
   border-radius: var(--tm-radius);
   color: var(--tm-muted);
+}
+.sftp-crumbs button:focus-visible {
+  outline-offset: -1px;
 }
 .sftp-crumbs button:hover {
   background: var(--tm-hover);

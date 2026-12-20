@@ -42,6 +42,7 @@ interface Options {
   folders?: (web: string) => FakeFolder[];
   /** web writes Windows paths. */
   windows?: boolean;
+  localWindows?: boolean;
   /** web's account is unknown (it runs no commands): its listings mark no folder. */
   blind?: boolean;
   /** web cannot be reached. */
@@ -82,7 +83,8 @@ async function setup(options: Options = {}): Promise<Setup> {
     : "";
   const root = options.windows ? "C:\\Srv" : "/srv";
   const projects = fakeProjects({
-    home: "/home/me",
+    home: options.localWindows ? "C:\\Users\\demo" : "/home/me",
+    localWindows: options.localWindows ?? false,
     folders: [
       { host: null, path: "/home/me" },
       { host: null, path: "/home/me/code/app" },
@@ -1690,6 +1692,25 @@ describe("ProjectDialog", () => {
       .element(page.getByRole("listbox", { name: /^Folders in /u }))
       .not.toBeInTheDocument();
     expect(projects.browsed()).toEqual([]);
+  });
+
+  it("shows a normal drive path after Browse returns an extended Windows path", async () => {
+    const path = "C:\\Users\\demo\\.docker";
+    const { app, projects } = await setup({
+      localWindows: true,
+      folders: () => [{ host: null, path }],
+    });
+    await open(app, { kind: "add", host: null });
+    projects.setLocalChoice("\\\\?\\C:\\Users\\demo\\.docker");
+    await page.getByRole("button", { name: /^Browse/u }).click();
+    await expect.element(pathField()).toHaveValue(path);
+    await expect.element(add()).not.toHaveAttribute("aria-disabled");
+    await add().click();
+    await expect
+      .poll(() =>
+        app.projects.getSnapshot().projects.some((p) => p.host === null && p.path === path),
+      )
+      .toBe(true);
   });
 
   it("fills the field and the name from the folder the system dialog returns", async () => {

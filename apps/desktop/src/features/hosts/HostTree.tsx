@@ -26,6 +26,7 @@
 // A tab outside a listed project shows under its host in a place row (No
 // project or Missing project), so no tab drops out of the tree (rule S6).
 
+import { displayPath } from "@/ipc/file-names.ts";
 import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -868,7 +869,7 @@ export function HostTree({
             onActivate={() => activate(row)}
           >
             <Folder className="shrink-0" />
-            <span title={row.worktree.path} className="truncate">
+            <span title={displayPath(row.worktree.path)} className="truncate">
               {row.worktree.branch}
             </span>
           </Item>,

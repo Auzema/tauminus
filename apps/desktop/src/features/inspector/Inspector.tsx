@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { displayPath } from "@/ipc/file-names.ts";
 import {
   useCallback,
   useEffect,
@@ -1191,7 +1192,7 @@ function TreePane({
                 style={{ height: rowHeight, minHeight: rowHeight }}
                 aria-expanded={rootOpen}
                 aria-controls={`${panelId}-entries`}
-                title={`${host}: ${tree.project.path}`}
+                title={`${host}: ${displayPath(tree.project.path)}`}
                 onFocus={() => setSelected("")}
                 onClick={() => setRootOpen(!rootOpen)}
                 onKeyDown={(e) => {
@@ -1221,7 +1222,7 @@ function TreePane({
                 <ChevronRight aria-hidden className={rootOpen ? "open" : undefined} />
                 <Folder aria-hidden />
                 <span className="inspector-root-name">{tree.project.name}</span>
-                <span className="inspector-root-path">{tree.project.path}</span>
+                <span className="inspector-root-path">{displayPath(tree.project.path)}</span>
               </button>
               {rootOpen && fileActions.editAnchor === "" && fileActions.editor}
               {rootOpen && !rows.length && root?.state === "ready" && (

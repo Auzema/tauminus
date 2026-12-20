@@ -20,6 +20,37 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+it.each([
+  ["\\\\?\\C:\\Users\\demo\\.docker", "C:\\Users\\demo\\.docker"],
+  ["\\\\?\\UNC\\server\\share\\photos", "\\\\server\\share\\photos"],
+  ["\\\\?\\Volume{abc}\\test", "\\\\?\\Volume{abc}\\test"],
+])("presents %s in the path editor and preserves the original on refresh", async (path, shown) => {
+  const client = fakeFiles();
+  const listing = await client.localList("/home/me");
+  const list = vi.spyOn(client, "localList").mockResolvedValue({ ...listing, path });
+  const settings = new SettingsHub(fakeSettings(), document.documentElement, () => {});
+  const view = await render(
+    <SftpPage
+      client={client}
+      shell={{ settings, hostActions: { unlockVaultThen: () => {} } }}
+      target="db"
+      hosts={[{ id: "db", label: "Build", protocol: "ssh" }]}
+      links={new Map()}
+      compact={false}
+    />,
+  );
+  const src = view.getByRole("region", { name: "Source", exact: true });
+  const input = src.getByLabelText("Source path");
+  await expect.element(input).toHaveValue(shown);
+  await src.getByRole("button", { name: "Type a path" }).click();
+  await expect.element(input).toHaveFocus();
+  await input.fill("edited");
+  await userEvent.keyboard("{Escape}");
+  await expect.element(input).toHaveValue(shown);
+  await src.getByRole("button", { name: "Refresh", exact: true }).click();
+  expect(list).toHaveBeenCalledWith(path);
+});
+
 it("shows interrupted replacements after reopening transfers with both hosts offline", async () => {
   const client = fakeFiles();
   const copy = vi.spyOn(client, "copyFile");
