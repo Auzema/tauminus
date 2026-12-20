@@ -551,6 +551,7 @@
   --tm-popover-radius: 9px;
   --tm-dialog-radius: 14px;
   --tm-workspace-radius: 10px;
+  --tm-navigation-scrim: color-mix(in srgb, var(--tm-scrim) 60%, transparent);
   --tm-split-radius: 2px;
   --tm-header-height: 32px;
   --tm-badge-height: 18px;

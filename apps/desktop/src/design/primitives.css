@@ -1182,6 +1182,9 @@
     z-index: 50;
     background: var(--tm-scrim);
   }
+  .tm-sheet-scrim:has(> .tm-sheet-navigation) {
+    background: var(--tm-navigation-scrim);
+  }
   .tm-sheet {
     position: absolute;
     top: 0;
@@ -1213,6 +1216,11 @@
   .tm-sheet-right {
     right: 0;
     animation: tm-slide-right var(--tm-dur) var(--tm-ease);
+  }
+  .tm-sheet-right.tm-sheet-navigation {
+    width: min(85%, clamp(272px, 36%, 340px));
+    padding-top: var(--tm-space-2);
+    border-radius: var(--tm-workspace-radius) 0 0 var(--tm-workspace-radius);
   }
   .tm-sheet-right:not(.tm-sheet-navigation) {
     border-left: 1px solid var(--tm-line-strong);

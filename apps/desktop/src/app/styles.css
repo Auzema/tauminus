@@ -156,12 +156,19 @@
     background: var(--tm-scrim);
   }
 
+  :root:has(.tm-sheet-navigation):not(:has(.tm-scrim, .tm-sheet-scrim ~ .tm-sheet-scrim))
+    .tm-desktop-titlebar::after {
+    background: var(--tm-navigation-scrim);
+  }
+
   /* Leave the opener usable until another modal covers the navigation sheet. */
   :root:not(:has(.tm-scrim, .tm-sheet-scrim ~ .tm-sheet-scrim))
     .tm-desktop-titlebar
     .tm-sheet-toggle {
     position: relative;
     z-index: 1;
+    background: var(--tm-select);
+    color: var(--tm-select-text);
   }
 
   /*

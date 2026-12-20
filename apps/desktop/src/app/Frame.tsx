@@ -54,7 +54,7 @@ import {
   statusText,
 } from "./frame.ts";
 
-const PANEL_TOGGLE = "text-faint";
+const panelToggleClass = (sheetOpen: boolean) => (sheetOpen ? "tm-sheet-toggle" : "text-faint");
 const PALETTE_CENTRE = "absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2";
 
 /** What the frame tells what sits in its sidebar slot. */
@@ -358,12 +358,7 @@ export function Frame({
           {mac && windowControls}
           <IconButton
             // Keep the rail axis and adjacent app identity fixed across layout changes.
-            className={cx(
-              PANEL_TOGGLE,
-              navSheetOpen && "tm-sheet-toggle",
-              "-mr-[3px]",
-              !mac && "ml-[9px]",
-            )}
+            className={cx(panelToggleClass(navSheetOpen), "-mr-[3px]", !mac && "ml-[9px]")}
             label={toggleLabel}
             icon={navShown ? <PanelLeft /> : <PanelLeftClosed />}
             aria-expanded={navShown}
@@ -402,7 +397,7 @@ export function Frame({
           )}
           <IconButton
             label={inspectorShown ? "Hide Inspector" : "Show Inspector"}
-            className={cx(PANEL_TOGGLE, inspectorSheetOpen && "tm-sheet-toggle")}
+            className={panelToggleClass(inspectorSheetOpen)}
             icon={inspectorShown ? <PanelRight /> : <PanelRightClosed />}
             aria-expanded={inspectorShown}
             disabled={!hasInspector}

@@ -781,7 +781,7 @@ test.describe("frame modes", () => {
     await errors.dispose();
   });
 
-  test("aligns the Inspector sheet under the title bar and closes it from the same toggle", async ({
+  test("insets Inspector tabs and closes the responsive sheet from the same toggle", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 828, height: 760 });
@@ -791,12 +791,33 @@ test.describe("frame modes", () => {
     await app.inspectorToggle.click();
     const sheet = app.inspectorSheet;
     await expect(sheet).toBeVisible();
+    await page.mouse.move(320, 320);
+    const selected = await app.inspectorToggle.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        color: style.getPropertyValue("--tm-select-text").trim(),
+        background: style.getPropertyValue("--tm-select").trim(),
+      };
+    });
+    await expect(app.inspectorToggle).toHaveCSS("color", selected.color);
+    await expect(app.inspectorToggle).toHaveCSS("background-color", selected.background);
     await expect(sheet).toHaveCSS("border-left-width", "0px");
     await expect(sheet.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
     const inspector = sheet.getByRole("region", { name: "Project Inspector" });
     await expect(inspector).toBeVisible();
     const top = await sheet.evaluate((el) => el.getBoundingClientRect().top);
-    await expect.poll(() => inspector.evaluate((el) => el.getBoundingClientRect().top)).toBe(top);
+    await expect
+      .poll(() => inspector.evaluate((el) => el.getBoundingClientRect().top))
+      .toBe(top + 8);
+    await expect(sheet).toHaveCSS("border-top-left-radius", "10px");
+    await expect(sheet).toHaveCSS("border-bottom-left-radius", "10px");
+    await expect(sheet).toHaveCSS("border-top-right-radius", "0px");
+    const width = () => sheet.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    await expect.poll(width).toBe(298);
+    await page.setViewportSize({ width: 960, height: 760 });
+    await expect.poll(width).toBe(340);
+    await page.setViewportSize({ width: 828, height: 760 });
+    await expect.poll(width).toBe(298);
     await app.inspectorToggle.click();
     await expect(sheet).toHaveCount(0);
     await expect(app.inspectorToggle).toBeFocused();
