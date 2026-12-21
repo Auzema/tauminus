@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { Action } from "@/features/keymap/keymap.ts";
-import { LAYOUT_CHOICES, layoutReason, paneIds } from "@/features/workspace/layout.ts";
+import { LAYOUT_CHOICES, layoutReason, neighbor, paneIds } from "@/features/workspace/layout.ts";
 import { splitReason } from "@/features/workspace/workspace.ts";
 import type { ImportKind, RuntimeClient } from "@/ipc/index.ts";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
@@ -140,7 +140,7 @@ export function registerCommands(shell: Workbench): void {
       | "workspace.delete"
       | "device.view"
       | "workspace.retained",
-    label: string,
+    label: string | (() => string),
     group: CommandGroup,
     keywords: readonly string[],
     run: Command["run"],
@@ -149,7 +149,9 @@ export function registerCommands(shell: Workbench): void {
   ) =>
     registry.register({
       id,
-      label,
+      get label() {
+        return typeof label === "string" ? label : label();
+      },
       group,
       keywords,
       run,
@@ -360,7 +362,20 @@ export function registerCommands(shell: Workbench): void {
     ["pane.focusUp", "Focus pane above", "up"],
     ["pane.focusDown", "Focus pane below", "down"],
   ] as const) {
-    add(id, label, "Project & sessions", ["move"], () => w.focusNeighbor(side), needTab);
+    registry.register({
+      id,
+      label,
+      group: "Project & sessions",
+      keywords: ["move"],
+      keyLeftToFields: true,
+      keyPassesWhenUnavailable: true,
+      available: () => {
+        const tab = w.activeTab;
+        if (!tab) return NO_TAB;
+        return neighbor(tab.root, tab.focused, side) ? undefined : "No pane in this direction";
+      },
+      run: () => w.focusNeighbor(side),
+    });
   }
   // Panes are arranged by swapping one with its neighbour and by turning a
   // split the other way; both need a split to act on.
@@ -505,22 +520,21 @@ export function registerCommands(shell: Workbench): void {
     },
   });
   for (const [id, label, step] of [
-    ["terminal.zoomIn", "Increase terminal font size", 1],
-    ["terminal.zoomOut", "Decrease terminal font size", -1],
-    ["terminal.zoomReset", "Reset terminal font size", 0],
+    ["terminal.zoomIn", "Zoom in", 1],
+    ["terminal.zoomOut", "Zoom out", -1],
+    ["terminal.zoomReset", "Reset application zoom", 0],
   ] as const) {
-    add(
+    registry.register({
       id,
       label,
-      "Terminal & agents",
-      ["zoom", "font", "text size", "bigger", "smaller"],
-      () =>
+      group: "Settings",
+      keywords: ["zoom", "scale", "bigger", "smaller"],
+      keyLeftToFields: true,
+      run: () =>
         void shell.settings
-          .zoomTerminal(step)
-          .catch((error: unknown) =>
-            shell.hosts.notify(`Font size not saved: ${messageOf(error)}`),
-          ),
-    );
+          .zoomApplication(step)
+          .catch((error: unknown) => shell.hosts.notify(`Zoom not saved: ${messageOf(error)}`)),
+    });
   }
   add(
     "terminal.fillPassword",
@@ -569,7 +583,7 @@ export function registerCommands(shell: Workbench): void {
   );
   add(
     "recording.toggle",
-    "Record this pane, or stop recording it",
+    () => (shell.activeController()?.getRecording() ? "Stop recording" : "Start recording"),
     "Terminal & agents",
     ["capture"],
     () => shell.terminalTools.toggleRecording(),
@@ -640,14 +654,26 @@ export function registerCommands(shell: Workbench): void {
     shell.hostActions.addHost("sshConfig"),
   );
   for (const [id, label] of [
-    ["hosts.importCsv", "Import hosts from a CSV file"],
+    ["hosts.importCsv", "Import hosts from a file or cloud\u2026"],
     ["hosts.importMobaXterm", "Import hosts from MobaXterm"],
     ["hosts.importPutty", "Import hosts from PuTTY on this computer"],
   ] as const) {
-    add(id, label, "Host tools", ["import", "migrate"], () => {
-      shell.windowLayout.showTree();
-      shell.hostActions.addHost("fileOrCloud");
-    });
+    add(
+      id,
+      label,
+      "Host tools",
+      [
+        "import",
+        "migrate",
+        "Import hosts from a CSV file",
+        "Import hosts from MobaXterm",
+        "Import hosts from PuTTY on this computer",
+      ],
+      () => {
+        shell.windowLayout.showTree();
+        shell.hostActions.addHost("fileOrCloud");
+      },
+    );
   }
   for (const [id, label] of [
     ["hosts.importPuttyExport", "Import hosts from a PuTTY .reg export"],
@@ -780,7 +806,10 @@ export function registerCommands(shell: Workbench): void {
   );
   add(
     "updates.auto",
-    "Check for updates at start: turn on or off",
+    () =>
+      shell.updates?.getSnapshot().auto
+        ? "Stop checking for updates at startup"
+        : "Check for updates at startup",
     "Settings",
     ["version", "upgrade"],
     () => {

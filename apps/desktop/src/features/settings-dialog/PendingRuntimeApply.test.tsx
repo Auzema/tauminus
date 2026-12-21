@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import "@/design/tokens.css";
+import "@/design/primitives.css";
+import "@xterm/xterm/css/xterm.css";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 

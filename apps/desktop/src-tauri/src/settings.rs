@@ -291,6 +291,27 @@ fn from_spec(spec: SettingValueSpec) -> Result<Value, CommandError> {
     })
 }
 
+/// Only family names cross IPC. Discovery never blocks a terminal or settings read.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn settings_fonts() -> Vec<String> {
+    tokio::task::spawn_blocking(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        let mut names: Vec<_> = db
+            .faces()
+            .filter(|face| face.monospaced)
+            .filter_map(|face| face.families.first())
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    })
+    .await
+    .unwrap_or_default()
+}
+
 fn kind(kind: &Kind) -> SettingKindSpec {
     match kind {
         Kind::Bool => SettingKindSpec::Bool,

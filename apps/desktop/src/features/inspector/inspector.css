@@ -147,8 +147,8 @@
 }
 .inspector-tabs button[aria-selected="true"] {
   font-weight: 600;
-  background: var(--tm-inspector-active);
-  color: var(--tm-select-text);
+  background: var(--tm-hover);
+  color: var(--tm-text);
 }
 /* Files bar: the filter, then the tree's tools, on one row. */
 .inspector-tools {

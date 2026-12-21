@@ -36,7 +36,7 @@ import {
   Wrench,
 } from "@/design/icons.tsx";
 import { SIDEBAR_ROW } from "@/features/sidebar/sidebar-style.ts";
-import { focusFellBack, layerOpen, useFieldFocus } from "@/design/focus.ts";
+import { composing, focusFellBack, layerOpen, useFieldFocus } from "@/design/focus.ts";
 import { AutoInputReport } from "@/features/terminal/AutoInputReport.tsx";
 import { PasteConfirmDialog } from "@/features/terminal/PasteConfirmDialog.tsx";
 import { ToastProvider, useToast } from "@/design/Toast.tsx";
@@ -374,10 +374,36 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
       if (
         !event.defaultPrevented &&
         !shell.getState().paletteOpen &&
-        !shell.serialPicker.getSnapshot() &&
-        !layerOpen()
+        !shell.serialPicker.getSnapshot()
       ) {
-        shell.handleKey(event);
+        if (!layerOpen()) shell.handleKey(event);
+        else if (event.target instanceof Element && event.target.closest(".tm-set")) {
+          // The Settings zoom control also follows remapped shortcuts. Other layers own their keys.
+          const action = shell.keymap.match(event);
+          if (
+            action === "terminal.zoomIn" ||
+            action === "terminal.zoomOut" ||
+            action === "terminal.zoomReset"
+          ) {
+            shell.handleKey(event);
+          }
+        }
+      }
+      // Never let the webview apply a second, untracked zoom when a shortcut
+      // is unbound or suppressed by a text field or a modal.
+      if (
+        !event.defaultPrevented &&
+        !composing(event) &&
+        !event.altKey &&
+        (shell.platform === "mac"
+          ? event.metaKey && !event.ctrlKey
+          : event.ctrlKey && !event.metaKey) &&
+        (["+", "=", "-", "0"].includes(event.key) ||
+          ["Equal", "Minus", "Digit0", "NumpadAdd", "NumpadSubtract", "Numpad0"].includes(
+            event.code,
+          ))
+      ) {
+        event.preventDefault();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -771,7 +797,9 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
                       onSpace={shell.tabs.setWorkArea}
                       projectOf={projectOf}
                       onUnlockVault={(retry) => shell.hostActions.unlockVaultThen(retry)}
-                      onFixRuntime={(host) => shell.hostActions.openHostSettings(host ?? null)}
+                      onFixRuntime={(host) =>
+                        shell.settings.open({ group: "terminal", ...(host && { host }) })
+                      }
                       {...(shell.sync
                         ? {
                             onReview: (retry: () => void, host: string | undefined) =>
@@ -1090,8 +1118,6 @@ function HostSidebar({
       }}
       onDone={dismiss}
       onHostOpened={onShowWorkspace}
-      onOpenVault={() => shell.hostActions.openVault()}
-      {...(shell.sync ? { onOpenSync: () => shell.settings.open({ group: "security" }) } : {})}
       {...(shell.files ? { onFiles: (host: HostView) => shell.hostActions.openFiles(host) } : {})}
       identities={vault.identities}
       footer={

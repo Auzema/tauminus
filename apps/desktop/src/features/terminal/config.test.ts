@@ -51,9 +51,13 @@ function viewOf(id: string, value: SettingValue): SettingView {
 
 /** Each Terminal setting, a value other than its default, and the field it must change. */
 const READERS: readonly (readonly [string, SettingValue, Partial<TerminalConfig>])[] = [
-  ["terminal.font", "Fira Code", { font: "Fira Code" }],
+  ["terminal.font", "Iosevka Term", { font: "Iosevka Term" }],
   ["terminal.size", 18, { size: 18 }],
-  ["terminal.lineHeight", "1.6", { lineHeight: 1.6 }],
+  ["terminal.weight", 300, { weight: 300 }],
+  ["terminal.boldWeight", 900, { boldWeight: 900 }],
+  ["terminal.lineHeight", 165, { lineHeight: 1.65 }],
+  ["terminal.spacing", 3, { spacing: 3 }],
+  ["terminal.scrollSpeed", 75, { scrollSpeed: 0.75 }],
   ["terminal.ligatures", true, { ligatures: true }],
   ["terminal.scheme", "contrast", { scheme: "contrast" }],
   ["terminal.cursor", "bar", { cursor: "bar" }],
@@ -95,7 +99,12 @@ describe("readTerminalConfig", () => {
       ["terminal.bell", "loud", {}],
       ["terminal.cursor", 3, {}],
       ["terminal.lineHeight", "3.0", {}],
-      ["terminal.font", "Comic Sans", {}],
+      ["terminal.weight", 301, {}],
+      ["terminal.boldWeight", 1000, {}],
+      ["terminal.spacing", -1, {}],
+      ["terminal.lineHeight", 136, {}],
+      ["terminal.scrollSpeed", 301, {}],
+      ["terminal.font", "Foo, serif", {}],
       ["terminal.ligatures", "yes", {}],
     ];
     for (const [id, value, field] of table) {
@@ -112,6 +121,28 @@ describe("planConfig", () => {
     expect(planConfig(base, base)).toEqual({ options: {}, refit: false, domRenderer: false });
     const quiet = { ...base, copyOnSelect: true, bell: "off" as const, paste: "always" as const };
     expect(planConfig(base, quiet)).toEqual({ options: {}, refit: false, domRenderer: false });
+  });
+
+  it("applies identical accepted typography to new and live xterms", () => {
+    const next = {
+      ...base,
+      weight: 300,
+      boldWeight: 800,
+      spacing: 2,
+      lineHeight: 1.75,
+      scrollSpeed: 0.75,
+    };
+    const plan = planConfig(base, next);
+    expect(plan.options).toEqual({
+      fontWeight: 300,
+      fontWeightBold: 800,
+      letterSpacing: 2,
+      lineHeight: 1.75,
+      scrollSensitivity: 0.75,
+    });
+    expect(startOptions(next)).toMatchObject(plan.options);
+    expect(plan.refit).toBe(true);
+    expect(planConfig(base, { ...base, scrollSpeed: 2 }).refit).toBe(false);
   });
 
   it("asks for one fit however many options change the cell size", () => {
@@ -181,6 +212,10 @@ describe("startOptions", () => {
       fontFamily: fontStack("JetBrains Mono"),
       fontSize: 13,
       lineHeight: 1,
+      fontWeight: 400,
+      fontWeightBold: 700,
+      letterSpacing: 0,
+      scrollSensitivity: 1,
       scrollback: 10_000,
       minimumContrastRatio: 1,
     });

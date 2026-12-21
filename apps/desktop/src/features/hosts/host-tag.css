@@ -17,6 +17,9 @@
   color: var(--tag);
   background: color-mix(in oklch, var(--tag) 14%, transparent);
 }
+.tm-host-tag.truncate {
+  flex-shrink: 1;
+}
 .tm-host-tag[data-color="neutral"] {
   background: color-mix(in oklch, var(--tm-text) 8%, transparent);
 }

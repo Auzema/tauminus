@@ -474,7 +474,11 @@ test("assigns an identity and names the host before deletion", async ({ page }) 
   await add.getByRole("button", { name: "Save host", exact: true }).click();
   await expect(add).toHaveCount(0);
   await createVault(page);
-  await pick(vault(page), "Target host", "build");
+  const tools = dialogs(page).named("Host tools");
+  const nav = tools.getByRole("navigation", { name: "Host tools sections" });
+  await nav.getByRole("button", { name: "Hosts", exact: true }).click();
+  await pick(tools, "Target host", "build");
+  await nav.getByRole("button", { name: "Keys & vaults" }).click();
   await vault(page).getByRole("button", { name: "Generate key" }).click();
   await vault(page).getByLabel("Name", { exact: true }).fill("Release key");
   await vault(page).getByRole("button", { name: "Save" }).click();
@@ -514,7 +518,7 @@ test("deletion includes a host that inherits the Connections default identity", 
   await vault(page).getByLabel("Name", { exact: true }).fill("Shared default");
   await vault(page).getByRole("button", { name: "Save" }).click();
   await vault(page).getByRole("button", { name: "Close" }).click();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Connections & hosts");
   // The default identity is chosen by its name.
   await settings(page).dialog.getByRole("button", { name: "Identity", exact: true }).click();

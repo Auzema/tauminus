@@ -35,7 +35,7 @@ fn grant_for(mode: AgentMode) -> OrchestrationGrant {
 
 #[test]
 fn grant_requires_a_saved_project_and_its_parent_host() {
-    let grant = grant_for(AgentMode::Supervised);
+    let grant = grant_for(AgentMode::Required);
     assert!(grant.is_active());
     assert!(grant.authorizes_setup_command("pnpm install"));
     assert!(!grant.authorizes_setup_command("rm -rf /"));
@@ -44,7 +44,7 @@ fn grant_requires_a_saved_project_and_its_parent_host() {
         session_on(HostRef::Local, "$1"),
         ProjectId::home(),
         HostRef::Local,
-        AgentMode::Supervised,
+        AgentMode::Required,
         Vec::new(),
     )
     .unwrap_err();
@@ -54,7 +54,7 @@ fn grant_requires_a_saved_project_and_its_parent_host() {
         session_on(HostRef::Local, "$1"),
         project("tauminus"),
         saved_host("prod"),
-        AgentMode::Supervised,
+        AgentMode::Required,
         Vec::new(),
     )
     .unwrap_err();
@@ -63,7 +63,7 @@ fn grant_requires_a_saved_project_and_its_parent_host() {
 
 #[test]
 fn worker_must_stay_on_parent_host_and_project() {
-    let grant = grant_for(AgentMode::FullAccess);
+    let grant = grant_for(AgentMode::Yolo);
 
     let cross_host = authorize_worker_spawn(
         &grant,
@@ -104,7 +104,7 @@ fn worker_must_stay_on_parent_host_and_project() {
 
 #[test]
 fn worker_never_gains_more_rights_than_parent() {
-    let supervised_grant = grant_for(AgentMode::Supervised);
+    let supervised_grant = grant_for(AgentMode::Required);
 
     let escalated = authorize_worker_spawn(
         &supervised_grant,
@@ -112,7 +112,7 @@ fn worker_never_gains_more_rights_than_parent() {
             parent_session: supervised_grant.parent_session.clone(),
             project_id: supervised_grant.project_id.clone(),
             host_id: supervised_grant.host_id.clone(),
-            requested_mode: Some(AgentMode::FullAccess),
+            requested_mode: Some(AgentMode::Yolo),
         },
     )
     .unwrap_err();
@@ -128,20 +128,20 @@ fn worker_never_gains_more_rights_than_parent() {
         },
     )
     .unwrap();
-    assert_eq!(inherited.mode, AgentMode::Supervised);
+    assert_eq!(inherited.mode, AgentMode::Required);
 
-    let full_grant = grant_for(AgentMode::FullAccess);
+    let full_grant = grant_for(AgentMode::Yolo);
     let downgraded_worker = authorize_worker_spawn(
         &full_grant,
         &WorkerSpawnRequest {
             parent_session: full_grant.parent_session.clone(),
             project_id: full_grant.project_id.clone(),
             host_id: full_grant.host_id.clone(),
-            requested_mode: Some(AgentMode::Supervised),
+            requested_mode: Some(AgentMode::Required),
         },
     )
     .unwrap();
-    assert_eq!(downgraded_worker.mode, AgentMode::Supervised);
+    assert_eq!(downgraded_worker.mode, AgentMode::Required);
 
     let full_worker = authorize_worker_spawn(
         &full_grant,
@@ -153,12 +153,12 @@ fn worker_never_gains_more_rights_than_parent() {
         },
     )
     .unwrap();
-    assert_eq!(full_worker.mode, AgentMode::FullAccess);
+    assert_eq!(full_worker.mode, AgentMode::Required);
 }
 
 #[test]
 fn revoked_grant_rejects_workers_and_worktrees_and_setup_commands() {
-    let mut grant = grant_for(AgentMode::Supervised);
+    let mut grant = grant_for(AgentMode::Required);
     let worktree_req = WorktreeCreateRequest {
         parent_session: grant.parent_session.clone(),
         project_id: grant.project_id.clone(),

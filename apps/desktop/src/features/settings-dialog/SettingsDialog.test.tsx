@@ -9,6 +9,7 @@ import { render } from "vitest-browser-react";
 import "@/design/tokens.css";
 import "@/design/primitives.css";
 import { settingFromSpec } from "@/ipc/index.ts";
+import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { FakeAgents } from "@/ipc/fake-agents.ts";
 import type { PreflightClient } from "@/ipc/index.ts";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
@@ -25,7 +26,8 @@ const HOSTS = [
 afterEach(() => {
   const root = document.documentElement;
   root.classList.remove("light", "dark");
-  for (const a of ["data-ui-size", "data-density", "data-motion"]) root.removeAttribute(a);
+  root.style.removeProperty("--tm-fs-md");
+  for (const a of ["data-density", "data-motion"]) root.removeAttribute(a);
   root.style.removeProperty("--tm-font-ui");
   root.style.removeProperty("--font-sans");
 });
@@ -185,8 +187,7 @@ describe("SettingsDialog structure", () => {
     );
     const label = "Codex launch arguments";
     const field = screen.getByRole("textbox", { name: label });
-    await expect.element(field).toBeDisabled();
-    await userEvent.click(rowButton(label, "Override"));
+    await screen.getByText("Custom command and launch arguments").click();
     await expect.element(field).toBeEnabled();
     await field.fill("[1]");
     await expect.element(field).toHaveAttribute("aria-invalid", "true");
@@ -226,7 +227,9 @@ describe("SettingsDialog structure", () => {
     await screen.getByRole("button", { name: "Notifications" }).click();
     await expect.element(screen.getByRole("switch", { name: "Needs input" })).toBeChecked();
     await expect.element(screen.getByRole("switch", { name: "Quiet mode" })).not.toBeChecked();
-    await expect.element(screen.getByRole("switch", { name: "Mute this host" })).toBeDisabled();
+    await expect
+      .element(screen.getByRole("switch", { name: "Mute this host" }))
+      .not.toBeInTheDocument();
     await expect.element(screen.getByText("Language")).not.toBeInTheDocument();
   });
 
@@ -237,10 +240,12 @@ describe("SettingsDialog structure", () => {
     const theme = screen.getByText("Theme").element().closest(".tm-set-row");
     // App scope names no source, and an instant setting says nothing about when it applies.
     expect(theme?.textContent).not.toContain("Default");
-    expect(theme?.textContent).toContain("Syncs");
+    expect(theme?.querySelector("label")?.dataset["tip"]).toBe("Syncs");
+    expect(theme?.querySelector(".tm-set-meta")?.textContent).toBe("");
     expect(theme?.textContent).not.toContain("Applies");
     const font = screen.getByText("Interface font").element().closest(".tm-set-row");
-    expect(font?.textContent).toContain("This device only");
+    expect(font?.querySelector("label")?.dataset["tip"]).toBe("This device only");
+    expect(font?.querySelector(".tm-set-meta")?.textContent).toBe("");
     await screen.getByRole("button", { name: "Workspace & navigation" }).click();
     const launch = screen.getByText("On launch").element().closest(".tm-set-row");
     expect(launch?.textContent).toContain("Applies after restarting Tauminus");
@@ -258,7 +263,7 @@ describe("SettingsDialog structure", () => {
     );
     await expect.element(screen.getByRole("heading", { name: "Terminal" })).toBeVisible();
     await expect
-      .element(screen.getByText("Host scope for dev-box.", { exact: false }))
+      .element(screen.getByText("Edits apply only to dev-box.", { exact: false }))
       .toBeVisible();
   });
 });
@@ -304,8 +309,8 @@ describe("search", () => {
     await expect
       .element(screen.getByText("Row and control height", { exact: false }))
       .toBeVisible();
-    await search.fill("scales interface text");
-    await expect.element(screen.getByText("Interface text size")).toBeVisible();
+    await search.fill("menus panels");
+    await expect.element(screen.getByText("Interface font size")).toBeVisible();
     await search.fill("typeface");
     await expect.element(screen.getByText("Interface font")).toBeVisible();
     await search.fill("workspace");
@@ -697,23 +702,21 @@ describe("when a change takes effect", () => {
 });
 
 describe("scope", () => {
-  it("lists only host-scopable settings in Host scope and offers Switch to App for an app-wide group", async () => {
+  it("falls back to Terminal with six host groups and restores the previous App group", async () => {
     const screen = await openHostable();
-    await screen.getByRole("button", { name: "Settings scope" }).click();
+    const select = screen.getByRole("button", { name: "Settings scope" });
+    await select.click();
     await screen.getByRole("option", { name: "Host: dev-box" }).click();
-    await expect
-      .element(
-        screen.getByText(
-          "Appearance & preferences settings are app-wide. Switch to App scope to change them.",
-        ),
-      )
-      .toBeVisible();
-    await expect.element(screen.getByText("Interface font")).not.toBeInTheDocument();
-    await screen.getByRole("button", { name: "Terminal" }).click();
     await expect.element(screen.getByText("Scrollback lines")).toBeVisible();
-    await screen.getByRole("button", { name: "Appearance & preferences" }).click();
-    await screen.getByRole("button", { name: "Switch to App" }).click();
+    const nav = screen.getByRole("navigation", { name: "Settings groups" });
+    expect(nav.getByRole("button").elements()).toHaveLength(6);
+    expect(nav.getByRole("button", { name: "Dependencies", exact: true }).query()).not.toBeNull();
+    await select.click();
+    await screen
+      .getByRole("option", { name: "App: This computer and synced devices", exact: true })
+      .click();
     await expect.element(screen.getByText("Interface font")).toBeVisible();
+    expect(nav.getByRole("button").elements()).toHaveLength(12);
   });
 
   it("overrides for a host without touching the App value, and Use app value brings it back", async () => {
@@ -725,28 +728,31 @@ describe("scope", () => {
     await screen.getByRole("button", { name: "Terminal" }).click();
     const row = () => screen.getByText("Scrollback lines").element().closest(".tm-set-row");
     expect(row()?.textContent).toContain("Inherited from App");
-    rowButton("Scrollback lines", "Override for dev-box").click();
-    await expect.element(screen.getByText("Overridden for dev-box")).toBeVisible();
+    rowButton("Scrollback lines", "Pin value").click();
+    await expect.element(screen.getByText("Custom")).toBeVisible();
     expect(await value(client, "terminal.scrollback", "h1")).toBe(20000);
     const input = row()?.querySelector("input");
     expect(input).not.toBeNull();
-    await screen.getByRole("textbox", { name: "Scrollback lines" }).fill("30000");
+    await screen.getByRole("button", { name: "Increase Scrollback lines" }).click();
+    await expect
+      .element(screen.getByRole("textbox", { name: "Scrollback lines" }))
+      .toHaveValue("21000");
+    await screen.getByRole("textbox", { name: "Scrollback lines" }).fill("30001");
     await expect.element(screen.getByText("Not applied yet")).toBeVisible();
     await screen.getByRole("button", { name: "Apply" }).click();
-    await expect.poll(() => value(client, "terminal.scrollback", "h1")).toBe(30000);
+    await expect.poll(() => value(client, "terminal.scrollback", "h1")).toBe(30001);
     expect(await value(client, "terminal.scrollback")).toBe(20000);
     rowButton("Scrollback lines", "Use app value").click();
     await expect.poll(() => value(client, "terminal.scrollback", "h1")).toBe(20000);
     await expect.poll(() => row()?.textContent).toContain("Inherited from App");
   });
 
-  it("disables an inherited control with its reason, and checks a number's range", async () => {
+  it("edits inherited controls directly, and checks a number's range", async () => {
     const screen = await openHostable();
     await screen.getByRole("button", { name: "Settings scope" }).click();
     await screen.getByRole("option", { name: "Host: dev-box" }).click();
     await screen.getByRole("button", { name: "Terminal" }).click();
-    await expect.element(screen.getByRole("textbox", { name: "Scrollback lines" })).toBeDisabled();
-    rowButton("Scrollback lines", "Override for dev-box").click();
+    await expect.element(screen.getByRole("textbox", { name: "Scrollback lines" })).toBeEnabled();
     await screen.getByRole("textbox", { name: "Scrollback lines" }).fill("5");
     await expect
       .element(screen.getByText("Enter a whole number from 1000 to 100000."))
@@ -788,7 +794,7 @@ describe("reset", () => {
       await expect.element(screen.getByRole("button", { name: "Reset group" })).toBeVisible();
       await screen.getByRole("button", { name: "Reset group" }).click();
       await expect
-        .element(screen.getByText("Reset Appearance & preferences to defaults?"))
+        .element(screen.getByRole("group", { name: /Reset 1 App setting in Appearance/ }))
         .toBeVisible();
       const cancel = screen.getByRole("button", { name: "Cancel" });
       const reset = screen.getByRole("button", { name: "Reset", exact: true });
@@ -829,7 +835,7 @@ describe("reset", () => {
       />,
     );
     await view.getByRole("button", { name: "Reset overrides" }).click();
-    const group = view.getByRole("group", { name: "Confirm reset" });
+    const group = view.getByRole("group", { name: /Remove 1 development-/ });
     const cancel = group.getByRole("button", { name: "Cancel" });
     const reset = group.getByRole("button", { name: "Reset", exact: true });
     await expect.element(cancel).toHaveFocus();
@@ -854,13 +860,50 @@ describe("reset", () => {
     await expect.poll(() => value(client, "terminal.scrollback", host.id)).not.toBe(30000);
   });
 
-  it("disables Reset with its reason when nothing changed", async () => {
+  it("counts label and colour overrides without counting App values or other hosts", async () => {
+    const client = fakeSettings();
+    await client.override("h1", "connections.tag", "lab");
+    await client.override("h1", "connections.tagColor", "blue");
+    await client.override("h2", "connections.tag", "other");
+    await client.set("connections.timeout", 25);
+    const screen = await render(
+      <SettingsDialog
+        group="connections"
+        host="h1"
+        client={client}
+        hosts={HOSTS}
+        onClose={() => undefined}
+      />,
+    );
+    await screen.getByRole("button", { name: "Reset overrides" }).click();
+    const confirm = screen.getByRole("group", { name: /Remove 2 dev-box overrides/ });
+    await confirm.getByRole("button", { name: "Reset", exact: true }).click();
+    await expect.poll(() => value(client, "connections.tag", "h1")).toBe("");
+    expect(await value(client, "connections.tagColor", "h1")).toBe("neutral");
+    expect(await value(client, "connections.tag", "h2")).toBe("other");
+    expect(await value(client, "connections.timeout")).toBe(25);
+  });
+
+  it("counts file choices saved outside Settings in the reset confirmation", async () => {
+    const client = fakeSettings();
+    await client.set("files.confirmDuplicate", false);
+    await client.set("files.tabSize", "4");
+    const screen = await render(
+      <SettingsDialog group="files" client={client} hosts={HOSTS} onClose={() => undefined} />,
+    );
+    await screen.getByRole("button", { name: "Reset group" }).click();
+    const confirm = screen.getByRole("group", { name: /Reset 2 App settings in Files/ });
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    expect(await value(client, "files.confirmDuplicate")).toBe(false);
+  });
+
+  it("hides Reset when nothing changed", async () => {
     const screen = await render(
       <SettingsDialog client={fakeSettings()} hosts={HOSTS} onClose={() => undefined} />,
     );
     await expect
       .element(screen.getByRole("button", { name: "Reset group" }))
-      .toHaveAttribute("aria-disabled", "true");
+      .not.toBeInTheDocument();
   });
 });
 
@@ -902,155 +945,103 @@ describe("keyboard and screen reader", () => {
   });
 });
 
-function openAgentSettings(agents: FakeAgents) {
-  return render(
+it("reviews local tools before granting YOLO, and keeps cancellation safe", async () => {
+  const agents = new FakeAgents();
+  const preflight = new FakeInventory();
+  await preflight.run(null);
+  const view = await render(
     <SettingsDialog
       client={fakeSettings()}
       hosts={HOSTS}
       group="agents"
+      preflight={preflight}
       agents={async () => agents}
       onClose={() => {}}
     />,
   );
-}
-
-it("records Full access after consent for This computer and can return to Supervised", async () => {
-  const agents = new FakeAgents();
-  const confirm = vi.fn<NonNullable<FakeAgents["confirmFullAccess"]>>(() => true);
-  agents.confirmFullAccess = confirm;
-  const first = await openAgentSettings(agents);
-  const local = first.getByRole("region", { name: "Local agent launch default" });
-  await local.getByRole("button", { name: "Request Full access…" }).click();
-  await expect.element(local.getByText("Full access", { exact: true })).toBeVisible();
-  expect(confirm).toHaveBeenCalledExactlyOnceWith(null);
-  expect(await agents.hostMode("h1")).toBe("supervised");
-  await first.getByRole("button", { name: "Settings scope" }).click();
-  await first.getByRole("option", { name: "Host: dev-box" }).click();
-  await expect.element(local).not.toBeInTheDocument();
-  await first.unmount();
-
-  const screen = await openAgentSettings(agents);
-  const region = screen.getByRole("region", { name: "Local agent launch default" });
-  await expect.element(region.getByText("Full access", { exact: true })).toBeVisible();
-  // In App scope, beside the local setting: how long a local agent lives.
+  const master = view.getByRole("switch", { name: "YOLO", exact: true });
+  await expect.element(master).toBeEnabled();
+  const clis = view.getByRole("region", { name: "Agent CLIs" });
   await expect
-    .element(region.getByText(/Closing an agent's terminal ends its process\.$/u))
+    .element(clis.getByRole("heading", { name: /Agent CLIs.*This computer/ }))
     .toBeVisible();
-  await region.getByRole("button", { name: "Use Supervised by default" }).click();
-  await expect.element(region.getByText("Supervised", { exact: true })).toBeVisible();
-  expect(await agents.hostMode(null)).toBe("supervised");
-  expect(confirm).toHaveBeenCalledTimes(1);
-});
-
-it("keeps Supervised while local consent is pending and after cancellation", async () => {
-  const agents = new FakeAgents();
-  let answer!: (allowed: boolean) => void;
-  agents.confirmFullAccess = () =>
-    new Promise<boolean>((resolve) => {
-      answer = resolve;
-    });
-  const screen = await openAgentSettings(agents);
-  const region = screen.getByRole("region", { name: "Local agent launch default" });
-  const request = region.getByRole("button", { name: "Request Full access…" });
-  await request.click();
-  await expect.element(request).toHaveAttribute("aria-disabled", "true");
-  await expect.element(region.getByText("Supervised", { exact: true })).toBeVisible();
-  answer(false);
-  await expect.element(request).not.toHaveAttribute("aria-disabled");
-  await expect.element(region.getByText("Supervised", { exact: true })).toBeVisible();
-  await expect.element(region.getByRole("alert")).not.toBeInTheDocument();
-  expect(await agents.hostMode(null)).toBe("supervised");
-});
-
-it("shows the returned default when a request leaves the saved mode Supervised", async () => {
-  const agents = new FakeAgents();
-  vi.spyOn(agents, "setHostMode").mockResolvedValueOnce("supervised");
-  const screen = await openAgentSettings(agents);
-  const region = screen.getByRole("region", { name: "Local agent launch default" });
-  await region.getByRole("button", { name: "Request Full access…" }).click();
+  const path = clis.getByText("/usr/bin/codex");
+  await expect.element(path).not.toBeVisible();
+  await clis.getByText("Codex", { exact: true }).click();
+  await expect.element(path).toBeVisible();
+  await expect.element(clis.getByText("Signed in", { exact: true })).toBeVisible();
+  await clis.getByText("OpenCode", { exact: true }).click();
+  await expect.element(clis.getByText("Sign-in unknown", { exact: true })).toBeVisible();
   await expect
-    .element(region.getByRole("alert"))
-    .toHaveTextContent("The launch default is still Supervised.");
-  await expect.element(region.getByText("Supervised", { exact: true })).toBeVisible();
+    .element(
+      view
+        .getByRole("region", { name: "Launch permissions" })
+        .getByRole("switch", { name: "YOLO", exact: true }),
+    )
+    .toBeVisible();
+  await master.click();
+  const codex = view.getByRole("switch", { name: "YOLO for Codex" });
+  await expect.element(codex).toBeChecked();
+  expect(agents.policy.enabled).toBe(false);
+  await view.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(codex).not.toBeInTheDocument();
+  agents.confirmYolo = () => false;
+  await master.click();
+  await view.getByRole("button", { name: "Enable YOLO" }).click();
+  await expect.element(view.getByText("YOLO was not confirmed.")).toBeVisible();
+  agents.confirmYolo = () => true;
+  await view.getByRole("button", { name: "Enable YOLO" }).click();
+  await expect.element(view.getByRole("button", { name: "Enable YOLO" })).not.toBeInTheDocument();
+  await expect.element(master).toBeChecked();
+  await codex.click();
+  await expect.element(master).not.toBeChecked();
 });
 
-it("waits for outstanding local consent when Settings reopens", async () => {
+it("keeps unchecked offline agents separate from local launch authority", async () => {
   const agents = new FakeAgents();
-  let answer!: (allowed: boolean) => void;
-  agents.confirmFullAccess = () =>
-    new Promise<boolean>((resolve) => {
-      answer = resolve;
-    });
-  const first = await openAgentSettings(agents);
-  await first.getByRole("button", { name: "Request Full access…" }).click();
-  await first.unmount();
-  const reopened = await openAgentSettings(agents);
-  const local = reopened.getByRole("region", { name: "Local agent launch default" });
-  await expect.element(local.getByText("Reading the launch default…")).toBeVisible();
-  await expect.element(local.getByRole("button")).not.toBeInTheDocument();
-  answer(true);
-  await expect.element(local.getByText("Full access", { exact: true })).toBeVisible();
+  const policy = vi.spyOn(agents, "hostMode");
+  const preflight = new FakeInventory();
+  vi.spyOn(preflight, "get").mockRejectedValue(new Error("No inventory available"));
+  const view = await render(
+    <SettingsDialog
+      client={fakeSettings()}
+      hosts={[{ id: "h1", name: "Lab", ssh: true, online: false }]}
+      host="h1"
+      group="agents"
+      preflight={preflight}
+      agents={async () => agents}
+      onClose={() => {}}
+    />,
+  );
   await expect
-    .element(local.getByRole("button", { name: "Use Supervised by default" }))
-    .toBeEnabled();
+    .element(view.getByText("Connect to Lab to check installed agent CLIs."))
+    .toBeVisible();
+  await expect.element(view.getByRole("button", { name: "Rescan" })).toBeDisabled();
+  expect(view.getByRole("region", { name: "Launch permissions" }).query()).toBeNull();
+  expect(policy).not.toHaveBeenCalled();
+  expect(view.getByText(/No inventory available/).query()).toBeNull();
 });
 
-it("shows the complete local launch description next to the consent action", async () => {
-  try {
-    await page.viewport(1200, 820);
-    const screen = await openAgentSettings(new FakeAgents());
-    const local = screen.getByRole("region", { name: "Local agent launch default" });
-    await expect.element(local.getByRole("button", { name: "Request Full access…" })).toBeVisible();
-    const description = local
-      .getByText(/Closing an agent's terminal ends its process\.$/u)
-      .element();
-    expect(description.scrollWidth).toBeLessThanOrEqual(description.clientWidth);
-  } finally {
-    await page.viewport(1280, 900);
-  }
-});
-
-it.each([
-  ["supervised", "Request Full access…", "Full access"],
-  ["fullAccess", "Use Supervised by default", "Supervised"],
-] as const)(
-  "reads back the local default after changing %s when the save reply is lost",
-  async (initial, action, saved) => {
-    const agents = new FakeAgents();
-    await agents.setHostMode(null, initial);
-    const save = agents.setHostMode.bind(agents);
-    const change = vi.spyOn(agents, "setHostMode").mockImplementationOnce(async (host, mode) => {
-      await save(host, mode);
-      throw new Error("reply lost");
-    });
-    const screen = await openAgentSettings(agents);
-    const region = screen.getByRole("region", { name: "Local agent launch default" });
-    await region.getByRole("button", { name: action }).click();
-    await expect
-      .element(region.getByRole("alert"))
-      .toHaveTextContent("Could not confirm the saved launch default.");
-    await expect.element(region.getByText(/^(Supervised|Full access)$/u)).not.toBeInTheDocument();
-    const retry = region.getByRole("button", { name: "Retry" });
-    await expect.element(retry).toHaveFocus();
-    await userEvent.keyboard("{Enter}");
-    await expect.element(region.getByText(saved, { exact: true })).toBeVisible();
-    await expect.element(region.getByRole("button")).toHaveFocus();
-    expect(change).toHaveBeenCalledTimes(1);
-  },
-);
-
-it("keeps the local default unknown until a failed read is retried", async () => {
-  const agents = new FakeAgents();
-  await agents.setHostMode(null, "fullAccess");
-  vi.spyOn(agents, "hostMode").mockRejectedValueOnce(new Error("store unavailable"));
-  const change = vi.spyOn(agents, "setHostMode");
-  const screen = await openAgentSettings(agents);
-  const region = screen.getByRole("region", { name: "Local agent launch default" });
-  await expect.element(region.getByRole("alert")).toBeVisible();
-  await expect.element(region.getByText("Supervised", { exact: true })).not.toBeInTheDocument();
-  await region.getByRole("button", { name: "Retry" }).click();
-  await expect.element(region.getByText("Full access", { exact: true })).toBeVisible();
-  expect(change).not.toHaveBeenCalled();
+it("keeps a failed online inventory read actionable", async () => {
+  const preflight = new FakeInventory();
+  vi.spyOn(preflight, "get").mockRejectedValue(new Error("Could not load inventory"));
+  const view = await render(
+    <SettingsDialog
+      client={fakeSettings()}
+      hosts={HOSTS}
+      host="h1"
+      group="agents"
+      preflight={preflight}
+      onClose={() => {}}
+    />,
+  );
+  await expect.element(view.getByText("Could not load inventory")).toBeVisible();
+  const retry = view.getByRole("button", { name: "Rescan" });
+  await retry.click();
+  await expect.element(view.getByText("Could not load inventory")).not.toBeInTheDocument();
+  await expect
+    .element(view.getByRole("region", { name: "Agent CLIs" }).getByText("Codex", { exact: true }))
+    .toBeVisible();
 });
 
 it("reads the host agent inventory and rescans only when requested", async () => {
@@ -1120,25 +1111,18 @@ it("reads the host agent inventory and rescans only when requested", async () =>
       agents={async () => agents}
     />,
   );
-  await expect
-    .element(screen.getByText(/^Tauminus starts an agent only when you choose it in New tab\./u))
-    .toBeVisible();
   await expect.element(screen.getByText(/^Not checked yet\./u)).toBeVisible();
   // A custom command has no check, so its status source shows before any.
   const clis = screen.getByRole("region", { name: "Agent CLIs" });
-  const custom = clis.getByText("Status from process presence");
-  await expect.element(custom).toBeVisible();
-  // The long reason sits in the source's tooltip.
-  expect(custom.element().getAttribute("data-tip")).toBe("fixture status note");
-  // So has a built-in agent the host has not been checked for.
-  await expect.element(clis.getByText("Status from hook events")).toBeVisible();
-  await expect.element(clis.getByText("Status from the terminal screen")).toBeVisible();
+  const tip = (name: string) =>
+    clis.getByText(name, { exact: true }).element().getAttribute("data-tip");
   await expect
-    .element(screen.getByText(/^Restore attaches only to the original session\./u))
-    .toBeVisible();
-  await expect
-    .element(screen.getByRole("region", { name: "Local agent launch default" }))
-    .not.toBeInTheDocument();
+    .poll(() => tip("Custom command"))
+    .toBe("Status from process presence. fixture status note");
+  expect(tip("Claude Code")).toBe("Status from hook events");
+  expect(tip("Codex")).toBe("Status from the terminal screen");
+  expect(clis.getByText(/^Status from/u).query()).toBeNull();
+  await expect.element(screen.getByRole("switch", { name: "YOLO" })).not.toBeInTheDocument();
   // Nothing to say about restore or hooks: no empty sections.
   expect(screen.getByRole("region", { name: "Attach and restore" }).query()).toBeNull();
   expect(screen.getByRole("region", { name: "Hook entries" }).query()).toBeNull();
@@ -1148,7 +1132,7 @@ it("reads the host agent inventory and rescans only when requested", async () =>
   expect(preflight.run).toHaveBeenCalledExactlyOnceWith("h1");
   await expect.element(clis.getByText("Not installed", { exact: true }).nth(1)).toBeVisible();
   // A scan that finds nothing leaves the source the agent is known to have.
-  await expect.element(clis.getByText("Status from the terminal screen")).toBeVisible();
+  expect(tip("Codex")).toBe("Status from the terminal screen");
 });
 
 it("requires a separate confirmation to remove the selected host's recorded hook", async () => {

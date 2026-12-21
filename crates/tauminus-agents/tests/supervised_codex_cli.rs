@@ -43,7 +43,7 @@ fn supervised_codex_keeps_human_approval_on_fresh_and_resumed_threads() {
     };
     let request = LaunchRequest {
         cli: AgentCli::Codex,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         args: Vec::new(),
         agent: LaunchToken::from_bytes([1; 16]),
         session: Some(LaunchToken::from_bytes([2; 16])),

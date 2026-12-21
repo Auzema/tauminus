@@ -6,10 +6,9 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use specta::Type;
-use tauminus_agents::{LaunchError, LaunchPlan, LaunchRequest, Launcher};
+use tauminus_agents::{LaunchPlan, LaunchRequest, Launcher};
 use tauminus_app::agents::{AgentError, StartRequest};
 use tauminus_app::{LocalShells, PlainStaging, SessionManager};
-use tauminus_domain::agent_launch::{AgentCli, AgentMode};
 use tauminus_domain::{HostRef, LocalShell, OsFamily, SessionKind, SessionMeta, TerminalSize};
 use tauri::ipc::Channel;
 use tauri::{Manager as _, State};
@@ -220,7 +219,7 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     let host = request.host.clone();
     let mut link = super::launch_link(&hosts, &links, &host).await?;
     let size = TerminalSize::try_from(size)?;
-    request.mode = super::resolved_host_mode(agents.state_store.as_ref(), &host).await;
+    request.mode = super::policy::interactive_mode(agents.state_store.as_ref(), &request).await;
     let (preflight_book, folders) = preflight
         .0
         .as_ref()
@@ -233,42 +232,36 @@ pub(crate) async fn agent_open_plain<R: tauri::Runtime>(
     let (key, agent_slot) = agents.sessions.reserve_plain(&host, &token)?;
     let conversation = tauminus_agents::runtime::plain_conversation(request.cli, &request.args)
         .map_err(launch_error)?;
-    let plan = Launcher::new(Arc::new(PreflightInventory(Arc::clone(preflight_book))))
-        .with_helper(Arc::clone(&agents.sources.helper))
-        .plan(
-            &host,
-            match &host {
-                HostRef::Saved(id) => id.as_str(),
-                HostRef::Local => "This computer",
-            },
-            &LaunchRequest {
-                cli: request.cli,
-                mode: request.mode,
-                args: request.args.clone(),
-                agent: token.clone(),
-                session: None,
-                hook: None,
-                family,
-                executable: request.executable.clone(),
-                conversation: conversation.new_id(),
-            },
-        )
-        .await
-        .map_err(|error| {
-            if host == HostRef::Local
-                && family == OsFamily::Windows
-                && request.cli == AgentCli::Codex
-                && request.mode == AgentMode::Supervised
-                && matches!(
-                    error,
-                    LaunchError::UnsupportedCodexApproval(_) | LaunchError::NotPosixSupervisedCodex
-                )
-            {
-                CommandError::new(ErrorCode::UnsupportedCodexApproval, error.to_string())
-            } else {
-                launch_error(error)
-            }
-        })?;
+    let plan = Launcher::new(Arc::new(PreflightInventory(
+        Arc::clone(preflight_book),
+        agents.state_store.clone(),
+    )))
+    .with_helper(Arc::clone(&agents.sources.helper))
+    .plan(
+        &host,
+        match &host {
+            HostRef::Saved(id) => id.as_str(),
+            HostRef::Local => "This computer",
+        },
+        &LaunchRequest {
+            cli: request.cli,
+            mode: request.mode,
+            args: request.args.clone(),
+            agent: token.clone(),
+            session: None,
+            hook: None,
+            family,
+            executable: request.executable.clone(),
+            conversation: conversation.new_id(),
+        },
+    )
+    .await
+    .map_err(|error| match error {
+        tauminus_agents::LaunchError::UnverifiedElevation => {
+            CommandError::new(ErrorCode::AgentPolicyRejected, error.to_string())
+        }
+        other => launch_error(other),
+    })?;
     // Every size limit is checked before a session slot is taken.
     let launch_mode = plan.mode;
     let selected = if let Some(selection) = selection {
@@ -346,110 +339,23 @@ mod tests {
     #[cfg(unix)]
     use tauminus_domain::agent_status::Source;
 
-    /// Exercise the foreground IPC command with an inert helper. Its stdout
-    /// shows which executable and arguments the local PTY actually received.
+    use tauminus_domain::agent_launch::{AgentCli, AgentMode};
     #[test]
-    fn the_foreground_command_uses_the_supervised_policy_for_the_host_family() {
-        use crate::ipc_tests::{app_with_builder, call};
-        use tauminus_agents::LaunchError::{NotPosixSupervisedCodex, UnsupportedCodexApproval};
-        use tauminus_app::ports::{BoxFuture, HelperLocator};
-        use tauminus_app::preflight::InventoryStore;
-        use tauminus_domain::preflight::{
-            CheckStatus, Discovery, HostInventory, ProbeResult, SignIn,
+    fn normal_local_codex_resumes_without_approval_flags() {
+        let request = LaunchRequest {
+            cli: AgentCli::Codex,
+            mode: AgentMode::Normal,
+            args: vec!["resume".into(), "--last".into()],
+            agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
+            session: None,
+            hook: None,
+            family: OsFamily::Windows,
+            executable: None,
+            conversation: None,
         };
-        use tauri::Manager as _;
-        use tauri::ipc::{CallbackFn, InvokeResponseBody};
-
-        struct Echo;
-        impl HelperLocator for Echo {
-            fn path<'a>(&'a self, host: &'a HostRef) -> BoxFuture<'a, Option<String>> {
-                Box::pin(async move { (*host == HostRef::Local).then(|| "/bin/echo".into()) })
-            }
-        }
-        let (tx, output) = std::sync::mpsc::channel();
-        let builder = tauri::test::mock_builder()
-            .manage(Arc::new(Echo) as Arc<dyn HelperLocator>)
-            .channel_interceptor(move |_, CallbackFn(id), _, body| {
-                if let (1, InvokeResponseBody::Raw(bytes)) = (id, body) {
-                    tx.send(bytes.clone()).unwrap();
-                }
-                true
-            });
-        let (app, _scratch) = app_with_builder("foreground-supervised-codex", |_| {}, builder);
-        let db = app.state::<crate::settings::StateDb>();
-        let store = tauminus_store::preflight::StateInventory::new(db.store.clone().unwrap());
-        let mut inventory = HostInventory {
-            probes: vec![ProbeResult {
-                group: "codex".into(),
-                status: CheckStatus::Found,
-                reason: None,
-                checked_ms: 1,
-                observed_ms: Some(1),
-                data: vec![Discovery {
-                    name: "codex".into(),
-                    path: "/vendor/codex".into(),
-                    version: Some("0.174.0".into()),
-                    distro_id: None,
-                    signed_in: SignIn::Unknown,
-                    login: false,
-                    args: vec![],
-                    observed_ms: Some(1),
-                }],
-            }],
-            ..HostInventory::default()
-        };
-        let open = |args: &[&str]| {
-            let input = serde_json::json!({
-                "request": {"hostId": null, "cli": "codex", "args": args},
-                "size": {"cols": 80, "rows": 24},
-                "onOutput": "__CHANNEL__:1", "onExit": "__CHANNEL__:2"
-            });
-            call(&app, "agent_open_plain", input)
-        };
-        if cfg!(windows) {
-            // Exhaust the slots required by PTY open. Planning must refuse first.
-            let sessions = app.state::<Arc<SessionManager>>();
-            let slots: Vec<_> = std::iter::from_fn(|| sessions.reserve().ok()).collect();
-            assert!(!slots.is_empty());
-            let resume: &[&str] = &["resume", "00112233-4455-4677-8899-aabbccddeeff"];
-
-            // Missing inventory is still an ordinary launch failure.
-            assert_eq!(open(resume).unwrap_err()["code"], "launch_failed");
-
-            inventory.probes[0].data[0].path = r"C:\Tools\codex.exe".into();
-            let unverified = "0.177.4";
-            for (stamp, version, reason) in [
-                (1, "0.174.0", NotPosixSupervisedCodex),
-                (2, unverified, UnsupportedCodexApproval(unverified.into())),
-            ] {
-                inventory.probes[0].data[0].version = Some(version.into());
-                tauri::async_runtime::block_on(store.put(&HostRef::Local, &inventory, stamp))
-                    .unwrap();
-                for argv in [resume, &[]] {
-                    let refused = open(argv).unwrap_err();
-                    assert_eq!(refused["code"], "unsupported_codex_approval", "{refused}");
-                    assert_eq!(refused["message"], reason.to_string(), "{version} {argv:?}");
-                    assert_eq!(sessions.open_count(), 0);
-                    assert_eq!(app.state::<AgentsState>().sessions.rows(), Vec::new());
-                    assert!(output.try_recv().is_err());
-                }
-            }
-            return;
-        }
-        tauri::async_runtime::block_on(store.put(&HostRef::Local, &inventory, 1)).unwrap();
-        open(&["resume", "--last"]).unwrap();
-        let mut bytes = Vec::new();
-        while !bytes.contains(&b'\n') {
-            bytes.extend(
-                output
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .unwrap(),
-            );
-        }
-        assert_eq!(
-            String::from_utf8(bytes).unwrap().trim(),
-            "codex-supervised --codex /vendor/codex -- resume --last"
-        );
+        let plan = tauminus_agents::launch::plan("codex", &request).unwrap();
+        assert_eq!(plan.argv, ["codex", "resume", "--last"]);
+        assert_eq!(plan.mode, Some(AgentMode::Normal));
     }
 
     #[tokio::test]
@@ -464,7 +370,7 @@ mod tests {
         };
         let request = LaunchRequest {
             cli: AgentCli::Codex,
-            mode: AgentMode::Supervised,
+            mode: AgentMode::Required,
             args: vec!["resume".into(), "--last".into()],
             agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
             session: None,
@@ -508,7 +414,7 @@ mod tests {
             "/bin/echo",
             &LaunchRequest {
                 cli,
-                mode: AgentMode::Supervised,
+                mode: AgentMode::Required,
                 args,
                 agent: tauminus_domain::agent_launch::LaunchToken::from_bytes([1; 16]),
                 session: None,

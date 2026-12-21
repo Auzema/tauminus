@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
-import { dialogs, frame, palette as commandPalette } from "./pages/index.ts";
+import { dialogs, frame, settings, palette as commandPalette } from "./pages/index.ts";
 
 const panes = (page: Page) => frame(page).panes;
 const focusedPane = (page: Page) => frame(page).focusedPane;
@@ -261,7 +261,7 @@ test("runs commands from the palette", async ({ page }) => {
 
 test("switches theme in Settings and remembers it", async ({ page }) => {
   const html = page.locator("html");
-  await page.keyboard.press("Control+,");
+  await settings(page).open();
   await page.getByRole("button", { name: "Theme" }).click();
   await page.getByRole("option", { name: "Light" }).click();
   await expect(html).toHaveClass(/light/);
@@ -450,15 +450,15 @@ test("opens the tab menu from the keyboard, and opens the local sharing preview"
   const level = page.getByRole("menu", { name: "Session", exact: true });
   await expect(level.getByRole("menuitem")).toHaveText([
     /Back/u,
-    /Share Session Preview/u,
     /Session Info/u,
-    /Start Recording/u,
+    /Start recording/u,
     /Captured Lines/u,
+    /Share preview/u,
   ]);
   await page.keyboard.press("ArrowLeft");
   await expect(session).toBeFocused();
   await session.press("Enter");
-  await level.getByRole("menuitem", { name: /Share Session/u }).press("Enter");
+  await level.getByRole("menuitem", { name: /Share preview/u }).press("Enter");
   const share = page.getByRole("dialog", { name: "Session sharing preview" });
   await expect(share.getByRole("radio", { name: /From now on/u })).toBeChecked();
   await share.getByRole("button", { name: "Cancel" }).click();

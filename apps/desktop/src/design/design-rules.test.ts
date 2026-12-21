@@ -266,8 +266,6 @@ test("focus is the reference's neutral ring and the appearance attributes rewrit
   expect(styles).not.toMatch(/outline:[^;]*accent/u);
   expect(styles).not.toMatch(/\.field:focus \{[^}]*accent/u);
   for (const selector of [
-    '[data-ui-size="small"]',
-    '[data-ui-size="large"]',
     '[data-density="compact"]',
     '[data-density="comfortable"]',
     '[data-motion="reduced"]',

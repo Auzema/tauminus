@@ -100,6 +100,7 @@ export function groupCommands(
   const byGroup = new Map(GROUP_ORDER.map((group) => [group, [] as RankedCommand[]]));
 
   for (const command of commands) {
+    if (!query && command.id === "updates.auto") continue;
     const match = query ? scoreCommand(command, query) : 1;
     if (match === 0) continue;
     const reason = command.available?.();

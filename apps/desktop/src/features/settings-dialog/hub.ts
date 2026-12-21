@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { settingsQueue } from "./settings-queue.ts";
 import {
   type HostOverrides,
   type SettingValue,
@@ -11,14 +12,13 @@ import {
 } from "@/ipc/index.ts";
 import {
   type ConfigFeed,
-  SIZE_RANGE,
   type TerminalConfig,
   readTerminalConfig,
 } from "@/features/terminal/config.ts";
 
 import { type OwnTag, TAG_COLOR_SETTING, TAG_SETTING } from "@/features/hosts/host-tag.ts";
 
-import { applyAppearance, osPrefersReducedMotion, readAppearance } from "./appearance.ts";
+import { valueOf, applyAppearance, osPrefersReducedMotion, readAppearance } from "./appearance.ts";
 import { SettingsController } from "./controller.tsx";
 import {
   readAgentsRegion,
@@ -78,7 +78,10 @@ export class SettingsHub {
   /** Counts changes of a host scope, and the count each host last changed at. */
   #tick = 0;
   readonly #changedAt = new Map<string, number>();
-  #zoomQueue: Promise<void> = Promise.resolve();
+  readonly #reportZoomError: (error: unknown) => void;
+  #scaleQueue: Promise<void> = Promise.resolve();
+  #requestedZoom: number | undefined;
+  readonly enqueue = settingsQueue();
   readonly #watches = new Set<Watch>();
   /** Told after every change of the App scope, its first read included. */
   readonly #appChanged = new Set<() => void>();
@@ -103,8 +106,10 @@ export class SettingsHub {
     root: HTMLElement,
     appearanceChanged: () => void,
     keymapChanged: (text: string | undefined) => void = () => {},
+    reportZoomError: (error: unknown) => void = console.warn,
   ) {
     this.client = client;
+    this.#reportZoomError = reportZoomError;
     this.#root = root;
     this.#appearanceChanged = appearanceChanged;
     this.#keymapChanged = keymapChanged;
@@ -374,6 +379,7 @@ export class SettingsHub {
       this.#refreshIdentityLookup();
     }
     this.#read = true;
+    this.#applyZoom();
     applyAppearance(this.#root, readAppearance(views), osPrefersReducedMotion());
     // Terminals re-read their colors from the root element's theme.
     this.#appearanceChanged();
@@ -386,12 +392,37 @@ export class SettingsHub {
     for (const changed of this.#appChanged) changed();
   }
 
-  /**
-   * Steps the App terminal font size by one pixel within its range, or sets
-   * it back to its default with 0, as other terminals do with Ctrl+=, Ctrl+-
-   * and Ctrl+0. Open terminals resize at once.
-   */
-  zoomTerminal(step: -1 | 0 | 1): Promise<void> {
+  #zoom(): number {
+    const percent = valueOf(this.#views, "appearance.zoom");
+    return typeof percent === "number" && percent >= 50 && percent <= 200 && percent % 10 === 0
+      ? percent
+      : 100;
+  }
+
+  // Only accepted App values reach the webview. Native page zoom also scales xterm.
+  #applyZoom(): void {
+    const percent = this.#zoom();
+    if (percent === this.#requestedZoom) return;
+    this.#requestedZoom = percent;
+    const client = this.client;
+    if (!client?.setZoom) {
+      this.#root.style.zoom = percent === 100 ? "" : String(percent / 100);
+      return;
+    }
+    this.#scaleQueue = this.#scaleQueue.then(async () => {
+      if (percent !== this.#requestedZoom) return;
+      try {
+        await client.setZoom?.(percent / 100);
+      } catch (error) {
+        if (percent === this.#requestedZoom) {
+          this.#requestedZoom = undefined;
+          this.#reportZoomError(error);
+        }
+      }
+    });
+  }
+
+  zoomApplication(step: -1 | 0 | 1): Promise<void> {
     const client = this.client;
     if (!client) return Promise.resolve();
     // One step at a time, a reset included: each reads the size the last one
@@ -399,16 +430,14 @@ export class SettingsHub {
     // that was still on its way. A failed step leaves the queue usable.
     const run = async () => {
       if (step === 0) {
-        this.take(await client.reset("terminal.size"));
+        this.take(await client.reset("appearance.zoom"));
         return;
       }
-      const now = readTerminalConfig(this.#views).size;
-      const next = Math.min(SIZE_RANGE.max, Math.max(SIZE_RANGE.min, now + step));
-      if (next !== now) this.take(await client.set("terminal.size", next));
+      const now = this.#zoom();
+      const next = Math.min(200, Math.max(50, now + step * 10));
+      if (next !== now) this.take(await client.set("appearance.zoom", next));
     };
-    const done = this.#zoomQueue.then(run);
-    this.#zoomQueue = done.catch(() => {});
-    return done;
+    return this.enqueue(run);
   }
 
   /**

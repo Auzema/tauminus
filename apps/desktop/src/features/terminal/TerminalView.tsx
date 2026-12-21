@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useEffectEvent, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 
 import { PRESS_FOCUS_ATTR } from "@/design/focus.ts";
-import { CodexApprovalNote } from "@/features/agents/CodexApprovalNote.tsx";
 import { PromptDialog } from "@/features/ssh/PromptDialog.tsx";
 
 import { terminalWheelZoom } from "./wheel-zoom.ts";
@@ -30,7 +29,6 @@ import { type ZmodemState, SETTLE } from "./zmodem.ts";
 
 interface TerminalViewProps {
   controller: TerminalController;
-  localWindows?: boolean;
   className?: string;
   onUnlockVault?: (retry: () => void) => void;
   /** Shows the review of the pane's saved host, then retries. */
@@ -41,7 +39,7 @@ interface TerminalViewProps {
   project?: string | undefined;
   /** The tab's shown name, for paste target confirmation. */
   tab?: string | undefined;
-  /** Ctrl+wheel (Cmd+wheel on macOS) over the terminal: one font step up or down. */
+  /** Ctrl+wheel (Cmd+wheel on macOS) over the terminal: one zoom step up or down. */
   onZoom?: ((direction: -1 | 1) => void) | undefined;
 }
 
@@ -55,7 +53,6 @@ const HOST_PAD = "pl-3 pr-0 pt-2";
 /** Shows a terminal. Mounting attaches it; unmounting detaches it and keeps the session. */
 export function TerminalView({
   controller,
-  localWindows,
   className,
   onUnlockVault,
   onReview,
@@ -77,12 +74,9 @@ export function TerminalView({
     controller.subscribeSpec,
     () => controller.lostConversation,
   );
-  const adviceId = useId();
-  const explainResume =
-    localWindows && conversation?.cli === "codex" && conversation.hostId === null;
   const refusal =
     status.kind === "failed" &&
-    status.code === "unsupported_codex_approval" &&
+    status.code === "agent_policy_rejected" &&
     controller.spec.kind === "plain-agent" &&
     controller.spec.hostId === null
       ? controller.spec
@@ -103,8 +97,8 @@ export function TerminalView({
     !(controller.spec.kind === "plain-agent" && controller.spec.hostId === null);
   const runtime = controller.spec.kind === "runtime" || controller.spec.kind === "runtime-new";
 
-  // Ctrl+wheel zooms this terminal's font. Not passive, on this terminal
-  // only, so the page never zooms and scrolling elsewhere never waits on it.
+  // Handle application zoom over the terminal before the webview can also
+  // zoom. Scrolling elsewhere never waits on this non-passive listener.
   const zoom = useEffectEvent((direction: -1 | 1) => onZoom?.(direction));
   useEffect(() => {
     const host = hostRef.current;
@@ -199,16 +193,10 @@ export function TerminalView({
       )}
       <BlockLayer controller={controller} area={rootRef} />
       <FindBar controller={controller} />
-      {explainResume && controller.resumeConversation && (
-        <div id={adviceId} className="min-h-0 overflow-auto px-3 py-1 text-xs">
-          <CodexApprovalNote conversation={conversation} />
-        </div>
-      )}
       {conversation && controller.resumeConversation && (
         <button
           type="button"
           className="tm-btn tm-btn-primary mx-2 my-1 self-start"
-          aria-describedby={explainResume ? adviceId : undefined}
           onClick={controller.resumeConversation}
         >
           Resume conversation
@@ -236,14 +224,14 @@ export function TerminalView({
       )}
       {refusal && (
         <div role="alert" className="absolute inset-0 overflow-auto bg-terminal p-4 text-sm">
-          <strong>Codex did not start</strong>
-          <CodexApprovalNote refused conversation={refusal.conversation} />
+          <strong>Agent did not start</strong>
+          <p>Rescan Agent CLIs and review YOLO settings on this computer.</p>
           <p className="mt-2">
             {refusal.conversation
               ? "Keep this pane in your workspace. On restore, check the project folder and run mode before choosing Resume conversation."
               : refusal.taskCheckout
-                ? "Reopen Task worktrees, check the branch and folder, then use Choose agent to select Codex."
-                : "Check the project and working folder, then choose Codex again."}
+                ? "Reopen Task worktrees, check the branch and folder, then use Choose agent."
+                : "Check the project and working folder, then choose the agent again."}
           </p>
         </div>
       )}

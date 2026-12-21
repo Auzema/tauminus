@@ -110,37 +110,36 @@ impl fmt::Display for AgentCli {
     }
 }
 
-/// How an agent handles tool approvals (spec 27-R1, 27-R2, 27-R3, ADR 0038).
-///
-/// Stored per device in `state.db` and never synced. [`Self::Supervised`] is
-/// the default on every host; [`Self::FullAccess`] requires an explicit native
-/// confirmation dialog naming the host.
+/// Policy applied to a process. Mandatory safeguards remain internal.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum AgentMode {
-    /// Every action the agent CLI holds for approval waits for the user.
+    /// Interactive CLI policy.
     #[default]
-    Supervised,
-    /// The agent runs without interactive tool approvals.
-    FullAccess,
+    Normal,
+    /// Mandatory safeguards for orchestration and unattended processes.
+    Required,
+    /// Native, per-tool YOLO grant.
+    Yolo,
 }
 
 impl AgentMode {
-    /// Stable id stored in `device_settings`.
+    /// Stable launch record id. The helper still uses its existing wire names.
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Supervised => "supervised",
-            Self::FullAccess => "full-access",
+            Self::Normal => "normal",
+            Self::Required => "supervised",
+            Self::Yolo => "yolo",
         }
     }
 
-    /// Parses a stored id. Unknown values return `None` (fail closed to
-    /// [`Self::Supervised`]).
+    /// Parses historical records and helper requests. Never used to grant privileges.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
-            "supervised" => Some(Self::Supervised),
-            "full-access" => Some(Self::FullAccess),
+            "normal" => Some(Self::Normal),
+            "supervised" => Some(Self::Required),
+            "full-access" | "yolo" => Some(Self::Yolo),
             _ => None,
         }
     }

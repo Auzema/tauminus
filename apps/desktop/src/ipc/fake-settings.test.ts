@@ -108,6 +108,41 @@ describe("fake settings client", () => {
     await expect(client.setIf("term.font", 13, 99)).rejects.toThrow(/does not accept/);
   });
 
+  it("reads older typography choices and persists validated steps", async () => {
+    let raw = JSON.stringify({
+      app: { "appearance.uiSize": "small", "terminal.lineHeight": "1.75" },
+    });
+    const storage: Storage = {
+      length: 1,
+      key: () => null,
+      getItem: () => raw,
+      setItem: (_k: string, v: string) => {
+        raw = v;
+      },
+      removeItem: () => {},
+      clear: () => {},
+    };
+    const s = fakeSettings(storage);
+    const before = await s.list();
+    expect(value(before, "appearance.uiSize")).toEqual([12, "app"]);
+    expect(value(before, "terminal.lineHeight")).toEqual([175, "app"]);
+    for (const [id, n] of [
+      ["appearance.zoom", 150],
+      ["terminal.lineHeight", 135],
+      ["terminal.weight", 500],
+      ["terminal.boldWeight", 800],
+      ["terminal.scrollSpeed", 175],
+    ] as const) {
+      await expect(s.set(id, n + 1)).rejects.toThrow("does not accept this value");
+      await expect(s.override("a", id, n)).rejects.toThrow("not overridable per host");
+      await s.set(id, n);
+      expect(value(await fakeSettings(storage).list(), id)).toEqual([
+        n,
+        id === "appearance.zoom" ? "device" : "app",
+      ]);
+    }
+  });
+
   it("keeps its state in storage so a reload finds it", async () => {
     const data = new Map<string, string>();
     const storage: Storage = {
@@ -194,7 +229,7 @@ describe("the fake registry for the Terminal and Connections groups", () => {
       const def = BUILTIN_DEFINITIONS.find((d) => d.id === id);
       expect([id, def?.apply, def?.host, def?.device]).toEqual([id, apply, host, device]);
     }
-    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([14, 7]);
+    expect([inGroup("terminal").length, inGroup("connections").length]).toEqual([18, 7]);
   });
 
   it("takes each whole-number limit on both edges and refuses one past either", async () => {

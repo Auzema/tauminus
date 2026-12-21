@@ -401,6 +401,11 @@ enum Pending {
 
 enum Outgoing {
     Input(TmuxCommand, crate::ports::InputDelivery),
+    Resize(
+        TerminalSize,
+        Option<crate::ports::InputDelivery>,
+        oneshot::Sender<Reply>,
+    ),
     Command(TmuxCommand, Option<oneshot::Sender<Reply>>),
     /// A command on a pane, carrying the generation of the pane it was decided
     /// for. The reader writes it only while that is still the pane's: one
@@ -2123,6 +2128,14 @@ impl Reader {
                     self.write_command(command, None, Some(&delivery));
                 }
             }
+            Outgoing::Resize(size, delivery, reply) => self.write_command(
+                TmuxCommand::Size {
+                    cols: size.cols(),
+                    rows: size.rows(),
+                },
+                Some(reply),
+                delivery.as_ref(),
+            ),
             Outgoing::Command(command, reply) => self.write_command(command, reply, None),
             Outgoing::Pane {
                 pane,
@@ -2739,25 +2752,31 @@ async fn resize(
     control: &Weak<Control>,
     display: &mpsc::Sender<TerminalEvent>,
     size: TerminalSize,
+    delivery: Option<&crate::ports::InputDelivery>,
 ) -> bool {
     let Some(control) = control.upgrade() else {
         return false;
     };
-    let command = TmuxCommand::Size {
-        cols: size.cols(),
-        rows: size.rows(),
-    };
     let (answer, reply) = oneshot::channel();
     if control
         .outgoing
-        .send(Outgoing::Command(command, Some(answer)))
+        .send(Outgoing::Resize(size, delivery.cloned(), answer))
         .await
         .is_err()
     {
         return false;
     }
     drop(control);
-    !(reply.await.is_ok_and(|result| result.ok)
+    // A refused resize has no tmux reply and this pane may be the only source of new commands.
+    let result = if let Some(decision) = delivery.and_then(crate::ports::InputDelivery::decision) {
+        tokio::select! {
+            result = reply => result,
+            () = decision.wait_for_refusal() => return true,
+        }
+    } else {
+        reply.await
+    };
+    !(result.is_ok_and(|result| result.ok)
         && display.send(TerminalEvent::Resized(size)).await.is_err())
 }
 
@@ -2787,7 +2806,7 @@ async fn keys(
                 secret.as_bytes().to_vec()
             }
             TerminalInput::Resize(size) => {
-                let going = resize(&control, &display, size).await;
+                let going = resize(&control, &display, size, delivery.as_ref()).await;
                 // Retain the admitted grant until tmux answers refresh-client.
                 drop(delivery);
                 if !going {

@@ -844,7 +844,7 @@ describe("HostsPanel", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  it("draws no line beside the sidebar, and Edit Tag… opens the host's Connections & hosts", async () => {
+  it("draws no line beside the sidebar, and Host settings opens the host's Connections & hosts", async () => {
     const { app, web } = await setup({ prod: true, settings: true });
     await show(app);
     const aside = page.getByRole("complementary", { name: "Hosts" }).element();
@@ -856,16 +856,24 @@ describe("HostsPanel", () => {
       .getByRole("menuitem")
       .elements()
       .map((el) => document.getElementById(el.getAttribute("aria-labelledby") ?? "")?.textContent);
-    expect(labels.indexOf("Edit Tag\u2026")).toBe(labels.indexOf("Host settings") - 1);
-    await page.getByRole("menuitem", { name: "Edit Tag\u2026" }).click();
+    expect(labels).not.toContain("Edit Tag\u2026");
+    await page.getByRole("menuitem", { name: "Host settings" }).click();
     expect(app.settings.controller.request).toMatchObject({ group: "connections", host: web.id });
     // What the dialog saves reaches the row through the hub.
     const client = app.settings.client!;
     app.settings.take(await client.override(web.id, "connections.tag", "live"), web.id);
     app.settings.take(await client.override(web.id, "connections.tagColor", "green"), web.id);
     await expect
-      .poll(() => [tag()?.textContent, tag()?.dataset["color"]])
-      .toEqual(["live", "green"]);
+      .poll(() =>
+        Array.from(item("web").element().querySelectorAll<HTMLElement>(".tm-host-tag"), (el) => [
+          el.textContent,
+          el.dataset["color"],
+        ]),
+      )
+      .toEqual([
+        ["prod", "neutral"],
+        ["live", "green"],
+      ]);
   });
 
   it("uses the same host commands for a phone menu button and long press, while allowing accessible reordering", async () => {
@@ -1365,31 +1373,6 @@ describe("HostsPanel", () => {
     await typeAndEnter("zzz");
     expect(connected.map((h) => h.label)).toEqual(["web"]);
     await expect.element(page.getByText("No host matches.")).toBeVisible();
-  });
-
-  it("opens New group and a group that holds no host in Host tools from the sidebar menu", async () => {
-    const { app } = await setup();
-    await app.hosts.saveGroup({ name: "staging", parent: null, settings: {} });
-    const staging = app.hosts.getSnapshot().view.groups[0]!;
-    await show(app);
-    // The tree has no group heading, and no host leads to the group.
-    expect(names()).not.toContain("staging");
-    await page.getByRole("button", { name: "More sidebar actions" }).click();
-    await page.getByRole("menuitem", { name: "Edit group staging" }).click();
-    expect(app.getState().hostTools).toEqual({ host: null, edit: false, group: staging.id });
-    // Host tools holds the form; this panel opens no dialog of its own.
-    expect(page.getByRole("dialog").elements()).toHaveLength(0);
-    app.hostActions.closeHostTools();
-    await page.getByRole("button", { name: "More sidebar actions" }).click();
-    await page.getByRole("menuitem", { name: "New group" }).click();
-    expect(app.getState().hostTools).toEqual({ host: null, edit: false, group: null });
-
-    await app.hosts.deleteGroup(staging.id);
-    await page.getByRole("button", { name: "More sidebar actions" }).click();
-    await expect.element(page.getByRole("menuitem", { name: "New group" })).toBeVisible();
-    await expect
-      .element(page.getByRole("menuitem", { name: "Edit group staging" }))
-      .not.toBeInTheDocument();
   });
 
   it("opens a host's group in Host tools from the host's menu", async () => {

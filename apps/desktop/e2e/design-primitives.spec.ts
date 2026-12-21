@@ -271,7 +271,7 @@ test("a coarse pointer gives the primitives 40 px targets and 16 px field text",
   expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
   // UI size and density never shrink a touch target.
   await page.evaluate(() => {
-    document.documentElement.setAttribute("data-ui-size", "small");
+    document.documentElement.style.setProperty("--tm-fs-md", "12px");
     document.documentElement.setAttribute("data-density", "compact");
   });
   const size = (selector: string) =>
@@ -491,7 +491,7 @@ test.describe("phone dialogs", () => {
     await expect(page.getByRole("navigation", { name: "Workspace views" })).toBeVisible();
   });
 
-  const hostSections = ["Hosts", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"];
+  const hostSections = ["Hosts", "Groups", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"];
   test("Add host, Settings and Host tools fill the phone screen with a reachable Back action", async ({
     page,
   }) => {

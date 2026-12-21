@@ -99,7 +99,7 @@ async function chooseTarget(scope: Locator, label: string) {
 }
 
 /** Where Host tools opens: a host's edit form, or a group's form by name (`null` for a new one). */
-type At = { host: string } | { group: string | null };
+type At = { host: string } | { group: string | null } | { section: "Hosts" };
 
 /**
  * Host tools over `client`, opened at `at`. `snippets` is a loaded library;
@@ -171,7 +171,7 @@ async function open(
     hosts: () => app.hosts.getSnapshot().view.hosts,
     groups: () => app.hosts.getSnapshot().view.groups,
     /** Whether the form saved, or was left, and Host tools shows its sections again. */
-    left: () => screen.getByRole("button", { name: "Add host" }).query() !== null,
+    left: () => screen.getByRole("navigation", { name: "Host tools sections" }).query() !== null,
   };
 }
 
@@ -574,12 +574,12 @@ describe("Host tools edit form", () => {
       message: "Enter the user in User name, and only the host here",
     },
     {
-      field: /^Tags/u,
+      field: /^Host tags/u,
       value: "prod, web server",
       message: "web server: a tag is 1 to 32 letters, digits, dot, dash or underscore",
     },
     {
-      field: /^Tags/u,
+      field: /^Host tags/u,
       value: Array.from({ length: 33 }, (_, i) => `t${i}`).join(","),
       message: "At most 32 tags",
     },
@@ -941,7 +941,7 @@ describe("Host tools edit form", () => {
       );
       const lose = () => opened[0]!.onExit(null, true);
       await screen.getByRole("button", { name: "Cancel" }).click();
-      const field = screen.getByText("Connection", { exact: true }).first();
+      const field = screen.getByText("Status", { exact: true }).first();
       const value = () => field.element().nextElementSibling?.textContent;
       expect(app.tabs.connectHost(hosts()[0]!).ok).toBe(true);
       const terminal = app.activeController()!;
@@ -1356,8 +1356,10 @@ describe("Host tools edit form", () => {
         await screen.getByRole("button", { name: "Confirm delete" }).click();
         await screen.getByRole("button", { name: "Cancel" }).click();
       }
+      await screen.getByRole("button", { name: "Hosts", exact: true }).click();
       await chooseTarget(screen, "db");
-      await screen.getByRole("button", { name: "Edit host" }).click();
+      await screen.getByRole("button", { name: "Host actions" }).click();
+      await page.getByRole("menuitem", { name: "Edit host" }).click();
       const notes = screen.getByRole("textbox", { name: "Notes" });
       await notes.fill("newer");
       gate.release();
@@ -1391,7 +1393,10 @@ describe("Host tools group form", () => {
   it("edits a group that holds no host", async () => {
     const client = fakeHosts();
     await client.saveGroup({ name: "staging", settings: {} });
-    const { screen, groups, left } = await open(client, { group: "staging" });
+    const { screen, groups, left } = await open(client, { section: "Hosts" });
+    await screen.getByRole("button", { name: "Groups" }).click();
+    await expect.element(screen.getByRole("button", { name: "New group" })).toBeVisible();
+    await screen.getByRole("button", { name: "Edit group staging" }).click();
     await expect.element(screen.getByRole("heading", { name: "Edit group staging" })).toBeVisible();
     await expect.element(screen.getByRole("textbox", { name: "Name" })).toHaveValue("staging");
     await screen.getByRole("textbox", { name: "Name" }).fill("stage");

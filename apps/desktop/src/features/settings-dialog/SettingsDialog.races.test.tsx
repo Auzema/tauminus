@@ -6,6 +6,7 @@ import { render } from "vitest-browser-react";
 
 import "@/design/tokens.css";
 import "@/design/primitives.css";
+import { FakeInventory } from "@/ipc/fake-preflight.ts";
 import { BUILTIN_DEFINITIONS, fakeSettings } from "@/ipc/fake-settings.ts";
 import { SessionCommandError, type SettingsClient, settingFromSpec } from "@/ipc/index.ts";
 
@@ -20,7 +21,8 @@ const root = document.documentElement;
 
 afterEach(() => {
   root.classList.remove("light", "dark");
-  for (const a of ["data-ui-size", "data-density", "data-motion"]) root.removeAttribute(a);
+  root.style.removeProperty("--tm-fs-md");
+  for (const a of ["data-density", "data-motion"]) root.removeAttribute(a);
 });
 
 /** The button of a row, found by the row's label and the start of the button's text. */
@@ -65,6 +67,7 @@ describe("Apply while saving", () => {
     const screen = await render(
       <SettingsDialog client={client} hosts={HOSTS} group="terminal" onClose={() => undefined} />,
     );
+    await screen.getByText("Appearance and behavior").click();
     const box = screen.getByRole("textbox", { name: "Scrollback lines" });
     await box.fill("20000");
     await screen.getByRole("button", { name: "Apply" }).click();
@@ -123,11 +126,10 @@ describe("overlapping instant writes", () => {
     );
     await screen.getByRole("button", { name: "Theme" }).click();
     await screen.getByRole("option", { name: "Dark" }).click();
-    await screen.getByRole("button", { name: "Interface text size" }).click();
-    await screen.getByRole("option", { name: "Large" }).click();
+    await screen.getByRole("button", { name: "Increase Interface font size" }).click();
     held.resolve();
-    await expect.poll(() => value(real, "appearance.uiSize")).toBe("large");
-    expect(root.getAttribute("data-ui-size")).toBe("large");
+    await expect.poll(() => value(real, "appearance.uiSize")).toBe(14);
+    expect(root.style.getPropertyValue("--tm-fs-md")).toBe("14px");
     expect(root.classList.contains("dark")).toBe(true);
   });
 });
@@ -261,6 +263,7 @@ describe("returning to the previous value while Apply is saving", () => {
     const screen = await render(
       <SettingsDialog client={client} hosts={HOSTS} group="terminal" onClose={() => undefined} />,
     );
+    await screen.getByText("Appearance and behavior").click();
     const box = screen.getByRole("textbox", { name: "Scrollback lines" });
     await box.fill("20000");
     await screen.getByRole("button", { name: "Apply" }).click();
@@ -362,14 +365,12 @@ describe("Busy that does not commit", () => {
         onClose={() => undefined}
       />,
     );
-    await vi.waitFor(() =>
-      expect(rowButton("Scrollback lines", "Override for dev-box")).toBeTruthy(),
-    );
-    rowButton("Scrollback lines", "Override for dev-box").click();
+    await vi.waitFor(() => expect(rowButton("Scrollback lines", "Pin value")).toBeTruthy());
+    rowButton("Scrollback lines", "Pin value").click();
     await expect
       .element(screen.getByText("Not saved. the store was busy and did not take the change"))
       .toBeVisible();
-    const row = rowButton("Scrollback lines", "Override for dev-box").closest(".tm-set-row");
+    const row = rowButton("Scrollback lines", "Pin value").closest(".tm-set-row");
     expect(row?.textContent).toContain("Inherited from App");
   });
 });
@@ -391,7 +392,7 @@ describe("a host that is not saved", () => {
       .toBeVisible();
     await expect
       .poll(() => screen.getByRole("button", { name: "Settings scope" }).element().textContent)
-      .toContain("App:");
+      .toContain("App");
     await expect.element(screen.getByText("Interface font")).toBeVisible();
     await expect.element(screen.getByText("Overridden for")).not.toBeInTheDocument();
     await screen.getByRole("button", { name: "Theme" }).click();
@@ -400,13 +401,39 @@ describe("a host that is not saved", () => {
     expect(override).not.toHaveBeenCalled();
   });
 
+  it("does not load local agents or launch permissions after losing the selected host", async () => {
+    const client = fakeSettings();
+    const preflight = new FakeInventory();
+    const read = vi.spyOn(preflight, "get");
+    const dialog = (hosts: typeof HOSTS) => (
+      <SettingsDialog
+        client={client}
+        hosts={hosts}
+        host="h1"
+        group="agents"
+        preflight={preflight}
+        onClose={() => undefined}
+      />
+    );
+    const screen = await render(dialog(HOSTS));
+    const inventory = screen.getByRole("region", { name: "Agent CLIs" });
+    await expect.element(inventory).toBeVisible();
+    await screen.rerender(dialog([]));
+    await expect
+      .element(screen.getByText("The host you asked for is no longer saved. Showing App settings."))
+      .toBeVisible();
+    await expect.element(screen.getByText("Session behavior")).toBeVisible();
+    await expect.element(inventory).not.toBeInTheDocument();
+    expect(read).not.toHaveBeenCalledWith(null);
+  });
+
   it("falls back to App when the host is removed while the dialog is open", async () => {
     const client = fakeSettings();
     const screen = await render(
       <SettingsDialog client={client} hosts={HOSTS} host="h1" onClose={() => undefined} />,
     );
     await expect
-      .element(screen.getByText("Host scope for dev-box.", { exact: false }))
+      .element(screen.getByText("Edits apply only to dev-box.", { exact: false }))
       .toBeVisible();
     await screen.rerender(
       <SettingsDialog client={client} hosts={[]} host="h1" onClose={() => undefined} />,
@@ -416,7 +443,7 @@ describe("a host that is not saved", () => {
       .toBeVisible();
     await expect
       .poll(() => screen.getByRole("button", { name: "Settings scope" }).element().textContent)
-      .toContain("App:");
+      .toContain("App");
   });
 });
 
@@ -431,6 +458,7 @@ describe("Discard", () => {
     const screen = await render(
       <SettingsDialog client={client} hosts={HOSTS} group="terminal" onClose={() => undefined} />,
     );
+    await screen.getByText("Appearance and behavior").click();
     await screen.getByRole("textbox", { name: "Scrollback lines" }).fill("20000");
     await screen.getByRole("button", { name: "Apply" }).click();
     await expect.element(screen.getByText("Not saved. disk full")).toBeVisible();
@@ -539,7 +567,7 @@ describe("a scope read that started before a write committed", () => {
     await screen.getByRole("option", { name: "Host: dev-box" }).click();
     holdNext = true;
     await screen.getByRole("button", { name: "Settings scope" }).click();
-    await screen.getByRole("option", { name: /^App:/ }).click();
+    await screen.getByRole("option", { name: /^App: / }).click();
     // The App read has captured System. The write commits first, then the old answer arrives.
     writeGate.resolve();
     await expect.poll(() => value(real, "appearance.theme")).toBe("dark");
@@ -558,4 +586,80 @@ describe("a scope read that started before a write committed", () => {
     await screen.getByRole("option", { name: "Light" }).click();
     await expect.poll(() => value(real, "appearance.theme")).toBe("light");
   });
+});
+
+it("drops only a removed host's drafts while another host is selected", async () => {
+  const client = fakeSettings();
+  const override = vi.spyOn(client, "override");
+  const dialog = (hosts: typeof HOSTS) => (
+    <SettingsDialog
+      client={client}
+      hosts={hosts}
+      host="h1"
+      group="terminal"
+      onClose={() => undefined}
+    />
+  );
+  const screen = await render(dialog(HOSTS));
+  const field = screen.getByRole("textbox", { name: "Scrollback lines" });
+  await field.fill("20000");
+  await screen.getByRole("button", { name: "Settings scope" }).click();
+  await screen.getByRole("option", { name: "Host: db-1" }).click();
+  await field.fill("25000");
+  await expect.element(screen.getByText(/2 changes not applied/)).toBeVisible();
+  await screen.rerender(dialog(HOSTS.slice(1)));
+  await screen.getByRole("button", { name: "Apply" }).click();
+  await expect.poll(() => value(client, "terminal.scrollback", "h2")).toBe(25000);
+  expect(override.mock.calls).toEqual([["h2", "terminal.scrollback", 25000]]);
+});
+
+it("pins an equal value until Use app value even when App changes elsewhere", async () => {
+  const client = fakeSettings();
+  const id = "terminal.historySuggestions";
+  await client.set(id, false);
+  const screen = await render(
+    <SettingsDialog
+      client={client}
+      hosts={HOSTS}
+      group="terminal"
+      host="h1"
+      onClose={() => undefined}
+    />,
+  );
+  const field = screen.getByRole("switch", { name: "History suggestions" });
+  await expect.element(field).not.toBeChecked();
+  const control = field.element();
+  if (!(control instanceof HTMLElement)) throw new Error("Missing switch");
+  control.focus();
+  expect((await client.list("h1")).find((v) => v.id === id)?.source).not.toBe("host");
+  rowButton("History suggestions", "Pin value").click();
+  await expect.element(screen.getByText("Custom", { exact: true })).toBeVisible();
+  await client.set(id, true);
+  expect(await value(client, id, "h1")).toBe(false);
+  expect(await value(client, id, "h2")).toBe(true);
+  rowButton("History suggestions", "Use app value").click();
+  await expect.element(field).toBeChecked();
+  expect((await client.list("h1")).find((v) => v.id === id)?.source).not.toBe("host");
+});
+
+it("reveals Keepalive from search and routes a host font match to App", async () => {
+  const screen = await render(
+    <SettingsDialog
+      client={fakeSettings()}
+      hosts={HOSTS}
+      host="h1"
+      group="terminal"
+      onClose={() => undefined}
+    />,
+  );
+  const search = screen.getByRole("searchbox", { name: "Search all settings" });
+  await search.fill("Keepalive");
+  await screen.getByRole("button", { name: "Connections & hosts" }).nth(1).click();
+  await expect.element(screen.getByRole("textbox", { name: "Keepalive interval" })).toHaveFocus();
+  await search.fill("font");
+  await screen.getByRole("button", { name: /App .* Font/ }).click();
+  await expect.element(screen.getByRole("button", { name: "Font", exact: true })).toHaveFocus();
+  await expect
+    .element(screen.getByRole("button", { name: "Settings scope" }))
+    .toHaveTextContent("App: This computer and synced devices");
 });

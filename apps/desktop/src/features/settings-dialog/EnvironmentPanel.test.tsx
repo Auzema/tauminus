@@ -36,65 +36,40 @@ function open(host?: string) {
 }
 
 describe("Terminal group environment", () => {
-  it.each(["click", "hover", "focus"] as const)(
-    "updates help opened by %s when a pending check finds different missing agents",
-    async (via) => {
-      const saved = await new FakeInventory().run(null);
-      let finishCheck!: (view: InventoryView) => void;
-      const client: PreflightClient = {
-        get: () => Promise.resolve(saved),
-        run: () =>
-          new Promise((resolve) => {
-            finishCheck = resolve;
-          }),
-        setDefaultShell: () => Promise.reject(new Error("Help changed the shell")),
-      };
-      await render(
-        <>
-          <TooltipLayer />
-          <SettingsDialog
-            client={fakeSettings()}
-            hosts={HOSTS}
-            group="terminal"
-            preflight={client}
-            onClose={() => undefined}
-          />
-        </>,
-      );
-      const check = page.getByRole("button", { name: "Check environment" });
-      const missing = page.getByRole("button", { name: "2 agents not installed" });
-      const tip = page.getByRole("tooltip");
-      const reveal = async () => {
-        if (via === "click") await missing.click();
-        else if (via === "hover") await userEvent.hover(missing);
-        else {
-          await userEvent.keyboard("{Tab}");
-          missing.element().focus();
-        }
-      };
-      await check.click();
-      await reveal();
-      await expect.element(tip).toHaveTextContent("Claude Code, Gemini CLI");
-      finishCheck({
-        ...saved,
-        probes: saved.probes.map((p) => ({
-          ...p,
-          group: p.group === "claude" ? "codex" : p.group === "codex" ? "claude" : p.group,
-        })),
-      });
-      await expect.element(tip).toHaveTextContent("Codex, Gemini CLI");
-      await expect.element(missing).toHaveAccessibleDescription("Codex, Gemini CLI");
-      await userEvent.keyboard("{Escape}");
-      await expect.element(tip).not.toBeInTheDocument();
-      await expect.element(via === "hover" ? check : missing).toHaveFocus();
-      await check.click();
-      await reveal();
-      await expect.element(tip).toHaveTextContent("Codex, Gemini CLI");
-      finishCheck({ ...saved, probes: saved.probes.filter((p) => p.status !== "notFound") });
-      await expect.element(missing).not.toBeInTheDocument();
-      await expect.element(tip).not.toBeInTheDocument();
-    },
-  );
+  it("keeps agent probes in Agents and sessions, away from shell details", async () => {
+    await render(
+      <SettingsDialog
+        client={fakeSettings()}
+        hosts={HOSTS}
+        group="terminal"
+        preflight={new FakeInventory()}
+        onClose={() => undefined}
+      />,
+    );
+    await page.getByRole("button", { name: "Check environment" }).click();
+    const list = page.getByRole("list", { name: "Environment of This computer" });
+    await expect.element(list.getByText("Shells", { exact: true })).toBeVisible();
+    expect(list.element().textContent).not.toMatch(/Codex|OpenCode|agents not installed/);
+  });
+
+  it("explains the connection prerequisite without probing an offline host", async () => {
+    const client = new FakeInventory();
+    await render(
+      <SettingsDialog
+        client={fakeSettings()}
+        hosts={[{ id: "h1", name: "Lab", online: false, ssh: true }]}
+        group="terminal"
+        host="h1"
+        preflight={client}
+        onClose={() => undefined}
+      />,
+    );
+    await expect.element(page.getByRole("button", { name: "Check environment" })).toBeDisabled();
+    await expect
+      .element(page.getByText("Connect to Lab to check the environment.").first())
+      .toBeVisible();
+    expect(client.now).toBe(1_700_000_000_000);
+  });
 
   it("reads help without checking the host or changing the shell", async () => {
     const client = new FakeInventory();
@@ -111,22 +86,20 @@ describe("Terminal group environment", () => {
       </>,
     );
     const tooltip = page.getByRole("tooltip");
-    const checkHelp = page.getByRole("button", { name: "About checking the environment" });
-    await checkHelp.click();
-    await expect
-      .element(tooltip)
-      .toHaveTextContent("No shell found yet. Check the environment first.");
-    await userEvent.keyboard("{Escape}");
-    await expect.element(tooltip).not.toBeInTheDocument();
-    await expect.element(checkHelp).toHaveFocus();
+    await expect.element(page.getByText("Check which shells are available.")).toBeVisible();
+    const shell = page.getByText("Default shell", { exact: true }).element().closest(".tm-set-row");
+    expect(shell?.textContent).not.toContain("This device only");
     expect(client.now).toBe(1_700_000_000_000);
     await page.getByRole("button", { name: "Check environment" }).click();
+    await expect.element(page.getByText("Used for new terminals.")).toBeVisible();
+    expect(shell?.textContent).not.toContain("This device only");
     const before = await client.get(null);
     const section = page.getByRole("button", { name: "About this environment" });
     await section.click();
     await expect.element(tooltip).toHaveTextContent("What the last check found on This computer.");
-    await section.click();
+    await userEvent.keyboard("{Escape}");
     await expect.element(tooltip).not.toBeInTheDocument();
+    await expect.element(section).toHaveFocus();
     await page.getByRole("button", { name: "/bin/bash", exact: true }).click();
     await expect.element(tooltip).toHaveTextContent("/bin/bash");
     expect(await client.get(null)).toEqual(before);
@@ -179,14 +152,11 @@ describe("Terminal group environment", () => {
 
   it("reads the stored inventory without checking, then shows what a check found", async () => {
     await open();
-    await expect.element(page.getByText("Not checked yet.")).toBeVisible();
+    await expect.element(page.getByText("Check which shells are available.")).toBeVisible();
     expect(fakeInventory.now).toBe(1_700_000_000_000);
     await page.getByRole("button", { name: "Check environment" }).click();
     const list = page.getByRole("list", { name: "Environment of This computer" });
     await expect.element(list.getByText("Shells")).toBeVisible();
-    // Each agent shows its version as a chip and its sign-in state as a pill.
-    await expect.element(list.getByText("Signed in", { exact: true })).toBeVisible();
-    await expect.element(list.getByText("Sign-in unknown", { exact: true })).toBeVisible();
     await expect.element(page.getByText(/^Checked /)).toBeVisible();
   });
 
@@ -205,7 +175,7 @@ describe("Terminal group environment", () => {
   it("keeps each host's inventory apart", async () => {
     await fakePreflight().run(null);
     await open("h1");
-    await expect.element(page.getByText("Not checked yet.")).toBeVisible();
+    await expect.element(page.getByText("Check which shells are available.")).toBeVisible();
   });
 
   it("offers no check for a non-SSH host", async () => {
@@ -263,6 +233,7 @@ describe("Terminal group environment", () => {
         onClose={() => undefined}
       />,
     );
+    await page.getByText("Environment", { exact: true }).click();
     // A fact kept from an earlier check names its own time in its tooltip; a fresh one does not.
     await expect.element(page.getByText("zsh", { exact: true })).toBeVisible();
     expect(tip("zsh")).toMatch(/last seen/);
@@ -300,13 +271,13 @@ function slowStatus() {
   return slow;
 }
 
-function withRuntimes(view: InventoryView, installs: InstallClient) {
+async function withRuntimes(view: InventoryView, installs: InstallClient) {
   const client: PreflightClient = {
     get: () => Promise.resolve(view),
     run: () => Promise.resolve(view),
     setDefaultShell: () => Promise.resolve(view),
   };
-  return render(
+  const screen = await render(
     <SettingsDialog
       client={fakeSettings()}
       hosts={HOSTS}
@@ -316,6 +287,8 @@ function withRuntimes(view: InventoryView, installs: InstallClient) {
       onClose={() => undefined}
     />,
   );
+  await screen.getByText("Environment", { exact: true }).click();
+  return screen;
 }
 
 /** An install client whose slot is `phase` and whose pending-check state is `unknownSinceMs`. */
@@ -353,7 +326,7 @@ describe("Terminal group install offer", () => {
     const installs = new FakeInstalls();
     await withRuntimes(runtimesView("notFound", []), installs);
     await expect.element(page.getByRole("button", { name: "Install tmux" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Install Herdr Core" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Show install steps" })).toBeVisible();
     expect(installs.calls).toHaveLength(0);
   });
 
@@ -371,12 +344,12 @@ describe("Terminal group install offer", () => {
     await expect.element(page.getByText("tmux and Herdr")).toBeVisible();
     expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
     // Herdr Core keeps its entry, with the manual way, whatever tmux is.
-    await expect.element(page.getByRole("button", { name: "Install Herdr Core" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Show install steps" })).toBeVisible();
     await found.unmount();
     await withRuntimes(runtimesView("failed", []), new FakeInstalls());
     await expect.element(page.getByText("tmux and Herdr")).toBeVisible();
     expect(page.getByRole("button", { name: "Install tmux" }).elements()).toHaveLength(0);
-    expect(page.getByRole("button", { name: "Install Herdr Core" }).elements()).toHaveLength(0);
+    expect(page.getByRole("button", { name: "Show install steps" }).elements()).toHaveLength(0);
   });
 
   it("reads a click as the only start: the dialog plans, and nothing runs before Install", async () => {
@@ -406,7 +379,7 @@ describe("Terminal group install offer", () => {
       };
       const installs = new FakeInstalls();
       await withRuntimes(runtimesView(status, hasTmux ? [tmux] : []), installs);
-      await page.getByRole("button", { name: "Install Herdr Core" }).click();
+      await page.getByRole("button", { name: "Show install steps" }).click();
       await expect.element(page.getByText(/no package-manager source/)).toBeVisible();
       await expect
         .element(
@@ -431,7 +404,7 @@ describe("Terminal group install offer", () => {
     await page.getByRole("button", { name: "Install tmux", exact: true }).last().click();
     await expect.element(page.getByText(/Step 2 of 2/)).toBeVisible();
     await page.getByRole("button", { name: "Hide" }).click();
-    await page.getByRole("button", { name: "Install Herdr Core" }).click();
+    await page.getByRole("button", { name: "Show install steps" }).click();
     await expect.element(page.getByText("Install Herdr Core on This computer")).toBeVisible();
     await expect.element(page.getByText(/no package-manager source/)).toBeVisible();
     await expect.element(page.getByText(/releases\.herdr\.dev\/core\/install\.sh/)).toBeVisible();

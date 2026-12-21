@@ -1252,9 +1252,9 @@
     width: 38px;
     height: 22px;
     padding: 0;
-    border: 1px solid var(--tm-off);
+    border: 1px solid var(--tm-switch-off);
     border-radius: 999px;
-    background: var(--tm-off);
+    background: var(--tm-switch-off);
     transition:
       background var(--tm-dur-fast) var(--tm-ease),
       border-color var(--tm-dur-fast) var(--tm-ease);
@@ -1270,10 +1270,6 @@
     box-shadow: var(--tm-elev-1);
     transition: transform var(--tm-dur-fast) var(--tm-ease);
   }
-  /* The off track meets 3:1 against the surface through its border. */
-  .tm-switch:not(.tm-on) {
-    border-color: var(--tm-dim);
-  }
   .tm-switch.tm-on {
     background: var(--tm-primary);
     border-color: var(--tm-primary);
@@ -1284,6 +1280,23 @@
   .tm-switch[aria-disabled="true"] {
     cursor: not-allowed;
     opacity: 0.6;
+  }
+  @media (forced-colors: active) {
+    .tm-switch,
+    .tm-switch.tm-on {
+      forced-color-adjust: none;
+      background: Canvas;
+      border-color: ButtonText;
+    }
+    .tm-switch > span {
+      background: ButtonText;
+    }
+    .tm-switch.tm-on {
+      background: Highlight;
+    }
+    .tm-switch.tm-on > span {
+      background: HighlightText;
+    }
   }
   .tm-switch-row,
   .tm-choice {

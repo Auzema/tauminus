@@ -5,7 +5,7 @@
 
 import { type Locator, type Page, expect, test } from "@playwright/test";
 import { bootScenario, TEN_HOSTS } from "./fixtures/index.ts";
-import { dialogs, frame, palette as palettePage } from "./pages/index.ts";
+import { dialogs, frame, settings as settingsPage, palette as palettePage } from "./pages/index.ts";
 import { expectPhoneDialogBounds } from "./phone-controls.ts";
 
 const sidebar = (page: Page) => frame(page).sidebar;
@@ -150,7 +150,7 @@ test("desktop cursors distinguish actions, disabled commands, typing and resize"
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  await expectPointer(page.getByRole("button", { name: "More sidebar actions" }));
+  await expect(page.getByRole("button", { name: "More sidebar actions" })).toHaveCount(0);
   await expectPointer(page.getByRole("treeitem").first());
   await expectPointer(page.getByRole("tab").first());
   await expect(page.getByRole("separator", { name: "Resize sidebar" })).toHaveCSS(
@@ -463,8 +463,7 @@ test("keeps the sidebar's width through a restart, and Reset layout puts it back
   await expect(focusedScreen(page)).toContainText("$");
   await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "264");
   const tabs = await frame(page).tabs.count();
-  await sidebar(page).getByRole("button", { name: "More sidebar actions" }).click();
-  await page.getByRole("menuitem", { name: "Reset layout" }).click();
+  await palettePage(page).runFromHeader("Reset layout");
   await expect(page.getByRole("status").filter({ hasText: "Layout reset" })).toBeVisible();
   await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "232");
   await expect(frame(page).tabs).toHaveCount(tabs);
@@ -472,14 +471,12 @@ test("keeps the sidebar's width through a restart, and Reset layout puts it back
   await expect(frame(page).sidebarEdge).toHaveAttribute("aria-valuenow", "232");
 });
 
-test("keeps the sidebar's footer inside it, and shows the Settings shortcut in its tooltip", async ({
-  page,
-}) => {
+test("keeps the sidebar footer inside it without a default Settings shortcut", async ({ page }) => {
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
   const side = (await sidebar(page).boundingBox())!;
   const settings = sidebar(page).getByRole("button", { name: "Settings" });
-  const names = ["Host tools", "Settings", "Add host", "More sidebar actions"];
+  const names = ["Host tools", "Settings", "Add host"];
   const controls = names.map((name) => sidebar(page).getByRole("button", { name, exact: true }));
   for (const box of await Promise.all(controls.map((control) => control.boundingBox()))) {
     expect(box!.x).toBeGreaterThanOrEqual(side.x);
@@ -487,7 +484,7 @@ test("keeps the sidebar's footer inside it, and shows the Settings shortcut in i
   }
   // Nothing lies over them: a click lands on each control itself.
   await Promise.all(controls.map((control) => control.click({ trial: true })));
-  // The row keeps its label whole; the shortcut shows in its tooltip, as on the rail.
+  // The unbound Settings command has no shortcut hint on the row or in the tooltip.
   await expect(settings.locator(".tm-btn-text")).toHaveText("Settings");
   expect(
     await settings.locator(".tm-btn-text").evaluate((text) => text.scrollWidth <= text.clientWidth),
@@ -495,7 +492,7 @@ test("keeps the sidebar's footer inside it, and shows the Settings shortcut in i
   await expect(settings.locator("kbd")).toBeHidden();
   await settings.hover();
   await expect(page.getByRole("tooltip")).toContainText("Settings");
-  await expect(page.getByRole("tooltip").locator("kbd")).toBeVisible();
+  await expect(page.getByRole("tooltip").locator("kbd")).toHaveCount(0);
 });
 
 test("names hosts as written, whatever their typeface", async ({ page }) => {
@@ -513,25 +510,25 @@ test("names hosts as written, whatever their typeface", async ({ page }) => {
   expect(names).not.toContain("THIS COMPUTER");
 });
 
-/** A pane's frame and how far its terminal is dimmed. */
+/** A pane's frame and terminal opacity. */
 const look = (pane: Locator) =>
   pane.evaluate((element) => ({
     ring: getComputedStyle(element).boxShadow,
     opacity: getComputedStyle(element.querySelector(".terminal-host")!).opacity,
   }));
 
-test("dims the panes without focus once a tab is split, and frames none", async ({ page }) => {
+test("keeps active and inactive terminal text at full opacity in a split", async ({ page }) => {
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
   expect(await look(frame(page).focusedPane)).toEqual({ ring: "none", opacity: "1" });
   await page.locator("body").press("Control+Shift+D");
   await expect(frame(page).panes).toHaveCount(2);
   const other = frame(page).panes.and(page.locator('[data-focused="false"]'));
-  await expect.poll(() => look(other)).toEqual({ ring: "none", opacity: "0.62" });
+  await expect.poll(() => look(other)).toEqual({ ring: "none", opacity: "1" });
   expect(await look(frame(page).focusedPane)).toEqual({ ring: "none", opacity: "1" });
 });
 
-test("dims without a fade when motion is reduced", async ({ page }) => {
+test("avoids fades when motion is reduced", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await expect(focusedScreen(page)).toContainText("$");
@@ -554,7 +551,7 @@ test.describe("on a touch screen", () => {
   test("taps the bottom edge of Maximize above Add host at Small UI size", async ({ page }) => {
     await page.goto("/");
     await expect(focusedScreen(page)).toContainText("$");
-    await page.evaluate(() => document.documentElement.setAttribute("data-ui-size", "small"));
+    await page.evaluate(() => document.documentElement.style.setProperty("--tm-fs-md", "12px"));
     await frame(page).addHostButton.tap();
     const dialog = frame(page).addHostDialog;
     await expect(dialog).toBeVisible();
@@ -595,7 +592,6 @@ test.describe("on a touch screen", () => {
       "Add project on prompt",
       "More actions for prompt",
       "Add host",
-      "More sidebar actions",
       "Dismiss",
     ];
     const boxes = await Promise.all(
@@ -624,7 +620,7 @@ test("switches the theme in Settings, terminal included", async ({ page }) => {
   await expect.poll(terminalBackground).toBe("rgb(18, 18, 18)");
 
   const choose = async (theme: "Light" | "Dark") => {
-    await page.keyboard.press("Control+,");
+    await settingsPage(page).open();
     await page.getByRole("button", { name: "Theme" }).click();
     await page.getByRole("option", { name: theme }).click();
     await page.keyboard.press("Escape");
@@ -793,11 +789,14 @@ test.describe("frame modes", () => {
     await expect(sheet).toBeVisible();
     await page.mouse.move(320, 320);
     const selected = await app.inspectorToggle.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return {
-        color: style.getPropertyValue("--tm-select-text").trim(),
-        background: style.getPropertyValue("--tm-select").trim(),
-      };
+      // Compare computed colors even when the build rewrites OKLCH lightness as a percentage.
+      const sample = document.createElement("span");
+      sample.style.color = "var(--tm-select-text)";
+      sample.style.backgroundColor = "var(--tm-select)";
+      el.append(sample);
+      const { color, backgroundColor } = getComputedStyle(sample);
+      sample.remove();
+      return { color, background: backgroundColor };
     });
     await expect(app.inspectorToggle).toHaveCSS("color", selected.color);
     await expect(app.inspectorToggle).toHaveCSS("background-color", selected.background);

@@ -10,7 +10,8 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::ports::{
-    OutputFileSink, OutputSink, SinkClosed, TerminalEvent, TerminalStream, Terminator,
+    OutputFileSink, OutputSink, SinkClosed, TerminalEvent, TerminalInput, TerminalStream,
+    Terminator,
 };
 use crate::vault::tests::{secret, vault};
 use crate::{SessionConfig, TapKind};
@@ -188,12 +189,19 @@ impl OutputFileStore for MemoryStore {
 
 /// The view: counts what it gets, and never pauses the pump.
 #[derive(Clone, Default)]
-struct View(Arc<AtomicUsize>);
+struct View {
+    bytes: Arc<AtomicUsize>,
+    resized: Arc<tokio::sync::Notify>,
+}
 
 impl OutputSink for View {
     fn send_output(&self, batch: Vec<u8>) -> Result<(), SinkClosed> {
-        self.0.fetch_add(batch.len(), Ordering::Relaxed);
+        self.bytes.fetch_add(batch.len(), Ordering::Relaxed);
         Ok(())
+    }
+
+    fn send_grid(&self, _: TerminalSize) {
+        self.resized.notify_one();
     }
 
     fn send_exit(&self, _: Option<u32>) {}
@@ -263,8 +271,18 @@ async fn harness(timing: Timing) -> Harness {
 impl Harness {
     fn open(&self, meta: SessionMeta) -> (SessionId, mpsc::Sender<TerminalEvent>, View) {
         let (events_tx, events) = mpsc::channel(64);
-        let (input, mut input_rx) = mpsc::channel(64);
-        tokio::spawn(async move { while input_rx.recv().await.is_some() {} });
+        let (input, mut input_rx) = mpsc::channel::<TerminalInput>(64);
+        let writer = events_tx.downgrade();
+        tokio::spawn(async move {
+            while let Some(input) = input_rx.recv().await {
+                if let Some((TerminalInput::Resize(size), _delivery)) = input.at_writer() {
+                    let Some(events) = writer.upgrade() else {
+                        break;
+                    };
+                    events.send(TerminalEvent::Resized(size)).await.unwrap();
+                }
+            }
+        });
         let view = View::default();
         let id = self.sessions.attach(
             self.sessions.reserve().unwrap(),
@@ -277,6 +295,14 @@ impl Harness {
             meta,
         );
         (id, events_tx, view)
+    }
+
+    // Wait for the pump to apply the writer's resize before the next output or watch.
+    async fn resize(&self, id: SessionId, size: TerminalSize, view: &View) {
+        self.sessions.resize(id, size).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), view.resized.notified())
+            .await
+            .unwrap();
     }
 
     async fn watched(&self) -> (SessionId, mpsc::Sender<TerminalEvent>, View) {
@@ -394,7 +420,7 @@ async fn a_command_output_is_kept_from_its_c_to_its_d_and_claimed_once() {
 #[tokio::test]
 async fn a_command_and_its_end_in_one_batch_and_a_resize_are_kept() {
     let h = harness(quick()).await;
-    let (id, events, _) = h.watched().await;
+    let (id, events, view) = h.watched().await;
     let mut all = command("echo hi");
     all.extend_from_slice(b"hi\r\n");
     all.extend_from_slice(&done(3));
@@ -410,7 +436,7 @@ async fn a_command_and_its_end_in_one_batch_and_a_resize_are_kept() {
     send(&events, b"one").await;
     wait_for(|| h.store.ids().len() == 2).await;
     let wide = TerminalSize::new(150, 40).unwrap();
-    h.sessions.resize(id, wide).await.unwrap();
+    h.resize(id, wide, &view).await;
     send(&events, b"two").await;
     send(&events, &done(0)).await;
     wait_for(|| h.finished(id) == 2).await;
@@ -614,9 +640,9 @@ async fn stopping_deletes_the_running_and_unclaimed_and_keeps_the_numbers() {
 #[tokio::test]
 async fn watching_again_never_undoes_a_resize() {
     let h = harness(quick()).await;
-    let (id, events, _) = h.watched().await;
+    let (id, events, view) = h.watched().await;
     let wide = TerminalSize::new(150, 40).unwrap();
-    h.sessions.resize(id, wide).await.unwrap();
+    h.resize(id, wide, &view).await;
     // A later watch, as after a setting changed, says an older size.
     assert_eq!(
         h.outputs.watch(id, size(), keep()).await.unwrap(),
@@ -634,13 +660,13 @@ async fn watching_again_never_undoes_a_resize() {
 #[tokio::test]
 async fn a_size_the_pane_already_has_is_not_recorded() {
     let h = harness(quick()).await;
-    let (id, events, _) = h.watched().await;
+    let (id, events, view) = h.watched().await;
     let wide = TerminalSize::new(150, 40).unwrap();
     send(&events, &command("ls")).await;
     // The command's file is open before the pane is resized.
     wait_for(|| h.store.ids().len() == 1).await;
     for to in [size(), wide, wide] {
-        h.sessions.resize(id, to).await.unwrap();
+        h.resize(id, to, &view).await;
     }
     send(&events, &done(0)).await;
     wait_for(|| h.finished(id) == 1).await;
@@ -848,7 +874,7 @@ async fn a_writer_that_blocks_never_stalls_the_pump() {
     send(&events, &done(0)).await;
     let expected = command("cat big").len() + 5 + total + done(0).len();
     // The view got all of it while the writer was held.
-    wait_for(|| view.0.load(Ordering::Relaxed) == expected).await;
+    wait_for(|| view.bytes.load(Ordering::Relaxed) == expected).await;
     wait_for(|| h.finished(id) == 1).await;
     let output = h.outputs.claim(id, 1, Some(0)).unwrap();
     assert!(output.cut);

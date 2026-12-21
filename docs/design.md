@@ -53,9 +53,10 @@ See [layout rules](#layout-rules) for clipping and spacing.
 Use the token name in CSS and the corresponding utility in JSX. For
 example, `bg-surface-1` reads `--tm-rail` and `shadow-lg` reads `--tm-shadow-lg`.
 
-`data-ui-size` (`small`, `large`), `data-density` (`compact`, `comfortable`) and
-`data-motion="reduced"` on the root element rewrite the font sizes, the
-control heights and the transition durations. Dialogs, drawers, fields and
+Interface font sizes follow `--tm-fs-md` on the root element (13 px by default).
+Application zoom scales the main webview once, including terminals.
+`data-density` (`compact`, `comfortable`) and `data-motion="reduced"` on the
+root change control heights and transition durations. Dialogs, drawers, fields and
 buttons take their durations from `--tm-dur` and `--tm-dur-fast`, so the
 attribute reaches all of them. Without them the defaults in
 `tokens.css` apply.

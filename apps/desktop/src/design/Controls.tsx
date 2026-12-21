@@ -18,6 +18,7 @@ interface SwitchProps {
   onChange: (checked: boolean) => void;
   /** Visible text beside the switch. Without it, pass aria-label. */
   label?: ReactNode;
+  "aria-describedby"?: string;
   "aria-label"?: string;
   disabled?: boolean;
   /** Why the switch cannot change. It stays focusable and shows this in its tooltip. */
@@ -31,6 +32,7 @@ export function Switch({
   checked,
   onChange,
   label,
+  "aria-describedby": description,
   "aria-label": ariaLabel,
   disabled = false,
   reason,
@@ -47,7 +49,7 @@ export function Switch({
       aria-checked={checked}
       aria-label={ariaLabel}
       aria-labelledby={label && !ariaLabel ? labelId : undefined}
-      aria-describedby={disabled && reason ? reasonId : undefined}
+      aria-describedby={describedBy(description, disabled && reason ? reasonId : undefined)}
       aria-disabled={disabled || undefined}
       data-reason={disabled ? reason : undefined}
       className={cx("tm-switch", checked && "tm-on", !label && className)}

@@ -5287,7 +5287,7 @@ mod agent {
             .start(StartRequest {
                 host: host.clone(),
                 cli: AgentCli::Codex,
-                mode: AgentMode::Supervised,
+                mode: AgentMode::Required,
                 args: Vec::new(),
                 project: Some(id.clone()),
                 folder: Some("/srv/web".into()),

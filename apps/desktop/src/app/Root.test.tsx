@@ -20,6 +20,7 @@ import type { SessionClient, TerminalSession } from "@/ipc/index.ts";
 import type { LayoutClient } from "@/ipc/layout.ts";
 
 import { Root } from "./Root.tsx";
+import { loadKeymap } from "@/features/keymap/editing.ts";
 import { Workbench } from "@/app/workbench.ts";
 
 const bar = () => page.getByRole("contentinfo", { name: "Status bar" });
@@ -66,6 +67,33 @@ function shell(
 }
 
 describe("Root", () => {
+  it("sends a remapped edge key through xterm once and keeps modal input out", async () => {
+    const app = shell();
+    app.workspace.newTab(HOME_TERMINAL);
+    const { keymap, problems } = loadKeymap(
+      JSON.stringify({ other: { "pane.focusLeft": ["f7"] } }),
+      "other",
+    );
+    expect(problems).toEqual([]);
+    app.setState({ ...app.getState(), keymap });
+    await render(<Root shell={app} />);
+    const pane = app.activeController()!;
+    await vi.waitFor(() => expect(pane.status.kind).toBe("running"));
+    const writes: string[] = [];
+    const listener = pane.terminal.onData((data) => writes.push(data));
+    try {
+      pane.focus();
+      await userEvent.keyboard("{F7}");
+      expect(writes).toEqual(["\x1b[18~"]);
+      app.setPaletteOpen(true);
+      await expect.element(page.getByRole("combobox", { name: "Search commands" })).toHaveFocus();
+      await userEvent.keyboard("test{F7}");
+      expect(writes).toEqual(["\x1b[18~"]);
+    } finally {
+      listener.dispose();
+    }
+  });
+
   it("reopens phone navigation in the saved language and preserves user-supplied titles", async () => {
     const tabTitle = "Settings";
     const storage = sessionStorage;
@@ -553,11 +581,7 @@ describe("Root", () => {
         <Root shell={app} />
       </div>,
     );
-    await userEvent.click(view.getByRole("button", { name: "More sidebar actions" }));
-    // The menu opens over the window, outside the rendered root.
-    const reset = page.getByRole("menuitem", { name: "Reset layout" });
-    await expect.element(reset).toHaveAccessibleDescription("sizes only");
-    await userEvent.click(reset);
+    app.commands.run("layout.reset");
     await expect
       .element(view.getByRole("status").filter({ hasText: "Layout reset" }))
       .toHaveTextContent("Layout reset.");

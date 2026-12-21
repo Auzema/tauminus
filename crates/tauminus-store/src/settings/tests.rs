@@ -58,7 +58,7 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
         agents.geminiArgs agents.customArgs agents.customExecutable agents.sleepAfter
         notify.input notify.completed notify.failed notify.interrupted notify.transfer
         notify.connection notify.install notify.sound notify.os notify.quiet notify.mute
-        appearance.theme appearance.language appearance.uiFont appearance.uiSize appearance.density
+        appearance.theme appearance.language appearance.zoom appearance.uiFont appearance.uiSize appearance.density
         appearance.motion appearance.avatars workspace.onLaunch workspace.railLabels
         workspace.agentsRegion workspace.closeButton workspace.minimizeButton input.keymap
         files.hidden files.open files.preview files.wrap files.tabSize files.confirmDuplicate
@@ -66,7 +66,7 @@ async fn plaintext_settings_shape_has_only_reviewed_fields() {
         history.enabled history.retentionDays history.keepFullOutput history.fullOutputDays
         history.fullOutputMiB layout.sidebarOpen start.hintShown
         updates.auto updates.lastCheck vault.idleMinutes
-        terminal.font terminal.size terminal.lineHeight terminal.ligatures terminal.scheme
+        terminal.font terminal.size terminal.weight terminal.boldWeight terminal.spacing terminal.scrollSpeed terminal.lineHeight terminal.ligatures terminal.scheme
         terminal.cursor terminal.cursorBlink terminal.scrollback terminal.copyOnSelect
         terminal.paste terminal.clipboard terminal.bell terminal.historySuggestions
         terminal.shellIntegration connections.autoReconnect connections.timeout
@@ -340,12 +340,28 @@ async fn the_book_runs_over_both_real_stores_and_survives_a_restart() {
     };
     let first = {
         let book = open().await;
+        book.write(
+            &Scope::App,
+            "terminal.font",
+            Value::Text("Iosevka Term".into()),
+        )
+        .await
+        .unwrap();
         book.import_legacy(&entries).await.unwrap()
     };
     assert_eq!(first.delete.len(), 3);
+    assert!(
+        !std::fs::read_to_string(dir.path())
+            .unwrap()
+            .contains("Iosevka Term")
+    );
     // Restart: the keys were never deleted, so the same entries come again.
     let book = open().await;
     assert_eq!(book.import_legacy(&entries).await.unwrap(), first);
+    assert_eq!(
+        book.get("terminal.font", None).unwrap().0,
+        Value::Text("Iosevka Term".into())
+    );
     let theme = book.get("appearance.theme", None).unwrap().0;
     assert_eq!(theme, Value::Text("dark".into()));
     let side = book.get("layout.sidebarOpen", None).unwrap().0;

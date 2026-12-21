@@ -69,6 +69,7 @@ export type PreviewImportKind = "csv" | "mobaXterm" | "putty";
 /** Saved hosts. Every change returns the whole list. */
 export interface HostsClient {
   list(): Promise<HostsView>;
+  connectionPreview?(id: string): Promise<[string, string]>;
   saveHost(host: HostInput): Promise<HostsView>;
   editForward(id: string, edit: ForwardEditSpec): Promise<HostsView>;
   setHighlightSets(id: string, expected: string[], sets: string[]): Promise<HostsView>;
@@ -151,6 +152,7 @@ async function unwrap<T>(result: Result<T>): Promise<T> {
 
 export const tauriHosts: HostsClient = {
   list: () => unwrap(commands.hostsList()),
+  connectionPreview: (id) => unwrap(commands.hostConnectionPreview(id)),
   saveHost: (host) => unwrap(commands.hostSave(host)),
   editForward: (id, edit) => unwrap(commands.hostEditForward(id, edit)),
   setHighlightSets: (id, expected, sets) =>

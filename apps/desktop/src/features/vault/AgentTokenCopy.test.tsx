@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { ToastProvider } from "@/design/Toast.tsx";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import { SessionCommandError } from "@/ipc/sessions.ts";
 import type { AgentTokenReviewView } from "@/ipc/vault.ts";
@@ -22,13 +23,15 @@ async function rig(host: string | null) {
   await vault.saveIdentity({ name: "Synced key", password: "sk-other", sync: true });
   const unlock = vi.fn<() => void>();
   const screen = await render(
-    <AgentTokenCopy
-      client={vault}
-      host={host}
-      identities={await vault.identities()}
-      unlocked
-      unlock={unlock}
-    />,
+    <ToastProvider>
+      <AgentTokenCopy
+        client={vault}
+        host={host}
+        identities={await vault.identities()}
+        unlocked
+        unlock={unlock}
+      />
+    </ToastProvider>,
   );
   return { vault, record, unlock, screen };
 }
@@ -60,7 +63,9 @@ describe("AgentTokenCopy", () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(copy).not.toHaveBeenCalled();
     expect(vault.copiedTokens()).toEqual([]);
-    await expect.element(page.getByText("Copy cancelled. Nothing was written.")).toBeVisible();
+    await expect
+      .element(page.getByText("Copy cancelled. Nothing was written."))
+      .not.toBeInTheDocument();
     // The cancelled review cannot be copied later.
     const reviewId = cancel.mock.calls[0]![0];
     await expect(vault.copyAgentToken(reviewId, "build", "codex")).rejects.toThrow(
@@ -95,7 +100,9 @@ describe("AgentTokenCopy", () => {
     const dialog = await review();
     await dialog.getByRole("button", { name: "Copy token" }).click();
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    await expect.element(page.getByText("Copy cancelled. Nothing was written.")).toBeVisible();
+    await expect
+      .element(page.getByText("Copy cancelled. Nothing was written."))
+      .not.toBeInTheDocument();
     expect(vault.copiedTokens()).toEqual([]);
   });
 

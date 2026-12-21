@@ -590,28 +590,28 @@ describe("the look of a split", () => {
   it("draws no line and dims nothing while the tab holds one pane", async () => {
     const { app } = await opened();
     const [only] = paneIds(tab(app).root);
-    expect(section(only!).classList.contains("pane-dim")).toBe(false);
     expect(getComputedStyle(container()).borderTopWidth).toBe("0px");
     // The one pane is a card of its own.
     expect(getComputedStyle(section(only!)).borderTopLeftRadius).toBe("10px");
     expect(document.querySelector('[role="separator"]')).toBeNull();
   });
 
-  it("dims the panes without focus to 62% and frames none, the focused one included", async () => {
+  it("marks only the active split and keeps all terminal text at full opacity", async () => {
     const { app } = await opened();
     await split(app, "row");
     const [left, right] = paneIds(tab(app).root);
     expect(tab(app).focused).toBe(right);
-    await expect.poll(() => section(left!).classList.contains("pane-dim")).toBe(true);
-    expect(section(right!).classList.contains("pane-dim")).toBe(false);
+    await expect.poll(() => section(left!).getAttribute("data-focused")).toBe("false");
+    await expect.poll(() => section(right!).getAttribute("data-focused")).toBe("true");
     await expect
       .poll(() => getComputedStyle(section(left!).querySelector(".terminal-host")!).opacity)
-      .toBe("0.62");
+      .toBe("1");
     expect(getComputedStyle(section(right!).querySelector(".terminal-host")!).opacity).toBe("1");
     for (const id of [left!, right!]) {
       const style = getComputedStyle(section(id));
       expect(style.boxShadow).toBe("none");
       expect(style.borderTopWidth).toBe("0px");
+      expect(getComputedStyle(section(id), "::before").borderTopWidth).toBe("0px");
       expect(style.outlineStyle).toBe("none");
     }
     // The shared perimeter clips the outside, with smaller radii facing the gap.
@@ -626,10 +626,9 @@ describe("the look of a split", () => {
       section(right!).getBoundingClientRect().left - section(left!).getBoundingClientRect().right;
     expect(gap).toBeCloseTo(4, 0);
 
-    // Focus moves the dim.
     app.workspace.focusPane(left!);
-    await expect.poll(() => section(right!).classList.contains("pane-dim")).toBe(true);
-    expect(section(left!).classList.contains("pane-dim")).toBe(false);
+    await expect.poll(() => section(right!).getAttribute("data-focused")).toBe("false");
+    await expect.poll(() => section(left!).getAttribute("data-focused")).toBe("true");
   });
 
   it("puts no frame and no bar on a production pane", async () => {
@@ -1018,7 +1017,6 @@ describe("maximise and restore", () => {
     expect(section(left).hasAttribute("inert")).toBe(true);
     expect(getComputedStyle(section(left)).visibility).toBe("hidden");
     expect(section(right).hasAttribute("inert")).toBe(false);
-    expect(section(right).classList.contains("pane-dim")).toBe(false);
     // The shown pane's session takes the larger grid, the hidden one's nothing.
     await expect.poll(() => gridOf(app, right).cols).toBeGreaterThan(small.cols);
     await expect.poll(() => sessionSize(app, sessions.sizes, right)).toEqual(gridOf(app, right));
@@ -1050,14 +1048,13 @@ describe("maximise and restore", () => {
   });
 
   it("restores the panes when focus moves to a pane it hides", async () => {
-    const { app, left, right } = await maximisedSplit();
+    const { app, left } = await maximisedSplit();
     app.tabs.toggleMaximize();
     expect(app.commands.run("pane.focusLeft")).not.toBe(false);
     expect(app.getState().maximized).toBeUndefined();
     expect(tab(app).focused).toBe(left);
     await expect.poll(() => section(left).hasAttribute("inert")).toBe(false);
     await expect.poll(() => section(left).contains(document.activeElement)).toBe(true);
-    expect(section(right).classList.contains("pane-dim")).toBe(true);
   });
 
   it("restores the panes for a split, which shows the new pane", async () => {

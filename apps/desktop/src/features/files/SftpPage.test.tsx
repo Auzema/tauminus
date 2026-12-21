@@ -466,7 +466,10 @@ it("cancels Replace all during verification without reading the next file or cop
   expect(copy).not.toHaveBeenCalled();
   await dialog.getByRole("button", { name: "Cancel" }).click();
   release.resolve();
-  await expect.element(page.getByText("Transfer cancelled. No files were copied.")).toBeVisible();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect
+    .element(page.getByText("Transfer cancelled. No files were copied."))
+    .not.toBeInTheDocument();
   await Promise.all(lookup.mock.results.map((call) => call.value));
   expect(lookup.mock.calls.filter((call) => call[3])).toHaveLength(1);
   expect(copy).not.toHaveBeenCalled();

@@ -95,6 +95,11 @@ describe("Switch", () => {
       height: 18,
     });
     await expect.element(sw).toHaveAttribute("aria-checked", "false");
+    const track = getComputedStyle(sw.element());
+    expect(track.borderTopColor).toBe(track.backgroundColor);
+    expect(getComputedStyle(sw.element().querySelector("span")!).backgroundColor).not.toBe(
+      track.backgroundColor,
+    );
     html(sw.element()).focus();
     await userEvent.keyboard("{ }");
     await expect.element(sw).toHaveAttribute("aria-checked", "true");

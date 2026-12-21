@@ -194,8 +194,8 @@ export function runtimeOptions(facts: PreflightFacts, canInstall: boolean): Runt
     },
     {
       value: "herdr-core",
-      label: "Install Herdr Core",
-      detail: "Agent-aware sessions. Tauminus shows how to install it when it cannot.",
+      label: "Show install steps",
+      detail: "Install Herdr Core manually for agent-aware sessions.",
       survives: HERDR_TERMINAL,
       unavailable: herdr ? `${described(herdr)} is installed` : noInstall,
     },
@@ -223,7 +223,13 @@ export function firstShell(facts: PreflightFacts, chosen: string | null): string
  * The shell to store as the host's default, or `undefined` when new
  * terminals already start it: its chosen default, else its login shell.
  */
-export function shellToSave(inventory: InventoryView, shell: string): string | undefined {
+export function shellToSave(
+  inventory: InventoryView,
+  shell: string,
+  launch: "tmux" | "plain" = "plain",
+): string | undefined {
+  // A tmux server may use a different default even when SSH starts the chosen login shell.
+  if (launch === "tmux" && inventory.defaultShell !== shell) return shell;
   const now = firstShell(readPreflight(inventory), inventory.defaultShell);
   return shell === now ? undefined : shell;
 }

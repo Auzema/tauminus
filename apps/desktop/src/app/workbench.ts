@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { composing } from "@/design/focus.ts";
 import {
   agentKeyId,
   agentsClient,
@@ -220,6 +221,7 @@ export class Workbench {
         this.windowLifecycle.syncWindowBehaviors();
       },
       (text) => this.#takeKeymap(text),
+      (error) => this.hosts.notify(`Could not apply application zoom: ${String(error)}`),
     );
     let hostsSeen: HostsView | undefined;
     const refreshHostSystems = () => {
@@ -447,6 +449,7 @@ export class Workbench {
 
   /** Runs the action bound to a key event. Returns true when it handled the key. */
   handleKey(event: KeyboardEvent): boolean {
+    if (composing(event)) return false;
     const action = this.keymap.match(event);
     if (!action || this.commands.passesKey(action, event.target)) {
       return false;

@@ -191,11 +191,7 @@ export function useEnvironmentSteps({
     setFailure(undefined);
     const checked = readPreflight(view);
     const launch = terminalRuntime(checked, choice, verified);
-    // A tmux server may use a different default even when SSH starts the chosen login shell.
-    const toSave =
-      launch === "tmux" && view.defaultShell !== shellPath
-        ? shellPath
-        : shellToSave(view, shellPath);
+    const toSave = shellToSave(view, shellPath, launch);
     if (toSave !== undefined && preflight) {
       setBusy(`Saving the default shell of ${host.label}…`);
       try {
@@ -516,7 +512,7 @@ export function useEnvironmentSteps({
               setInstalling(intent);
             }}
           >
-            {failure ? "Retry install" : choice?.label}
+            {failure && runtime !== "herdr-core" ? "Retry install" : choice?.label}
           </Button>
         ) : (
           <Button
@@ -531,7 +527,13 @@ export function useEnvironmentSteps({
                 void finish(inventory, chosenShell, runtime, installed);
             }}
           >
-            Continue
+            {preflight &&
+            chosenShell !== undefined &&
+            runtime &&
+            shellToSave(inventory, chosenShell, terminalRuntime(facts, runtime, installed)) !==
+              undefined
+              ? "Save and review"
+              : "Review"}
           </Button>
         )}
       </>

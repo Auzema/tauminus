@@ -161,6 +161,31 @@ impl Preflight {
         self.still_current(host, binding).await.is_ok()
     }
 
+    /// Recheck only the selected local CLI before an elevated launch. Never
+    /// overwrite the displayed inventory with a partial scan.
+    pub async fn local_agent_probe(
+        &self,
+        cli: tauminus_domain::agent_launch::AgentCli,
+    ) -> Option<HostInventory> {
+        let group = cli.command()?;
+        let mut inventory = HostInventory::default();
+        let family = if cfg!(windows) {
+            OsFamily::Windows
+        } else {
+            OsFamily::Posix
+        };
+        probe_inventory(
+            &HostRef::Local,
+            family,
+            0,
+            &*self.exec,
+            &mut inventory,
+            &[group],
+        )
+        .await;
+        Some(inventory)
+    }
+
     /// Caller supplies the transport's known family, never a shell name guessed from PATH.
     pub async fn preflight_run(
         &self,
@@ -223,7 +248,15 @@ impl Preflight {
             inventory = HostInventory::default();
         }
         inventory.host_binding = binding;
-        probe_inventory(host, family, checked_ms, exec, &mut inventory).await;
+        probe_inventory(
+            host,
+            family,
+            checked_ms,
+            exec,
+            &mut inventory,
+            &scripts::GROUPS,
+        )
+        .await;
         // A failed shell check keeps the preference and last known data. A successful
         // check that proves it absent clears the preference for the next terminal.
         if let Some(chosen) = inventory.default_shell.as_deref()
@@ -592,8 +625,9 @@ async fn probe_inventory(
     checked_ms: i64,
     exec: &dyn HostExec,
     inventory: &mut HostInventory,
+    groups: &[&str],
 ) {
-    for group in scripts::GROUPS {
+    for &group in groups {
         // The verified login shell of the last check goes to the probe as an argument, so the
         // probe can say whether it still exists.
         let cached = (group == "shells")

@@ -1,0 +1,61 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+.tm-terminal-sample {
+  margin: 0;
+  overflow: auto;
+  background: var(--terminal-background);
+  padding: var(--tm-space-3);
+  border-radius: var(--tm-field-radius);
+}
+
+.tm-set-env > .tm-set-row > .tm-set-text > .tm-set-meta,
+.tm-set-env > .tm-set-fold > .tm-set-meta {
+  margin-inline-start: 0;
+}
+
+.tm-terminal-fold > summary {
+  padding-inline: var(--tm-space-1);
+  font-size: var(--tm-fs-md);
+}
+
+.tm-terminal-fold > .tm-set-rows {
+  margin-block: var(--tm-space-1) var(--tm-space-3);
+}
+
+.tm-terminal-cursor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--tm-space-4);
+}
+
+.tm-terminal-primary .tm-set-row {
+  flex-direction: row;
+  align-items: center;
+  padding-block: var(--tm-space-2);
+  gap: var(--tm-space-2);
+}
+
+.tm-terminal-primary .tm-set-ctl {
+  min-width: 0;
+  width: auto;
+  max-width: 72%;
+}
+
+.tm-terminal-primary .tm-set-desc,
+.tm-terminal-primary .tm-set-meta:not(:has(.tm-set-warn)) {
+  display: none;
+}
+
+/* The inert xterm never gains focus, so its own focused blink cannot run. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .tm-terminal-sample [data-blink="true"] .xterm-cursor {
+    animation: tm-sample-blink 1.2s steps(2, jump-none) 3;
+  }
+}
+
+@keyframes tm-sample-blink {
+  to {
+    opacity: 0;
+  }
+}

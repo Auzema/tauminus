@@ -456,6 +456,24 @@ export function fakeHosts(storage?: Storage): HostsClient & { ids(): readonly st
     test: fakeHostTest,
     // As the backend resolves it; the fake vault is not read, so the
     // identity's name and user are left to the identities the view has.
+    connectionPreview: async (hostId) => {
+      const host = hosts.find((h) => h.id === hostId);
+      if (!host) throw new Error("Host unavailable");
+      let settings = host.settings;
+      let group = groups.find((g) => g.id === host.group);
+      while (group) {
+        settings = inheritSettings(settings, group.settings);
+        const parent = group.parent;
+        group = groups.find((g) => g.id === parent);
+      }
+      const via =
+        settings.route && settings.route.kind !== "direct"
+          ? "Custom route"
+          : settings.jumps != null || settings.route != null
+            ? settings.jumps?.map((hop) => hop.split("@").at(-1)).join(" → ") || "Direct"
+            : "Unknown";
+      return [via, settings.identity ? "Saved identity" : "Unknown"];
+    },
     login: async (input) => {
       const own = input.settings?.identity ?? null;
       const group = input.group ?? null;

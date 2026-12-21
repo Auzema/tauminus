@@ -3,14 +3,18 @@
 
 import type { ITerminalOptions } from "@xterm/xterm";
 
-import { type SettingView, settingFromSpec } from "@/ipc/index.ts";
+import { type SettingView, settingFromSpec, typographyStep } from "@/ipc/index.ts";
 
 /** What the Terminal settings say about one terminal, resolved for its host. */
 export interface TerminalConfig {
   /** A family from the setting's list; the stack adds the fallbacks. */
   font: string;
   size: number;
+  weight: number;
+  boldWeight: number;
   lineHeight: number;
+  spacing: number;
+  scrollSpeed: number;
   ligatures: boolean;
   scheme: "follow" | "contrast";
   cursor: "block" | "bar" | "underline";
@@ -30,7 +34,11 @@ export interface TerminalConfig {
 export const DEFAULT_TERMINAL_CONFIG: TerminalConfig = {
   font: "JetBrains Mono",
   size: 13,
+  weight: 400,
+  boldWeight: 700,
   lineHeight: 1,
+  spacing: 0,
+  scrollSpeed: 1,
   ligatures: false,
   scheme: "follow",
   cursor: "block",
@@ -52,7 +60,11 @@ export const DEFAULT_TERMINAL_CONFIG: TerminalConfig = {
 export const TERMINAL_READS = [
   "terminal.font",
   "terminal.size",
+  "terminal.weight",
+  "terminal.boldWeight",
   "terminal.lineHeight",
+  "terminal.spacing",
+  "terminal.scrollSpeed",
   "terminal.ligatures",
   "terminal.scheme",
   "terminal.cursor",
@@ -70,8 +82,16 @@ export const TERMINAL_READS = [
 export const SIZE_RANGE = { min: 10, max: 20 } as const;
 const SCROLLBACK_RANGE = { min: 1_000, max: 100_000 } as const;
 
-const FONTS = ["JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas"] as const;
-const LINE_HEIGHTS = ["1.0", "1.2", "1.4", "1.6", "1.75", "2.0"] as const;
+export function validFont(family: unknown): family is string {
+  return (
+    typeof family === "string" &&
+    family.trim() === family &&
+    /^[\p{Alphabetic}\p{N} ._+()-]+$/u.test(family) &&
+    new TextEncoder().encode(family).length <= 128
+  );
+}
+
+export const FONTS = ["JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas"] as const;
 
 function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
   return allowed.find((a) => a === value) ?? fallback;
@@ -97,11 +117,22 @@ export function readTerminalConfig(views: readonly SettingView[]): TerminalConfi
     const view = views.find((v) => v.id === id);
     return view ? settingFromSpec(view.value) : undefined;
   };
+  const metric = (id: string, min: number, max: number, fallback: number) => {
+    const n = value(id);
+    return typeof n === "number" && n >= min && n <= max && n % (typographyStep(id) ?? 1) === 0
+      ? n
+      : fallback;
+  };
+  const font = value("terminal.font");
   const d = DEFAULT_TERMINAL_CONFIG;
   return {
-    font: pick(value("terminal.font"), FONTS, d.font),
+    font: validFont(font) ? font : d.font,
     size: whole(value("terminal.size"), SIZE_RANGE.min, SIZE_RANGE.max, d.size),
-    lineHeight: Number(pick(value("terminal.lineHeight"), LINE_HEIGHTS, "1.0")),
+    weight: metric("terminal.weight", 100, 900, d.weight),
+    boldWeight: metric("terminal.boldWeight", 100, 900, d.boldWeight),
+    lineHeight: metric("terminal.lineHeight", 100, 200, d.lineHeight * 100) / 100,
+    spacing: metric("terminal.spacing", 0, 6, d.spacing),
+    scrollSpeed: metric("terminal.scrollSpeed", 25, 300, d.scrollSpeed * 100) / 100,
     ligatures: flag(value("terminal.ligatures"), d.ligatures),
     scheme: pick(value("terminal.scheme"), ["follow", "contrast"], d.scheme),
     cursor: pick(value("terminal.cursor"), ["block", "bar", "underline"], d.cursor),
@@ -150,7 +181,11 @@ export function startOptions(config: TerminalConfig): ITerminalOptions {
     cursorStyle: config.cursor,
     fontFamily: fontStack(config.font),
     fontSize: config.size,
+    fontWeight: config.weight,
+    fontWeightBold: config.boldWeight,
     lineHeight: config.lineHeight,
+    letterSpacing: config.spacing,
+    scrollSensitivity: config.scrollSpeed,
     scrollback: config.scrollback,
     minimumContrastRatio: config.scheme === "contrast" ? 7 : 1,
   };
@@ -197,6 +232,19 @@ export function planConfig(prev: TerminalConfig, next: TerminalConfig): ConfigPl
     options.fontSize = next.size;
     refit = true;
   }
+  if (prev.weight !== next.weight) {
+    options.fontWeight = next.weight;
+    refit = true;
+  }
+  if (prev.boldWeight !== next.boldWeight) {
+    options.fontWeightBold = next.boldWeight;
+    refit = true;
+  }
+  if (prev.spacing !== next.spacing) {
+    options.letterSpacing = next.spacing;
+    refit = true;
+  }
+  if (prev.scrollSpeed !== next.scrollSpeed) options.scrollSensitivity = next.scrollSpeed;
   if (prev.lineHeight !== next.lineHeight) {
     options.lineHeight = next.lineHeight;
     refit = true;

@@ -414,8 +414,10 @@ mod tests {
         restored.feed(screen.contents.as_str());
         assert_eq!(restored.screen().line(0).unwrap().text(), "abcde!");
         assert_eq!(restored.cursor().position(), Some((6, 0)));
-        history
-            .output("z\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}".as_bytes());
+        let marks = "\u{301}".repeat(avt::MAX_COMBINING_MARKS);
+        history.output(format!("z{marks}").as_bytes());
+        assert!(history.can_recover());
+        history.output(format!("z{marks}\u{301}").as_bytes());
         assert!(
             !history.can_recover(),
             "the bounded glyph cannot represent this cluster"

@@ -79,7 +79,7 @@ async function setupShell({
 }
 
 describe("SessionInfoDialog", () => {
-  it("describes the requested Codex policy only for a session with known launch settings", async () => {
+  it("reports Unknown after rediscovery without launch metadata", async () => {
     const { shell, saved } = await setupShell();
     const request = {
       cli: "codex",
@@ -98,21 +98,14 @@ describe("SessionInfoDialog", () => {
       terminal.attach(surface);
       await render(<SessionInfoDialog shell={shell} tab={tab} />);
       const mode = page.getByRole("group", { name: "Agent mode" });
-      const requested = "Tauminus requested supervised mode at launch.";
-      await expect.element(mode.getByText(/Use \/status in this Codex session/u)).toBeVisible();
-      await expect
-        .element(mode)
-        .toHaveAccessibleDescription(
-          requested + " Use /status in this Codex session to check its permissions.",
-        );
+      await expect.element(mode.getByText("Normal", { exact: true })).toBeVisible();
       const spec = terminal.spec;
       if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing launch key");
       fakeAgents.detach(spec.key);
-      await expect.element(mode).toHaveAccessibleDescription(requested);
+      await expect.element(mode.getByText("Normal", { exact: true })).toBeVisible();
       fakeAgents.remove(spec.key);
       fakeAgents.restore(spec.key, "codex");
-      await expect.element(mode.getByText("Launch mode unknown for this session.")).toBeVisible();
-      await expect.element(mode).not.toHaveAccessibleDescription(/requested supervised mode/u);
+      await expect.element(mode.getByText("Unknown", { exact: true })).toBeVisible();
     } finally {
       surface.remove();
     }
@@ -168,17 +161,7 @@ describe("SessionInfoDialog", () => {
       terminal.attach(surface);
       await render(<SessionInfoDialog shell={shell} tab={tab} />);
       const mode = page.getByRole("group", { name: "Agent mode" });
-      const supervised = mode.getByRole("radio", { name: "Supervised", exact: true });
-      const full = mode.getByRole("radio", { name: "Full access", exact: true });
-      await expect.element(supervised).toBeChecked();
-      await expect
-        .element(supervised)
-        .toHaveAccessibleDescription("Actions the agent holds for approval wait for you.");
-      await expect.element(full).toBeDisabled();
-      await expect
-        .element(full)
-        .toHaveAccessibleDescription("Full access is available only for agents on this computer.");
-
+      await expect.element(mode.getByText("Normal", { exact: true })).toBeVisible();
       const spec = terminal.spec;
       if (spec.kind !== "plain-agent" || !spec.key) throw new Error("missing launch key");
 
@@ -189,34 +172,15 @@ describe("SessionInfoDialog", () => {
         address: "web.test",
         tags: ["prod"],
       });
-      await expect.element(supervised).toBeChecked();
-      await expect
-        .element(full)
-        .toHaveAccessibleDescription("Full access is available only for agents on this computer.");
-      await expect.element(mode.getByRole("alert")).not.toBeInTheDocument();
-
-      fakeAgents.report(spec.key, { launchMode: "fullAccess" });
-      await expect.element(full).toBeChecked();
-
+      await expect.element(mode.getByText("Normal", { exact: true })).toBeVisible();
+      await expect.element(mode.getByRole("radio")).not.toBeInTheDocument();
       fakeAgents.detach(spec.key);
-      await expect
-        .element(mode.getByText("The mode is locked while the session is detached."))
-        .toBeVisible();
-      await expect.element(supervised).toBeDisabled();
-      await expect.element(full).toBeDisabled();
-
+      await expect.element(mode.getByText("Normal", { exact: true })).toBeVisible();
       fakeAgents.remove(spec.key);
       fakeAgents.restore(spec.key, "codex");
-      await expect.element(mode.getByText("Launch mode unknown for this session.")).toBeVisible();
-      await expect.element(supervised).not.toBeChecked();
-      await expect.element(full).not.toBeChecked();
-      // A retry that reaches the original launch can confirm its mode later.
-      fakeAgents.report(spec.key, { launchMode: "supervised", attached: true });
-      await expect.element(supervised).toBeChecked();
-      expect(mode.getByText("Launch mode unknown for this session.").elements()).toHaveLength(0);
-      expect(
-        mode.getByText("The mode is locked while the session is detached.").elements(),
-      ).toHaveLength(0);
+      await expect.element(mode.getByText("Unknown", { exact: true })).toBeVisible();
+      fakeAgents.report(spec.key, { launchMode: "normal", attached: true });
+      await expect.element(mode.getByText("Normal", { exact: true })).toBeVisible();
     } finally {
       surface.remove();
     }
@@ -298,11 +262,11 @@ describe("SessionInfoDialog", () => {
     const rowKey = { ...key, hostId: saved.id };
     await shell.hosts.saveHost({ id: saved.id, label: "web", address: "web.test", tags: ["prod"] });
     fakeAgents.restore(rowKey, "codex", pane + 1);
-    fakeAgents.report(rowKey, { launchMode: "supervised", attached: true });
+    fakeAgents.report(rowKey, { launchMode: "normal", attached: true });
     const mode = dialog.getByRole("group", { name: "Agent mode" });
     expect(mode.elements()).toHaveLength(0);
     fakeAgents.report(rowKey, { pane });
-    await expect.element(mode.getByRole("radio", { name: "Supervised" })).toBeChecked();
+    await expect.element(mode.getByText("Normal", { exact: true })).toBeVisible();
     await expect.element(mode.getByRole("alert")).not.toBeInTheDocument();
     fakeAgents.report(rowKey, { pane: null });
     await expect.element(mode).not.toBeInTheDocument();

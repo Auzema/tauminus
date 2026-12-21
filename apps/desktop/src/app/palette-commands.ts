@@ -91,7 +91,11 @@ export function paletteCommands(
       })
     : [];
   return [
-    ...shell.commands.list().filter(({ id }) => id !== "palette.open"),
+    ...shell.commands
+      .list()
+      .filter(
+        ({ id }) => !["palette.open", "hosts.importMobaXterm", "hosts.importPutty"].includes(id),
+      ),
     ...(worktrees
       ? [
           {

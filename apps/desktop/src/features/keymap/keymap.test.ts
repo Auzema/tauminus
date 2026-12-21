@@ -26,6 +26,31 @@ const event = (
   metaKey: mods.meta ?? false,
 });
 
+describe("application bindings", () => {
+  it("keeps Cmd+comma on macOS and allows an explicit Ctrl+comma elsewhere", () => {
+    const comma = event("Comma", ",", { ctrl: true });
+    expect(buildKeymap("other").keymap.match(comma)).toBeUndefined();
+    expect(buildKeymap("other", { "app.settings": ["ctrl+comma"] }).keymap.match(comma)).toBe(
+      "app.settings",
+    );
+    expect(buildKeymap("mac").keymap.match(event("Comma", ",", { meta: true }))).toBe(
+      "app.settings",
+    );
+  });
+
+  it("uses shifted plus for zoom only if the base binding still zooms and Shift is free", () => {
+    const plus = event("Equal", "+", { ctrl: true, shift: true });
+    expect(buildKeymap("other").keymap.match(plus)).toBe("terminal.zoomIn");
+    expect(buildKeymap("mac").keymap.match(event("Equal", "+", { meta: true, shift: true }))).toBe(
+      "terminal.zoomIn",
+    );
+    expect(buildKeymap("other", { "terminal.zoomIn": [] }).keymap.match(plus)).toBeUndefined();
+    expect(buildKeymap("other", { "app.settings": ["ctrl+shift+equal"] }).keymap.match(plus)).toBe(
+      "app.settings",
+    );
+  });
+});
+
 describe("parseChord", () => {
   it.each([
     ["Ctrl+Shift+T", "ctrl+shift+t"],

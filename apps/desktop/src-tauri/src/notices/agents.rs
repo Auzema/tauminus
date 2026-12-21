@@ -355,6 +355,17 @@ pub(crate) fn activate_session<R: Runtime>(app: &AppHandle<R>, key: AgentKeyView
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use tauminus_domain::settings::Scope;
+
+    pub(crate) fn enable_os_notices(app: &tauri::App<tauri::test::MockRuntime>) {
+        let settings = app.state::<Settings>();
+        tauri::async_runtime::block_on(settings.book().unwrap().write(
+            &Scope::App,
+            "notify.os",
+            Value::Bool(true),
+        ))
+        .unwrap();
+    }
 
     #[test]
     fn a_delayed_notice_cannot_consume_a_replacement_questions_delivery() {
@@ -366,6 +377,7 @@ pub(crate) mod tests {
         use tauminus_domain::{RuntimeId, RuntimeInstance, SessionId};
 
         let (app, _scratch) = crate::ipc_tests::app("agent-notice-question-revision");
+        enable_os_notices(&app);
         let agents = app.state::<AgentsState>();
         let key = SessionKey::new(
             HostRef::Local,
@@ -487,10 +499,10 @@ pub(crate) mod tests {
         use std::sync::{Arc, mpsc};
         use std::time::Duration;
         use tauminus_domain::agent_launch::LaunchToken;
-        use tauminus_domain::settings::Scope;
         use tauminus_domain::{RuntimeId, RuntimeInstance};
 
         let (app, _scratch) = crate::ipc_tests::app("quiet-agent-mark");
+        enable_os_notices(&app);
         let sessions = &app.state::<AgentsState>().sessions;
         let shown = Arc::new(Mutex::new(Vec::new()));
         let (marks_tx, marks) = mpsc::channel();

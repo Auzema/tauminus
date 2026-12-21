@@ -137,3 +137,13 @@ back.
   the mode is stored per device and never synced, approval flags are
   passed at every spawn, and the sections "What never syncs", "What agents
   never get" and "No input without the user's say" apply unchanged.
+
+## Amendment for #1038 (supersedes previous launch defaults)
+
+Interactive processes use Normal (the CLI policy) or a device-local
+YOLO grant for explicitly selected, verified CLI installations. A native
+review is required on enable, re-enable and expansion. Legacy defaults are
+retired and cannot confer rights. Only new interactive launches qualify.
+Saved hosts, workers, unattended starts and automation cannot inherit YOLO.
+Keep mandatory adapter safeguards for these paths and refuse unenforceable
+runs. No new enforcement of tool calls is claimed here. #814 remains open.

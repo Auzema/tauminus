@@ -45,7 +45,7 @@ test("records a pane from what it shows, then plays it back, searches, and bookm
   test.setTimeout(90_000);
   await createVault(page);
   await run(page, "echo before recording");
-  await palette(page, "Record this pane, or stop recording it");
+  await palette(page, "Start recording");
   await expect(page.getByTestId("recording-status")).toBeVisible();
   await run(page, "echo during recording");
   await run(page, "sudo test");
@@ -54,7 +54,7 @@ test("records a pane from what it shows, then plays it back, searches, and bookm
   await page.keyboard.press("Enter");
   await expect(screen(page)).toContainText("sudo: ok");
   await run(page, "echo the needle");
-  await palette(page, "Record this pane, or stop recording it");
+  await palette(page, "Stop recording");
   await expect(page.getByTestId("recording-status")).toHaveCount(0);
 
   await palette(page, "Recordings: play back recorded sessions");
@@ -91,7 +91,7 @@ test("records a pane from what it shows, then plays it back, searches, and bookm
 
 test("a recording the backend stops loses its badge", async ({ page }) => {
   await createVault(page);
-  await palette(page, "Record this pane, or stop recording it");
+  await palette(page, "Start recording");
   await expect(page.getByTestId("recording-status")).toBeVisible();
   await page.evaluate(() => {
     const cut: unknown = Reflect.get(globalThis, "__tauminusCutRecordings");
@@ -181,7 +181,7 @@ test("shows the recording badge beside the broadcast one", async ({ page }) => {
     await page.keyboard.press("Enter");
   };
   await command("Broadcast input to every pane in this tab");
-  await command("Record this pane, or stop recording it");
+  await command("Start recording");
   const rec = await pane.getByTestId("recording-status").boundingBox();
   const broadcast = await pane.getByTestId("broadcast-badge").boundingBox();
   if (!rec || !broadcast) throw new Error("a badge is missing");
@@ -212,14 +212,14 @@ test("records terminal output while a history decoration is visible and accepts 
   const panes = frame(page).panes;
   await expect(panes).toHaveCount(2);
   await run(page, "integrate");
-  await palette(page, "Record this pane, or stop recording it");
+  await palette(page, "Start recording");
   await expect(page.getByTestId("recording-status")).toBeVisible();
   await palette(page, "Broadcast input to every pane in this tab");
   await page.keyboard.type("echo sug");
   await expect(panes.nth(1).locator(".terminal-history-suggestion")).toHaveText("gestion-needle");
   await expect(panes.nth(0).locator(".terminal-history-suggestion")).toHaveCount(0);
   await expect(panes.nth(1).locator(".xterm-rows")).not.toContainText("suggestion-needle");
-  await palette(page, "Record this pane, or stop recording it");
+  await palette(page, "Stop recording");
   await expect(page.getByTestId("recording-status")).toHaveCount(0);
   await page.keyboard.press("End");
   await expect(panes.nth(1).locator(".xterm-rows")).toContainText("echo suggestion-needle");

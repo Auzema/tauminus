@@ -113,7 +113,7 @@ test("says nothing at start without a new version, and opens Settings when asked
 
   const dialog = page.getByRole("dialog", { name: "Settings" });
   const section = dialog.getByRole("region", { name: "Application update" });
-  await expect(section).toContainText("Up to date.");
+  await expect(section).toContainText("· Up to date");
   await expect(section).toContainText("Tauminus 1.4.0");
   await dialog.getByRole("button", { name: "Close" }).click();
 
@@ -152,7 +152,7 @@ test("shows Offline and Failed as distinct states with Retry", async ({ page }) 
 
   await page.evaluate(() => window.localStorage.removeItem("e2e.tauminus.update"));
   await section.getByRole("button", { name: "Retry" }).click();
-  await expect(section).toContainText("Up to date.");
+  await expect(section).toContainText("· Up to date");
 });
 
 test("updates the selected host through Settings and leaves the app update pending", async ({
@@ -163,10 +163,9 @@ test("updates the selected host through Settings and leaves the app update pendi
   await page.getByTestId("update-status-mark").click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   const deps = settings.getByRole("region", { name: "Host dependencies" });
-  await deps.getByRole("button", { name: "Dependency host" }).click();
-  await page.getByRole("option", { name: "This computer", exact: true }).click();
+  await expect(deps.getByRole("button", { name: "Dependency host" })).toHaveCount(0);
   const runtime = deps.getByRole("region", { name: "tmux", exact: true });
-  await expect(runtime.getByRole("status")).toHaveText("Not checked");
+  await expect(deps.getByText("Not checked")).toBeVisible();
   await deps.getByRole("button", { name: "Check dependencies" }).click();
   await runtime.getByRole("button", { name: "Update", exact: true }).click();
   const review = page.getByRole("dialog", { name: "Update tmux on This computer" });

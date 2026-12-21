@@ -257,45 +257,62 @@ describe("SettingsHub terminal settings per host", () => {
   });
 });
 
-describe("SettingsHub.zoomTerminal", () => {
-  it("steps the App font size within its range and resets it, telling open terminals", async () => {
+describe("SettingsHub.zoomApplication", () => {
+  it("scales only the app and clamps quick steps, including after restart", async () => {
     const settings = fakeSettings();
     await settings.set("terminal.size", 19);
-    const hub = hubOver(settings);
+    await settings.set("appearance.zoom", 190);
+    const factors: number[] = [];
+    const hub = hubOver({
+      ...settings,
+      setZoom: async (factor) => {
+        factors.push(factor);
+      },
+    });
     await hub.load();
     const { heard } = watch(hub, null);
-    await hub.zoomTerminal(1);
-    await hub.zoomTerminal(1);
-    expect(heard.map((config) => config.size)).toEqual([20]);
-    await hub.zoomTerminal(-1);
-    await hub.zoomTerminal(0);
-    const defaults = await fakeSettings().list();
-    const size = defaults.find((view) => view.id === "terminal.size")?.value.int;
-    expect(heard.map((config) => config.size)).toEqual([20, 19, size]);
+    await Promise.all([hub.zoomApplication(1), hub.zoomApplication(1)]);
+    await hub.zoomApplication(-1);
+    await hub.zoomApplication(0);
+    await expect.poll(() => factors).toEqual([1.9, 2, 1.9, 1]);
+    expect(heard).toEqual([]);
+    expect((await settings.list()).find((v) => v.id === "terminal.size")?.value.int).toBe(19);
   });
 
-  it("builds quick steps on each other before the first write lands", async () => {
+  it("reports a webview refusal and retries without CSS double scaling", async () => {
     const settings = fakeSettings();
-    await settings.set("terminal.size", 12);
+    const root = document.createElement("div");
+    const failed = vi.fn<(error: unknown) => void>();
+    const setZoom = vi
+      .fn<(factor: number) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValue(undefined);
+    const hub = new SettingsHub({ ...settings, setZoom }, root, () => {}, undefined, failed);
+    await hub.load();
+    await expect.poll(() => failed.mock.calls.length).toBe(1);
+    hub.take(await settings.list());
+    await expect.poll(() => setZoom.mock.calls.length).toBe(2);
+    expect(root.style.zoom).toBe("");
+  });
+
+  it("serializes repeated keys and stops at 50 percent", async () => {
+    const settings = fakeSettings();
+    await settings.set("appearance.zoom", 70);
     const hub = hubOver(settings);
     await hub.load();
-    await Promise.all([hub.zoomTerminal(1), hub.zoomTerminal(1), hub.zoomTerminal(1)]);
-    const views = await settings.list();
-    expect(views.find((view) => view.id === "terminal.size")?.value.int).toBe(15);
+    await Promise.all([hub.zoomApplication(-1), hub.zoomApplication(-1), hub.zoomApplication(-1)]);
+    expect((await settings.list()).find((v) => v.id === "appearance.zoom")?.value.int).toBe(50);
   });
 });
 
 it("keeps a reset pressed right after a step, and reports a refused write", async () => {
   const settings = fakeSettings();
-  await settings.set("terminal.size", 15);
   const hub = hubOver(settings);
   await hub.load();
-  await Promise.all([hub.zoomTerminal(1), hub.zoomTerminal(0)]);
-  const views = await settings.list();
-  const size = views.find((view) => view.id === "terminal.size");
-  expect(size?.source).toBe("default");
+  await Promise.all([hub.zoomApplication(1), hub.zoomApplication(0)]);
+  expect((await settings.list()).find((v) => v.id === "appearance.zoom")?.source).toBe("default");
   const refused = hubOver({ ...settings, set: () => Promise.reject(new Error("busy")) });
   await refused.load();
-  await expect(refused.zoomTerminal(1)).rejects.toThrow("busy");
-  await expect(refused.zoomTerminal(0)).resolves.toBeUndefined();
+  await expect(refused.zoomApplication(1)).rejects.toThrow("busy");
+  await expect(refused.zoomApplication(0)).resolves.toBeUndefined();
 });

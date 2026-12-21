@@ -3119,3 +3119,28 @@ fn listing_tampered_diff_notes_reports_corruption() {
         );
     }
 }
+
+#[test]
+fn retiring_legacy_modes_preserves_arguments_and_local_selection() {
+    let dir = Dir::new("agent-mode-upgrade");
+    let state = open(&dir);
+    for id in [
+        "agents.mode.local",
+        "agents.mode.host.lab",
+        "agents.arguments",
+        "agents.yolo.local.v1",
+    ] {
+        futures_block(state.store.put_setting(id.into(), "full-access".into())).unwrap();
+    }
+    drop(state);
+    let state = open(&dir);
+    for id in ["agents.mode.local", "agents.mode.host.lab"] {
+        assert_eq!(futures_block(state.store.setting(id.into())).unwrap(), None);
+    }
+    for id in ["agents.arguments", "agents.yolo.local.v1"] {
+        assert_eq!(
+            futures_block(state.store.setting(id.into())).unwrap(),
+            Some("full-access".into())
+        );
+    }
+}

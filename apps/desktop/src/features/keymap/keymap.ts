@@ -8,7 +8,7 @@
  * shell rarely needs: Ctrl+Shift on Linux and Windows (as most Linux and
  * Windows terminals do) and Cmd on macOS. Plain Ctrl+K stays with the shell,
  * where it kills to the end of the line. The default table, with the reasons
- * for Ctrl+S, Ctrl+Shift+D and E, and Ctrl+comma, is in ADR 0040.
+ * for Ctrl+S and Ctrl+Shift+D and E, is in ADR 0040.
  *
  * A chord is normalized to one string ("ctrl+shift+t"), so lookup is a single
  * `Map` access: O(1) per keystroke. Letters follow the printed key on Latin
@@ -196,7 +196,7 @@ const OTHER: Bindings = {
   "terminal.zoomIn": ["ctrl+equal"],
   "terminal.zoomOut": ["ctrl+minus"],
   "terminal.zoomReset": ["ctrl+0"],
-  "app.settings": ["ctrl+comma"],
+  "app.settings": [],
   // Quick connect (ADR 0040): Add host opens with it focused.
   "hosts.add": ["ctrl+shift+o"],
   "hosts.toggle": ["ctrl+shift+h"],
@@ -485,7 +485,14 @@ export function buildKeymap(
     keymap: {
       match: (event) => {
         const chord = chordOf(event);
-        return chord ? byChord.get(chord) : undefined;
+        if (!chord) return undefined;
+        const exact = byChord.get(chord);
+        // US keyboards need Shift for +. An explicit shifted chord takes priority.
+        if (!exact && event.key === "+" && event.shiftKey) {
+          const base = chord.replace("shift+", "");
+          if (byChord.get(base) === "terminal.zoomIn") return "terminal.zoomIn";
+        }
+        return exact;
       },
       chords: (action) => byAction.get(action) ?? [],
       owner: (chord) => byChord.get(chord),

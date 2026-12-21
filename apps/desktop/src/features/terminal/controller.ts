@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { type PaneAttention, ACTIVITY_RANK } from "./activity.ts";
+import { composing } from "@/design/focus.ts";
 import { agentKeyId, type AgentKeyView } from "@/ipc/agents.ts";
 import type { ConversationSpec } from "@/ipc/workspaces.ts";
 import { MAX_PATH_BYTES } from "@/ipc/projects.ts";
@@ -4135,6 +4136,7 @@ export class TerminalController {
       (event) =>
         !(
           event.type === "keydown" &&
+          !composing(event) &&
           (this.#completionKey(event) || this.#ghostKey(event) || handle(event))
         ),
     );

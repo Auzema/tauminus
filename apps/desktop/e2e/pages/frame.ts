@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { PalettePage } from "./palette.ts";
 import { type Locator, type Page, expect } from "@playwright/test";
 
 /** The layout mode the frame reports in `data-frame-mode`. */
@@ -180,13 +181,12 @@ export class FramePage {
   async connectHost(name: string): Promise<void> {
     await this.hostAction(name, "Connect");
   }
-  /** Runs an entry of the sidebar's More menu: Vault, Sync, New group. */
-  async sidebarAction(action: string): Promise<void> {
-    await this.sidebar.getByRole("button", { name: "More sidebar actions" }).click();
-    await this.page
-      .getByRole("menu", { name: "Sidebar actions" })
-      .getByRole("menuitem", { name: action, exact: true })
-      .click();
+  async sidebarAction(action: "New group" | "Vault"): Promise<void> {
+    if (action === "Vault") return new PalettePage(this.page).runFromHeader("Open the vault");
+    await this.sidebar.getByRole("button", { name: "Host tools", exact: true }).click();
+    const tools = this.page.getByRole("dialog", { name: "Host tools" });
+    await tools.getByRole("button", { name: "Hosts", exact: true }).click();
+    await tools.getByRole("button", { name: action }).click();
   }
   /** The sidebar as an icon rail: docked in its place, and always in a narrow window. */
   get rail(): Locator {

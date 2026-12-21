@@ -270,9 +270,11 @@ export class HostActions {
     }
   }
 
-  /** Opens Settings on the Terminal group, scoped to a saved host; App for This computer. */
+  /** Opens Connections for a saved host and Terminal for this computer. */
   openHostSettings(hostId: string | null): void {
-    this.#app.settings.open({ group: "terminal", ...(hostId === null ? {} : { host: hostId }) });
+    this.#app.settings.open(
+      hostId === null ? { group: "terminal" } : { group: "connections", host: hostId },
+    );
   }
 
   /** On phones the wizard returns to Hosts. Desktop keeps its current layout. */

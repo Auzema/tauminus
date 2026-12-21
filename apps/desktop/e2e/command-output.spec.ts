@@ -91,7 +91,7 @@ test("the history opens a kept output, and Settings deletes all of it", async ({
   await history(page).getByRole("button", { name: "Close" }).click();
 
   const form = settings(page);
-  await form.openWithShortcut();
+  await form.open();
   await form.group("History & recordings");
   await expect(OutputViewerPage.usage(form.dialog)).toBeVisible();
   await OutputViewerPage.deleteAll(form.dialog);
@@ -107,7 +107,7 @@ test("the history opens a kept output, and Settings deletes all of it", async ({
 test("with keeping off, a new session's commands keep no full output", async ({ page }) => {
   const blocks = commandBlocks(page);
   const form = settings(page);
-  await form.openWithShortcut();
+  await form.open();
   await form.group("History & recordings");
   const toggle = form.dialog.getByRole("switch", { name: "Keep full command output" });
   await toggle.click();

@@ -152,18 +152,7 @@ export function KeysPage({
           ) : !status.exists ? (
             <SetUp store={store} onDone={() => shell.hostActions.vaultUnlocked()} />
           ) : !status.unlocked ? (
-            <Unlock
-              store={store}
-              keychain={
-                status.keychain.kind !== "on" ||
-                (status.keychain.presence && status.presence.unavailable !== null)
-                  ? undefined
-                  : status.keychain.presence
-                    ? "Unlock with " + status.presence.name
-                    : "Unlock with the system keychain"
-              }
-              onDone={() => shell.hostActions.vaultUnlocked()}
-            />
+            <Unlock store={store} onDone={() => shell.hostActions.vaultUnlocked()} />
           ) : (
             <Unlocked
               compact={compact}
@@ -249,16 +238,15 @@ function SetUp({ store, onDone }: { store: VaultStore; onDone: (() => void) | un
   );
 }
 
-function Unlock({
-  store,
-  keychain,
-  onDone,
-}: {
-  store: VaultStore;
-  /** The keychain button's label, when the keychain unlocks the vault. */
-  keychain: string | undefined;
-  onDone: (() => void) | undefined;
-}) {
+export function Unlock({ store, onDone }: { store: VaultStore; onDone?: () => void }) {
+  const { status } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const keychain =
+    status?.keychain.kind !== "on" ||
+    (status.keychain.presence && status.presence.unavailable !== null)
+      ? undefined
+      : status.keychain.presence
+        ? "Unlock with " + status.presence.name
+        : "Unlock with the system keychain";
   const errorId = useId();
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | undefined>();

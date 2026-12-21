@@ -188,25 +188,22 @@ async function restored({
   };
 }
 
-const RESCAN = "Settings > Agents & sessions > Agent CLIs > Rescan";
-const ADVICE = /Some Codex builds cannot start in supervised mode on Windows\..*Rescan/u;
-const REFUSAL = "Tauminus could not verify supervised approvals for this Codex build on Windows.";
+const ADVICE = /supervised mode/u;
 const PRIVATE_DETAIL = "private diagnostic from the CLI";
 
 function refuseOnce(open: Awaited<ReturnType<typeof restored>>["open"]) {
   const requests: unknown[] = [];
   open.mockImplementationOnce(async (spec) => {
     if (spec.kind === "plain-agent") requests.push(spec.takeRequest?.());
-    throw new SessionCommandError({ code: "unsupported_codex_approval", message: PRIVATE_DETAIL });
+    throw new SessionCommandError({ code: "agent_policy_rejected", message: PRIVATE_DETAIL });
   });
   return requests;
 }
 
 async function expectCodexRefusal(view: Awaited<ReturnType<typeof restored>>["view"]) {
   const alert = view.getByRole("alert");
-  await expect.element(alert.getByText("Codex did not start")).toBeVisible();
-  await expect.element(alert.getByText(REFUSAL, { exact: false })).toBeVisible();
-  await expect.element(alert.getByText(RESCAN, { exact: false })).toBeVisible();
+  await expect.element(alert.getByText("Agent did not start")).toBeVisible();
+
   expect(view.getByText(/Could not start the shell/u).query()).toBeNull();
   expect(view.getByText(PRIVATE_DETAIL, { exact: false }).query()).toBeNull();
   return alert;
@@ -239,9 +236,9 @@ async function expectFreshCodexRetry(
     const menu = await openMenu(page);
     const codex = menu.getByRole("menuitem", { name: "Codex", exact: true });
     await expect.element(menu.getByText(folder, { exact: true })).toBeVisible();
-    await expect.element(menu).toHaveAccessibleDescription(ADVICE);
-    await expect.element(codex).toHaveAccessibleDescription(ADVICE);
-    await expect.element(menu.getByText(RESCAN, { exact: false })).toBeVisible();
+    await expect.element(menu).not.toHaveAccessibleDescription(ADVICE);
+    await expect.element(codex).not.toHaveAccessibleDescription(ADVICE);
+
     expect(preview).not.toHaveBeenCalled();
     expect(fakeAgents.starts).toEqual([]);
     return codex;
@@ -253,7 +250,7 @@ async function expectFreshCodexRetry(
   const alert = await expectCodexRefusal(view);
   const guidance = task
     ? /Task worktrees.*Choose agent/u
-    : /Check the project and working folder, then choose Codex again/u;
+    : /Check the project and working folder, then choose the agent again/u;
   await expect.element(alert.getByText(guidance)).toBeVisible();
   expect(terminal().spec).toMatchObject({ project: project.id, folder });
   expect(requests).toEqual([request]);
@@ -322,12 +319,12 @@ it("keeps the saved project, folder and thread through refusal and explicit rest
   expect(store.saved?.tabs[0]?.tree).toMatchObject({ launch: { reason: "plainAgentExited" } });
   const saves = store.saves;
   const requests = refuseOnce(open);
-  await expect.element(resume).toHaveAccessibleDescription(ADVICE);
-  await expect.element(view.getByText(ID)).toBeVisible();
+  await expect.element(resume).not.toHaveAccessibleDescription(ADVICE);
+
   expect(opened()).toEqual(["unavailable"]);
   await resume.click();
   const alert = await expectCodexRefusal(view);
-  await expect.element(alert.getByText(ID)).toBeVisible();
+  await expect.element(alert.getByText(/Resume conversation/u)).toBeVisible();
   expect(requests).toEqual([
     {
       hostId: null,
@@ -374,8 +371,8 @@ it("keeps the saved project, folder and thread through refusal and explicit rest
   });
   expect(terminal().lostConversation).toEqual({ cli: "codex", hostId: null, id: ID });
   const action = restoredView.getByRole("button", { name: "Resume conversation" });
-  await expect.element(action).toHaveAccessibleDescription(ADVICE);
-  await expect.element(restoredView.getByText(ID)).toBeVisible();
+  await expect.element(action).not.toHaveAccessibleDescription(ADVICE);
+
   expect(opened()).toEqual(["unavailable", "plain-agent", "unavailable"]);
   expect(fakeAgents.starts).toEqual([]);
   await action.click();
@@ -393,7 +390,7 @@ it("leaves an ordinary refusal with similar text on the existing shell path", as
   open.mockRejectedValueOnce(new SessionCommandError({ code: "launch_failed", message }));
   await resume.click();
   await vi.waitFor(() => expect(screenText()).toContain(message));
-  expect(view.getByText(REFUSAL, { exact: false }).query()).toBeNull();
+  expect(view.getByText("Agent did not start").query()).toBeNull();
   expect(opened()).toEqual(["unavailable", "plain-agent", "local"]);
 });
 
@@ -404,7 +401,7 @@ it("does not display arbitrary saved text as a thread ID", async () => {
     cli: "codex",
     id: PRIVATE_DETAIL,
   });
-  await expect.element(resume).toHaveAccessibleDescription(ADVICE);
+  await expect.element(resume).not.toHaveAccessibleDescription(ADVICE);
   expect(view.getByText(PRIVATE_DETAIL, { exact: false }).query()).toBeNull();
   expect(opened()).toEqual(["unavailable"]);
   expect(fakeAgents.starts).toEqual([]);

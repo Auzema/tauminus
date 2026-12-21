@@ -143,16 +143,12 @@ pub struct AuthorizedWorktree {
 
 /// Resolves the worker's effective [`AgentMode`], ensuring it never exceeds `parent_mode`.
 pub const fn resolve_worker_mode(
-    parent_mode: AgentMode,
+    _parent_mode: AgentMode,
     requested_mode: Option<AgentMode>,
 ) -> Result<AgentMode, OrchestrationError> {
-    match (parent_mode, requested_mode) {
-        (AgentMode::Supervised, Some(AgentMode::FullAccess)) => {
-            Err(OrchestrationError::ModeExceedsParent)
-        }
-        (AgentMode::Supervised, Some(AgentMode::Supervised) | None) => Ok(AgentMode::Supervised),
-        (AgentMode::FullAccess, Some(mode)) => Ok(mode),
-        (AgentMode::FullAccess, None) => Ok(AgentMode::FullAccess),
+    match requested_mode {
+        Some(AgentMode::Yolo | AgentMode::Normal) => Err(OrchestrationError::ModeExceedsParent),
+        Some(AgentMode::Required) | None => Ok(AgentMode::Required),
     }
 }
 

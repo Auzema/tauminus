@@ -18,7 +18,7 @@ test.beforeEach(async ({ page }) => {
 test("sets up sync and reviews another device's host in Security, vault & sync", async ({
   page,
 }) => {
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Security, vault & sync");
   // With no vault yet, the Vault card's Create vault is the one way in.
   await expect(sync(page).getByRole("button", { name: "Open the vault" })).toHaveCount(0);
@@ -28,7 +28,7 @@ test("sets up sync and reviews another device's host in Security, vault & sync",
   await vault(page).getByRole("button", { name: "Create vault" }).click();
   await vault(page).getByRole("button", { name: "Close" }).click();
 
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Security, vault & sync");
   await sync(page).getByRole("button", { name: "Choose…" }).click();
   await sync(page).getByRole("checkbox", { name: "Individually shared credentials" }).check();

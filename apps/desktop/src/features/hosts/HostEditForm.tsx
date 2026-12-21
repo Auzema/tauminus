@@ -521,7 +521,11 @@ export function HostForm({
             )}
           </div>
         </div>
-        <Field label="Tags" tip="Comma-separated, as prod, web" {...check.error("tags")}>
+        <Field
+          label="Host tags"
+          tip="Comma-separated. The prod tag marks a production host. Change its display label in Host settings."
+          {...check.error("tags")}
+        >
           <input
             value={tags}
             onChange={(e) => {

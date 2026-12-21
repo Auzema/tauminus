@@ -22,7 +22,7 @@ const BASE: Appearance = {
   language: "en",
   theme: "system",
   uiFont: "Geist",
-  uiSize: "default",
+  uiSize: 13,
   density: "default",
   motion: "system",
 };
@@ -30,7 +30,8 @@ const token = (name: string) => getComputedStyle(root).getPropertyValue(name).tr
 
 afterEach(() => {
   root.classList.remove("light", "dark");
-  for (const a of ["data-ui-size", "data-density", "data-motion"]) root.removeAttribute(a);
+  root.style.removeProperty("--tm-fs-md");
+  for (const a of ["data-density", "data-motion"]) root.removeAttribute(a);
   root.style.removeProperty("--tm-font-ui");
   root.style.removeProperty("--font-sans");
 });
@@ -55,15 +56,10 @@ describe("applyAppearance", () => {
   });
 
   it("interface size changes the font tokens", () => {
-    const md = (size: Appearance["uiSize"]) => {
-      applyAppearance(root, { ...BASE, uiSize: size }, false);
-      return token("--tm-fs-md");
-    };
-    expect([md("small"), md("large")]).toEqual(["12px", "14px"]);
-    expect(root.getAttribute("data-ui-size")).toBe("large");
-    applyAppearance(root, BASE, false);
-    expect(root.hasAttribute("data-ui-size")).toBe(false);
-    expect(token("--tm-fs-md")).not.toBe("14px");
+    for (const uiSize of [11, 14, 18, 13]) {
+      applyAppearance(root, { ...BASE, uiSize }, false);
+      expect(token("--tm-fs-md")).toBe(`${uiSize}px`);
+    }
   });
 
   it("density changes the control height", () => {
@@ -128,9 +124,8 @@ describe("the dialog and the root element", () => {
     await screen.getByRole("button", { name: "Density" }).click();
     await screen.getByRole("option", { name: "Compact" }).click();
     await expect.poll(() => root.getAttribute("data-density")).toBe("compact");
-    await screen.getByRole("button", { name: "Interface text size" }).click();
-    await screen.getByRole("option", { name: "Large" }).click();
-    await expect.poll(() => root.getAttribute("data-ui-size")).toBe("large");
+    await screen.getByRole("button", { name: "Increase Interface font size" }).click();
+    await expect.poll(() => root.style.getPropertyValue("--tm-fs-md")).toBe("14px");
     await screen.getByRole("button", { name: "Reduce motion" }).click();
     await screen.getByRole("option", { name: "Reduce" }).click();
     await expect.poll(() => root.getAttribute("data-motion")).toBe("reduced");

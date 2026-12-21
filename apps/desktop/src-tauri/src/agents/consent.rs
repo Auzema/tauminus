@@ -11,11 +11,11 @@ use tauminus_domain::agent_launch::AgentMode;
 use tauminus_domain::{HostRef, OrchestrationError, ProjectId};
 use tauri::Manager as _;
 
-use super::{AgentsState, resolved_host_mode};
+use super::AgentsState;
 use crate::ipc::{CommandError, ErrorCode};
 
 pub(crate) enum AgentConsentPrompt {
-    FullAccess(String),
+    Yolo(String),
     Orchestration(String),
 }
 
@@ -39,13 +39,9 @@ impl<R: tauri::Runtime> AgentConsent for DialogAgentConsent<R> {
         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
         let (title, action, message) = match prompt {
-            AgentConsentPrompt::FullAccess(host) => (
-                "Allow full access",
-                "Allow",
-                format!(
-                    "Allow agents on \u{201c}{host}\u{201d} to run in full access without asking for approval? Codex also disables its sandbox."
-                ),
-            ),
+            AgentConsentPrompt::Yolo(message) => {
+                ("Enable YOLO on this computer?", "Enable YOLO", message)
+            }
             AgentConsentPrompt::Orchestration(message) => {
                 ("Allow orchestration", "Allow this run", message)
             }
@@ -103,13 +99,12 @@ pub(super) async fn parent_launch<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     request: &StartRequest,
 ) -> Result<ReviewedParentLaunch, CommandError> {
-    use tauminus_agents::launch::{full_access_args, supervised_args};
+    use tauminus_agents::launch::supervised_args;
     use tauminus_domain::agent_launch::validate_arg_list;
-    let mode_args = match request.mode {
-        AgentMode::Supervised => supervised_args(request.cli),
-        AgentMode::FullAccess => full_access_args(request.cli),
-    };
-    if mode_args.is_empty() || request.executable.is_some() {
+    if request.mode != AgentMode::Required
+        || supervised_args(request.cli).is_empty()
+        || request.executable.is_some()
+    {
         return Err(CommandError::new(
             ErrorCode::NotAllowed,
             "Choose an installed agent with an enforceable launch mode for orchestration.",
@@ -148,10 +143,7 @@ fn parent_question(
     checkout: &OrchestrationCheckout,
     launch: &ReviewedParentLaunch,
 ) -> Result<String, CommandError> {
-    let mode = match launch.mode {
-        AgentMode::Supervised => "Supervised",
-        AgentMode::FullAccess => "Full access",
-    };
+    let mode = "Normal (mandatory worker safeguards)";
     let mut message = format!(
         "Allow this {} run to start workers and create worktrees?\n\nHost: {host:?}\nProject: {:?} ({:?})\nCheckout: {:?}\nExecutable: {:?}\nArguments: {:?}\nLaunch mode: {mode}\n\nSetup commands allowed in new worktrees:",
         launch.cli.name(),
@@ -186,7 +178,6 @@ pub(super) async fn approve_parent<R: tauri::Runtime>(
     agents: &AgentsState,
     projects: &Projects,
     request: &mut StartRequest,
-    store: Option<&Arc<dyn tauminus_app::state::StateStore>>,
 ) -> Result<CheckedAgentCheckout, CommandError> {
     let id = request.project.as_ref().ok_or(AgentError::Orchestration(
         OrchestrationError::MissingProject,
@@ -212,12 +203,6 @@ pub(super) async fn approve_parent<R: tauri::Runtime>(
         .recheck_reviewed_checkout(&mut checkout)
         .await
         .map_err(crate::projects::worktree_error)?;
-    if resolved_host_mode(store, &request.host).await != request.mode {
-        return Err(CommandError::new(
-            ErrorCode::NotAllowed,
-            "The launch mode changed during confirmation. Review the run again.",
-        ));
-    }
     request.folder = Some(checkout.path.as_str().to_owned());
     checkout.policy.reviewed_launch = Some(launch);
     request.orchestration = Some(checkout.policy);

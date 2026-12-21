@@ -21,7 +21,7 @@ const SESSION: &str = "fedcba9876543210fedcba9876543210";
 fn request(cli: AgentCli, args: &[&str]) -> LaunchRequest {
     LaunchRequest {
         cli,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         args: args.iter().map(|&a| a.to_owned()).collect(),
         agent: LaunchToken::parse(AGENT).unwrap(),
         session: Some(LaunchToken::parse(SESSION).unwrap()),
@@ -80,26 +80,25 @@ fn each_agent_launches_with_its_supervised_flags_before_the_users_arguments() {
         assert_eq!(plan.cli, cli);
         assert_eq!(
             plan.mode,
-            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
-                .then_some(AgentMode::Supervised)
+            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom)).then_some(AgentMode::Required)
         );
     }
 }
 
 #[test]
-fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
+fn yolo_args_and_plan_use_full_access_flags_for_every_cli() {
     let empty: &[&str] = &[];
     assert_eq!(
-        full_access_args(AgentCli::ClaudeCode),
+        yolo_args(AgentCli::ClaudeCode),
         &["--permission-mode", "bypassPermissions"]
     );
     assert_eq!(
-        full_access_args(AgentCli::Codex),
+        yolo_args(AgentCli::Codex),
         &["--dangerously-bypass-approvals-and-sandbox"]
     );
-    assert_eq!(full_access_args(AgentCli::GeminiCli), &["--yolo"]);
-    assert_eq!(full_access_args(AgentCli::OpenCode), empty);
-    assert_eq!(full_access_args(AgentCli::Custom), empty);
+    assert_eq!(yolo_args(AgentCli::GeminiCli), &["--yolo"]);
+    assert_eq!(yolo_args(AgentCli::OpenCode), empty);
+    assert_eq!(yolo_args(AgentCli::Custom), empty);
 
     let golden: [(AgentCli, &str, &[&str], &[&str]); 5] = [
         (
@@ -174,20 +173,22 @@ fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
         let supervised = direct_plan(executable, &req).unwrap();
         assert_eq!(
             supervised.mode,
-            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
-                .then_some(AgentMode::Supervised),
+            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom)).then_some(AgentMode::Required),
             "{cli}"
         );
         assert_eq!(argv(&supervised), supervised_expected, "{cli} supervised");
 
-        req.mode = AgentMode::FullAccess;
-        let full = plan(executable, &req).unwrap();
+        req.mode = AgentMode::Yolo;
         assert_eq!(
-            full.mode,
-            (!matches!(cli, AgentCli::OpenCode | AgentCli::Custom))
-                .then_some(AgentMode::FullAccess),
-            "{cli}"
+            plan(executable, &req),
+            Err(LaunchError::UnverifiedElevation)
         );
+        if yolo_args(cli).is_empty() {
+            assert!(direct_plan(executable, &req).is_err());
+            continue;
+        }
+        let full = direct_plan(executable, &req).unwrap();
+        assert_eq!(full.mode, Some(AgentMode::Yolo), "{cli}");
         assert_eq!(argv(&full), full_access_expected, "{cli} full-access");
     }
 }
@@ -195,7 +196,7 @@ fn full_access_args_and_plan_use_full_access_flags_for_every_cli() {
 #[test]
 fn reserved_approval_flags_stay_refused_in_full_access_mode() {
     // Reserved approval/bypass flags remain rejected from user args even in
-    // FullAccess mode: only Tauminus's LaunchRequest::mode sets them.
+    // YOLO mode: only Tauminus's LaunchRequest::mode sets them.
     for (cli, args, expected_flag) in [
         (
             AgentCli::ClaudeCode,
@@ -210,9 +211,9 @@ fn reserved_approval_flags_stay_refused_in_full_access_mode() {
         (AgentCli::GeminiCli, &["--yolo"][..], "--yolo"),
     ] {
         let mut req = request(cli, args);
-        req.mode = AgentMode::FullAccess;
+        req.mode = AgentMode::Yolo;
         assert_eq!(
-            plan("agent", &req),
+            direct_plan("agent", &req),
             Err(LaunchError::Reserved {
                 cli,
                 flag: expected_flag.to_owned(),
@@ -530,6 +531,7 @@ fn the_matrix_follows_the_host_os_for_claude_code_hooks() {
 /// An inventory that answers from a table and counts its calls.
 #[derive(Default)]
 struct Inventory {
+    granted: Option<FoundAgent>,
     found: Mutex<HashMap<AgentCli, Option<FoundAgent>>>,
     refreshed: Mutex<HashMap<AgentCli, Result<Option<FoundAgent>, InventoryError>>>,
     finds: Mutex<usize>,
@@ -537,6 +539,9 @@ struct Inventory {
 }
 
 impl AgentInventory for Inventory {
+    fn yolo_allowed<'a>(&'a self, _cli: AgentCli, found: &'a FoundAgent) -> BoxFuture<'a, bool> {
+        Box::pin(async move { self.granted.as_ref() == Some(found) })
+    }
     fn find<'a>(
         &'a self,
         _host: &'a HostRef,
@@ -680,7 +685,7 @@ async fn a_launch_not_found_checks_that_agent_once_and_plans_again_with_what_it_
         .unwrap()
         .insert(AgentCli::ClaudeCode, Ok(Some(found("/usr/bin/claude"))));
     let mut unavailable = request(AgentCli::ClaudeCode, &[]);
-    unavailable.mode = AgentMode::FullAccess;
+    unavailable.mode = AgentMode::Yolo;
     assert!(matches!(
         launcher
             .recheck(&host(), "web-1", &unavailable, "/usr/bin/claude")
@@ -765,4 +770,97 @@ fn a_claude_code_launch_names_its_conversation_with_a_validated_uuid_only() {
 
 fn plan_of(request: &LaunchRequest) -> Result<(), LaunchError> {
     direct_plan("/usr/bin/agent", request).map(drop)
+}
+
+#[test]
+fn interactive_normal_uses_the_cli_policy_and_yolo_requires_a_verified_release() {
+    for (cli, version) in [
+        (AgentCli::Codex, "0.175.0"),
+        (AgentCli::ClaudeCode, "2.1.55"),
+        (AgentCli::GeminiCli, "0.20.0"),
+    ] {
+        let mut req = request(cli, &["--model", "test"]);
+        req.mode = AgentMode::Normal;
+        let normal = plan("cli", &req).unwrap();
+        assert_eq!(normal.argv, ["cli", "--model", "test"]);
+        assert_eq!(normal.mode, Some(AgentMode::Normal));
+        let mut tool = found("/bin/agent");
+        tool.version = Some(version.into());
+        assert!(supports_yolo(cli, &tool));
+        tool.version = None;
+        assert!(!supports_yolo(cli, &tool));
+        tool.version = Some("99.0.0".into());
+        assert!(!supports_yolo(cli, &tool));
+    }
+}
+
+#[tokio::test]
+async fn a_local_grant_only_elevates_verified_interactive_arguments() {
+    for (cli, version, refused) in [
+        (
+            AgentCli::ClaudeCode,
+            "2.1.55",
+            &[
+                &["--print", "hello"][..],
+                &["-p", "hello"],
+                &["--from-pr", "1"],
+            ][..],
+        ),
+        (
+            AgentCli::GeminiCli,
+            "0.20.0",
+            &[&["--prompt=hello"], &["-p", "hello"], &["hello"]],
+        ),
+        (
+            AgentCli::Codex,
+            "0.175.0",
+            &[&["exec", "hello"], &["e", "hello"], &["resume", "--last"]],
+        ),
+    ] {
+        let tool = FoundAgent {
+            executable: format!("/bin/{}", cli.command().unwrap()),
+            version: Some(version.into()),
+        };
+        let inventory = Arc::new(Inventory {
+            granted: Some(tool.clone()),
+            ..Inventory::default()
+        });
+        inventory.found.lock().unwrap().insert(cli, Some(tool));
+        let launcher = Launcher::new(inventory);
+        for args in refused {
+            let mut req = request(cli, args);
+            req.mode = AgentMode::Normal;
+            assert!(launcher.plan(&HostRef::Local, "local", &req).await.is_ok());
+            req.mode = AgentMode::Yolo;
+            assert_eq!(
+                launcher.plan(&HostRef::Local, "local", &req).await,
+                Err(LaunchError::UnsupportedYoloArguments),
+                "{cli} {args:?}"
+            );
+        }
+        let mut req = request(cli, &["--model", "test"]);
+        req.mode = AgentMode::Yolo;
+        let plan = launcher.plan(&HostRef::Local, "local", &req).await.unwrap();
+        assert_eq!(plan.mode, Some(AgentMode::Yolo));
+        assert_eq!(&argv(&plan)[1..=yolo_args(cli).len()], yolo_args(cli));
+    }
+}
+
+#[tokio::test]
+async fn valid_version_without_native_authority_cannot_elevate() {
+    let inventory = Arc::new(Inventory::default());
+    let mut tool = found("/bin/codex");
+    tool.version = Some("0.175.0".into());
+    inventory
+        .found
+        .lock()
+        .unwrap()
+        .insert(AgentCli::Codex, Some(tool));
+    let launcher = Launcher::new(inventory);
+    let mut req = request(AgentCli::Codex, &[]);
+    req.mode = AgentMode::Yolo;
+    assert_eq!(
+        launcher.plan(&HostRef::Local, "local", &req).await,
+        Err(LaunchError::UnverifiedElevation)
+    );
 }

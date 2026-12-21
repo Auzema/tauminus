@@ -181,7 +181,7 @@ describe("searchEntries", () => {
       "terminal.font",
     ]);
     expect(searchEntries(CATALOG, "interface zzz")).toEqual([]);
-    expect(searchEntries(CATALOG, "appearance")).toHaveLength(7);
+    expect(searchEntries(CATALOG, "appearance")).toHaveLength(8);
     expect(searchEntries(CATALOG, "github").map((e) => e.id)).toEqual(["appearance.avatars"]);
   });
 });

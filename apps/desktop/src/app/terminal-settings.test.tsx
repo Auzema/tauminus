@@ -62,6 +62,14 @@ interface Started {
   hosts: ReturnType<typeof fakeHosts>;
 }
 
+async function openHostActions(dialog: Locator) {
+  await dialog.getByRole("button", { name: "Host actions", exact: true }).click();
+}
+async function hostAction(dialog: Locator, name: string) {
+  await openHostActions(dialog);
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
 /** Two saved hosts, web and db, and the settings the test seeded. */
 async function start(
   seed: (settings: SettingsClient, hosts: Record<string, string>) => Promise<void>,
@@ -253,15 +261,66 @@ async function applyAndReopenConnections(app: Workbench, dialog: Locator) {
   await userEvent.keyboard("{Escape}");
   await expect.element(dialog).not.toBeInTheDocument();
   app.settings.open({ group: "connections" });
+  await page.getByText("Connection options", { exact: true }).click();
 }
 
 describe("Terminal settings in the dialog", () => {
+  it.each(["stepper", "shortcut", "direct"])(
+    "orders overlapping zoom writes starting with %s",
+    async (first) => {
+      const { app, settings } = await start(async () => {});
+      const write = settings.set.bind(settings);
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const set = vi.spyOn(settings, "set").mockImplementationOnce(async (...args) => {
+        await waiting;
+        return write(...args);
+      });
+      app.settings.open({ group: "appearance" });
+      const button = page.getByRole("button", { name: "Increase Application zoom" });
+      const field = page.getByRole("spinbutton", { name: "Application zoom" });
+      await expect.element(field).toHaveValue(100);
+      try {
+        if (first === "shortcut") void app.settings.zoomApplication(1);
+        else if (first === "direct") {
+          await field.fill("150");
+          await userEvent.keyboard("{Enter}");
+        } else await button.click();
+        await vi.waitFor(() =>
+          expect(set).toHaveBeenCalledWith("appearance.zoom", first === "direct" ? 150 : 110),
+        );
+        if (first === "shortcut") await button.click();
+        else void app.settings.zoomApplication(1);
+      } finally {
+        release();
+      }
+      await expect.element(field).toHaveValue(first === "direct" ? 160 : 120);
+    },
+  );
+
+  it("refreshes synced App preferences without dropping a pending edit", async () => {
+    const { app, settings } = await start(async () => {});
+    app.settings.open({ group: "terminal" });
+    await page.getByText("Appearance and behavior", { exact: true }).click();
+    const scrollback = page.getByRole("textbox", { name: "Scrollback lines" });
+    await scrollback.fill("3000");
+    app.settings.take(await settings.set("terminal.size", 18));
+    await expect
+      .element(page.getByRole("spinbutton", { name: "Size", exact: true }))
+      .toHaveValue(18);
+    await expect.element(scrollback).toHaveValue("3000");
+    await expect.element(page.getByRole("button", { name: "Apply", exact: true })).toBeEnabled();
+  });
+
   it("applies scrollback to new sessions after Apply and leaves existing tabs unchanged", async () => {
     const { app } = await start(async () => {});
     expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     const before = terminals(app);
     expect(before[0]?.controller.terminal.options.scrollback).toBe(10_000);
     app.settings.open({ group: "terminal" });
+    await page.getByText("Appearance and behavior", { exact: true }).click();
     const field = page.getByRole("textbox", { name: "Scrollback lines" });
     await field.fill("3000");
     // Typed but not applied: no terminal changes.
@@ -278,14 +337,29 @@ describe("Terminal settings in the dialog", () => {
     expect(terminals(app).at(-1)?.controller.terminal.options.scrollback).toBe(3_000);
   });
 
-  it("changes the size of open terminals when the font size changes", async () => {
+  it("keeps the live terminal and preview on the same accepted typography", async () => {
     const { app } = await start(async () => {});
     expect((await app.tabs.newLocalTerminal()).ok).toBe(true);
     const terminal = terminals(app)[0]?.controller;
     app.settings.open({ group: "terminal" });
-    await page.getByRole("textbox", { name: "Font size" }).fill("18");
-    await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(terminal?.terminal.options.fontSize).toBe(18));
+    const sample = page.getByRole("figure", { name: /Terminal preview/ });
+    await expect.element(sample).toBeVisible();
+    const previewRows = sample.element().querySelector<HTMLElement>(".xterm-rows")!;
+    for (const [label, input, option, expected] of [
+      ["Size", "18", "fontSize", 18],
+      ["Line height", "135", "lineHeight", 1.35],
+      ["Font weight", "500", "fontWeight", 500],
+      ["Character spacing", "2", "letterSpacing", 2],
+    ] as const) {
+      await page.getByRole("spinbutton", { name: label, exact: true }).fill(input);
+      await userEvent.keyboard("{Enter}");
+      await vi.waitFor(() => expect(terminal?.terminal.options[option]).toBe(expected));
+    }
+    await expect.poll(() => getComputedStyle(previewRows).fontSize).toBe("18px");
+    await expect
+      .poll(() => getComputedStyle(previewRows.querySelector("span:not(.xterm-bold)")!).fontWeight)
+      .toBe("500");
+    expect(previewRows.isConnected).toBe(true);
   });
 
   it("toasts that existing tabs are unchanged when the default shell changes", async () => {
@@ -328,6 +402,7 @@ describe("Terminal settings in the dialog", () => {
     const dialog = page.getByRole("dialog", { name: "Settings" });
     const identity = dialog.getByRole("button", { name: "Identity", exact: true });
     app.settings.open({ group: "connections" });
+    await page.getByText("Connection options", { exact: true }).click();
     await expect.element(identity).toHaveTextContent("No default identity");
     await identity.click();
     await expect.element(page.getByRole("listbox")).toBeVisible();
@@ -387,6 +462,7 @@ describe("Terminal settings in the dialog", () => {
         (await settings.list()).find((view) => view.id === "connections.identity")?.value.text;
 
       app.settings.open({ group: "connections" });
+      await page.getByText("Connection options", { exact: true }).click();
       await expect.element(identity).toHaveTextContent("Saved identity unavailable");
       await expectPicked(identity, "missing-key");
       await identity.click();
@@ -420,6 +496,7 @@ describe("Terminal settings in the dialog", () => {
     await app.vault.lock();
 
     app.settings.open({ group: "connections" });
+    await page.getByText("Connection options", { exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Settings" });
     const identity = dialog.getByRole("button", { name: "Identity", exact: true });
     await expect.element(identity).toHaveTextContent("Saved identity unavailable");
@@ -432,6 +509,7 @@ describe("Terminal settings in the dialog", () => {
     await expect.element(identity).toHaveAttribute("data-value", id);
 
     app.settings.open({ group: "connections", host: web });
+    await dialog.getByText("Connection options", { exact: true }).click();
     await expect.element(identity).toHaveTextContent("Saved identity unavailable");
     await expect.element(identity).toHaveAttribute("data-value", "missing-key");
     await identity.click();
@@ -440,7 +518,7 @@ describe("Terminal settings in the dialog", () => {
     await expect.element(dialog.getByText(/^Applied 1 setting\./u)).toBeVisible();
     await expect.element(identity).toHaveTextContent("No default identity");
     await dialog.getByRole("button", { name: "Use app value" }).click();
-    await expect.element(identity).toHaveAttribute("aria-disabled", "true");
+    await expect.element(identity).toBeEnabled();
     await expect.element(identity).toHaveTextContent("Vault · Release key");
     await expect.element(identity).toHaveAccessibleDescription(/Release key.*Inherited from App/);
   });
@@ -517,7 +595,7 @@ describe("Terminal settings in the dialog", () => {
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
     expect(app.settings.controller.request).toBeUndefined();
     await tools.getByRole("button", { name: "Cancel" }).click();
-    await expect.element(tools.getByRole("button", { name: "Add host" })).toBeVisible();
+    await expect.element(tools.getByRole("button", { name: "New group" })).toBeVisible();
     await tools.getByRole("button", { name: "Close", exact: true }).click();
 
     app.hostActions.editGroupInHostTools(null);
@@ -955,11 +1033,11 @@ describe("Terminal settings in the dialog", () => {
     expect(tools.getByRole("button", { name: "Edit host" }).elements()).toHaveLength(0);
     await choose(target, web);
     await expect.element(tools.getByText(/^([^@ ]+@)?web\.test(:\d+)?$/u)).toBeVisible();
-    await tools.getByRole("button", { name: "Edit host" }).click();
+    await hostAction(tools, "Edit host");
     await expect.element(tools.getByRole("heading", { name: "Edit web" })).toBeVisible();
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
     await tools.getByRole("button", { name: "Cancel" }).click();
-    await tools.getByRole("button", { name: "Add host" }).click();
+    await hostAction(tools, "Add host");
     await expect.element(tools.getByRole("heading", { name: "Add host" })).toBeVisible();
     expect(page.getByRole("dialog").elements()).toHaveLength(1);
     await tools.getByRole("button", { name: "Cancel" }).click();
@@ -994,7 +1072,7 @@ describe("Terminal settings in the dialog", () => {
     const { app } = await start(async () => {});
     app.hostActions.openHostTools(null);
     const tools = page.getByRole("dialog", { name: "Host tools" });
-    await tools.getByRole("button", { name: "Add host" }).click();
+    await hostAction(tools, "Add host");
     await tools.getByRole("textbox", { name: "Quick connect" }).fill("ops@prompt.test");
     await tools.getByRole("button", { name: "Connect & check environment" }).click();
     const steps = tools.getByRole("list", { name: "Add host steps" });
@@ -1107,7 +1185,7 @@ describe("Terminal settings in the dialog", () => {
       "Inherited from Parent: On",
     );
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await expect.element(dialog.getByRole("button", { name: "Edit host" })).toBeVisible();
+    await expect.element(dialog.getByRole("button", { name: "Host actions" })).toBeVisible();
     expect(app.hosts.getSnapshot().view.hosts.find((h) => h.id === web)).toMatchObject({
       group: parent.id,
       settings: { port: 3022 },
@@ -1123,7 +1201,7 @@ describe("Terminal settings in the dialog", () => {
     const favourite = dialog.getByRole("button", { name: "Favourite", exact: true });
     await favourite.click();
     await expect.element(favourite).toHaveAttribute("aria-pressed", "true");
-    await dialog.getByRole("button", { name: "Edit host" }).click();
+    await hostAction(dialog, "Edit host");
     await dialog.getByRole("textbox", { name: "Notes" }).fill("Bastion\nChange window");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect.element(favourite).toHaveAttribute("aria-pressed", "true");
@@ -1167,17 +1245,19 @@ describe("Terminal settings in the dialog", () => {
     });
     app.hostActions.openHostTools(null);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
+    await openHostActions(dialog);
     for (const action of ["Edit host", "Delete host…", "Rescan sessions", "Reconnect"]) {
-      expect(dialog.getByRole("button", { name: action }).elements()).toHaveLength(0);
+      expect(page.getByRole("menuitem", { name: action }).elements()).toHaveLength(0);
     }
-    await expect.element(dialog.getByText("Local, no SSH", { exact: true })).toBeVisible();
-    await expect.element(dialog.getByText("Not needed", { exact: true })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog.getByRole("heading", { name: "This device" })).toBeVisible();
+    await expect.element(dialog.getByText("Not needed", { exact: true })).not.toBeInTheDocument();
     await expect.element(picker(dialog, "Target host")).toBeVisible();
     await choose(picker(dialog, "Target host"), web);
     expect(reconnect).not.toHaveBeenCalled();
     await dialog.getByRole("button", { name: "Reconnect" }).click();
     expect(reconnect).toHaveBeenCalledWith(web, expect.any(Function));
-    await dialog.getByRole("button", { name: "Delete host…" }).click();
+    await hostAction(dialog, "Delete host…");
     expect(app.hosts.getSnapshot().view.hosts.some((h) => h.id === web)).toBe(true);
     // The question names what is open; with nothing open it is one button.
     const question = page.getByRole("dialog", { name: "Delete web from Tauminus?" });
@@ -1228,7 +1308,7 @@ describe("Terminal settings in the dialog", () => {
     await vi.waitFor(() => expect(pending).toHaveBeenCalledWith(web));
     const target = picker(dialog, "Target host");
     await choose(target, db);
-    await dialog.getByRole("button", { name: "Edit host" }).click();
+    await hostAction(dialog, "Edit host");
     const notes = dialog.getByRole("textbox", { name: "Notes" });
     await notes.fill("db draft");
     release();
@@ -1263,7 +1343,7 @@ describe("Terminal settings in the dialog", () => {
       await dialog.getByRole("button", { name: "Favourite", exact: true }).click();
       const target = picker(dialog, "Target host");
       await choose(target, db);
-      await dialog.getByRole("button", { name: "Edit host" }).click();
+      await hostAction(dialog, "Edit host");
       const notes = dialog.getByRole("textbox", { name: "Notes" });
       await notes.fill("notes for db");
       reply();
@@ -1292,8 +1372,10 @@ describe("Terminal settings in the dialog", () => {
     await openFilter(dialog);
     await dialog.getByRole("checkbox", { name: "Favourites only" }).click();
     await dialog.getByRole("button", { name: "Favourite", exact: true }).click();
-    await expect.element(dialog.getByRole("button", { name: "Add host" })).toBeDisabled();
-    await expect.element(dialog.getByRole("button", { name: "Edit host" })).toBeDisabled();
+    await openHostActions(dialog);
+    await expect.element(page.getByRole("menuitem", { name: "Add host" })).toBeDisabled();
+    await expect.element(page.getByRole("menuitem", { name: "Edit host" })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
     finish();
     await expectPicked(picker(dialog, "Target host"), "");
   });
@@ -1314,18 +1396,23 @@ describe("Terminal settings in the dialog", () => {
       });
       app.hostActions.openHostTools(web);
       const dialog = page.getByRole("dialog", { name: "Host tools" });
-      const add = dialog.getByRole("button", { name: "Add host" });
-      const edit = dialog.getByRole("button", { name: "Edit host" });
+      const add = page.getByRole("menuitem", { name: "Add host" });
+      const edit = page.getByRole("menuitem", { name: "Edit host" });
       const target = picker(dialog, "Target host");
-      const deleteButton = dialog.getByRole("button", { name: "Delete host…" });
+      const deleteButton = page.getByRole("menuitem", { name: "Delete host…" });
       const deleting = app.hosts.deleteHost(web).catch(() => {});
+      await openHostActions(dialog);
       await expect.element(add).toBeDisabled();
       await expect.element(edit).toBeDisabled();
       await expect.element(deleteButton).toBeDisabled();
+      await userEvent.keyboard("{Escape}");
       await choose(target, db);
+      await openHostActions(dialog);
       await expect.element(add).toBeEnabled();
       await expect.element(edit).toBeEnabled();
+      await userEvent.keyboard("{Escape}");
       await choose(target, web);
+      await openHostActions(dialog);
       await expect.element(add).toBeDisabled();
       await expect.element(edit).toBeDisabled();
       release();
@@ -1364,11 +1451,12 @@ describe("Terminal settings in the dialog", () => {
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await expect.element(dialog).not.toBeInTheDocument();
       app.hostActions.openHostTools(web, initialEdit);
-      const edit = dialog.getByRole("button", { name: "Edit host" });
-      const add = dialog.getByRole("button", { name: "Add host" });
+      await openHostActions(dialog);
+      const edit = page.getByRole("menuitem", { name: "Edit host" });
+      const add = page.getByRole("menuitem", { name: "Add host" });
       await expect.element(edit).toBeDisabled();
       await expect.element(add).toBeDisabled();
-      await expect.element(dialog.getByRole("button", { name: "Delete host…" })).toBeDisabled();
+      await expect.element(page.getByRole("menuitem", { name: "Delete host…" })).toBeDisabled();
       expect(request).toHaveBeenCalledTimes(1);
       finish();
       const outcome = await sameRequest.then(
@@ -1503,7 +1591,7 @@ describe("Terminal settings in the dialog", () => {
     await vi.waitFor(() => expect(telnet.getStatus().kind).toBe("running"));
     app.hostActions.openHostTools(router.id);
     const dialog = page.getByRole("dialog", { name: "Host tools" });
-    await dialog.getByRole("button", { name: "Edit host" }).click();
+    await hostAction(dialog, "Edit host");
     await choose(picker(dialog, "Protocol"), "mosh");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect
@@ -1570,7 +1658,7 @@ describe("Terminal settings in the dialog", () => {
     // The scan after connecting confirms both.
     await vi.waitFor(() => expect(scan).toHaveBeenCalledTimes(1));
     await axes("Connected", "Running Herdr and tmux", "Live, read at 14:33");
-    await dialog.getByRole("button", { name: "Rescan sessions" }).click();
+    await hostAction(dialog, "Rescan sessions");
     await axes("Connected", "Running tmux", "Live, read at 14:42");
     expect(scan).toHaveBeenCalledTimes(2);
   });
@@ -1597,7 +1685,7 @@ describe("Terminal settings in the dialog", () => {
     await axes("Connected", "Unverifiable, last seen running Herdr and tmux", "Cached at 14:33");
     const state = dialog.getByText(`Could not be read: ${journal}`, { exact: true });
     await expect.element(state).toBeVisible();
-    await dialog.getByRole("button", { name: "Rescan sessions" }).click();
+    await hostAction(dialog, "Rescan sessions");
     await axes("Connected", "Running tmux", "Live, read at 14:42");
     // The journal still does not read; that stays on its own line.
     await expect.element(state).toBeVisible();
@@ -1647,7 +1735,7 @@ describe("Terminal settings in the dialog", () => {
     );
     await expect.element(own).toHaveValue("LANG=en_US.UTF-8");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    await expect.element(dialog.getByRole("button", { name: "Edit host" })).toBeVisible();
+    await expect.element(dialog.getByRole("button", { name: "Host actions" })).toBeVisible();
     expect(app.hosts.getSnapshot().view.hosts.find((h) => h.id === web)).toMatchObject({
       group: dev.id,
       settings: { env: [{ name: "LANG", value: "en_US.UTF-8" }] },
@@ -1699,7 +1787,7 @@ describe("Terminal settings in the dialog", () => {
     expect(
       app.hosts.getSnapshot().view.hosts.find((host) => host.id === web)?.settings.identityFiles,
     ).toEqual([]);
-    await dialog.getByRole("button", { name: "Edit host" }).click();
+    await hostAction(dialog, "Edit host");
     await choose(picker(dialog, "Protocol"), "telnet");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect.element(dialog.getByText("TELNET", { exact: true })).toBeVisible();
@@ -1756,6 +1844,51 @@ describe("Terminal settings in the dialog", () => {
     );
   });
 
+  it.each([1280, 700])(
+    "keeps Host tools geometry and its selected host across global routes at %i px",
+    async (width) => {
+      const { app, web } = await start(async () => {});
+      try {
+        await page.viewport(width, 900);
+        app.hostActions.openHostTools(web);
+        const dialog = page.getByRole("dialog", { name: "Host tools" });
+        const nav = dialog.getByRole("navigation", { name: "Host tools sections" });
+        const target = picker(dialog, "Target host");
+        await expectPicked(target, web);
+        await document.fonts.ready;
+        await Promise.all(
+          dialog
+            .element()
+            .getAnimations()
+            .map((a) => a.finished),
+        );
+        expect(
+          nav
+            .getByRole("button")
+            .elements()
+            .map((button) => button.textContent),
+        ).toEqual(["Hosts", "Groups", "SFTP", "Keys & vaults", "Tunnels", "Terminal tools"]);
+        const bounds = () =>
+          [dialog, nav].map((loc) => loc.element().getBoundingClientRect().toJSON());
+        const initial = bounds();
+        await nav.getByRole("button", { name: "Groups" }).click();
+        await expect.element(dialog.getByText("All hosts", { exact: true })).toBeVisible();
+        await expect.element(dialog.getByText("No groups yet.")).toBeVisible();
+        await expect.element(target).not.toBeInTheDocument();
+        expect(bounds()).toEqual(initial);
+        await nav.getByRole("button", { name: "Keys & vaults" }).click();
+        await expect.element(dialog.getByText("This computer", { exact: true })).toBeVisible();
+        await expect.element(target).not.toBeInTheDocument();
+        expect(bounds()).toEqual(initial);
+        await nav.getByRole("button", { name: "Hosts", exact: true }).click();
+        await expectPicked(target, web);
+        expect(bounds()).toEqual(initial);
+      } finally {
+        await page.viewport(1280, 900);
+      }
+    },
+  );
+
   it("navigates the section stack on a narrow or short screen", async () => {
     const { app } = await start(async () => {});
     app.hostActions.openHostTools(null);
@@ -1764,7 +1897,7 @@ describe("Terminal settings in the dialog", () => {
     try {
       await page.viewport(639, 800);
       await nav.getByRole("button", { name: "Hosts", exact: true }).click();
-      await dialog.getByRole("button", { name: "Add host" }).click();
+      await hostAction(dialog, "Add host");
       await expect.element(dialog.getByRole("heading", { name: "Add host" })).toBeVisible();
       await dialog.getByRole("button", { name: "Back", exact: true }).click();
       await expect

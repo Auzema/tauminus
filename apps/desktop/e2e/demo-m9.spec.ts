@@ -56,7 +56,7 @@ test("M9 demo: use a key and snippet, export the log, customise the workspace an
     await name.press("Enter");
     const paneId = await app.focusedPane.getAttribute("data-pane-id");
     expect(paneId).toBeTruthy();
-    await commands.runFromHeader("Record this pane, or stop recording it");
+    await commands.runFromHeader("Start recording");
     await expect(app.focusedPane.getByTestId("recording-status")).toBeVisible();
     await commands.runFromHeader("Snippets");
     const snippets = tools.getByRole("tabpanel", { name: "Snippets" });
@@ -76,7 +76,7 @@ test("M9 demo: use a key and snippet, export the log, customise the workspace an
   });
 
   await test.step("Export the recording and read the terminal output from the downloaded cast", async () => {
-    await commands.runFromHeader("Record this pane, or stop recording it");
+    await commands.runFromHeader("Stop recording");
     await expect(app.focusedPane.getByTestId("recording-status")).toHaveCount(0);
     await commands.runFromHeader("Recordings: play back recorded sessions");
     const download = page.waitForEvent("download");
@@ -106,18 +106,19 @@ test("M9 demo: use a key and snippet, export the log, customise the workspace an
     await prefs.group("Terminal");
     const field = prefs.dialog.getByRole("textbox", { name: "Scrollback lines" });
     const scope = async (host: string) => prefs.choose("Settings scope", "Host: " + host);
+    await prefs.dialog.getByText("Appearance and behavior").click();
     const original = await field.inputValue();
     const override = original === "2000" ? "3000" : "2000";
     await scope("dev-box");
     await prefs.dialog
       .locator(".tm-set-row")
       .filter({ has: page.getByRole("textbox", { name: "Scrollback lines" }) })
-      .getByRole("button", { name: "Override for dev-box" })
+      .getByRole("button", { name: "Pin value" })
       .click();
     await field.fill(override);
     await prefs.dialog.getByRole("button", { name: "Apply", exact: true }).click();
     await scope("build-box");
-    await expect(field).toBeDisabled();
+    await expect(field).toBeEnabled();
     await expect(field).toHaveValue(original);
     await scope("dev-box");
     await expect(field).toBeEnabled();
@@ -125,8 +126,8 @@ test("M9 demo: use a key and snippet, export the log, customise the workspace an
   });
 
   await test.step("Rebind Split right and Maximise pane, read their hints and use both chords", async () => {
+    await prefs.choose("Settings scope", "App: This computer and synced devices");
     await prefs.group("Keyboard shortcuts");
-    await prefs.dialog.getByRole("button", { name: "Switch to App" }).click();
     await prefs.record("Split pane right", "Control+Alt+J");
     await prefs.record("Maximise pane", "Control+Alt+M");
     const splitHint = /^(?:Ctrl\+Alt\+J|⌃⌥J)$/u;

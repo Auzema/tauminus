@@ -244,6 +244,8 @@ export const commands = {
 	 *  applies, read without counting as use of the vault. Nothing is saved.
 	 */
 	hostLogin: (host: HostInput) => typedError<HostLoginView, CommandError>(__TAURI_INVOKE("host_login", { host })),
+	/**  Only display names, never login details, proxy commands or key material. */
+	hostConnectionPreview: (id: string) => typedError<[string, string], CommandError>(__TAURI_INVOKE("host_connection_preview", { id })),
 	/**  Copies an existing saved record without trusting settings from the view. */
 	hostDuplicate: (id: string) => typedError<HostsView, CommandError>(__TAURI_INVOKE("host_duplicate", { id })),
 	/**  Moves a saved host relative to another row or by one step in the sidebar. */
@@ -398,19 +400,8 @@ export const commands = {
 	agentOrchestrationEndRun: (key: AgentKeyView) => typedError<null, CommandError>(__TAURI_INVOKE("agent_orchestration_end_run", { key })),
 	/**  Webview commands carry no authenticated calling run. */
 	agentOrchestrationSpawnWorker: (request: WorkerSpawnView) => typedError<AgentKeyView, CommandError>(__TAURI_INVOKE("agent_orchestration_spawn_worker", { request })),
-	/**
-	 *  Reads the local launch default, reporting unreadable settings. Saved hosts
-	 *  always use supervised mode.
-	 */
-	agentHostMode: (hostId: string | null) => typedError<LaunchModeView, CommandError>(__TAURI_INVOKE("agent_host_mode", { hostId })),
-	/**
-	 *  Sets the device-local default agent launch mode for a host. Enabling
-	 *  `fullAccess` is refused on saved or unknown hosts and requires an explicit
-	 *  native confirmation dialog naming the host.
-	 */
-	agentSetHostMode: (hostId: string | null, mode: LaunchModeView) => typedError<LaunchModeView, CommandError>(__TAURI_INVOKE("agent_set_host_mode", { hostId, mode })),
-	/**  The current process's approval arguments are fixed at spawn. */
-	agentSetSessionMode: (key: AgentKeyView, mode: LaunchModeView) => typedError<LaunchModeView, CommandError>(__TAURI_INVOKE("agent_set_session_mode", { key, mode })),
+	agentHostMode: () => typedError<YoloPolicyView, CommandError>(__TAURI_INVOKE("agent_host_mode")),
+	agentSetHostMode: (revision: number, enabled: boolean, selected: string[]) => typedError<YoloPolicyView, CommandError>(__TAURI_INVOKE("agent_set_host_mode", { revision, enabled, selected })),
 	/**
 	 *  Opens a foreground agent on its own PTY. Its process belongs to this
 	 *  stream; no detached terminal or persistent runtime identity is created.
@@ -1064,6 +1055,8 @@ export const commands = {
 	syncReviewAccept: (seen: SeenInput[]) => typedError<string[], CommandError>(__TAURI_INVOKE("sync_review_accept", { seen })),
 	/**  Opens the system's folder dialog; `None` when nothing was chosen. */
 	syncChooseFolder: () => typedError<string | null, CommandError>(__TAURI_INVOKE("sync_choose_folder")),
+	/**  Only family names cross IPC. Discovery never blocks a terminal or settings read. */
+	settingsFonts: () => __TAURI_INVOKE<string[]>("settings_fonts"),
 	/**
 	 *  Every setting with its value for the App scope, or for the host `host`
 	 *  names (its override, else the App value, else the default). For a host
@@ -1270,7 +1263,6 @@ export type AddedProjectView = {
 	git: GitView | null,
 };
 
-/**  Answer keys belong to one live input stream and one prompt revision. */
 export type AgentAnswersView = {
 	session: string,
 	revision: string,
@@ -2178,7 +2170,7 @@ export type ErrorCode = "invalid_argument" | "not_found" |
  *  A request was sent and its result is not known. It is never repeated
  *  by itself.
  */
-"unconfirmed" | "internal" | "not_a_repository" | "git_file_absent" | "folder_unavailable" | "unsupported_codex_approval" | 
+"unconfirmed" | "internal" | "not_a_repository" | "git_file_absent" | "folder_unavailable" | "agent_policy_rejected" | 
 /**
  *  No connection to the host is open, so a setting stored on the host
  *  cannot change. Nothing was saved.
@@ -3184,7 +3176,7 @@ export type KnownHostView = {
 export type KnownView = "yes" | "no" | "unknown";
 
 /**  Mode requested by the native launch planner. */
-export type LaunchModeView = "supervised" | "fullAccess";
+export type LaunchModeView = "normal" | "yolo";
 
 /**
  *  A connection typed in by hand that became an unavailable pane. The
@@ -4936,6 +4928,20 @@ export type WorkspaceSpec_Serialize = {
 	tabs: SavedTabSpec_Serialize[],
 	activeTab: string | null,
 	selections: ProjectSelectionSpec[],
+};
+
+export type YoloPolicyView = {
+	revision: number,
+	enabled: boolean,
+	selected: string[],
+	available: YoloToolView[],
+};
+
+export type YoloToolView = {
+	id: string,
+	path: string,
+	version: string | null,
+	flags: string[],
 };
 
 /**  What a session's transfer tells the view. */

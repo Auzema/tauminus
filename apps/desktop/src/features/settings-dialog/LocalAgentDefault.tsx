@@ -1,130 +1,199 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useState } from "react";
-import { Refresh } from "@/design/icons.tsx";
-import { Button } from "@/design/index.ts";
-import { SessionCommandError } from "@/ipc/sessions.ts";
-import { Pill } from "@/design/Pill.tsx";
-import type { AgentsClient, LaunchModeView } from "@/ipc/agents.ts";
+import { useEffect, useState } from "react";
+import { Button, Switch } from "@/design/index.ts";
+import type { AgentsClient, YoloPolicyView } from "@/ipc/agents.ts";
+import type { AgentInventoryCheck } from "./use-agent-inventory.ts";
 
-const modeLabels = { supervised: "Supervised", fullAccess: "Full access" };
+const pending = new WeakMap<AgentsClient, Promise<YoloPolicyView>>();
 
-type LocalDefault = { client: AgentsClient; mode: LaunchModeView };
-
-// The native dialog can outlive the Settings row that opened it.
-const pendingChanges = new WeakMap<AgentsClient, Promise<LaunchModeView>>();
-
-function requestMode(client: AgentsClient, mode: LaunchModeView) {
-  const pending = pendingChanges.get(client);
-  if (pending) return pending;
-  const change = client.setHostMode(null, mode).finally(() => pendingChanges.delete(client));
-  pendingChanges.set(client, change);
-  return change;
-}
-
-async function readMode(client: AgentsClient): Promise<LocalDefault> {
-  // Even when the reply is lost, a fresh read can recover the recorded mode.
-  await pendingChanges.get(client)?.catch(() => undefined);
-  return { client, mode: await client.hostMode(null) };
-}
-
-export function LocalAgentDefault({ agents }: { agents: () => Promise<AgentsClient> }) {
-  const [saved, setSaved] = useState<LocalDefault>();
-  const mode = saved?.mode;
-  const [error, setError] = useState("");
+export function useLocalModes(
+  agents: (() => Promise<AgentsClient>) | undefined,
+  check: AgentInventoryCheck,
+) {
+  const { inventory, error, busy } = check;
+  const [saved, setSaved] = useState<YoloPolicyView>();
+  const [draft, setDraft] = useState<string[]>();
   const [saving, setSaving] = useState(false);
-  const readDefault = useCallback(
-    (signal?: AbortSignal) =>
-      agents()
-        .then(readMode)
+  const [failure, setFailure] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    if (agents && !busy && (inventory || error))
+      void agents()
+        .then(async (client) => {
+          await pending.get(client)?.catch(() => undefined);
+          return client.hostMode();
+        })
         .then(
-          (current) => {
-            if (!signal?.aborted) {
-              setSaved(current);
-              setError("");
+          (policy) => {
+            if (active) {
+              setSaved(policy);
+              setDraft(undefined);
+              setFailure(undefined);
             }
           },
           () => {
-            if (!signal?.aborted) {
+            if (active) {
               setSaved(undefined);
-              setError("Could not read the launch default for This computer.");
+              setDraft(undefined);
+              setFailure("Could not read launch settings. Rescan to retry.");
             }
           },
+        );
+    return () => {
+      active = false;
+    };
+  }, [agents, inventory, busy, error]);
+  if (!agents) return undefined;
+  const available =
+    saved?.available.filter(
+      (tool) =>
+        !busy &&
+        !error &&
+        inventory?.probes.some(
+          (probe) =>
+            probe.group === tool.id.split("-")[0] &&
+            probe.status === "found" &&
+            probe.data[0]?.path === tool.path &&
+            probe.data[0]?.version === tool.version,
         ),
-    [agents],
-  );
-  useEffect(() => {
-    const controller = new AbortController();
-    void readDefault(controller.signal);
-    return () => controller.abort();
-  }, [readDefault]);
-
-  async function changeDefault() {
+    ) ?? [];
+  const enabled = saved?.enabled === true;
+  const selected = draft ?? saved?.selected ?? [];
+  const choices = available.map((tool) => tool.id);
+  async function save(next: string[]) {
+    if (!agents || !saved || saving) return;
     setSaving(true);
+    setFailure(undefined);
     try {
-      if (!saved) {
-        await readDefault();
-        return;
-      }
-      setError("");
-      const requested = saved.mode === "supervised" ? "fullAccess" : "supervised";
-      const current = await requestMode(saved.client, requested);
-      setSaved({ client: saved.client, mode: current });
-      if (current !== requested) {
-        setError(`The launch default is still ${modeLabels[current]}.`);
-      }
-    } catch (cause) {
-      if (
-        saved?.mode === "supervised" &&
-        cause instanceof SessionCommandError &&
-        cause.code === "cancelled"
-      ) {
-        return;
-      }
-      setSaved(undefined);
-      setError("Could not confirm the saved launch default.");
+      const client = await agents();
+      const operation = client
+        .setHostMode(saved.revision, next.length > 0, next)
+        .finally(() => pending.delete(client));
+      pending.set(client, operation);
+      setSaved(await operation);
+      setDraft(undefined);
+    } catch (e) {
+      setFailure(e instanceof Error ? e.message : "YOLO change failed. Rescan and try again.");
     } finally {
       setSaving(false);
     }
   }
-
-  return (
-    <section aria-label="Local agent launch default" className="tm-set-row tm-set-row-center">
-      <div className="tm-set-text">
-        <span className="tm-set-label">Launch mode</span>
-        <p className="tm-set-desc tm-set-agent-mode-desc">
-          How new agents start on this computer. Running ones keep theirs. Closing an agent's
-          terminal ends its process.
-        </p>
-        {error && (
-          <p role="alert" className="tm-set-error">
-            {error}
+  const blocked = !saved || saving || busy || (!enabled && !choices.length);
+  return {
+    header: (
+      <>
+        <div className="tm-set-row">
+          <div className="tm-set-text">
+            <label htmlFor="local-yolo" className="tm-set-label">
+              YOLO
+            </label>
+            <p className="tm-set-desc">
+              {enabled || draft
+                ? "Skip approvals for selected tools in new local sessions."
+                : "Normal uses each CLI's permissions for new local sessions."}
+            </p>
+          </div>
+          <div className="tm-set-ctl">
+            <Switch
+              id="local-yolo"
+              aria-label="YOLO"
+              checked={enabled || !!draft}
+              disabled={blocked}
+              {...(blocked
+                ? { reason: saving ? "Saving changes" : "Rescan to find supported tools" }
+                : {})}
+              onChange={() => {
+                if (enabled) void save([]);
+                else
+                  setDraft(
+                    draft
+                      ? undefined
+                      : choices.filter(
+                          (id) => !saved?.selected.length || saved.selected.includes(id),
+                        ),
+                  );
+              }}
+            />
+          </div>
+        </div>
+      </>
+    ),
+    footer: (
+      <>
+        {draft && (
+          <div className="tm-set-subhead">
+            <span>Review tools that can run without approval.</span>
+            <Button
+              size="sm"
+              disabled={saving}
+              onClick={() => {
+                setDraft(undefined);
+                setFailure(undefined);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              busy={saving}
+              disabled={!draft.length || busy || !!error}
+              {...(!draft.length ? { reason: "Select at least one tool" } : {})}
+              onClick={() => void save(draft)}
+            >
+              Enable YOLO
+            </Button>
+          </div>
+        )}
+        {(enabled || draft) && selected.includes("codex") && (
+          <p className="tm-set-desc">
+            Codex bypasses approvals and sandboxing. Use only inside an isolated environment.
           </p>
         )}
-      </div>
-      <div className="tm-set-ctl tm-set-ctl-row">
-        {mode ? (
-          <Pill tone={mode === "supervised" ? "ok" : "warn"}>{modeLabels[mode]}</Pill>
-        ) : (
-          !error && <span className="tm-set-desc">Reading the launch default…</span>
+        {failure && (
+          <p role="alert" className="tm-set-error">
+            {failure}
+          </p>
         )}
-        {(mode || error) && (
-          <Button
-            size="sm"
-            variant={mode === "fullAccess" ? "primary" : "secondary"}
-            busy={saving}
-            icon={!mode && <Refresh />}
-            onClick={() => void changeDefault()}
-          >
-            {mode === "supervised"
-              ? "Request Full access…"
-              : mode === "fullAccess"
-                ? "Use Supervised by default"
-                : "Retry"}
-          </Button>
+        {enabled && !selected.length && (
+          <p className="tm-set-desc">
+            No approved installation matches this scan. Review a tool before launching or turn off
+            YOLO.
+          </p>
         )}
-      </div>
-    </section>
-  );
+        {saved && !failure && (
+          <output className="sr-only">
+            {enabled ? "YOLO enabled for " + saved.selected.join(", ") : "YOLO off"}
+          </output>
+        )}
+      </>
+    ),
+    row: (group: string, name: string) => {
+      if (!draft && !enabled) return null;
+      const tool = available.find((item) => item.id.split("-")[0] === group);
+      if (!tool) return null;
+      const checked = selected.includes(tool.id);
+      const flags = tool.flags.join(" ");
+      return (
+        <div key={tool.id} className="tm-set-row">
+          <div className="tm-set-text">
+            <span className="tm-set-label">{name}</span>
+            <code className="tm-set-desc wrap-anywhere">{checked ? flags : <s>{flags}</s>}</code>
+          </div>
+          <Switch
+            aria-label={"YOLO for " + name}
+            checked={checked}
+            disabled={saving}
+            onChange={(on) => {
+              const next = choices.filter((id) => (id === tool.id ? on : selected.includes(id)));
+              if (draft) setDraft(next);
+              else void save(next);
+            }}
+          />
+        </div>
+      );
+    },
+  };
 }

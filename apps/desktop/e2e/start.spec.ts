@@ -92,7 +92,7 @@ test("with New local terminal chosen, launch opens one shell and Restore session
   await page.keyboard.press("Control+Shift+T");
   await expect(frame(page).tabs).toHaveCount(2);
 
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).search.fill("launch");
   await settings(page).choose("On launch", "New local terminal");
   await settings(page).dialog.getByRole("button", { name: "Apply" }).click();

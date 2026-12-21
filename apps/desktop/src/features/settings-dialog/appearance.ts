@@ -15,7 +15,7 @@ export interface Appearance {
   theme: ThemePreference;
   language: InterfaceLanguage;
   uiFont: string;
-  uiSize: "small" | "default" | "large";
+  uiSize: number;
   density: "compact" | "default" | "comfortable";
   motion: "system" | "reduce" | "full";
 }
@@ -30,12 +30,14 @@ function pick<T extends string>(
 
 /** Reads the appearance settings, with the default for a value the store does not hold. */
 export function readAppearance(views: readonly SettingView[]): Appearance {
+  const size = valueOf(views, "appearance.uiSize");
   const font = valueOf(views, "appearance.uiFont");
   return {
     language: pick(valueOf(views, "appearance.language"), ["en", "vi"], "en"),
     theme: pick(valueOf(views, "appearance.theme"), ["system", "light", "dark"], "system"),
     uiFont: typeof font === "string" && font !== "" ? font : "Geist",
-    uiSize: pick(valueOf(views, "appearance.uiSize"), ["small", "default", "large"], "default"),
+    uiSize:
+      typeof size === "number" && Number.isInteger(size) && size >= 11 && size <= 18 ? size : 13,
     density: pick(
       valueOf(views, "appearance.density"),
       ["compact", "default", "comfortable"],
@@ -82,11 +84,11 @@ export function fontInstalled(family: string): boolean {
 }
 
 /**
- * Writes the appearance to the root element: the theme class, `data-ui-size`,
+ * Writes the appearance to the root element: the theme class, the interface size token,
  * `data-density`, `data-motion` and the interface font token (docs/design.md).
  * Theme System removes both classes so the OS decides. Motion System follows
  * the OS setting at call time, Reduce always reduces, and Full motion writes
- * no attribute. Interface text size and density Default write no attribute
+ * no attribute. Default density writes no attribute
  * either. O(1).
  */
 export function applyAppearance(
@@ -96,7 +98,8 @@ export function applyAppearance(
 ): void {
   root.lang = appearance.language;
   applyTheme(root, appearance.theme);
-  setAttr(root, "data-ui-size", appearance.uiSize === "default" ? null : appearance.uiSize);
+  if (appearance.uiSize === 13) root.style.removeProperty("--tm-fs-md");
+  else root.style.setProperty("--tm-fs-md", `${appearance.uiSize}px`);
   setAttr(root, "data-density", appearance.density === "default" ? null : appearance.density);
   const reduced = appearance.motion === "reduce" || (appearance.motion === "system" && osReduced);
   setAttr(root, "data-motion", reduced ? "reduced" : null);

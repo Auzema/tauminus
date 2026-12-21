@@ -152,16 +152,11 @@ export function tabActions(
   };
   const recording = shell.workspace.terminal(tab.focused)?.getRecording();
   const sessionItems: MenuEntry[] = [
-    {
-      label: "Share Session Preview…",
-      icon: <Share />,
-      run: showFirst(() => shell.tabs.showShare(tab.id)),
-    },
     { label: "Session Info", icon: <Info />, run: () => shell.tabs.showSessionInfo(tab.id) },
     ...(shell.recordings
       ? [
           {
-            label: recording ? "Stop Recording" : "Start Recording",
+            label: recording ? "Stop recording" : "Start recording",
             icon: <RecordMark />,
             ...(shell.workspace.terminal(tab.focused)?.getStatus().kind === "running"
               ? { run: () => void shell.terminalTools.toggleRecording(tab.focused) }
@@ -173,6 +168,11 @@ export function tabActions(
       label: "Captured Lines",
       icon: <CapturesMark />,
       run: showFirst(() => shell.terminalTools.openCaptures()),
+    },
+    {
+      label: "Share preview (local only)…",
+      icon: <Share />,
+      run: showFirst(() => shell.tabs.showShare(tab.id)),
     },
   ];
   const agentItems: MenuEntry[] = [

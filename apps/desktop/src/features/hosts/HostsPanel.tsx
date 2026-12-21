@@ -33,7 +33,6 @@ import {
   FolderPlus,
   Info,
   Layers,
-  Locked,
   More,
   Pencil,
   Plus,
@@ -43,8 +42,6 @@ import {
   Reveal,
   Search,
   Server,
-  StartScreen,
-  SyncMark,
   TerminalMark,
   TerminalTab,
   Trash,
@@ -138,8 +135,6 @@ interface HostsPanelProps {
   onDone?: () => void;
   /** Shows the terminal opened by the Add host wizard. */
   onHostOpened?: () => void;
-  onOpenVault?: () => void;
-  onOpenSync?: () => void;
   /** Opens a host's files; without it the host menu has no Files. */
   onFiles?: (host: HostView) => void;
   identities?: readonly IdentityView[];
@@ -163,8 +158,6 @@ export function HostsPanel({
   onConnect,
   onDone = noop,
   onHostOpened = onDone,
-  onOpenVault,
-  onOpenSync,
   onFiles,
   identities = NO_IDENTITIES,
   footer,
@@ -196,7 +189,7 @@ export function HostsPanel({
   const openKeys = useSyncExternalStore(shell.runtimeTabs.subscribe, shell.runtimeTabs.getKeys);
   const ownTag = useSyncExternalStore(shell.settings.subscribeTags, shell.settings.getTagLookup);
   const tagOf = useCallback(
-    (host: HostNode) => hostTag(host.prod, host.id === null ? undefined : ownTag(host.id)),
+    (host: HostNode) => hostTag(host.id === null ? undefined : ownTag(host.id)),
     [ownTag],
   );
   const tabSessions = useSyncExternalStore(
@@ -564,11 +557,7 @@ export function HostsPanel({
 
   const hostMenuEntries = (host: HostNode, link?: LinkView): MenuEntry[] => {
     const view = host.saved;
-    const openSettings = () =>
-      shell.settings.controller.open({
-        group: "terminal",
-        ...(view && { host: view.id }),
-      });
+    const openSettings = () => shell.hostActions.openHostSettings(view?.id ?? null);
     const settings = {
       label: view ? "Host settings" : "Settings for This computer",
       icon: <Preferences />,
@@ -640,14 +629,6 @@ export function HostsPanel({
     }
     entries.push(
       "sep",
-      // The tag is set in Connections & hosts, scoped to the host (spec 7.4).
-      {
-        label: "Edit Tag\u2026",
-        icon: <Pencil />,
-        ...(shell.settings.client
-          ? { run: () => shell.settings.controller.open({ group: "connections", host: view.id }) }
-          : { reason: "Settings are unavailable" }),
-      },
       settings,
       {
         label: "Edit host",
@@ -735,34 +716,6 @@ export function HostsPanel({
       icon: <Reveal />,
       ...(active ? { run: () => shell.tabs.revealTab(active.id) } : { reason: NO_OPEN_TAB }),
     },
-  ];
-
-  const sidebarMenu = useMenu();
-  const groups = state.view.groups.toSorted((a, b) => a.name.localeCompare(b.name));
-  const sidebarEntries: MenuEntry[] = [
-    // Sizes only: tabs, sessions and the open branches stay (spec 7.5-R2).
-    {
-      label: "Reset layout",
-      icon: <StartScreen />,
-      hint: "sizes only",
-      run: () => shell.commands.run("layout.reset"),
-    },
-    "sep",
-    ...(onOpenVault ? [{ label: "Vault", icon: <Locked />, run: onOpenVault }] : []),
-    ...(onOpenSync ? [{ label: "Sync", icon: <SyncMark />, run: onOpenSync }] : []),
-    {
-      label: "New group",
-      icon: <Layers />,
-      run: () => shell.hostActions.editGroupInHostTools(null),
-    },
-    // The tree shows no groups, so every group is edited, or deleted, from
-    // here, also one that holds no host. O(G log G).
-    ...(groups.length > 0 ? ["sep" as const] : []),
-    ...groups.map((group) => ({
-      label: `Edit group ${group.name}`,
-      icon: <Pencil />,
-      run: () => shell.hostActions.editGroupInHostTools(group.id),
-    })),
   ];
 
   // O(H log H), once per Enter.
@@ -1082,22 +1035,6 @@ export function HostsPanel({
           >
             Add host
           </Button>
-          <IconButton
-            size="sm"
-            label="More sidebar actions"
-            icon={<More />}
-            {...sidebarMenu.buttonProps}
-          />
-          {sidebarMenu.at && (
-            <Menu
-              x={sidebarMenu.at.x}
-              y={sidebarMenu.at.y}
-              label="Sidebar actions"
-              items={sidebarEntries}
-              onClose={sidebarMenu.close}
-              opener={sidebarMenu.at.opener}
-            />
-          )}
         </div>
       </div>
     </>

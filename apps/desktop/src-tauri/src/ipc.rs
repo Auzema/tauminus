@@ -213,8 +213,8 @@ pub(crate) enum ErrorCode {
     GitFileAbsent,
     // The saved working directory could not be opened.
     FolderUnavailable,
-    // Local Windows planning refused supervised Codex before any process started.
-    UnsupportedCodexApproval,
+    // Native launch policy refused the request before starting any process.
+    AgentPolicyRejected,
     /// No connection to the host is open, so a setting stored on the host
     /// cannot change. Nothing was saved.
     HostOffline,

@@ -77,17 +77,18 @@ fn a_plain_path_is_absolute_and_has_nothing_a_shell_or_env_reads() {
 }
 
 #[test]
-fn agent_mode_defaults_to_supervised_and_round_trips_through_id() {
-    assert_eq!(AgentMode::default(), AgentMode::Supervised);
+fn agent_mode_defaults_to_normal_and_round_trips_through_id() {
+    assert_eq!(AgentMode::default(), AgentMode::Normal);
     for (mode, id) in [
-        (AgentMode::Supervised, "supervised"),
-        (AgentMode::FullAccess, "full-access"),
+        (AgentMode::Normal, "normal"),
+        (AgentMode::Required, "supervised"),
+        (AgentMode::Yolo, "yolo"),
     ] {
         assert_eq!(mode.id(), id);
         assert_eq!(mode.to_string(), id);
         assert_eq!(AgentMode::from_id(id), Some(mode));
     }
-    for unknown in ["", "full", "yolo", "Supervised", "FULL-ACCESS", "auto"] {
+    for unknown in ["", "full", "Supervised", "FULL-ACCESS", "auto"] {
         assert_eq!(AgentMode::from_id(unknown), None, "{unknown:?}");
     }
 }

@@ -226,7 +226,9 @@ fn paused_directory_cancellation_dispatches_cleanup_off_the_ui_thread() {
         let started = Instant::now();
         while work.exists() {
             assert!(started.elapsed() < WAIT, "cancelled staging folder remains");
-            std::thread::sleep(Duration::from_millis(10));
+            tauri::async_runtime::block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
         }
         assert!(!into.join(name).exists());
     }

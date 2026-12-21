@@ -20,6 +20,37 @@ const picker = "Default runtime";
 const tmux = "tmux";
 
 describe("agent session runtime", () => {
+  it.each([false, true])(
+    "explains an offline runtime once on both controls (custom %s)",
+    async (custom) => {
+      const client = fakeSettings();
+      if (custom) await client.override(host.id, key, "plain");
+      const view = await render(
+        <SettingsDialog
+          client={client}
+          hosts={[{ ...host, online: false }]}
+          host={host.id}
+          group="agents"
+          onClose={() => {}}
+        />,
+      );
+      const reason = "Connect to this host to edit this setting.";
+      const control = view.getByRole("button", { name: picker });
+      const action = view.getByRole("button", { name: custom ? "Use app value" : "Pin value" });
+      await expect.element(control).toHaveAttribute("aria-disabled", "true");
+      await expect
+        .element(control)
+        .toHaveAccessibleDescription(
+          /^[\s\S]*Stored on the host Applies in new sessions Connect to this host to edit this setting\.$/u,
+        );
+      await expect
+        .element(control)
+        .not.toHaveAccessibleDescription(/Connect to this host.*Connect to this host/u);
+      await expect.element(action).toHaveAttribute("aria-disabled", "true");
+      await expect.element(action).toHaveAccessibleDescription(reason);
+    },
+  );
+
   it("shows only the SSH default in App scope, with no runtime row for This computer", async () => {
     const client = fakeSettings();
     await client.set(key, "tmux");
@@ -200,12 +231,14 @@ describe("agent session runtime", () => {
       }
       const selectedHost = scope === "another scope" ? other : host;
       await expect
-        .element(view.getByText(`Host scope for ${selectedHost.name}.`, { exact: false }))
+        .element(view.getByText(`Edits apply only to ${selectedHost.name}.`, { exact: false }))
         .toBeVisible();
       finishScan();
       await view.getByRole("button", { name: "Apply", exact: true }).click();
       await expect
-        .element(view.getByText("Applied 0 of 1 settings. 1 could not be saved."))
+        .element(
+          view.getByText("Applied 0 of 1 settings. 1 could not be saved. Build · Default runtime"),
+        )
         .toBeVisible();
       expect(override).not.toHaveBeenCalled();
       expect((await client.list(host.id)).find((row) => row.id === key)?.value).toEqual({
@@ -243,7 +276,9 @@ describe("agent session runtime", () => {
     await expect.element(scan).toHaveAttribute("aria-busy", "true");
     await view.getByRole("button", { name: "Settings scope" }).click();
     await view.getByRole("option", { name: "Host: Other" }).click();
-    await expect.element(view.getByText("Host scope for Other.", { exact: false })).toBeVisible();
+    await expect
+      .element(view.getByText("Edits apply only to Other.", { exact: false }))
+      .toBeVisible();
     await expect.element(view.getByRole("button", { name: "Rescan" })).toBeEnabled();
     finish(found);
     await slow;

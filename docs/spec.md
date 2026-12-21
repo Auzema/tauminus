@@ -633,7 +633,8 @@ registry that feeds labels, key matching and the Settings editor. A few that a
 user meets daily: split right **Ctrl+Shift+D** and split down **Ctrl+Shift+E**
 (⌘D and ⌘⇧D), maximise pane **Ctrl+Shift+Enter**, close pane **Ctrl+Shift+X**,
 close tab **Ctrl+Shift+W** (⌘W), save **Ctrl+S** or **⌘S** only while the editor
-has focus, and Settings **Ctrl+,** or **⌘,**. `Ctrl+Shift+\` (`⌘\` on macOS) splits
+has focus, and Settings **⌘,** on macOS. Windows and Linux leave Settings
+unassigned by default. Open it from the sidebar or command palette. `Ctrl+Shift+\` (`⌘\` on macOS) splits
 one pane or cycles through layouts. [ADR 0040](adr/0040-shortcuts-leave-shell-keys.md)
 Interrupt, clear screen and reverse search go to the terminal and cannot be
 rebound.
@@ -741,9 +742,10 @@ rebound.
   write to the system clipboard (OSC 52) or read from it; the user allows it
   per host or per session.
 - Font, size, colour scheme, cursor and shortcuts.
-- Ctrl+= and Ctrl+- (Cmd on macOS), or Ctrl+wheel over a terminal, step the
-  App font size (`terminal.size`, 10 to 20 px) by one pixel; Ctrl+0 resets
-  it. Open terminals resize at once, and the page itself never zooms.
+- Ctrl+plus (also Ctrl+=) and Ctrl+minus (Cmd on macOS), or Ctrl+wheel over
+  a terminal, change application zoom by ten percentage points. Ctrl+0
+  (Cmd+0 on macOS) resets it to 100%. Zoom scales the whole window on this
+  device from 50% to 200%. Interface and terminal font sizes stay independent.
 - The terminal scrollbar is the app's thin scrollbar, not xterm's grey track.
 - Shell integration where supported: working directory, command boundaries,
   completion time, exit code. A local bash, zsh, fish or PowerShell starts
@@ -1214,6 +1216,8 @@ runtime reports):
 
 ## 17 Activity and notifications
 
+Triggers cannot request YOLO or inherit local launch grants.
+
 - One place gathers running sessions, unread output, Needs input, errors and
   lost connections. From an event, go straight to its host, project and tab.
 - Notifications for agents (Needs input, Completed, Failed, Interrupted),
@@ -1339,6 +1343,8 @@ runtime reports):
 
 ## 22 Settings and updates
 
+The device-local Agent CLIs selection is excluded from sync and import.
+
 ### 22.1 Access and structure
 
 - Opens from the app menu, the command palette, a shortcut, the end of the
@@ -1349,9 +1355,9 @@ runtime reports):
 
 | Group | Contents |
 |---|---|
-| Appearance | Theme **System, Dark, Light** (System follows the OS), interface font, size, density, reduced motion, language (deferred to #810). The interface font is separate from the terminal font. |
+| Appearance | Theme **System, Dark, Light** (System follows the OS), language, application zoom, interface font and size (11 to 18 px), density, avatars and reduced motion. The interface font is separate from the terminal font. |
 | Workspace & navigation | Restore last workspace or open a new local terminal at launch, layout and reset, tree state, rail, Agents, Close and Minimize behaviour. |
-| Terminal | Monospace font, size, line height, ligatures, colour scheme, cursor, scrollback, copy and paste, bell, shell integration, default shell per host, clipboard access. |
+| Terminal | Monospace font, size, regular and bold weights, line height, character spacing, ligatures, colour scheme, cursor, scroll speed, scrollback, copy and paste, bell, shell integration, default shell per host, clipboard access. |
 | Connections & hosts | Defaults for reconnect, timeout, keepalive, jump host or proxy, inherited identity; links to a host's settings and to running preflight again. In Host scope, the host's **Tag**: `connections.tag` (text, host-only, synced) and `connections.tagColor` (one of six colours, default neutral); only a host's own values count. |
 | Agents & sessions | Agent CLIs found, executables and arguments, default runtime per host, rescan, attach and restore, status sources, agent modes (section 27). |
 | Files & transfers | Hidden files, open and preview behaviour, editor and auto save, conflict confirmation, default destination folder, concurrent transfers, queue history. |
@@ -1534,7 +1540,7 @@ actions**; there is no "Update all".
 8. No agent gains rights by itself. Orchestration (worktrees, fan-out, workers
    an agent starts, automations) runs only on the user's action or an
    automation the user set up. A worker never gets more rights than the agent
-   that started it, and an automation always runs supervised (sections 26,
+   that started it, and an automation always enforces mandatory safeguards (sections 26,
    27, 29). Automations are deferred to #808. The clause that it never
    targets a host the prod guard protects is deferred to #814.
 9. Every action targets the right host and scope.
@@ -1557,7 +1563,7 @@ actions**; there is no "Update all".
   with a view that compares their results and diffs.
 - **The `tauminus` command:** an agent can create worktrees and start workers
   through it. A worker stays on its parent's host and project, never gets more
-  rights than its parent (never full access unless the parent has it). Each
+  rights than its parent (never YOLO). Each
   new worker receives its own session and inherits no orchestration grant.
   No limit caps how many workers run at once; #807 revisits that.
 - Starting a run with orchestration enabled authorizes it for that run and
@@ -1600,14 +1606,14 @@ actions**; there is no "Update all".
 
 ([ADR 0038](adr/0038-agents-on-guarded-hosts.md))
 
-- **Modes:** supervised (every action the agent's CLI holds for approval in its
-  supervised mode waits for the user) or full access. The mode is stored per
-  device and never synced. Full access applies to This computer only: an agent
-  on a saved host runs supervised, and the desktop refuses full access there
-  before any dialog opens
-  ([ADR 0038 amendment](adr/0038-agents-on-guarded-hosts.md#amendment-the-guard-rules-are-deferred-to-814)).
-  On This computer, full access needs the user's yes in a system dialog that
-  names the host; the web view cannot grant it.
+- **Launch policy (supersedes prior modes in sections 17, 22 and 26):** Normal
+  inherits the CLI policy for interactive starts. YOLO applies only to
+  explicitly started local processes for installed, version-checked CLIs.
+  Native consent names the computer, selected tools and consequences before
+  enabling or expanding a device-only selection. Legacy defaults grant nothing.
+  Session information reports the launch record or Unknown. Resume never
+  inherits elevated rights. Worker and unattended launches retain mandatory
+  safeguards, even for a parent with elevated rights. See ADR 0038.
 - **The prod guard covers agents** (deferred to #814; a host tagged `prod`
   starts agents like any other host). An agent runs its own tool calls on the
   host, outside the pane's input. On a guarded host:
@@ -1623,10 +1629,7 @@ actions**; there is no "Update all".
     the reason and the refused call is not replayed on reconnect;
   - an agent CLI that cannot enforce the required approvals or disable
     unsupported tools cannot run there.
-- Tauminus passes the approval settings on the command line at every start.
-  For each CLI, a test checks that an edit to the agent's own settings file
-  cannot turn approvals off; a CLI where it can is treated as having no
-  approval step.
+- For required safeguards, refuse a CLI that cannot enforce them.
 - Agent sessions get no agent forwarding, no password fill and no vault secret
   in their environment.
 - Agent CLI tokens stay in the vault. Copying a token to a host needs a
@@ -1664,8 +1667,8 @@ Deferred to #811.
   - Webhooks are checked by HMAC in constant time, with a replay window and an
     idempotency key per delivery.
   - Only listed actors can trigger a run (for example repository members).
-  - A triggered run is always supervised, never targets a guarded host, and
-    never runs in full access.
+  - A triggered run is always subject to mandatory safeguards, never targets a guarded host, and
+    never runs in YOLO.
 - Automations are separate from triggers (17): a trigger acts on terminal
   output, an automation on outside events. Deferred to #808.
 

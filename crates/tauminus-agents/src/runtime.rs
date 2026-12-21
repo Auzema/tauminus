@@ -628,6 +628,18 @@ impl TmuxAgentRuntime {
 
     async fn start_session(&self, start: &AgentStart) -> Result<AgentStarted, AgentRuntimeError> {
         crate::launch::check_mode(&start.host, start.cli, start.mode).map_err(launch_error)?;
+        if start.orchestration.is_some() && start.mode != AgentMode::Required {
+            return Err(AgentRuntimeError::Unavailable(
+                "Worker and worktree access requires mandatory safeguards.".into(),
+            ));
+        }
+        if start.mode == AgentMode::Yolo
+            && (start.resume.is_some() || start.worker_dispatch.is_some())
+        {
+            return Err(AgentRuntimeError::Unavailable(
+                "YOLO requires a new interactive launch.".into(),
+            ));
+        }
         // A replacement can register before an old watcher exits. The channel
         // proves which attempts belong to a retired link in either ordering.
         ensure_live_link(start)?;

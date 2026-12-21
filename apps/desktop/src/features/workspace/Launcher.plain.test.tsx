@@ -159,13 +159,7 @@ it.each(["0.148.0", "0.177.4"])(
       await userEvent.keyboard("{ArrowDown}");
       await expect.element(item).toHaveFocus();
       await expect.element(item).not.toHaveAttribute("aria-disabled", "true");
-      await expect
-        .element(item)
-        .toHaveAccessibleDescription(
-          "codex Some Codex builds cannot start in supervised mode on Windows. " +
-            "After installing a supported build, refresh the CLI list with " +
-            "Settings > Agents & sessions > Agent CLIs > Rescan.",
-        );
+      await expect.element(item).toHaveAccessibleDescription("codex");
       await expect.element(shell).toHaveAccessibleDescription("default");
       await expect
         .element(view.getByRole("menuitem", { name: "OpenCode", exact: true }))

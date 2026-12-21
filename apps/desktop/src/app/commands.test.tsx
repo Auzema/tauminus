@@ -13,6 +13,8 @@ import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { fakeVault } from "@/ipc/fake-vault.ts";
 import type { ProjectsClient } from "@/ipc/index.ts";
 
+import { groupCommands } from "./command-match.ts";
+import { paletteCommands } from "./palette-commands.ts";
 import { CommandRegistry } from "./commands.ts";
 import { Palette } from "./Palette.tsx";
 import { Workbench } from "@/app/workbench.ts";
@@ -142,7 +144,13 @@ describe("the shell's commands", () => {
       await render(<Palette shell={app} />);
       const options = Array.from(document.querySelectorAll('[role="option"]'));
       for (const action of ACTIONS) {
-        if (action === "palette.open") continue;
+        if (
+          ["palette.open", "hosts.importMobaXterm", "hosts.importPutty", "updates.auto"].includes(
+            action,
+          )
+        ) {
+          continue;
+        }
         const row = options.find((option) => option.id.endsWith(`-${action}`));
         const chord = app.keymap.chords(action)[0];
         expect(row).toBeDefined();
@@ -324,6 +332,54 @@ describe("the shell's commands", () => {
     expect(app.commands.get(id)?.label).toBe("Maximise pane");
   });
 
+  it("lists distinct import destinations and keeps the startup preference searchable", () => {
+    const app = bare();
+    const commands = paletteCommands(app, "all", [], [], [], new Map(), []);
+    const ids = (query: string) =>
+      groupCommands(commands, query, []).flatMap((group) =>
+        group.rows.map((row) => row.command.id),
+      );
+    expect(ids("import").filter((id) => id.startsWith("hosts.import"))).toHaveLength(4);
+    expect(
+      ids("PuTTY")
+        .filter((id) => id.startsWith("hosts.import"))
+        .toSorted(),
+    ).toEqual(["hosts.importCsv", "hosts.importPuttyExport"]);
+    for (const alias of ["CSV", "MobaXterm", "PuTTY"])
+      expect(ids(alias)).toContain("hosts.importCsv");
+    expect(ids("")).not.toContain("updates.auto");
+    expect(ids("update")).toContain("updates.auto");
+    expect(app.commands.get("recording.toggle")?.label).toBe("Start recording");
+  });
+
+  it.each(["Linux", "Windows", "Macintosh"])(
+    "leaves pane focus keys alone at edges and during composition on %s",
+    (platform) => {
+      const app = bare(false, platform);
+      app.commands.run("tab.new");
+      const press = (key: string, isComposing = false) => {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          code: key,
+          altKey: true,
+          metaKey: platform === "Macintosh",
+          isComposing,
+          cancelable: true,
+        });
+        const handled = app.handleKey(event);
+        expect(event.defaultPrevented).toBe(handled);
+        return handled;
+      };
+      for (const key of ["ArrowUp", "ArrowDown", "ArrowRight", "ArrowLeft"])
+        expect(press(key)).toBe(false);
+      app.commands.run("pane.splitRight");
+      expect(press("ArrowLeft", true)).toBe(false);
+      expect(press("ArrowLeft")).toBe(true);
+      expect(press("ArrowLeft")).toBe(false);
+      expect(press("ArrowRight")).toBe(true);
+    },
+  );
+
   it("says why a file view needs a saved host", () => {
     const app = bare();
     app.commands.run("tab.new");
@@ -339,7 +395,31 @@ describe("the shell's commands", () => {
     expect(app.commands.get("app.quit")?.label).toBe("Quit Tauminus");
   });
 
-  it("Settings opens the dialog through the registry and Ctrl+comma, and says why it cannot without a store", () => {
+  it("routes shifted plus to application zoom once outside fields and IME", () => {
+    const app = bare(true);
+    const zoom = vi.spyOn(app.settings, "zoomApplication").mockResolvedValue(undefined);
+    const press = (target: HTMLElement, isComposing = false) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "+",
+        code: "Equal",
+        ctrlKey: true,
+        shiftKey: true,
+        cancelable: true,
+        isComposing,
+      });
+      target.addEventListener("keydown", () => app.handleKey(event), { once: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const input = document.createElement("textarea");
+    expect(press(input)).toBe(false);
+    input.className = "xterm";
+    expect(press(input, true)).toBe(false);
+    expect(press(input)).toBe(true);
+    expect(zoom).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("Settings opens through the registry, leaves Ctrl+comma free and reports a missing store", () => {
     const without = bare();
     expect(without.commands.run("app.settings")).toEqual({
       status: "unavailable",
@@ -357,9 +437,9 @@ describe("the shell's commands", () => {
       bubbles: true,
       cancelable: true,
     });
-    expect(app.handleKey(key)).toBe(true);
-    expect(key.defaultPrevented).toBe(true);
-    expect(app.settings.controller.request).toEqual({});
+    expect(app.handleKey(key)).toBe(false);
+    expect(key.defaultPrevented).toBe(false);
+    expect(app.settings.controller.request).toBeUndefined();
   });
 
   it("applies the stored appearance at start and keeps no theme command", async () => {

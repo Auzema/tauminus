@@ -1962,7 +1962,7 @@ describe("GitDiffTab diff line notes", () => {
       .toHaveTextContent("Clipboard unavailable. Select the upload location to copy it manually.");
     expect(await clipboard.readText()).toBe("");
     await copy.click();
-    await expect.element(dialog.getByRole("status")).toHaveTextContent("Upload path copied");
+    await expect.element(view.getByText("Upload path copied")).toBeVisible();
     expect(await clipboard.readText()).toBe(remote);
     expect(writesBySession.get(controller.sessionId!)).toEqual([]);
   });

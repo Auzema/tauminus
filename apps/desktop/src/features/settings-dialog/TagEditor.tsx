@@ -14,11 +14,6 @@ import {
 } from "@/features/hosts/host-tag.ts";
 import "@/features/hosts/host-tag.css";
 
-/**
- * A host's tag in Connections & hosts, Host scope (spec 7.4): its text and
- * one of six colours, saved on each valid change, and Reset back to the
- * default (`prod` on a production host, none elsewhere).
- */
 export function TagEditor({
   hostName,
   prod,
@@ -27,15 +22,15 @@ export function TagEditor({
   onReset,
 }: {
   hostName: string;
-  /** Whether the host is a production host: its default tag is `prod`. */
   prod: boolean;
   /** The host's own tag settings; `text` unset when it has none. */
   own: OwnTag;
   onSave: (text: string, color: TagColor) => void;
   onReset: () => void;
 }) {
-  const current = hostTag(prod, own);
-  const [text, setText] = useState(current?.label ?? "");
+  const current = hostTag(own);
+  const [draft, setText] = useState<string>();
+  const text = draft ?? current?.label ?? "";
   const error = tagLabelError(text);
   const errorId = useId();
   const colorName = useId();
@@ -45,26 +40,34 @@ export function TagEditor({
     if (tagLabelError(label) === null) onSave(label.trim(), next);
   };
   return (
-    <section className="tm-tag-set" aria-label="Tag">
+    <section className="tm-tag-set" aria-label="Display label">
       <div>
-        <h3 className="tm-set-label">Tag</h3>
-        <p className="tm-set-desc">Shown after {hostName} in the sidebar.</p>
+        <h3 className="tm-set-label">Display label</h3>
+        <p className="tm-set-desc">
+          Shown after {hostName} in the sidebar.{" "}
+          {prod
+            ? "The production marker stays visible."
+            : "This does not change production status."}
+        </p>
       </div>
       <div className="tm-tag-edit">
         <input
-          aria-label="Tag text"
+          aria-label="Display label"
           aria-invalid={error !== null}
           aria-describedby={error ? errorId : undefined}
           value={text}
-          placeholder="No tag"
+          placeholder="No label"
           spellCheck={false}
           autoComplete="off"
+          onBlur={() => {
+            if (!error) setText(undefined);
+          }}
           onChange={(event) => {
             setText(event.target.value);
             save(event.target.value, color);
           }}
         />
-        <span className="tm-tag-swatches" role="radiogroup" aria-label="Tag colour">
+        <span className="tm-tag-swatches" role="radiogroup" aria-label="Display label colour">
           {TAG_COLORS.map((c) => (
             <input
               key={c}
@@ -87,14 +90,14 @@ export function TagEditor({
               {current.label}
             </span>
           ) : (
-            <span className="tm-set-desc">No tag</span>
+            <span className="tm-set-desc">No label</span>
           )}
         </span>
         {(own.text !== undefined || own.color !== undefined) && (
           <Button
             onClick={() => {
               onReset();
-              setText(prod ? "prod" : "");
+              setText(undefined);
             }}
           >
             Reset

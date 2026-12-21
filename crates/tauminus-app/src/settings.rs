@@ -232,8 +232,14 @@ fn resolve(inner: &Inner, def: &Definition, host: Option<&HostId>) -> (Value, Va
     {
         return (v.clone(), ValueSource::Host);
     }
-    match inner.doc.app.get(def.id).filter(fits) {
-        Some(v) => (v.clone(), ValueSource::App),
+    match inner
+        .doc
+        .app
+        .get(def.id)
+        .map(|v| def.stored_value(v))
+        .filter(|v| check_value(def, v).is_ok())
+    {
+        Some(v) => (v, ValueSource::App),
         None => (def.default.value(), ValueSource::Default),
     }
 }

@@ -697,6 +697,8 @@ fn connect_with(path: &Path, steps: &[&str]) -> Result<Connection, Failure> {
         Ok(Some(problem)) => return Err(Failure::Corrupt(problem)),
         Err(e) => return Err(setup_failure(&e)),
     }
+    // Retire old elevation defaults before a downgrade can read them again.
+    conn.execute("DELETE FROM device_settings WHERE id = 'agents.mode.local' OR id GLOB 'agents.mode.host.*'", []).map_err(|e| setup_failure(&e))?;
     // Only now, with the migration and the schema check passed, may closing
     // the connection checkpoint. Until here a failed migration leaves the
     // main file's bytes and the WAL as found, in any journal mode. If the

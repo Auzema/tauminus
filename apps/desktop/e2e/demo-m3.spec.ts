@@ -56,7 +56,7 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await wizard.getByRole("button", { name: "Default shell" }).click();
   await page.getByRole("option", { name: /zsh.*\/usr\/bin\/zsh/u }).click();
   await expect(wizard.getByRole("radio", { name: /Reuse installed/u })).toBeChecked();
-  await wizard.getByRole("button", { name: "Continue" }).click();
+  await wizard.getByRole("button", { name: "Save and review" }).click();
   await expect(step).toHaveText("5Ready");
   await expect(wizard.getByText("/usr/bin/zsh", { exact: true })).toBeVisible();
   await wizard.getByRole("button", { name: "Open dev-box" }).click();
@@ -112,7 +112,7 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   const status = tools.locator('dl[aria-label="Status"]');
   const value = (label: string) => status.getByText(label, { exact: true }).locator("+ dd");
   await openStatus();
-  await expect(value("Connection")).toContainText("Reconnecting, attempt 1, next try");
+  await expect(value("Status")).toContainText("Reconnecting, attempt 1, next try");
   await expect(value("Runtime")).toHaveText("Unverifiable, last seen running tmux");
   // Host tools includes the date when the last observation was on the previous day.
   await expect(value("Freshness")).toHaveText(/^Cached at (?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}$/u);
@@ -147,7 +147,7 @@ test("M3 demo adds a host and keeps its selected terminal through a 30-second ou
   await expect(ui.focusedScreen).not.toContainText(/during-outage|before-redraw/u);
 
   await openStatus();
-  await expect(value("Connection")).toHaveText("Connected");
+  await expect(value("Status")).toHaveText("Connected");
   await expect(value("Runtime")).toHaveText("Running tmux");
   await expect(value("Freshness")).toHaveText(
     /^Live, read at (?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}$/u,

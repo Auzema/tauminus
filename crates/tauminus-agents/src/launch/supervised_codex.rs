@@ -70,7 +70,7 @@ pub(super) fn check_supervised(
     if request.cli != AgentCli::Codex || (!native_windows && request.family != OsFamily::Posix) {
         return Err(LaunchError::NotPosixSupervisedCodex);
     }
-    if request.mode != AgentMode::Supervised {
+    if request.mode != AgentMode::Required {
         return Err(LaunchError::NoRevocableMode);
     }
     if native_windows {

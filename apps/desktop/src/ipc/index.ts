@@ -73,6 +73,7 @@ export {
   type CloudPreview,
 } from "./hosts.ts";
 export { type ClipboardAccess, type ClipboardGateClient, type TextClipboard } from "./clipboard.ts";
+export { typographyStep } from "./typography.ts";
 export {
   type HostOverrides,
   type LegacyReportView,

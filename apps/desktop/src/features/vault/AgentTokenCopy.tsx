@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { useToast } from "@/design/Toast.tsx";
 import { useState } from "react";
 import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
@@ -77,7 +78,7 @@ export function AgentTokenCopy({
   const [review, setReview] = useState<AgentTokenReviewView>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [notice, setNotice] = useState<string>();
+  const toast = useToast();
   const records: SelectOption[] = identities
     .filter((identity) => identity.hasPassword)
     .map((identity) =>
@@ -96,7 +97,6 @@ export function AgentTokenCopy({
     if (!chosen) return;
     setBusy(true);
     setError(undefined);
-    setNotice(undefined);
     try {
       setReview(await client.reviewAgentToken(host, agent, chosen.value));
     } catch (cause) {
@@ -111,7 +111,6 @@ export function AgentTokenCopy({
     setReview(undefined);
     setError(undefined);
     if (open) {
-      setNotice("Copy cancelled. Nothing was written.");
       await client.cancelAgentToken(open.review).catch(() => false);
     }
   }
@@ -122,15 +121,10 @@ export function AgentTokenCopy({
     setError(undefined);
     try {
       await client.copyAgentToken(review.review, review.host, review.agent);
-      setNotice(`Copied the token to ${review.destination} on ${review.hostLabel}.`);
+      toast(`Copied the token to ${review.destination} on ${review.hostLabel}.`);
       setReview(undefined);
     } catch (cause) {
       setReview(undefined);
-      setNotice(
-        cause instanceof SessionCommandError && cause.code === "cancelled"
-          ? "Copy cancelled. Nothing was written."
-          : undefined,
-      );
       if (!(cause instanceof SessionCommandError && cause.code === "cancelled")) {
         setError(messageOf(cause));
       }
@@ -178,7 +172,6 @@ export function AgentTokenCopy({
           </Button>
         </>
       )}
-      {notice && <output>{notice}</output>}
       {error && !review && <p role="alert">{error}</p>}
       {review && (
         <Dialog

@@ -281,10 +281,13 @@ async fn a_recording_is_the_output_as_asciicast_until_stopped() {
         .await
         .unwrap();
     wait_for(|| store.text(&meta.id).contains('é')).await;
-    sessions
-        .resize(id, TerminalSize::new(80, 24).unwrap())
-        .await
-        .unwrap();
+    let target = TerminalSize::new(80, 24).unwrap();
+    sessions.resize(id, target).await.unwrap();
+    let (input, _delivery) = input_rx.recv().await.unwrap().at_writer().unwrap();
+    assert_eq!(input, TerminalInput::Resize(target));
+    // Recording follows the writer's accepted grid in the output stream.
+    events.send(TerminalEvent::Resized(target)).await.unwrap();
+    wait_for(|| store.text(&meta.id).contains("80x24")).await;
     let stopped = recordings.stop(id).unwrap();
     assert_eq!(stopped.bytes, 5);
     wait_for(|| lock(&store.finished).contains_key(&meta.id)).await;

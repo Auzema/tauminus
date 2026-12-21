@@ -1527,3 +1527,36 @@ fn a_custom_executable_names_one_absolute_file() {
         );
     }
 }
+
+#[tokio::test]
+async fn typography_reads_legacy_choices_and_writes_only_numbers() {
+    let file = Arc::new(MemorySettingsStore::new());
+    let mut doc = SettingsDoc::default();
+    doc.app
+        .insert("appearance.uiSize".into(), Value::Text("large".into()));
+    doc.app
+        .insert("terminal.lineHeight".into(), Value::Text("1.75".into()));
+    file.change_elsewhere(doc);
+    let book = SettingsBook::open(Registry::builtin(), file, Arc::new(MemoryStateStore::new()))
+        .await
+        .unwrap();
+    for (id, old, new) in [
+        ("appearance.uiSize", 14, 15),
+        ("terminal.lineHeight", 175, 185),
+    ] {
+        assert_eq!(
+            book.get(id, None).unwrap(),
+            (Value::Int(old), ValueSource::App)
+        );
+        assert!(
+            book.write(&Scope::App, id, Value::Text(old.to_string()))
+                .await
+                .is_err()
+        );
+        book.write(&Scope::App, id, Value::Int(new)).await.unwrap();
+        assert_eq!(
+            book.get(id, None).unwrap(),
+            (Value::Int(new), ValueSource::App)
+        );
+    }
+}

@@ -33,8 +33,8 @@ const text = (name: string) =>
   page.getByRole("region", { name, exact: true }).element().textContent ?? "";
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 async function choose(name: string) {
-  await button("Dependency host").click();
-  await page.getByRole("option", { name, exact: true }).click();
+  await button("Settings scope").click();
+  await page.getByRole("option", { name: "Host: " + name, exact: true }).click();
 }
 async function fixture(overrides: Partial<HostDependencyView> = {}) {
   const deps = new FakeHostDependencies();
@@ -48,7 +48,7 @@ async function fixture(overrides: Partial<HostDependencyView> = {}) {
 }
 
 describe("Host dependencies in Settings", () => {
-  it("waits for an explicit host, reads only saved data on selection and offers source instructions for an agent", async () => {
+  it("uses only the header scope, reads only saved data on selection and offers source instructions for an agent", async () => {
     const { deps, installs } = await fixture();
     const get = vi.spyOn(deps, "get");
     const check = vi.spyOn(deps, "check");
@@ -62,8 +62,8 @@ describe("Host dependencies in Settings", () => {
       />,
     );
     await button("Updates & dependencies").click();
-    await expect.element(button("Dependency host")).toBeVisible();
-    expect(get).not.toHaveBeenCalled();
+    expect(button("Dependency host").query()).toBeNull();
+    await expect.poll(() => get.mock.calls).toEqual([[null]]);
     await choose("Build server");
     await expect.element(tmux().getByText("3.3a", { exact: true })).toBeVisible();
     expect(get).toHaveBeenCalledWith("h1");
@@ -89,7 +89,7 @@ describe("Host dependencies in Settings", () => {
       />,
     );
     const claude = page.getByRole("region", { name: "Claude Code", exact: true });
-    await expect.element(claude.getByRole("status")).toHaveTextContent("Not checked");
+    await expect.element(page.getByText("Not checked")).toBeVisible();
     expect(claude.element().textContent).not.toMatch(/Installed|unknown/);
     await button("Check dependencies").click();
     await expect.element(claude.getByRole("status")).toHaveTextContent("Update available");
@@ -107,16 +107,14 @@ describe("Host dependencies in Settings", () => {
     await expect.element(page.getByText(/^Checked \S/)).toBeVisible();
   });
 
-  it("keeps the host label on one line beside a narrow picker", async () => {
+  it("names the local target without a second picker", async () => {
     await render(
       <div style={{ width: 260 }}>
         <HostDependenciesSection client={new FakeHostDependencies()} hosts={hosts} />
       </div>,
     );
-    const label = page.getByText("Host", { exact: true }).element();
-    expect(getComputedStyle(label).whiteSpace).toBe("nowrap");
-    const size = parseFloat(getComputedStyle(label).fontSize);
-    expect(label.getBoundingClientRect().height).toBeLessThan(size * 2);
+    await expect.element(page.getByText("Dependencies · This computer")).toBeVisible();
+    expect(button("Dependency host").query()).toBeNull();
   });
 
   it("says each fact once: no version where nothing was found, and only an older check time", async () => {
@@ -188,9 +186,8 @@ describe("Host dependencies in Settings", () => {
         scope="h1"
       />,
     );
-    await expect
-      .element(tmux().getByRole("button", { name: "Update" }))
-      .toHaveAttribute("data-reason", "Check dependencies to look for an update");
+    await expect.element(tmux()).toBeVisible();
+    expect(tmux().getByRole("button", { name: "Update" }).query()).toBeNull();
     await expect.element(page.getByText(/^Checked /)).toBeVisible();
     await button("Check dependencies").click();
     await expect.element(button("Checking…")).toBeVisible();
@@ -218,34 +215,61 @@ describe("Host dependencies in Settings", () => {
     await expect.element(tmux().getByText("Update available", { exact: true })).toBeVisible();
   });
 
-  it.each([
-    ["offline", false, {}, "Host is offline"],
-    [
-      "manual installation",
-      true,
-      { action: null, reason: "Update from the original source" },
-      "Update from the original source",
-    ],
-    [
-      "missing permission",
-      true,
-      { action: null, reason: "Passwordless sudo is required" },
-      "Passwordless sudo is required",
-    ],
-    ["no update", true, { action: null, status: "upToDate" }, "Up to date"],
-  ] as const)("blocks an update for %s with the reason", async (_case, online, row, reason) => {
-    const { deps, installs } = await fixture(row);
+  it("keeps instructions available offline before the first scan", async () => {
+    const deps = new FakeHostDependencies();
+    const check = vi.spyOn(deps, "check");
+    await render(
+      <HostDependenciesSection
+        client={deps}
+        hosts={[{ id: "h1", name: "Lab", ssh: true, online: false }]}
+        scope="h1"
+      />,
+    );
+    await expect
+      .element(page.getByText("Connect to Lab to check installed runtimes and agent CLIs."))
+      .toBeVisible();
+    await expect.element(button("Check dependencies")).toBeDisabled();
+    const codex = page.getByRole("region", { name: "Codex", exact: true });
+    await codex.getByRole("button", { name: "Open instructions" }).click();
+    await expect.element(codex.getByText(/original installation instructions/)).toBeVisible();
+    expect(check).not.toHaveBeenCalled();
+    expect(page.getByText("Check failed").query()).toBeNull();
+  });
+
+  it("keeps supported actions unavailable while offline", async () => {
+    const { deps, installs } = await fixture();
     await render(
       <HostDependenciesSection
         client={deps}
         installs={installs}
-        hosts={[{ id: "h1", name: "Build server", ssh: true, online }]}
+        hosts={[{ id: "h1", name: "Build server", ssh: true, online: false }]}
         scope="h1"
       />,
     );
     await expect
       .element(tmux().getByRole("button", { name: "Update" }))
-      .toHaveAttribute("data-reason", reason);
+      .toHaveAttribute("data-reason", "Host is offline");
+    expect(installs.calls).toEqual([]);
+  });
+  it.each([
+    [
+      "manual installation",
+      { action: null, reason: "Update from the original source" },
+      "Update from the original source",
+    ],
+    [
+      "missing permission",
+      { action: null, reason: "Passwordless sudo is required" },
+      "Passwordless sudo is required",
+    ],
+    ["no update", { action: null, status: "upToDate" }, "Up to date"],
+  ] as const)("blocks an update for %s with the reason", async (_case, row, reason) => {
+    const { deps, installs } = await fixture(row);
+    await render(
+      <HostDependenciesSection client={deps} installs={installs} hosts={hosts} scope="h1" />,
+    );
+    await expect.element(tmux().getByText(reason)).toBeVisible();
+    expect(tmux().getByRole("button", { name: "Update" }).query()).toBeNull();
     expect(installs.calls).toEqual([]);
   });
 
@@ -321,7 +345,16 @@ describe("Host dependencies in Settings", () => {
     const { deps, installs } = await fixture();
     const pending = deferred<Awaited<ReturnType<typeof deps.check>>>();
     const check = vi.spyOn(deps, "check").mockReturnValueOnce(pending.promise);
-    await render(<HostDependenciesSection client={deps} installs={installs} hosts={hosts} />);
+    await render(
+      <SettingsDialog
+        client={fakeSettings()}
+        group="updates"
+        dependencies={deps}
+        installs={installs}
+        hosts={hosts}
+        onClose={() => undefined}
+      />,
+    );
     await choose("Build server");
     await button("Check dependencies").click();
     await choose("Backup");
@@ -418,13 +451,17 @@ describe("Host dependencies in Settings", () => {
     const { deps, installs } = await fixture();
     const late = deferred<Awaited<ReturnType<typeof deps.get>>>();
     const client: HostDependenciesClient = { get: (h) => deps.get(h), check: () => late.promise };
-    const section = (available: typeof hosts) => (
-      <HostDependenciesSection client={client} hosts={available} installs={installs} />
+    const section = (available: typeof hosts, scope = "h2") => (
+      <HostDependenciesSection
+        client={client}
+        scope={scope}
+        hosts={available}
+        installs={installs}
+      />
     );
-    const screen = await render(section(hosts));
-    await choose("Build server");
+    const screen = await render(section(hosts, "h1"));
     await button("Check dependencies").click();
-    await choose("Backup");
+    await screen.rerender(section(hosts));
     late.resolve(await deps.get("h1"));
     // The other host was never checked: its line says no check time at all.
     await expect.element(tmux()).toBeVisible();
@@ -432,7 +469,7 @@ describe("Host dependencies in Settings", () => {
     expect(page.getByText(/^Checked /).query()).toBeNull();
     expect(tmux().getByText("3.3a", { exact: true }).query()).toBeNull();
     await screen.rerender(section(hosts.slice(0, 1)));
-    await expect.element(button("Dependency host")).toHaveTextContent("Choose a host");
+    expect(button("Dependency host").query()).toBeNull();
     expect(tmux().query()).toBeNull();
   });
 });

@@ -34,18 +34,18 @@ async function own(client: SettingsClient, host: string, id: string) {
   return view?.source === "host" ? settingFromSpec(view.value) : undefined;
 }
 
-const text = () => page.getByRole("textbox", { name: "Tag text" });
+const text = () => page.getByRole("textbox", { name: "Display label" });
 const swatch = (name: string) =>
-  page.getByRole("radiogroup", { name: "Tag colour" }).getByRole("radio", { name });
+  page.getByRole("radiogroup", { name: "Display label colour" }).getByRole("radio", { name });
 
-it("starts a production host at prod, neutral, saves a valid text and colour, and resets", async () => {
+it("starts a production host without a display label, saves a valid text and colour, and resets", async () => {
   const client = fakeSettings();
   const changed = vi.fn<(views: SettingView[]) => void>();
   await open(client, "web", changed);
-  const section = page.getByRole("region", { name: "Tag", exact: true });
+  const section = page.getByRole("region", { name: "Display label", exact: true });
   await expect.element(section).toBeVisible();
   expect(section.element().textContent).toContain("Shown after web in the sidebar.");
-  await expect.element(text()).toHaveValue("prod");
+  await expect.element(text()).toHaveValue("");
   await expect.element(swatch("Neutral")).toBeChecked();
   await expect.element(section.getByRole("button", { name: "Reset" })).not.toBeInTheDocument();
 
@@ -60,7 +60,7 @@ it("starts a production host at prod, neutral, saves a valid text and colour, an
   await section.getByRole("button", { name: "Reset" }).click();
   await expect.poll(() => own(client, "web", "connections.tag")).toBeUndefined();
   await expect.poll(() => own(client, "web", "connections.tagColor")).toBeUndefined();
-  await expect.element(text()).toHaveValue("prod");
+  await expect.element(text()).toHaveValue("");
 });
 
 it("refuses a tag that is too long or holds a space, and an empty one removes the tag", async () => {
@@ -91,7 +91,7 @@ it("draws the settings buttons and the tag field 28 px tall with 13 px button te
   await client.override("web", "connections.tag", "edge");
   await open(client, "web");
   const reset = page
-    .getByRole("region", { name: "Tag", exact: true })
+    .getByRole("region", { name: "Display label", exact: true })
     .getByRole("button", { name: "Reset" });
   await expect.element(reset).toBeVisible();
   const style = getComputedStyle(reset.element());

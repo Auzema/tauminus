@@ -739,7 +739,7 @@ describe("TabStrip", () => {
     await show(app);
     await strip().getByRole("button", { name: "More actions for Terminal" }).click();
     await page.getByRole("menuitem", { name: "Session", exact: true }).click();
-    await page.getByRole("menuitem", { name: /Share Session/u }).click();
+    await page.getByRole("menuitem", { name: /Share preview/u }).click();
     const dialog = page.getByRole("dialog", { name: "Session sharing preview" });
     await expect.element(dialog.getByRole("radio", { name: /From now on/u })).toBeChecked();
     await dialog.getByRole("radio", { name: /From the start of the session/u }).click();
@@ -1036,11 +1036,6 @@ describe("TabStrip", () => {
     await userEvent.keyboard("{End}{ArrowRight}");
     const level = page.getByRole("menu", { name: "Session", exact: true });
     const infoItem = level.getByRole("menuitem", { name: /Session Info/u });
-    // The first item that can run takes focus; Session Info is the one after it.
-    await expect
-      .element(level.getByRole("menuitem", { name: "Share Session Preview…" }))
-      .toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}");
     await expect.element(infoItem).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await expect.element(dialog).toBeVisible();
@@ -2222,7 +2217,7 @@ describe("New tab launcher", () => {
     expect(tabIds(app)).toEqual([secure]);
     await page.getByRole("menuitem", { name: "Host settings", exact: true }).click();
     const host = app.hosts.getSnapshot().view.hosts.find((h) => h.label === "secure")!;
-    expect(app.settings.controller.request).toEqual({ group: "terminal", host: host.id });
+    expect(app.settings.controller.request).toEqual({ group: "connections", host: host.id });
   });
 
   it("has no Open file and no Open diff row", async () => {
@@ -2277,21 +2272,25 @@ describe("New tab launcher", () => {
     expect(rowDescription(launcherRow("Coding agent")!)).toBe(NO_AGENTS);
   });
 
-  it("opens Settings on the Terminal group, scoped to the saved host or App for This computer", async () => {
+  it("opens Host connections for a saved host and App Terminal for This computer", async () => {
     const { app, home, api } = await setup({ settings: fakeSettings() });
     open(app, api, 1);
     await show(app);
     await openLauncher();
     expect(launcherRow("Host settings")?.textContent).toContain("web");
     await page.getByRole("menuitem", { name: "Host settings", exact: true }).click();
-    expect(app.settings.controller.request).toEqual({ group: "terminal", host: api.host });
-    // The dialog itself opens on the Terminal group, in Host scope for that host.
+    expect(app.settings.controller.request).toEqual({ group: "connections", host: api.host });
+    // The dialog itself opens on the Connections group, in Host scope for that host.
+    const preview = page.getByRole("region", { name: "Next SSH connection" });
+    await expect.element(preview.getByText("Unknown · Default")).toHaveLength(2);
     await expect.element(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
     await expect
-      .element(page.getByRole("button", { name: "Terminal", exact: true }))
+      .element(page.getByRole("button", { name: "Connections & hosts", exact: true }))
       .toHaveAttribute("aria-current", "page");
-    await expect.element(page.getByRole("heading", { name: "Terminal" })).toBeVisible();
-    await expect.element(page.getByText("Host scope for web.", { exact: false })).toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "Connections & hosts" })).toBeVisible();
+    await expect
+      .element(page.getByText("Edits apply only to web.", { exact: false }))
+      .toBeVisible();
     await expect
       .element(page.getByRole("button", { name: "Settings scope" }))
       .toHaveTextContent("Host: web");

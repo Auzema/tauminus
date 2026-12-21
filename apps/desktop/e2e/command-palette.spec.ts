@@ -253,7 +253,7 @@ for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximiz
     "Linux",
     "Linux",
     "Control+Shift+P",
-    "Ctrl+,",
+    undefined,
     "Ctrl+Shift+T",
     "Ctrl+Shift+Enter",
     "Control+Shift+Enter",
@@ -269,7 +269,9 @@ for (const [platform, userAgent, openKey, settingsShortcut, newTerminal, maximiz
       const search = palette(page);
       await expect(search.input).toBeFocused();
       await search.input.fill("settings");
-      await expect(search.options.first().locator("kbd")).toHaveText(settingsShortcut);
+      const hint = search.options.first().locator("kbd");
+      if (settingsShortcut) await expect(hint).toHaveText(settingsShortcut);
+      else await expect(hint).toHaveCount(0);
       await search.input.fill("new local terminal");
       await expect(search.options.first().locator("kbd")).toHaveText(newTerminal);
       await search.input.press("Escape");

@@ -210,6 +210,10 @@ export class HostsStore {
     return this.#client.test(host, limits, replace, ask);
   }
 
+  connectionPreview(id: string) {
+    return this.#client.connectionPreview?.(id);
+  }
+
   /** Who `host` signs in as; see {@link HostsClient.login}. */
   login(host: HostInput): Promise<HostLoginView> {
     return this.#client.login(host);

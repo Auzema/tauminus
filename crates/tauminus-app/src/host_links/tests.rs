@@ -1919,7 +1919,7 @@ async fn a_monitored_link_that_drops_keeps_the_agent_rows_and_marks_them_stale()
         .start(StartRequest {
             host: host.clone(),
             cli: AgentCli::Codex,
-            mode: AgentMode::Supervised,
+            mode: AgentMode::Required,
             args: Vec::new(),
             project: None,
             folder: None,

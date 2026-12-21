@@ -195,9 +195,7 @@ export function CloudMachinesDialog({
     try {
       await action();
     } catch (failure) {
-      if (failure instanceof SessionCommandError && failure.code === "cancelled") {
-        setNotice("Cancelled.");
-      } else {
+      if (!(failure instanceof SessionCommandError && failure.code === "cancelled")) {
         setError(messageOf(failure));
       }
     } finally {

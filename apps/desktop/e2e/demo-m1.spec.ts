@@ -42,7 +42,7 @@ test.describe("M1 demo", () => {
   test("Light theme from Settings applies and survives a restart", async ({ page }) => {
     await bootScenario(page, "first-launch");
     await frame(page).ready();
-    await settings(page).openWithShortcut();
+    await settings(page).open();
     await expect(settings(page).dialog).toBeVisible();
     await settings(page).choose("Theme", "Light");
     await expect(page.locator("html")).toHaveClass(/light/);

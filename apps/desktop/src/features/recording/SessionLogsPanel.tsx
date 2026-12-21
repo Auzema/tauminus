@@ -14,6 +14,7 @@ interface Props {
   client: RecordingsClient;
   host: string | null;
   allHosts?: boolean;
+  exportOnly?: boolean;
   hosts?: readonly { id: string; label: string }[];
   locked?: boolean;
   projects?: readonly { id: string; name: string }[];
@@ -25,7 +26,7 @@ export function SessionLogsPanel(props: Props) {
   return <Logs key={JSON.stringify([props.host, props.allHosts])} {...props} />;
 }
 
-function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Props) {
+function Logs({ client, host, exportOnly, allHosts, hosts, onUnlock, locked, projects }: Props) {
   const [records, setRecords] = useState<RecordingView[]>();
   const [project, setProject] = useState("");
   const [session, setSession] = useState("");
@@ -116,8 +117,8 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
     );
   });
   return (
-    <section role="tabpanel" aria-label="Session logs" className="tm-tt">
-      {(locked || allHosts || host === null) && (
+    <section role={exportOnly ? undefined : "tabpanel"} aria-label="Session logs" className="tm-tt">
+      {!exportOnly && (locked || allHosts || host === null) && (
         <div className="tm-tt-bar">
           {locked && (
             <p
@@ -222,18 +223,20 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                       </small>
                     </div>
                     <div className="tm-tt-acts">
-                      <Button
-                        size="sm"
-                        icon={<Play />}
-                        aria-label={`Play ${r.title}`}
-                        aria-pressed={playing?.id === r.id}
-                        onClick={() => {
-                          setPlaying(r);
-                          setDeleting(undefined);
-                        }}
-                      >
-                        Replay
-                      </Button>
+                      {!exportOnly && (
+                        <Button
+                          size="sm"
+                          icon={<Play />}
+                          aria-label={`Play ${r.title}`}
+                          aria-pressed={playing?.id === r.id}
+                          onClick={() => {
+                            setPlaying(r);
+                            setDeleting(undefined);
+                          }}
+                        >
+                          Replay
+                        </Button>
+                      )}
                       <IconButton
                         size="sm"
                         label={`Export ${r.title}`}
@@ -241,14 +244,16 @@ function Logs({ client, host, allHosts, hosts, onUnlock, locked, projects }: Pro
                         disabled={busy}
                         onClick={() => void download(r)}
                       />
-                      <IconButton
-                        size="sm"
-                        variant="danger"
-                        label={`Delete ${r.title}`}
-                        icon={<Trash />}
-                        disabled={busy}
-                        onClick={() => setDeleting(r)}
-                      />
+                      {!exportOnly && (
+                        <IconButton
+                          size="sm"
+                          variant="danger"
+                          label={`Delete ${r.title}`}
+                          icon={<Trash />}
+                          disabled={busy}
+                          onClick={() => setDeleting(r)}
+                        />
+                      )}
                     </div>
                   </li>
                 ))}

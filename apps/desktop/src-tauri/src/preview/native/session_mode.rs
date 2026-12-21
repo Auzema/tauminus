@@ -8,9 +8,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::{
-    App, Value, Wry, main_csp::wait_for_value, native_app, on_private_display, screen_point,
-};
+use super::{App, Value, Wry, main_csp::wait_for_value, native_app, on_private_display};
 use serde_json::json;
 
 #[path = "../../../../../../crates/tauminus-ssh/tests/support/mod.rs"]
@@ -103,9 +101,8 @@ while IFS= read -r line; do :; done
         let argv = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
         let args: Vec<_> = argv.split(|byte| *byte == 0).collect();
         assert!(
-            args.windows(2)
-                .any(|pair| pair == [b"--permission-mode".as_slice(), b"default".as_slice()]),
-            "missing supervised arguments: {args:?}"
+            !args.contains(&b"--permission-mode".as_slice()),
+            "unexpected approval arguments: {args:?}"
         );
         let tmux = Command::new("tmux")
             .env_remove("TMUX")
@@ -294,41 +291,10 @@ fn guarded_session_info_keeps_the_remote_process_supervised() {
             item(&mut app, "dialog button,[role=dialog] button", "Save");
             item(&mut app, "dialog button,[role=dialog] button", "Close");
             assert_eq!(info(&mut app), before.0);
-            let point = wait_for_value(
-                &mut app,
-                r#"(() => {
-                    const radio = document.querySelector('input[aria-label="Full access"]');
-                    const reason = radio && document.getElementById(radio.getAttribute('aria-describedby'));
-                    if (!radio?.disabled || !reason?.textContent.includes('M6 fixture is guarded.')) return null;
-                    radio.scrollIntoView({block: 'center'});
-                    const bounds = radio.getBoundingClientRect();
-                    const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
-                    return document.elementFromPoint(x, y) === radio ? [x, y] : null;
-                })()"#,
-            );
-            let [x, y] = screen_point(&app, point[0].as_f64().unwrap(), point[1].as_f64().unwrap());
-            assert!(
-                Command::new("xdotool")
-                    .args(["mousemove", &x, &y, "click", "1"])
-                    .status()
-                    .unwrap()
-                    .success()
-            );
             assert_eq!(
                 wait_for_value(
                     &mut app,
-                    r#"document.querySelector('input[aria-label="Full access"]:hover')?.disabled || null"#
-                ),
-                true
-            );
-            item(&mut app, "dialog button,[role=dialog] button", "Close");
-            assert_eq!(info(&mut app), before.0);
-            assert_eq!(
-                wait_for_value(
-                    &mut app,
-                    r#"document.querySelector('input[aria-label="Supervised"]')?.checked
-                        && document.querySelector('input[aria-label="Full access"]')?.disabled
-                        && !document.querySelector('input[aria-label="Full access"]').checked || null"#
+                    r#"document.querySelector('fieldset[aria-label="Agent mode"]')?.textContent.includes('Normal') || null"#
                 ),
                 true
             );

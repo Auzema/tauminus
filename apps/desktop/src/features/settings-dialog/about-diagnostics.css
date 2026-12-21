@@ -46,7 +46,7 @@
   height: 20px;
   padding: 0 7px;
   border-radius: var(--tm-radius-sm);
-  background: var(--tm-select);
+  background: var(--tm-hover);
   color: var(--tm-text);
   font-size: var(--tm-fs-xs);
   font-weight: 500;
@@ -162,11 +162,8 @@
   align-items: center;
   gap: 6px;
   min-height: 18px;
-  color: var(--tm-green);
-  font-size: var(--tm-fs-xs);
-}
-.tm-about-status[data-failed] {
   color: var(--tm-amber);
+  font-size: var(--tm-fs-xs);
 }
 .tm-about-status svg {
   width: 14px;

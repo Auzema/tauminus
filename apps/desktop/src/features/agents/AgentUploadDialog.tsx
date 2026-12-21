@@ -46,10 +46,15 @@ export function AgentUploadDialog({
           throw new Error(cause + ". The upload connection closed. Choose the file again.");
         }
         if (row.status.kind === "failed") throw new Error(row.status.reason);
-        if (row.status.kind === "cancelled") throw new Error("Upload cancelled.");
+        if (row.status.kind === "cancelled") {
+          setTransfer(undefined);
+          setPath("");
+          setStatus("");
+          return;
+        }
         if (row.status.kind === "completed") {
           setComplete(true);
-          setStatus("Uploaded");
+          setStatus("");
           setTransfer(undefined);
           return;
         }
@@ -73,7 +78,8 @@ export function AgentUploadDialog({
   const copyPath = async () => {
     try {
       await shell.terminalTools.writeClipboardText(path);
-      setStatus("Upload path copied");
+      setStatus("");
+      shell.toast("Upload path copied");
     } catch {
       setStatus("Clipboard unavailable. Select the upload location to copy it manually.");
     }

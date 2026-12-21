@@ -86,7 +86,7 @@ async fn fresh_and_refreshed_inventory_require_the_same_verified_supervised_poli
         expected.extend(["--model", "o3", "resume", "--last"]);
         let plan = fresh.unwrap();
         assert_eq!(argv(&plan), expected, "{version:?}");
-        assert_eq!(plan.mode, Some(AgentMode::Supervised));
+        assert_eq!(plan.mode, Some(AgentMode::Required));
         assert!(
             matches!(refreshed, Recheck::Ready { plan: again, moved: true, .. } if again == plan)
         );
@@ -194,18 +194,21 @@ fn modern_supervised_codex_refuses_native_windows_and_unusable_vendor_paths() {
 }
 
 #[tokio::test]
-async fn the_modern_supervised_route_cannot_grant_full_access_on_a_saved_host() {
+async fn even_a_verified_local_grant_cannot_enable_yolo_on_a_saved_host() {
     let agent = FoundAgent {
         executable: "/vendor/codex".into(),
         version: Some("0.174.0".into()),
     };
     let mut req = request(AgentCli::Codex, &[]);
-    req.mode = AgentMode::FullAccess;
+    req.mode = AgentMode::Yolo;
     assert_eq!(
         plan_supervised_codex(&agent, &req, "/verified/helper"),
         Err(LaunchError::NoRevocableMode)
     );
-    let inventory = Arc::new(Inventory::default());
+    let inventory = Arc::new(Inventory {
+        granted: Some(agent.clone()),
+        ..Inventory::default()
+    });
     inventory
         .found
         .lock()

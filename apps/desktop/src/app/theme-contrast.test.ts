@@ -133,6 +133,7 @@ describe.each([".dark", ".light"])("%s", (selector) => {
   });
 
   test("selection keeps text readable", () => {
+    expect(contrast(color("--tm-accent"), color("--tm-accent-soft"))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(color("--tm-text"), color("--tm-select"))).toBeGreaterThanOrEqual(7);
     expect(contrast(color("--tm-select-text"), color("--tm-select"))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(color("--tm-check-mark"), color("--tm-check-fill"))).toBeGreaterThanOrEqual(

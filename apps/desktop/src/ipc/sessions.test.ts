@@ -236,8 +236,8 @@ it("opens a foreground agent on its own PTY and returns its agent key", async ()
   expect(commands.runtimeCreate).not.toHaveBeenCalled();
 });
 
-it("preserves a supervised Codex refusal as a typed session command error", async () => {
-  const error: CommandError = { code: "unsupported_codex_approval", message: "Cannot start Codex" };
+it("preserves an agent policy refusal as a typed session command error", async () => {
+  const error: CommandError = { code: "agent_policy_rejected", message: "Cannot start Codex" };
   expect(isCommandError(error)).toBe(true);
   commands.agentOpenPlain.mockResolvedValueOnce({ status: "error", error });
   const { opened } = savedOpen({

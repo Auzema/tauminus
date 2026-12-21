@@ -215,7 +215,7 @@ fn request(on: &HostRef) -> StartRequest {
     StartRequest {
         host: on.clone(),
         cli: AgentCli::ClaudeCode,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         args: Vec::new(),
         project: Some(project()),
         folder: Some("/srv/web".into()),
@@ -248,7 +248,7 @@ pub(crate) fn test_sessions() -> Arc<AgentSessions> {
 
 impl AgentSessions {
     pub(crate) fn test_worker_permit(&self, parent: &SessionKey) -> OrchestrationPermit {
-        self.orchestration_permit(&self.book(), parent, Some(AgentMode::Supervised))
+        self.orchestration_permit(&self.book(), parent, Some(AgentMode::Required))
             .unwrap()
     }
 }
@@ -5808,16 +5808,16 @@ async fn start_records_full_access_mode_and_discovered_leaves_mode_unset() {
     let world = world();
     let web = host("web");
     let mut full = request(&web);
-    full.mode = AgentMode::FullAccess;
+    full.mode = AgentMode::Yolo;
     let key = world.agents.start(full).await.unwrap();
 
     let starts = world.runtime.starts.lock().unwrap();
     assert_eq!(starts.len(), 1);
-    assert_eq!(starts[0].mode, AgentMode::FullAccess);
+    assert_eq!(starts[0].mode, AgentMode::Yolo);
     drop(starts);
 
     let shown = row(&world.agents, &key);
-    assert_eq!(shown.launch_mode, Some(AgentMode::FullAccess));
+    assert_eq!(shown.launch_mode, Some(AgentMode::Yolo));
 
     let discovered_key = key_on(&web, 99);
     world
@@ -5944,7 +5944,7 @@ async fn orchestration_grant_enforces_scope_and_rights() {
         .agents
         .orchestration_grant(&parent)
         .expect("grant should be active");
-    assert_eq!(grant.parent_mode, AgentMode::Supervised);
+    assert_eq!(grant.parent_mode, AgentMode::Required);
     assert_eq!(grant.setup_commands, vec!["pnpm install"]);
 
     let wt_ok = world
@@ -6002,7 +6002,7 @@ async fn orchestration_grant_enforces_scope_and_rights() {
     assert!(matches!(
         world
             .agents
-            .spawn_worker(worker_req(&web, &web_project, Some(AgentMode::FullAccess)))
+            .spawn_worker(worker_req(&web, &web_project, Some(AgentMode::Yolo)))
             .await,
         Err(AgentError::Orchestration(
             OrchestrationError::ModeExceedsParent
@@ -6040,7 +6040,7 @@ fn replaying_a_start_keeps_the_original_denial_and_revocation() {
         &key,
         &host,
         Some(&project),
-        Some(AgentMode::Supervised),
+        Some(AgentMode::Required),
         Some(&OrchestrationStart::default()),
     )
     .unwrap()
@@ -6081,7 +6081,7 @@ async fn a_worker_that_exited_before_its_start_reply_stays_exited() {
             ),
             parent_token,
             None,
-            Some(AgentMode::Supervised),
+            Some(AgentMode::Required),
         )
         .unwrap();
     let request = WorkerStartRequest {
@@ -6101,7 +6101,7 @@ async fn a_worker_that_exited_before_its_start_reply_stays_exited() {
         recovered: false,
         key: key_on(&host, 1),
         session: None,
-        mode: Some(AgentMode::Supervised),
+        mode: Some(AgentMode::Required),
         agent: token(1),
         conversation: None,
         pane: Some(launch_pane(1)),
@@ -6237,9 +6237,9 @@ async fn orchestration_grant_ends_on_parent_exit_and_end_run() {
     let web = host("web");
     let proj = project();
 
-    // A FullAccess parent allows Supervised or FullAccess workers.
+    // Even a legacy elevated parent cannot elevate workers.
     let mut full_req = request(&web);
-    full_req.mode = AgentMode::FullAccess;
+    full_req.mode = AgentMode::Yolo;
     full_req.orchestration = Some(OrchestrationStart::default());
     let parent_a = world.agents.start(full_req.clone()).await.unwrap();
     let full_worker = world
@@ -6249,17 +6249,13 @@ async fn orchestration_grant_ends_on_parent_exit_and_end_run() {
             host: web.clone(),
             project: proj.clone(),
             cli: AgentCli::ClaudeCode,
-            requested_mode: Some(AgentMode::FullAccess),
+            requested_mode: Some(AgentMode::Yolo),
             args: Vec::new(),
             folder: None,
             executable: None,
         })
-        .await
-        .unwrap();
-    assert_eq!(
-        row(&world.agents, &full_worker).launch_mode,
-        Some(AgentMode::FullAccess)
-    );
+        .await;
+    assert!(full_worker.is_err());
 
     // end_run ends the parent grant.
     world.agents.end_run(&parent_a).unwrap();

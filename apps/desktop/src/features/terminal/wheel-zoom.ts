@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/** Wheel distance of one font step: one notch of a mouse wheel. */
+/** Wheel distance of one zoom step: one notch of a mouse wheel. */
 const NOTCH = 100;
 /** Pixels of one wheel line, for wheels that report lines. */
 const LINE = 33;
@@ -9,10 +9,9 @@ const LINE = 33;
 const GESTURE_GAP = 400;
 
 /**
- * Ctrl+wheel (Cmd+wheel on macOS) over a terminal changes its font size, as
- * in other terminals: up is bigger, one step a notch. Trackpads send small
- * deltas, which add up to a notch. The wheel then neither scrolls the
- * terminal nor zooms the page.
+ * Ctrl+wheel (Cmd+wheel on macOS) over a terminal changes application zoom
+ * by one step per notch. Accumulate smaller trackpad deltas and prevent
+ * simultaneous terminal scrolling or a second zoom by the webview.
  */
 export function terminalWheelZoom(step: (direction: -1 | 1) => void): (event: WheelEvent) => void {
   let pending = 0;

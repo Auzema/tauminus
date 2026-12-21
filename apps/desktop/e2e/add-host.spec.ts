@@ -53,7 +53,9 @@ test("Quick connect fills the form, and Enter connects, verifies and saves", asy
   await expect(
     dialog(page).getByText("alice@prompt.test:22 running Linux 6.12 (x86_64)"),
   ).toBeVisible();
-  await button(page, "Continue").click();
+  await dialog(page)
+    .getByRole("button", { name: /^(Save and review|Review)$/u })
+    .click();
   await button(page, "Open prompt").click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(frame(page).project("Home on prompt")).toBeVisible();
@@ -85,8 +87,15 @@ for (const entry of ["Host tools", "phone Hosts", "phone More"] as const) {
           .click();
       }
     }
-    const hostList = entry === "phone Hosts" ? page.getByRole("main", { name: "Hosts" }) : tools;
-    await hostList.getByRole("button", { name: "Add host", exact: true }).click();
+    if (entry === "phone Hosts") {
+      await page
+        .getByRole("main", { name: "Hosts" })
+        .getByRole("button", { name: "Add host", exact: true })
+        .click();
+    } else {
+      await tools.getByRole("button", { name: "Host actions", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Add host", exact: true }).click();
+    }
     await wizard.getByRole("textbox", { name: "Quick connect" }).fill("alice@prompt.test");
     await wizard.getByRole("button", { name: "Connect & check environment" }).click();
     await wizard.getByRole("button", { name: "Trust and continue" }).click();
@@ -95,7 +104,7 @@ for (const entry of ["Host tools", "phone Hosts", "phone More"] as const) {
     await input.fill("secret");
     await input.press("Enter");
     await wizard.getByRole("radio", { name: /Continue without persistence/ }).click();
-    await wizard.getByRole("button", { name: "Continue", exact: true }).click();
+    await wizard.getByRole("button", { name: "Review", exact: true }).click();
     await wizard.getByRole("button", { name: "Open prompt" }).click();
     await expect(wizard).toHaveCount(0);
     // The fake terminal opens its own SSH connection.
@@ -138,7 +147,9 @@ test("Open from the phone New tab command search hands the keyboard to the first
   await dialog(page)
     .getByRole("radio", { name: /Continue without persistence/ })
     .click();
-  await button(page, "Continue").click();
+  await dialog(page)
+    .getByRole("button", { name: /^(Save and review|Review)$/u })
+    .click();
   await button(page, "Open vault").click();
 
   await expect(dialog(page)).toHaveCount(0);
@@ -192,7 +203,9 @@ test("a changed key shows both keys, focuses Cancel and replaces only on request
   await expect(dialog(page).getByTestId("presented-host-key")).toContainText("SHA256:");
   await expect(button(page, "Cancel")).toBeFocused();
   await button(page, "Replace saved key and continue").click();
-  await button(page, "Continue").click();
+  await dialog(page)
+    .getByRole("button", { name: /^(Save and review|Review)$/u })
+    .click();
   await button(page, "Open changed").click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(frame(page).host("changed")).toBeVisible();

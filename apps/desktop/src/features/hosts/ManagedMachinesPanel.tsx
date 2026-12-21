@@ -126,10 +126,9 @@ export function ManagedMachinesPanel({
         "code" in cause &&
         cause.code === "cancelled"
       ) {
-        setNotice("Cancelled.");
-      } else {
-        setError(managedError(cause));
+        return;
       }
+      setError(managedError(cause));
     } finally {
       pending.current = false;
       setBusy(false);

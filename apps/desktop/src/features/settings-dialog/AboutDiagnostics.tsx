@@ -5,16 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, IconButton } from "@/design/index.ts";
 import { BrandMark } from "@/design/BrandMark.tsx";
 import { osMark } from "@/design/brand.ts";
-import {
-  CheckCircle,
-  Copy,
-  Eye,
-  EyeOff,
-  FileText,
-  Folder,
-  Info,
-  Warning,
-} from "@/design/icons.tsx";
+import { Copy, Eye, EyeOff, FileText, Folder, Info, Warning } from "@/design/icons.tsx";
 import "./about-diagnostics.css";
 import type { Workbench } from "@/app/workbench.ts";
 import type { HostView } from "@/ipc/index.ts";
@@ -65,7 +56,6 @@ export function AboutDiagnostics({ shell }: { shell: Workbench }) {
   const [visible, setVisible] = useState(false);
   const [folder, setFolder] = useState("");
   const [message, setMessage] = useState("");
-  const [failed, setFailed] = useState(false);
   const [checked, setChecked] = useState<{ vault: Workbench["vault"]; at: Date }>();
   const latest = useRef<{ report?: symbol; copy?: symbol }>({});
   const update = useSyncExternalStore(
@@ -99,10 +89,9 @@ export function AboutDiagnostics({ shell }: { shell: Workbench }) {
   const copy = async (value: string, success: string) => {
     try {
       await shell.terminalTools.writeClipboardText(value);
-      setFailed(false);
-      setMessage(success);
+      setMessage("");
+      shell.toast(success);
     } catch {
-      setFailed(true);
       setMessage("Clipboard unavailable. Select the text to copy it manually.");
     }
   };
@@ -239,8 +228,8 @@ export function AboutDiagnostics({ shell }: { shell: Workbench }) {
           )}
         </div>
       )}
-      <output className="tm-about-status" data-failed={failed || undefined}>
-        {message && (failed ? <Warning aria-hidden="true" /> : <CheckCircle aria-hidden="true" />)}
+      <output className="tm-about-status">
+        {message && <Warning aria-hidden="true" />}
         {message}
       </output>
     </section>

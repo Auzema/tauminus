@@ -230,7 +230,9 @@ describe("motion", () => {
       /\.tm-menu-item:focus-visible,\s*\.tm-menu:focus-visible \{\s*outline: none/u,
     );
     expect(css).toMatch(/\.tm-select-opt\.tm-hi \{\s*background: var\(--tm-hover\)/u);
-    expect(css).toMatch(/\.tm-switch:not\(\.tm-on\) \{\s*border-color: var\(--tm-dim\)/u);
+    expect(css).toMatch(
+      /\.tm-switch \{[^}]*border: 1px solid var\(--tm-switch-off\)[^}]*background: var\(--tm-switch-off\)/u,
+    );
   });
 
   test("fields share a stable fill and keyboard outline", () => {

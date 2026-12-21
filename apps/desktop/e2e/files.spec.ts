@@ -201,7 +201,8 @@ test("asks only about conflicting files and keeps both under an unused name", as
   await expect(dialog.getByRole("listitem")).toContainText("notes.txt");
   await expect(dialog.getByRole("button", { name: "Continue" })).toBeDisabled();
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(page.getByText("Transfer cancelled. No files were copied.")).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Transfer cancelled. No files were copied.")).toHaveCount(0);
   await expect(row(page, "Destination", "photos")).toHaveCount(0);
   await row(page, "Source", "notes.txt").click();
   const keepBoth = async (n: number) => {

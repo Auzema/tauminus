@@ -814,7 +814,7 @@ pub(super) mod runtime {
         for key in [&first, &second] {
             let listed = rows.iter().find(|row| &row["key"] == key).unwrap();
             assert_eq!(listed["cli"], "claude-code");
-            assert_eq!(listed["launchMode"], "supervised");
+            assert_eq!(listed["launchMode"], "normal");
             assert_eq!(listed["projectId"], "web-app");
             assert_eq!(listed["attached"], false);
         }
@@ -832,24 +832,16 @@ pub(super) mod runtime {
             .find(|event| event["kind"] == "row" && event["row"]["key"] == third)
             .unwrap();
         assert_eq!(changed["row"]["cli"], "codex");
-        assert_eq!(changed["row"]["launchMode"], "supervised");
+        assert_eq!(changed["row"]["launchMode"], "normal");
 
         // The host saw the plan as words, with the two launch tokens, and
         // each session its own.
         let starts = tmux.starts.lock().unwrap();
         assert_eq!(starts.len(), 3);
         // The real UUID the launch chose is the row's conversation.
-        assert_eq!(
-            starts[0].1.argv[..4],
-            [
-                "/usr/bin/claude",
-                "--permission-mode",
-                "default",
-                "--session-id"
-            ]
-        );
-        assert_eq!(starts[0].1.argv.len(), 5);
-        assert_ne!(starts[0].1.argv[4], starts[1].1.argv[4]);
+        assert_eq!(starts[0].1.argv[..2], ["/usr/bin/claude", "--session-id"]);
+        assert_eq!(starts[0].1.argv.len(), 3);
+        assert_ne!(starts[0].1.argv[2], starts[1].1.argv[2]);
         assert_ne!(starts[0].1.session, starts[1].1.session);
         assert_ne!(starts[0].1.agent, starts[1].1.agent);
         assert_eq!(starts[0].1.folder.as_deref(), Some("/srv/web"));
@@ -3025,7 +3017,7 @@ pub(super) mod runtime {
             .start(StartRequest {
                 host: web.clone(),
                 cli: AgentCli::ClaudeCode,
-                mode: AgentMode::Supervised,
+                mode: AgentMode::Required,
                 args: Vec::new(),
                 project: None,
                 folder: None,
@@ -5184,10 +5176,11 @@ pub(super) mod runtime {
 
     #[test]
     fn only_an_accepted_stop_suppresses_the_pending_notice() {
-        use crate::notices::agents::tests::pending_notice;
+        use crate::notices::agents::tests::{enable_os_notices, pending_notice};
         use tauminus_domain::notify_gate::Notice;
 
         let (app, _scratch, tmux, _events) = app("agent-stop-notice");
+        enable_os_notices(&app);
         let claude = call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap();
         let mut request = start_request("custom", "web-app");
         request["request"]["executable"] = json!("/opt/agent/run");
@@ -5216,11 +5209,12 @@ pub(super) mod runtime {
 
     #[test]
     fn an_accepted_stop_does_not_mute_a_launch_that_reused_its_key_before_the_reply() {
-        use crate::notices::agents::tests::pending_notice;
+        use crate::notices::agents::tests::{enable_os_notices, pending_notice};
         use tauminus_domain::notify_gate::Notice;
         use tauri::Manager as _;
 
         let (app, _scratch, tmux, _events) = app("agent-stop-replaced-notice");
+        enable_os_notices(&app);
         let view: AgentKeyView = serde_json::from_value(
             call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap(),
         )
@@ -5285,7 +5279,7 @@ pub(super) mod runtime {
         let request = |n: u8| StartRequest {
             host: HostRef::Saved(HostId::parse("web").unwrap()),
             cli: AgentCli::Codex,
-            mode: AgentMode::Supervised,
+            mode: AgentMode::Required,
             args: vec![format!("--{n}")],
             project: None,
             folder: None,
@@ -5403,7 +5397,7 @@ pub(super) mod runtime {
     impl AgentConsent for RecordingConsent {
         fn approve(&self, prompt: AgentConsentPrompt) -> BoxFuture<'_, bool> {
             let (allow, change) = match prompt {
-                AgentConsentPrompt::FullAccess(label) => {
+                AgentConsentPrompt::Yolo(label) => {
                     self.asked.lock().unwrap().push(label);
                     (self.allow.load(Ordering::SeqCst), None)
                 }
@@ -5454,259 +5448,78 @@ pub(super) mod runtime {
     }
 
     #[test]
-    fn saved_hosts_refuse_unrevocable_mode_and_a_running_process_keeps_its_launch_flags() {
-        let (app, _scratch, tmux, _events, consent) = app_with_consent("agent-mode-revocation");
-        consent.allow.store(true, Ordering::SeqCst);
-        for (host, code, message) in [
-            (
-                "web",
-                "not_allowed",
-                "Full access is available only for agents on this computer.",
-            ),
-            (
-                "prod",
-                "not_allowed",
-                "Full access is available only for agents on this computer.",
-            ),
-            ("missing", "invalid_argument", "Unknown host."),
-        ] {
-            let failed = call(
-                &app,
-                "agent_set_host_mode",
-                json!({"hostId":host,"mode":"fullAccess"}),
-            )
-            .unwrap_err();
-            assert_eq!(failed["code"], code, "{host}");
-            assert_eq!(failed["message"], message, "{host}");
-            assert_eq!(
-                call(&app, "agent_host_mode", json!({"hostId":host})).unwrap(),
-                json!("supervised")
-            );
-        }
-        assert!(consent.asked.lock().unwrap().is_empty());
-        let key = call(&app, "agent_start", start_request("claude-code", "web-app")).unwrap();
-        let session_key: SessionKey = serde_json::from_value::<AgentKeyView>(key.clone())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let state = tauri::Manager::state::<AgentsState>(&app);
-        let slot = state.sessions.reserve(&session_key).unwrap();
-        state.sessions.attach(slot, SessionId::new(1)).unwrap();
-        assert_eq!(
-            call(
-                &app,
-                "agent_set_session_mode",
-                json!({"key":key,"mode":"fullAccess"})
-            )
-            .unwrap_err()["code"],
-            "not_allowed"
-        );
-        assert_eq!(
-            state.sessions.row(&session_key).unwrap().launch_mode,
-            Some(AgentMode::Supervised)
-        );
-        let starts = tmux.starts.lock().unwrap();
-        assert_eq!(starts.len(), 1);
-        assert_eq!(&starts[0].1.argv[1..3], ["--permission-mode", "default"]);
-        assert!(consent.asked.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn local_default_changes_the_arguments_received_by_tmux_on_the_next_launch() {
-        let (app, _scratch, tmux, _events, consent) = app_with_consent("agent-mode-local-start");
-        consent.allow.store(true, Ordering::SeqCst);
-        let request = json!({ "request": { "hostId": null, "cli": "claude-code", "args": [] } });
-
-        for mode in ["fullAccess", "supervised"] {
+    fn local_grant_requires_consent_and_a_current_inventory_and_revision() {
+        use tauminus_app::preflight::InventoryStore;
+        let (app, _scratch, tmux, _, consent) = app_with_consent("agent-device-grant");
+        let db = app.state::<crate::settings::StateDb>();
+        let store = db.store.clone().unwrap();
+        let inventory = tauminus_store::preflight::StateInventory::new(store.clone());
+        let read = || call(&app, "agent_host_mode", json!({})).unwrap();
+        let set = |revision: u32, enabled: bool| {
             call(
                 &app,
                 "agent_set_host_mode",
-                json!({ "hostId": null, "mode": mode }),
+                json!({"revision":revision,"enabled":enabled,"selected":["codex"]}),
             )
-            .unwrap();
-            call(&app, "agent_start", request.clone()).unwrap();
-        }
-
-        assert_eq!(consent.asked.lock().unwrap().as_slice(), ["This computer"]);
-        let starts = tmux.starts.lock().unwrap();
-        assert_eq!(starts.len(), 2);
-        for ((host, start), expected) in starts.iter().zip(["bypassPermissions", "default"]) {
-            assert_eq!(host, &HostRef::Local);
-            assert_eq!(
-                &start.argv[..3],
-                ["/usr/bin/claude", "--permission-mode", expected]
-            );
-        }
-    }
-
-    #[test]
-    fn revoking_the_local_default_spawns_a_supervised_resume_and_preserves_the_old_row() {
-        let (app, _scratch, tmux, _events, consent) = app_with_consent("agent-mode-local-resume");
-        consent.allow.store(true, Ordering::SeqCst);
-        #[cfg(unix)]
-        {
-            *tmux.received_arguments.lock().unwrap() = Some(Vec::new());
-        }
-        call(
-            &app,
-            "agent_set_host_mode",
-            json!({ "hostId": null, "mode": "fullAccess" }),
-        )
-        .unwrap();
-        let original = call(
-            &app,
-            "agent_start",
-            json!({
-                "request": { "hostId": null, "cli": "claude-code", "args": [] }
-            }),
-        )
-        .unwrap();
-        call(
-            &app,
-            "agent_set_host_mode",
-            json!({ "hostId": null, "mode": "supervised" }),
-        )
-        .unwrap();
-        let resumed = call(&app, "agent_resume", json!({ "key": original })).unwrap();
-        let sessions = &tauri::Manager::state::<AgentsState>(&app).sessions;
-        for (key, mode) in [
-            (original, AgentMode::FullAccess),
-            (resumed, AgentMode::Supervised),
-        ] {
-            let key = serde_json::from_value::<AgentKeyView>(key)
-                .unwrap()
-                .try_into()
-                .unwrap();
-            assert_eq!(sessions.row(&key).unwrap().launch_mode, Some(mode));
-        }
-        let starts = tmux.starts.lock().unwrap();
-        assert_eq!(starts.len(), 2);
-        assert_eq!(
-            &starts[1].1.argv[1..4],
-            ["--permission-mode", "default", "--resume"]
-        );
-        assert_eq!(starts[1].1.argv[4], starts[0].1.argv[4]);
-        #[cfg(unix)]
-        {
-            let observed = tmux.received_arguments.lock().unwrap();
-            let observed = observed.as_ref().unwrap();
-            assert_eq!(observed.len(), 2);
-            assert_eq!(
-                observed[1].lines().collect::<Vec<_>>(),
-                starts[1].1.argv[1..]
-            );
-        }
-        assert_eq!(consent.asked.lock().unwrap().as_slice(), ["This computer"]);
-    }
-
-    #[test]
-    fn a_failed_setting_read_is_unknown_in_settings_and_supervised_at_launch() {
-        use tauminus_app::state::{MemoryStateStore, StateStore};
-        let memory = Arc::new(MemoryStateStore::default());
-        let store: Arc<dyn StateStore> = memory.clone();
-        let db = crate::settings::StateDb {
-            store: Ok(Arc::clone(&store)),
-            notice: None,
         };
-        let (app, _scratch, tmux, _) =
-            app_with("agent-mode-read-retry", |builder| builder.manage(db));
-        let read = || call(&app, "agent_host_mode", json!({ "hostId": null }));
-        assert_eq!(read().unwrap(), "supervised");
-        let key = AgentMode::host_setting_key(&HostRef::Local);
-        tauri::async_runtime::block_on(
-            store.put_setting(key.clone(), AgentMode::FullAccess.id().into()),
-        )
-        .unwrap();
-        let original = call(
+        for legacy in ["full-access", "supervised", "unknown"] {
+            tauri::async_runtime::block_on(
+                store.put_setting(AgentMode::host_setting_key(&HostRef::Local), legacy.into()),
+            )
+            .unwrap();
+            assert_eq!(read()["enabled"], false);
+        }
+        call(
             &app,
             "agent_start",
-            json!({ "request": { "hostId": null, "cli": "claude-code", "args": [] } }),
+            json!({"request":{"hostId":null,"cli":"claude-code","args":[]}}),
         )
         .unwrap();
-        let original_key = serde_json::from_value::<AgentKeyView>(original.clone())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let sessions = &tauri::Manager::state::<AgentsState>(&app).sessions;
-        let old_row = sessions.row(&original_key).unwrap();
-        assert_eq!(old_row.launch_mode, Some(AgentMode::FullAccess));
-        let conversation = old_row.conversation.unwrap();
-
-        #[cfg(unix)]
-        {
-            *tmux.received_arguments.lock().unwrap() = Some(Vec::new());
-        }
-        memory.fail_settings_reads(true);
-        assert_eq!(read().unwrap_err()["code"], "store_failed");
-        call(&app, "agent_resume", json!({ "key": original })).unwrap();
-        let expected = [
-            "--permission-mode",
-            "default",
-            "--resume",
-            conversation.as_str(),
-        ];
-        {
-            let starts = tmux.starts.lock().unwrap();
-            assert_eq!(starts.len(), 2);
-            assert_eq!(starts[1].0, HostRef::Local);
-            assert_eq!(&starts[1].1.argv[1..], expected);
-        }
-        #[cfg(unix)]
-        {
-            let observed = tmux.received_arguments.lock().unwrap();
-            let observed = observed.as_ref().unwrap();
-            assert_eq!(observed.len(), 1);
-            assert_eq!(observed[0].lines().collect::<Vec<_>>(), expected);
-        }
-        memory.fail_settings_reads(false);
-        assert_eq!(read().unwrap(), "fullAccess");
-        tauri::async_runtime::block_on(store.put_setting(key, "unrecognized".into())).unwrap();
-        assert_eq!(read().unwrap_err()["code"], "store_failed");
-    }
-
-    #[test]
-    fn local_default_requires_consent_and_reverts_to_supervised() {
-        let (app, _scratch, _tmux, _events, consent) = app_with_consent("agent-mode-local-consent");
-        let requested = json!({"hostId":null,"mode":"fullAccess"});
-        assert_eq!(
-            call(&app, "agent_set_host_mode", requested.clone()).unwrap_err()["code"],
-            "cancelled"
-        );
-        assert_eq!(
-            call(&app, "agent_host_mode", json!({"hostId":null})).unwrap(),
-            json!("supervised")
-        );
+        assert_eq!(tmux.starts.lock().unwrap()[0].1.argv[1], "--session-id");
+        assert!(set(0, true).is_err());
+        assert!(consent.asked.lock().unwrap().is_empty());
+        let mut facts = HostInventory {
+            probes: vec![ProbeResult {
+                group: "codex".into(),
+                status: CheckStatus::Found,
+                reason: None,
+                checked_ms: 1,
+                observed_ms: Some(1),
+                data: vec![Discovery {
+                    name: "codex".into(),
+                    path: "/bin/codex".into(),
+                    version: Some("0.175.0".into()),
+                    distro_id: None,
+                    signed_in: SignIn::Unknown,
+                    login: false,
+                    args: vec![],
+                    observed_ms: Some(1),
+                }],
+            }],
+            ..HostInventory::default()
+        };
+        tauri::async_runtime::block_on(inventory.put(&HostRef::Local, &facts, 1)).unwrap();
+        assert_eq!(set(0, true).unwrap_err()["code"], "cancelled");
+        assert_eq!(read()["enabled"], false);
         consent.allow.store(true, Ordering::SeqCst);
-        assert_eq!(
-            call(&app, "agent_set_host_mode", requested).unwrap(),
-            json!("fullAccess")
+        assert_eq!(set(0, true).unwrap()["enabled"], true);
+        assert!(
+            consent.asked.lock().unwrap()[0].contains("Codex bypasses approvals AND sandboxing")
         );
-        assert_eq!(
-            call(&app, "agent_host_mode", json!({"hostId":null})).unwrap(),
-            json!("fullAccess")
-        );
-        assert_eq!(
-            call(
-                &app,
-                "agent_set_host_mode",
-                json!({"hostId":null,"mode":"supervised"})
-            )
-            .unwrap(),
-            json!("supervised")
-        );
-        assert_eq!(
-            consent.asked.lock().unwrap().as_slice(),
-            ["This computer", "This computer"]
-        );
-        assert_eq!(
-            call(
-                &app,
-                "agent_set_host_mode",
-                json!({"hostId":"missing","mode":"supervised"})
-            )
-            .unwrap_err()["code"],
-            "invalid_argument"
-        );
+        assert!(set(0, false).is_err());
+        assert_eq!(set(1, false).unwrap()["selected"], json!(["codex"]));
+        assert_eq!(set(2, true).unwrap()["enabled"], true);
+        assert_eq!(consent.asked.lock().unwrap().len(), 3);
+        facts.probes[0].data[0].path = "/moved/codex".into();
+        tauri::async_runtime::block_on(inventory.put(&HostRef::Local, &facts, 2)).unwrap();
+        assert_eq!(read()["selected"], json!([]));
+        consent.allow.store(false, Ordering::SeqCst);
+        assert_eq!(set(3, true).unwrap_err()["code"], "cancelled");
+        facts.probes[0].status = CheckStatus::Failed;
+        tauri::async_runtime::block_on(inventory.put(&HostRef::Local, &facts, 3)).unwrap();
+        assert_eq!(read()["available"], json!([]));
+        assert!(set(3, true).is_err());
+        assert_eq!(set(3, false).unwrap()["enabled"], false);
     }
 
     #[test]
@@ -5769,7 +5582,7 @@ pub(super) mod runtime {
                 format!("Checkout: {root:?}"),
                 r#"Executable: "/usr/bin/codex""#.to_owned(),
                 r#"Arguments: ["--model", "reviewed\nmodel"]"#.to_owned(),
-                "Launch mode: Supervised".to_owned(),
+                "Launch mode: Normal (mandatory worker safeguards)".to_owned(),
                 format!("{argv:?}"),
             ] {
                 assert!(question.contains(&field), "{field} missing from {question}");
@@ -5853,30 +5666,7 @@ pub(super) mod runtime {
             assert!(tmux.starts.lock().unwrap().is_empty());
             assert_eq!(app.state::<AgentsState>().sessions.rows(), []);
         }
-        let store = Arc::clone(
-            app.state::<crate::settings::StateDb>()
-                .store
-                .as_ref()
-                .unwrap(),
-        );
-        *consent.during_review.lock().unwrap() = Some(Box::new(move || {
-            tauri::async_runtime::block_on(store.put_setting(
-                AgentMode::host_setting_key(&HostRef::Local),
-                AgentMode::FullAccess.id().to_owned(),
-            ))
-            .unwrap();
-        }));
-        let error = call(&app, "agent_start", request).unwrap_err();
-        assert_eq!(error["code"], "not_allowed");
-        assert!(
-            error["message"]
-                .as_str()
-                .unwrap()
-                .contains("launch mode changed")
-        );
-        assert!(tmux.starts.lock().unwrap().is_empty());
-        assert_eq!(app.state::<AgentsState>().sessions.rows(), []);
-        assert_eq!(consent.reviews.lock().unwrap().len(), 3);
+        assert_eq!(consent.reviews.lock().unwrap().len(), 2);
     }
 
     fn start_orchestration_parents(
@@ -5915,7 +5705,7 @@ pub(super) mod runtime {
         )
         .unwrap();
         assert_eq!(grant["projectId"], project["id"]);
-        assert_eq!(grant["parentMode"], "supervised");
+        assert_eq!(grant["parentMode"], "normal");
 
         assert_eq!(
             grant["setupCommands"],
@@ -6085,7 +5875,7 @@ pub(super) mod runtime {
         other: &std::path::Path,
     ) {
         for bad_req in [
-            json!({ "parentSession": parent, "hostId": null, "projectId": project_id, "cli": "codex", "mode": "fullAccess", "args": [] }),
+            json!({ "parentSession": parent, "hostId": null, "projectId": project_id, "cli": "codex", "mode": "yolo", "args": [] }),
             json!({ "parentSession": parent, "hostId": "web", "projectId": project_id, "cli": "codex", "args": [] }),
             json!({ "parentSession": parent, "hostId": null, "projectId": "other", "cli": "codex", "args": [] }),
             json!({ "parentSession": parent, "hostId": null, "projectId": project_id, "cli": "codex", "folder": other }),
@@ -6273,18 +6063,11 @@ pub(super) mod runtime {
     }
 
     #[test]
-    fn orchestration_ipc_full_access_parent_and_end_run_lifecycle() {
+    fn orchestration_refuses_elevation_and_can_end_run() {
         let (app, scratch, _tmux, _events, consent) =
             app_with_approved_orchestration("agent-orchestration-ipc-full");
         let project = crate::ipc_tests::orchestration_test_project(&app, &scratch);
 
-        consent.allow.store(true, Ordering::SeqCst);
-        call(
-            &app,
-            "agent_set_host_mode",
-            json!({ "hostId": null, "mode": "fullAccess" }),
-        )
-        .unwrap();
         let full_parent = call(
             &app,
             "agent_start",
@@ -6303,27 +6086,18 @@ pub(super) mod runtime {
             json!({ "parentSession": full_parent }),
         )
         .unwrap();
-        assert_eq!(full_grant["parentMode"], "fullAccess");
-        assert!(consent.reviews.lock().unwrap()[0].contains("Launch mode: Full access"));
+        assert_eq!(full_grant["parentMode"], "normal");
+        assert!(consent.reviews.lock().unwrap()[0].contains("mandatory worker safeguards"));
 
         let full_worker = test_run_operation(
             &app,
             &full_parent,
             tauminus_app::agents::run_requests::RunOperation::StartWorker {
                 cli: AgentCli::Codex,
-                requested_mode: Some(AgentMode::FullAccess),
+                requested_mode: Some(AgentMode::Yolo),
             },
-        )
-        .unwrap();
-        let sessions = tauri::Manager::state::<AgentsState>(&app);
-        let full_worker_key: SessionKey = serde_json::from_value::<AgentKeyView>(full_worker)
-            .unwrap()
-            .try_into()
-            .unwrap();
-        assert_eq!(
-            sessions.sessions.row(&full_worker_key).unwrap().launch_mode,
-            Some(AgentMode::FullAccess)
         );
+        assert!(full_worker.is_err());
 
         call(
             &app,

@@ -641,7 +641,7 @@ describe("AgentsRegion", () => {
     );
     const hosts = page.getByRole("complementary", { name: "Hosts" });
     expect(hosts.getByRole("button", { name: "Add host" }).elements()).toHaveLength(1);
-    expect(hosts.getByRole("button", { name: "More sidebar actions" }).elements()).toHaveLength(1);
+    expect(hosts.getByRole("button", { name: "More sidebar actions" }).elements()).toHaveLength(0);
   });
 
   it("dragging the divider sets the share from the area above the bar and stays within 20 and 75", async () => {

@@ -7,8 +7,8 @@ import { render } from "vitest-browser-react";
 import { fakeSettings } from "@/ipc/fake-settings.ts";
 import { SettingsDialog } from "./SettingsDialog.tsx";
 
-const open = () =>
-  render(
+async function open() {
+  const screen = await render(
     <SettingsDialog
       client={fakeSettings()}
       hosts={[]}
@@ -16,6 +16,9 @@ const open = () =>
       onClose={() => undefined}
     />,
   );
+  await screen.getByText("Managed VMs", { exact: true }).click();
+  return screen;
+}
 
 afterEach(() => vi.restoreAllMocks());
 

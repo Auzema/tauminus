@@ -201,6 +201,14 @@ export const CATALOG: readonly Entry[] = [
     optionLabels: { en: "English", vi: "Tiếng Việt" },
   },
   {
+    id: "appearance.zoom",
+    group: "appearance",
+    label: "Application zoom",
+    description: "Scales the entire app on this device, including terminals.",
+    keywords: "scale bigger smaller",
+    unit: "%",
+  },
+  {
     id: "appearance.uiFont",
     group: "appearance",
     label: "Interface font",
@@ -211,10 +219,10 @@ export const CATALOG: readonly Entry[] = [
   {
     id: "appearance.uiSize",
     group: "appearance",
-    label: "Interface text size",
-    description: "Scales interface text; terminal size is set under Terminal.",
-    keywords: "font size zoom",
-    optionLabels: { small: "Small", default: "Default", large: "Large" },
+    label: "Interface font size",
+    description: "Text in menus, panels and dialogs.",
+    keywords: "interface text size",
+    unit: "px",
   },
   {
     id: "appearance.avatars",
@@ -292,15 +300,42 @@ export const CATALOG: readonly Entry[] = [
     group: "terminal",
     label: "Font size",
     description: "Terminal text size in px.",
-    keywords: "zoom text",
+    keywords: "text",
     unit: "px",
   },
   {
+    id: "terminal.weight",
+    group: "terminal",
+    label: "Font weight",
+    description: "Weight for regular terminal text.",
+  },
+  {
+    id: "terminal.boldWeight",
+    group: "terminal",
+    label: "Bold font weight",
+    description: "Weight for bold terminal text.",
+  },
+  {
     id: "terminal.lineHeight",
+    unit: "%",
     group: "terminal",
     label: "Line height",
     description: "Space between terminal lines.",
     keywords: "spacing",
+  },
+  {
+    id: "terminal.spacing",
+    group: "terminal",
+    label: "Character spacing",
+    description: "Extra space between terminal characters.",
+    unit: "px",
+  },
+  {
+    id: "terminal.scrollSpeed",
+    group: "terminal",
+    label: "Scroll speed",
+    description: "Mouse wheel sensitivity in the terminal.",
+    unit: "%",
   },
   {
     id: "terminal.ligatures",
@@ -537,3 +572,29 @@ export const CATALOG: readonly Entry[] = [
     keywords: "editor save automatic",
   },
 ];
+
+export const secondary: Partial<Record<GroupId, [string, string[]]>> = {
+  connections: [
+    "Connection options",
+    ["connections.keepalive", "connections.jump", "connections.identity"],
+  ],
+  notifications: [
+    "More notifications",
+    ["notify.transfer", "notify.connection", "notify.install", "notify.sound"],
+  ],
+  history: [
+    "Full output",
+    ["history.keepFullOutput", "history.fullOutputDays", "history.fullOutputMiB"],
+  ],
+  agents: [
+    "Custom command and launch arguments",
+    [
+      "agents.customExecutable",
+      "agents.claudeArgs",
+      "agents.codexArgs",
+      "agents.opencodeArgs",
+      "agents.geminiArgs",
+      "agents.customArgs",
+    ],
+  ],
+};

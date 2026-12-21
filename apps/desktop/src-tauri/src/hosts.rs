@@ -712,6 +712,56 @@ pub(crate) async fn hosts_list(hosts: State<'_, Hosts>) -> Result<HostsView, Com
     Ok(listed(hosts.book()?))
 }
 
+/// Only display names, never login details, proxy commands or key material.
+#[tauri::command]
+#[specta::specta]
+pub(crate) async fn host_connection_preview(
+    hosts: State<'_, Hosts>,
+    vault: State<'_, Arc<tauminus_app::vault::Vault>>,
+    id: String,
+) -> Result<(String, String), CommandError> {
+    let book = hosts.book()?;
+    let id = HostId::parse(&id).map_err(invalid)?;
+    let inventory = book.revised().inventory;
+    let defaults = book.link_settings(&id);
+    let local = crate::ssh::local_login_name();
+    let mut target = inventory
+        .saved_route(&id, local.as_ref())
+        .map_err(invalid)?;
+    defaults
+        .apply(
+            &mut target,
+            inventory.sets_path(&id).map_err(invalid)?,
+            local.as_ref(),
+        )
+        .map_err(invalid)?;
+    let route = match target.route {
+        Route::ProxyCommand(_) => "Proxy command".to_owned(),
+        Route::HttpConnect { .. } => "HTTP proxy".to_owned(),
+        Route::Socks5 { .. } => "SOCKS5 proxy".to_owned(),
+        Route::Direct if target.jumps.is_empty() => "Direct".to_owned(),
+        Route::Direct => target
+            .jumps
+            .iter()
+            .map(|hop| hop.host.to_string())
+            .collect::<Vec<_>>()
+            .join(" \u{2192} "),
+    };
+    let identity = match inventory
+        .effective_identity(&id, defaults.identity.as_ref())
+        .map_err(invalid)?
+    {
+        None => "No preset".to_owned(),
+        Some(key) => match vault.peek(key.as_str()).await {
+            Ok(Some(summary)) => summary.name,
+            Ok(None) => "Missing identity".to_owned(),
+            Err(tauminus_app::vault::VaultError::Locked) => "Vault locked".to_owned(),
+            Err(_) => "Unknown".to_owned(),
+        },
+    };
+    Ok((route, identity))
+}
+
 /// Moves a saved host relative to another row or by one step in the sidebar.
 #[tauri::command]
 #[specta::specta]

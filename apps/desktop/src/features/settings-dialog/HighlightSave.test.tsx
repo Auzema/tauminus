@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import "@/design/tokens.css";
+import "@/design/primitives.css";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { Workbench } from "@/app/workbench.ts";
@@ -42,6 +44,7 @@ it("keeps a new set's Save disabled across navigation until its create finishes"
         onClose={() => {}}
       />,
     );
+    await settings.getByText("Highlights", { exact: true }).click();
     await settings.getByRole("button", { name: "New set" }).click();
     await settings.getByLabelText("Name", { exact: true }).fill("One set");
     await settings.getByLabelText("Rule 1 pattern").fill("WARN");

@@ -794,7 +794,7 @@ function ModeTabs({
             "min-h-6 rounded-sm px-2 text-xs whitespace-nowrap",
             !grouped &&
               (mode === value
-                ? "bg-select font-medium text-foreground"
+                ? "bg-hover font-medium text-foreground"
                 : "text-muted hover:bg-hover hover:text-foreground"),
           )}
           onClick={() => pick(value)}

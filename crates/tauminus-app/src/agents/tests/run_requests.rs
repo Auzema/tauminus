@@ -54,7 +54,7 @@ fn input(sessions: &AgentSessions, parent: &SessionKey) -> (watch::Sender<()>, V
 fn worker() -> RunOperation {
     RunOperation::StartWorker {
         cli: AgentCli::Codex,
-        requested_mode: Some(AgentMode::Supervised),
+        requested_mode: Some(AgentMode::Required),
     }
 }
 
@@ -165,7 +165,7 @@ async fn five_live_workers_use_the_same_registered_parent_and_approved_mode() {
     ));
     assert!(matches!(
         spawn(WorkerStartRequest {
-            requested_mode: Some(AgentMode::FullAccess),
+            requested_mode: Some(AgentMode::Yolo),
             ..request.clone()
         })
         .await,
@@ -195,7 +195,7 @@ async fn a_live_grant_does_not_authorize_an_unattributed_sibling_or_worker() {
             host: granted.host.clone(),
             project: project(),
             cli: AgentCli::Codex,
-            requested_mode: Some(AgentMode::Supervised),
+            requested_mode: Some(AgentMode::Required),
             args: Vec::new(),
             folder: None,
             executable: None,
@@ -288,7 +288,7 @@ async fn dispatch_refuses_a_dropped_registration_while_another_parent_remains_li
     let w = world();
     let expected = parent(&w.agents).await;
     let survivor = parent(&w.agents).await;
-    for mode in [None, Some(AgentMode::Supervised)] {
+    for mode in [None, Some(AgentMode::Required)] {
         let (connection, caller) = input(&w.agents, &expected);
         let mut permit = w
             .agents

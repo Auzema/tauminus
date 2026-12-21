@@ -1,0 +1,41 @@
+/* SPDX-FileCopyrightText: 2026 Tauminus contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+.tm-number-stepper,
+.tm-number-control {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tm-space-1);
+}
+
+.tm-number-stepper > .tm-icon-btn[aria-disabled="true"]:not(:focus) {
+  visibility: hidden;
+}
+
+.tm-number-control {
+  min-height: var(--tm-ctl-h);
+  min-width: 134px;
+  justify-content: space-between;
+  background: var(--tm-field-bg);
+  border-radius: var(--tm-field-radius);
+  color: var(--tm-muted);
+  font-size: var(--tm-fs-sm);
+}
+
+.tm-number-control .tm-input {
+  appearance: textfield;
+  padding: 0;
+  background: transparent;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.tm-number-control .tm-input::-webkit-inner-spin-button,
+.tm-number-control .tm-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.tm-set-ctl:has(.tm-number-stepper) {
+  max-width: 100%;
+}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Launch plans (spec 9.1-R1, 9.1-R2, 27-R7, ADR 0037): the argv and the
-//! environment that start one agent CLI in supervised mode.
+//! environment for one agent CLI. Normal applies the CLI policy. The table below describes mandatory safeguards.
 //!
 //! A plan is an argv, never a shell line: the runtime that starts it quotes
 //! each word for the host's OS, so no user text is read by a shell. The
@@ -96,31 +96,37 @@ pub enum LaunchError {
     #[error("the hook command is not an absolute plain path, or is too long or holds a NUL")]
     BadHook,
     #[error(
-        "No verified supervised approval policy for Codex {0}. Choose another agent or run the host check again after updating Codex."
+        "No verified mandatory approval policy for Codex {0}. Choose another agent or run the host check again after updating Codex."
     )]
     UnsupportedCodexApproval(String),
     #[error(
-        "Supervised Codex accepts interactive arguments such as --model and resume. To pass an option or subcommand as prompt text, put it after --."
+        "This Codex launch accepts interactive arguments such as --model and resume. To pass an option or subcommand as prompt text, put it after --."
     )]
     UnsupportedCodexArguments,
-    #[error(
-        "Helper-based Codex supervision supports POSIX hosts and local Windows x64 with Codex 0.175.0."
-    )]
+    #[error("This host cannot enforce the required Codex safeguards.")]
     NotPosixSupervisedCodex,
     #[error(
         "Supervised Codex requires a verified tauminus-guard. Check the helper in Host tools for a saved host, or choose another host or agent."
     )]
     SupervisedCodexHelper,
     #[error(
-        "This copy of Tauminus has no verified native helper for supervised Codex. Install a Tauminus release with the helper, or choose another host or agent."
+        "This copy of Tauminus has no verified native helper for the required Codex safeguards. Install a Tauminus release with the helper, or choose another host or agent."
     )]
     LocalSupervisedCodexHelper,
     #[error(
         "Supervised Codex requires an absolute executable path from the host check. Correct the path and run the host check again."
     )]
     BadCodexExecutable,
-    #[error("Full access is available only for agents on this computer.")]
+    #[error("YOLO is available only for agents on this computer.")]
     NoRevocableMode,
+    #[error(
+        "YOLO requires a verified CLI version and current local grant. Rescan Agent CLIs and review the selection."
+    )]
+    UnverifiedElevation,
+    #[error(
+        "YOLO requires a new interactive session. Remove unsupported arguments (you can keep --model) or turn off YOLO."
+    )]
+    UnsupportedYoloArguments,
     #[error("this CLI has no approval-mode arguments")]
     NoApprovalMode,
     #[error("the conversation id is not one this agent takes at launch")]
@@ -223,7 +229,7 @@ pub struct LaunchPlan {
     pub status: Source,
 }
 
-/// Approval arguments this adapter supplies at launch in supervised mode. An
+/// Approval arguments this adapter supplies at launch when mandatory safeguards apply. An
 /// empty slice means that Tauminus passes no approval setting to this CLI.
 #[must_use]
 pub fn supervised_args(cli: AgentCli) -> &'static [&'static str] {
@@ -240,11 +246,11 @@ pub fn supervised_args(cli: AgentCli) -> &'static [&'static str] {
     }
 }
 
-/// Approval arguments this adapter supplies at launch in full-access mode
+/// Approval arguments this adapter supplies at launch in YOLO mode
 /// (spec 27-R2, ADR 0038). An empty slice means that Tauminus passes no
 /// approval setting to this CLI.
 #[must_use]
-pub fn full_access_args(cli: AgentCli) -> &'static [&'static str] {
+pub fn yolo_args(cli: AgentCli) -> &'static [&'static str] {
     match cli {
         AgentCli::ClaudeCode => &["--permission-mode", "bypassPermissions"],
         AgentCli::Codex => &["--dangerously-bypass-approvals-and-sandbox"],
@@ -253,14 +259,35 @@ pub fn full_access_args(cli: AgentCli) -> &'static [&'static str] {
     }
 }
 
+/// Only stable releases in the adapter families covered by launch fixtures.
+#[must_use]
+pub fn supports_yolo(cli: AgentCli, found: &FoundAgent) -> bool {
+    let Some(version) = found
+        .version
+        .as_deref()
+        .and_then(|v| semver::Version::parse(v).ok())
+    else {
+        return false;
+    };
+    version.pre.is_empty()
+        && version.build.is_empty()
+        && match cli {
+            AgentCli::Codex => tauminus_domain::agent_launch::SUPERVISED_CODEX_VERSIONS
+                .contains(&version.to_string().as_str()),
+            AgentCli::ClaudeCode => version.major == 2,
+            AgentCli::GeminiCli => version.major == 0 && version.minor >= 20,
+            AgentCli::Custom | AgentCli::OpenCode => false,
+        }
+}
+
 /// Checks whether the adapter can enforce the mode throughout the launch.
 pub fn check_mode(host: &HostRef, cli: AgentCli, mode: AgentMode) -> Result<(), LaunchError> {
-    if mode == AgentMode::FullAccess {
+    if mode == AgentMode::Yolo {
         if matches!(host, HostRef::Saved(_)) {
             // The saved-host adapters have no per-tool revocation for a running CLI.
             return Err(LaunchError::NoRevocableMode);
         }
-        if full_access_args(cli).is_empty() {
+        if yolo_args(cli).is_empty() {
             return Err(LaunchError::NoApprovalMode);
         }
     }
@@ -276,7 +303,10 @@ pub fn check_mode(host: &HostRef, cli: AgentCli, mode: AgentMode) -> Result<(), 
 /// flag Tauminus passes, and for an empty executable or one with a control
 /// character.
 pub fn plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-    if request.cli == AgentCli::Codex && request.mode == AgentMode::Supervised {
+    if request.mode == AgentMode::Yolo {
+        return Err(LaunchError::UnverifiedElevation);
+    }
+    if request.cli == AgentCli::Codex && request.mode == AgentMode::Required {
         return Err(LaunchError::UnsupportedCodexApproval("unknown".into()));
     }
     direct_plan(executable, request)
@@ -284,8 +314,9 @@ pub fn plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, Lau
 
 fn direct_plan(executable: &str, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
     let mode_args = match request.mode {
-        AgentMode::Supervised => supervised_args(request.cli),
-        AgentMode::FullAccess => full_access_args(request.cli),
+        AgentMode::Normal => &[][..],
+        AgentMode::Required => supervised_args(request.cli),
+        AgentMode::Yolo => yolo_args(request.cli),
     };
     build_plan(executable, request, mode_args)
 }
@@ -296,6 +327,9 @@ fn build_plan(
     mode_args: &[&str],
 ) -> Result<LaunchPlan, LaunchError> {
     check_args(request.cli, &request.args)?;
+    if request.mode == AgentMode::Yolo && !interactive_yolo_args(request.cli, &request.args) {
+        return Err(LaunchError::UnsupportedYoloArguments);
+    }
     if let Some(id) = &request.conversation
         && (request.cli != AgentCli::ClaudeCode || !is_conversation_uuid(id))
     {
@@ -329,7 +363,7 @@ fn build_plan(
     }
     Ok(LaunchPlan {
         cli: request.cli,
-        mode: (!mode_args.is_empty()).then_some(request.mode),
+        mode: (request.mode == AgentMode::Normal || !mode_args.is_empty()).then_some(request.mode),
         argv,
         env,
         status,
@@ -346,6 +380,35 @@ fn claude_settings(journal: &HookCommand) -> String {
         .map(|event| (event, vec![entry.clone()]))
         .collect();
     serde_json::json!({ "hooks": hooks }).to_string()
+}
+
+// A local launch can still be a one-shot command through saved CLI arguments.
+fn interactive_yolo_args(cli: AgentCli, args: &[String]) -> bool {
+    match cli {
+        AgentCli::Codex => {
+            !args
+                .iter()
+                .take_while(|arg| *arg != "--")
+                .any(|arg| arg == "resume")
+                && tauminus_domain::agent_launch::first_disallowed_codex_arg(
+                    args.iter().map(String::as_str),
+                )
+                .is_none()
+        }
+        AgentCli::ClaudeCode | AgentCli::GeminiCli => match args {
+            [] => true,
+            [arg] => arg
+                .strip_prefix("--model=")
+                .is_some_and(|model| !model.is_empty()),
+            [flag, model] => {
+                (flag == "--model" || (cli == AgentCli::GeminiCli && flag == "-m"))
+                    && !model.is_empty()
+                    && !model.starts_with('-')
+            }
+            _ => false,
+        },
+        AgentCli::OpenCode | AgentCli::Custom => false,
+    }
 }
 
 fn check_args(cli: AgentCli, args: &[String]) -> Result<(), LaunchError> {
@@ -548,7 +611,13 @@ impl Launcher {
         request: &LaunchRequest,
         refresh_helper: bool,
     ) -> Result<LaunchPlan, LaunchError> {
-        if request.cli != AgentCli::Codex || request.mode != AgentMode::Supervised {
+        if request.mode == AgentMode::Yolo
+            && (!supports_yolo(request.cli, found)
+                || !self.inventory.yolo_allowed(request.cli, found).await)
+        {
+            return Err(LaunchError::UnverifiedElevation);
+        }
+        if request.cli != AgentCli::Codex || request.mode != AgentMode::Required {
             return direct_plan(&found.executable, request);
         }
         let version = found.version.as_deref().unwrap_or("unknown");

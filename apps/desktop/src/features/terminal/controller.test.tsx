@@ -1060,10 +1060,18 @@ describe("TerminalController with TerminalView", () => {
           " status --short",
         ),
       );
+      const ime = new KeyboardEvent("keydown", {
+        key: "ArrowRight",
+        code: "ArrowRight",
+        isComposing: true,
+        cancelable: true,
+        bubbles: true,
+      });
+      controller.terminal.textarea!.dispatchEvent(ime);
+      expect(sessions.session.write.mock.calls.flat()).not.toContain(" status --short");
+      sessions.session.write.mockClear();
       await userEvent.keyboard(keys);
-      await vi.waitFor(() =>
-        expect(sessions.session.write.mock.calls.flat()).toEqual([shellKey, " status"]),
-      );
+      await vi.waitFor(() => expect(sessions.session.write.mock.calls.flat()).toEqual([" status"]));
     },
   );
 

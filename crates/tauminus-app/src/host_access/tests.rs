@@ -4057,7 +4057,7 @@ async fn replacement_connection_for_the_same_login_receives_no_worker_checkout_r
             StartRequest {
                 host: host.clone(),
                 cli: AgentCli::ClaudeCode,
-                mode: AgentMode::Supervised,
+                mode: AgentMode::Required,
                 args: vec![],
                 project: Some(project),
                 folder: Some(root.to_string()),
@@ -4141,7 +4141,7 @@ async fn register_worktree_test_parent(
             StartRequest {
                 host: host.clone(),
                 cli: AgentCli::ClaudeCode,
-                mode: AgentMode::Supervised,
+                mode: AgentMode::Required,
                 args: vec![],
                 project: Some(project.clone()),
                 folder: Some(checkout.path.to_string()),

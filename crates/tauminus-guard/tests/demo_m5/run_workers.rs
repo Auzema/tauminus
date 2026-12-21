@@ -230,7 +230,7 @@ async fn exercise_workers() {
         .unwrap();
     checkout.policy.reviewed_launch = Some(tauminus_app::agents::ReviewedParentLaunch {
         cli: AgentCli::ClaudeCode,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         agent: FoundAgent {
             executable: program.to_str().unwrap().into(),
             version: None,
@@ -240,7 +240,7 @@ async fn exercise_workers() {
     let request = StartRequest {
         host: host.clone(),
         cli: AgentCli::ClaudeCode,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         project: Some(project.clone()),
         folder: Some(checkout.path.as_str().to_owned()),
         args: Vec::new(),
@@ -350,9 +350,9 @@ async fn start_requested_workers(
     link: &AgentLink,
 ) -> HashSet<SessionKey> {
     let mut workers = HashSet::new();
-    for mode in [AgentMode::Supervised; 5]
+    for mode in [AgentMode::Required; 5]
         .into_iter()
-        .chain([AgentMode::FullAccess])
+        .chain([AgentMode::Yolo])
     {
         let delivery = timeout(Duration::from_secs(20), receiver.next())
             .await
@@ -374,7 +374,7 @@ async fn start_requested_workers(
         let result = request
             .start_worker(sessions, Some(link.clone()), checked)
             .await;
-        if mode == AgentMode::FullAccess {
+        if mode == AgentMode::Yolo {
             assert!(
                 matches!(
                     result,
@@ -412,7 +412,7 @@ async fn check_live_workers(
         let row = sessions.row(&worker).unwrap();
         assert_eq!(worker.host, grant.host_id);
         assert_eq!(row.project.as_ref(), Some(&grant.project_id));
-        assert_eq!(row.launch_mode, Some(AgentMode::Supervised));
+        assert_eq!(row.launch_mode, Some(AgentMode::Required));
         assert!(sessions.orchestration_grant(&worker).is_none());
         let marker = root.join(format!("worker-{}", row.agent.unwrap().as_str()));
         wait_for(&marker).await;

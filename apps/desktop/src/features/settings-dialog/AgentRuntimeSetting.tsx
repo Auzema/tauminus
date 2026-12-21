@@ -24,6 +24,7 @@ export function AgentRuntimeSetting({
   if (ssh === false) {
     return <p className="tm-set-note">Agent sessions on saved hosts require an SSH connection.</p>;
   }
+  if (row.offline && !check.inventory?.probes.length) return <SettingRow {...row} />;
   const reason = check.error ?? tmuxUnavailable(check.inventory);
   const entry = reason
     ? {

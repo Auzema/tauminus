@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-30
+- Amended 2026-12-21 for [#1038 R1](https://github.com/KKloudTarus/tauminus/issues/1038#issuecomment-7907413091).
 
 ## Context
 
@@ -79,7 +80,7 @@ older tables (8 ids and 14 ids) are merged into it.
 | Fill the saved password | Ctrl+Shift+L | ⌘⇧L | a terminal has focus |
 | Command completion | Ctrl+Shift+Space | Ctrl+Shift+Space | a terminal has focus |
 | Save the open file | Ctrl+S | ⌘S | the editor has focus only |
-| Settings | Ctrl+, | ⌘, | everywhere |
+| Settings | Unassigned | ⌘, | sidebar and palette on every platform |
 
 Three rules sit behind the table:
 
@@ -94,13 +95,8 @@ Three rules sit behind the table:
   zle, fish and PSReadLine leave unbound by default. Only
   while the pane has finished commands on its normal screen: a full-screen
   program, or a shell that marks no commands, still gets the key.
-- **Settings is the one allowed exception to the Ctrl+Shift rule.** Ctrl+, has no
-  encoding in the terminal protocol Tauminus uses today (a classic terminal
-  cannot send a comma with Ctrl held), so the shell loses nothing. Extended
-  keyboard protocols such as xterm's modified keys can encode Ctrl+punctuation.
-  If Tauminus turns one on for a session, Settings warns that the terminal
-  would receive this key, as it does for any bound key. On macOS it is ⌘, as in
-  every app there.
+- **Settings** leaves Ctrl+, free by default on Windows and Linux.
+  Explicit user bindings continue to work. macOS retains ⌘, as its default.
 
 ### Keys passed to the terminal
 

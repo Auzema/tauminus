@@ -5,18 +5,11 @@ import { expect, it } from "vitest";
 
 import { hostTag, tagLabelError } from "./host-tag.ts";
 
-it("shows prod in neutral on a production host that set no tag of its own", () => {
-  expect(hostTag(true, undefined)).toEqual({ label: "prod", color: "neutral" });
-  expect(hostTag(false, undefined)).toBeNull();
-  // A colour alone keeps the default text.
-  expect(hostTag(true, { color: "red" })).toEqual({ label: "prod", color: "red" });
-  expect(hostTag(false, { color: "red" })).toBeNull();
-});
-
 it("shows the host's own text, and none when it cleared it, whatever the environment", () => {
-  expect(hostTag(false, { text: "edge", color: "blue" })).toEqual({ label: "edge", color: "blue" });
-  expect(hostTag(true, { text: "" })).toBeNull();
-  expect(hostTag(true, { text: "live", color: "pink" })).toEqual({
+  expect(hostTag({ color: "red" })).toBeNull();
+  expect(hostTag({ text: "edge", color: "blue" })).toEqual({ label: "edge", color: "blue" });
+  expect(hostTag({ text: "" })).toBeNull();
+  expect(hostTag({ text: "live", color: "pink" })).toEqual({
     label: "live",
     color: "neutral",
   });

@@ -280,7 +280,7 @@ fn web() -> HostRef {
 fn reviewed_codex(args: &[String]) -> tauminus_app::agents::ReviewedParentLaunch {
     tauminus_app::agents::ReviewedParentLaunch {
         cli: AgentCli::Codex,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         agent: FoundAgent {
             executable: "/usr/bin/codex".into(),
             version: Some("0.143.0".into()),
@@ -302,7 +302,7 @@ fn start(cli: AgentCli, args: &[&str]) -> AgentStart {
         link: None,
         host: web(),
         cli,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         args: args.iter().map(|&a| a.to_owned()).collect(),
         folder: Some("/srv/web".into()),
         executable: None,
@@ -960,7 +960,7 @@ async fn an_unenforceable_mode_cannot_start_resume_or_adopt_a_saved_host_process
     assert!(world.runtime.start(&request).await.is_err());
     *world.tmux.lose_reply.lock().unwrap() = false;
     *world.tmux.lookup_fails.lock().unwrap() = false;
-    request.mode = AgentMode::FullAccess;
+    request.mode = AgentMode::Yolo;
     for resume in [None, Some(AgentRef::parse("previous").unwrap())] {
         request.resume = resume;
         let error = world.runtime.start(&request).await.unwrap_err();
@@ -973,7 +973,7 @@ async fn an_unenforceable_mode_cannot_start_resume_or_adopt_a_saved_host_process
         assert_eq!(world.runtime.registry().entries.len(), 1);
     }
     request.resume = None;
-    request.mode = AgentMode::Supervised;
+    request.mode = AgentMode::Required;
     let adopted = world.runtime.start(&request).await.unwrap();
     assert_eq!(adopted.mode, Some(request.mode));
     assert_eq!(world.tmux.starts.lock().unwrap().len(), 1);
@@ -989,7 +989,7 @@ async fn a_local_retry_with_different_mode_cannot_adopt_another_process() {
     assert!(world.runtime.start(&request).await.is_err());
     *world.tmux.lose_reply.lock().unwrap() = false;
     *world.tmux.lookup_fails.lock().unwrap() = false;
-    request.mode = AgentMode::FullAccess;
+    request.mode = AgentMode::Normal;
     let second = world.runtime.start(&request).await.unwrap();
     let original = world
         .runtime
@@ -1001,9 +1001,9 @@ async fn a_local_retry_with_different_mode_cannot_adopt_another_process() {
     assert_eq!(calls.len(), 2);
     assert_ne!(original.started.agent, second.agent);
     assert_eq!(original.started.agent, calls[0].1.agent);
-    assert_eq!(original.started.mode, Some(AgentMode::Supervised));
+    assert_eq!(original.started.mode, Some(AgentMode::Required));
     assert_eq!(second.agent, calls[1].1.agent);
-    assert_eq!(second.mode, Some(AgentMode::FullAccess));
+    assert_eq!(second.mode, Some(AgentMode::Normal));
 }
 
 #[tokio::test]
@@ -1083,7 +1083,7 @@ async fn a_parent_requires_the_reviewed_executable_arguments_and_an_enforced_mod
     );
     assert_eq!(
         world.runtime.start(&parent).await.unwrap().mode,
-        Some(AgentMode::Supervised)
+        Some(AgentMode::Required)
     );
 }
 
@@ -1773,7 +1773,7 @@ async fn a_lost_reply_then_a_reconnect_and_a_retry_leave_one_session_and_one_row
     let request = StartRequest {
         host: web(),
         cli: AgentCli::Codex,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         args: Vec::new(),
         project: None,
         folder: Some("/srv/web".into()),
@@ -1927,7 +1927,7 @@ fn request() -> tauminus_app::agents::StartRequest {
     tauminus_app::agents::StartRequest {
         host: web(),
         cli: AgentCli::Codex,
-        mode: AgentMode::Supervised,
+        mode: AgentMode::Required,
         args: Vec::new(),
         project: None,
         folder: Some("/srv/web".into()),

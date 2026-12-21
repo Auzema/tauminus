@@ -307,7 +307,7 @@ fn apply_merged_settings(
             if !cell.value.is_null() {
                 let decoded = setting(&cell.value)?;
                 if let Some(def) = registry.get(field)
-                    && def.kind.check(field, &decoded).is_err()
+                    && def.kind.check(field, &def.stored_value(&decoded)).is_err()
                 {
                     notices.push(format!(
                         "the synced value for {field} cannot be applied on this device"
@@ -417,6 +417,43 @@ pub(super) fn merge(
 mod tests {
     use super::*;
     use crate::stamp::Clock;
+
+    #[test]
+    fn legacy_typography_syncs_without_a_warning_and_zoom_stays_local() {
+        let state = State::new().unwrap();
+        let mut clock = Clock::new("peer".into());
+        let mut theirs = Doc::default();
+        for (id, value) in [
+            ("appearance.uiSize", json!("small")),
+            ("terminal.lineHeight", json!("1.75")),
+            ("appearance.zoom", json!(150)),
+        ] {
+            theirs
+                .records
+                .entry("setting:app".into())
+                .or_default()
+                .fields
+                .insert(
+                    id.into(),
+                    Cell {
+                        at: clock.tick(1),
+                        value,
+                    },
+                );
+        }
+        let mut local = SettingsDoc::default();
+        let (merged, _) = merge(&state, &theirs, None, false, &mut local, 2).unwrap();
+        assert!(merged.notices.is_empty());
+        assert_eq!(
+            local.app["appearance.uiSize"],
+            Setting::Text("small".into())
+        );
+        assert_eq!(
+            local.app["terminal.lineHeight"],
+            Setting::Text("1.75".into())
+        );
+        assert!(!local.app.contains_key("appearance.zoom"));
+    }
 
     #[test]
     fn a_legacy_held_queue_drains_before_new_reviews_are_listed() {

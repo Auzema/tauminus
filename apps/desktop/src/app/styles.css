@@ -231,8 +231,8 @@
     outline-offset: -1px;
   }
   .tm-rail-host.is-current {
-    background: var(--tm-select);
-    color: var(--tm-text);
+    background: var(--tm-accent-soft);
+    color: var(--tm-accent);
   }
   .tm-rail-host.is-open {
     box-shadow: inset 0 0 0 1px var(--tm-line-strong);
@@ -280,7 +280,7 @@
     text-overflow: ellipsis;
   }
   .tm-rail-host.is-current .tm-rail-name {
-    color: var(--tm-text);
+    color: var(--tm-accent);
   }
   .tm-rail.no-labels .tm-rail-name {
     display: none;
@@ -382,7 +382,8 @@
     background: var(--tm-hover);
   }
   .tm-flyout-row.is-selected {
-    background: var(--tm-select);
+    background: var(--tm-accent-soft);
+    color: var(--tm-accent);
   }
   /* A row with a More action fills as one, name and action alike, as the
      reference: the row itself and its buttons stay transparent. */
@@ -393,7 +394,8 @@
     background: var(--tm-hover);
   }
   .tm-flyout-item:has(> .tm-flyout-row.is-selected) {
-    background: var(--tm-select);
+    background: var(--tm-accent-soft);
+    color: var(--tm-accent);
   }
   .tm-flyout-item > .tm-flyout-row:is(:hover, .is-selected) {
     background: transparent;
@@ -509,14 +511,6 @@
   .text-error {
     color: var(--tm-red);
   }
-}
-
-/* Dim the terminal in an unfocused pane. */
-.terminal-host {
-  transition: opacity var(--tm-dur) var(--tm-ease);
-}
-.pane-dim .terminal-host {
-  opacity: 0.62;
 }
 
 /* The percentage minimum of a nested split can leave less than one

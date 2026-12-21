@@ -852,6 +852,50 @@ async fn a_tmux_resize_holds_control_through_the_writer_and_the_server_reply() {
 }
 
 #[tokio::test]
+async fn a_revoked_tmux_resize_does_not_block_typing_on_the_same_pane() {
+    let world = world("3.4", &["@1 %1 1 shell"]);
+    let opened = world.open().await.unwrap();
+    let (id, sink) = attach_told(&world, opened.control, 1, PaneId(1))
+        .await
+        .unwrap();
+    until("pane confirmed", || !sink.text().is_empty()).await;
+    let lease = world.sessions.take_control(id).unwrap();
+    let (at_writer, waiting) = oneshot::channel();
+    let (resume, ready) = oneshot::channel();
+    world.tmux.state().hold_write = Some((at_writer, ready));
+    world
+        .sessions
+        .resize_from_peer(id, Some(&lease), TerminalSize::new(121, 41).unwrap())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    world.sessions.take_local_control(id).unwrap();
+    resume.send(()).unwrap();
+    world.sessions.write_text(id, "local".into()).await.unwrap();
+    until("local keys without another control command", || {
+        world
+            .tmux
+            .state()
+            .keys
+            .get(&1)
+            .is_some_and(|v| v == b"local")
+    })
+    .await;
+    assert!(
+        !world
+            .tmux
+            .commands()
+            .iter()
+            .any(|c| c == "refresh-client -C 121x41")
+    );
+    let control = world.tmuxes.control(opened.control).unwrap();
+    assert_eq!(control.ask(TmuxCommand::Version).await.unwrap(), ["3.4"]);
+}
+
+#[tokio::test]
 async fn a_closed_tmux_view_cannot_resize_the_remaining_client() {
     let world = two_windows();
     let opened = world.open().await.unwrap();

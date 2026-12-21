@@ -3,7 +3,7 @@
 
 import { type Locator, type Page } from "@playwright/test";
 
-/** The Settings dialog, and the four ways to open it. */
+/** The Settings dialog, and the three ways to open it. */
 export class SettingsPage {
   readonly page: Page;
 
@@ -25,8 +25,9 @@ export class SettingsPage {
       .getByRole("button", { name: "Settings" });
   }
 
-  async openWithShortcut(): Promise<void> {
-    await this.page.keyboard.press("Control+,");
+  async open(): Promise<void> {
+    if (await this.footerButton.isVisible()) await this.footerButton.click();
+    else await this.openFromPalette();
   }
   async openFromAppMenu(): Promise<void> {
     await this.page.getByRole("button", { name: "tauminus" }).click();
@@ -62,18 +63,20 @@ export class SettingsPage {
 
   /** A host's Tag section in Connections & hosts, Host scope. */
   get tag(): Locator {
-    return this.dialog.getByRole("region", { name: "Tag", exact: true });
+    return this.dialog.getByRole("region", { name: "Display label", exact: true });
   }
   get tagText(): Locator {
-    return this.tag.getByRole("textbox", { name: "Tag text" });
+    return this.tag.getByRole("textbox", { name: "Display label" });
   }
   tagColour(name: string): Locator {
-    return this.tag.getByRole("radiogroup", { name: "Tag colour" }).getByRole("radio", { name });
+    return this.tag
+      .getByRole("radiogroup", { name: "Display label colour" })
+      .getByRole("radio", { name });
   }
 
   /** Picks `option` in the select that `field` labels (Theme, Density, Interface font). */
   async choose(field: string, option: string | RegExp): Promise<void> {
-    await this.page.getByRole("button", { name: field }).click();
+    await this.page.getByRole("button", { name: field, exact: true }).click();
     await this.page.getByRole("option", { name: option }).click();
   }
 }

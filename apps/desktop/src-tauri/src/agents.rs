@@ -1157,7 +1157,10 @@ pub(crate) async fn drive_feeds(
 
 /// The host's own record of each agent CLI, from the host check, as the
 /// launcher plans from it.
-pub(crate) struct PreflightInventory(pub(crate) Arc<Preflight>);
+pub(crate) struct PreflightInventory(
+    pub(crate) Arc<Preflight>,
+    pub(crate) Option<Arc<dyn tauminus_app::state::StateStore>>,
+);
 
 impl AgentInventory for PreflightInventory {
     fn find<'a>(
@@ -1172,6 +1175,23 @@ impl AgentInventory for PreflightInventory {
                 .await
                 .map_err(|error| InventoryError(error.to_string()))?;
             found_agent(&inventory, cli)
+        })
+    }
+
+    fn yolo_allowed<'a>(&'a self, cli: AgentCli, found: &'a FoundAgent) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let Some(store) = &self.1 else { return false };
+            let Ok(inventory) = self.0.inventory_get(&HostRef::Local).await else {
+                return false;
+            };
+            if policy::verified(&inventory, cli).as_ref() != Some(found) {
+                return false;
+            }
+            let Some(current) = self.0.local_agent_probe(cli).await else {
+                return false;
+            };
+            policy::verified(&current, cli).as_ref() == Some(found)
+                && policy::granted(store, cli, found).await
         })
     }
 
@@ -1416,29 +1436,19 @@ pub(crate) enum EvidenceSourceView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum LaunchModeView {
-    Supervised,
-    FullAccess,
+    Normal,
+    Yolo,
 }
 
 impl From<AgentMode> for LaunchModeView {
     fn from(mode: AgentMode) -> Self {
         match mode {
-            AgentMode::Supervised => Self::Supervised,
-            AgentMode::FullAccess => Self::FullAccess,
+            AgentMode::Normal | AgentMode::Required => Self::Normal,
+            AgentMode::Yolo => Self::Yolo,
         }
     }
 }
 
-impl From<LaunchModeView> for AgentMode {
-    fn from(mode: LaunchModeView) -> Self {
-        match mode {
-            LaunchModeView::Supervised => Self::Supervised,
-            LaunchModeView::FullAccess => Self::FullAccess,
-        }
-    }
-}
-
-/// Answer keys belong to one live input stream and one prompt revision.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentAnswersView {
@@ -1698,7 +1708,7 @@ impl TryFrom<AgentStartView> for StartRequest {
             host: host_ref(view.host_id.as_deref())?,
             cli: AgentCli::from_id(&view.cli)
                 .ok_or_else(|| invalid(format!("no agent CLI is called {:?}", view.cli)))?,
-            mode: AgentMode::Supervised,
+            mode: AgentMode::Required,
             args: view.args,
             project: view
                 .project_id
@@ -1711,154 +1721,7 @@ impl TryFrom<AgentStartView> for StartRequest {
     }
 }
 
-/// Reads the stored default launch mode for `host` from `state.db`, failing
-/// closed to [`AgentMode::Supervised`] when `state.db` is unavailable or the
-/// host is a saved host.
-pub(crate) async fn resolved_host_mode(
-    store: Option<&Arc<dyn tauminus_app::state::StateStore>>,
-    host: &HostRef,
-) -> AgentMode {
-    stored_host_mode(store, host).await.unwrap_or_default()
-}
-
-async fn stored_host_mode(
-    store: Option<&Arc<dyn tauminus_app::state::StateStore>>,
-    host: &HostRef,
-) -> Result<AgentMode, CommandError> {
-    if matches!(host, HostRef::Saved(_)) {
-        // Saved-host adapters currently lack per-tool revocation.
-        return Ok(AgentMode::Supervised);
-    }
-    let store = store.ok_or_else(|| {
-        CommandError::new(ErrorCode::StoreFailed, "The settings store is unavailable.")
-    })?;
-    let key = AgentMode::host_setting_key(host);
-    let value = store
-        .setting(key)
-        .await
-        .map_err(|error| CommandError::new(ErrorCode::StoreFailed, error.to_string()))?;
-    match value {
-        None => Ok(AgentMode::Supervised),
-        Some(value) => AgentMode::from_id(&value).ok_or_else(|| {
-            CommandError::new(
-                ErrorCode::StoreFailed,
-                "The stored agent launch mode is unrecognized.",
-            )
-        }),
-    }
-}
-
-/// Verifies `host` is known, returning its display label for the full-access
-/// confirmation dialog. Fails closed if the host book cannot be read or the
-/// host does not exist; a saved host is refused, since full access runs on
-/// this computer only.
-async fn full_access_host_label(
-    hosts: &crate::hosts::Hosts,
-    host: &HostRef,
-) -> Result<String, CommandError> {
-    match host {
-        HostRef::Local => Ok("This computer".to_owned()),
-        HostRef::Saved(id) => {
-            let book = hosts.book()?;
-            let reading = book.reading().await;
-            if reading.host(id).is_none() {
-                return Err(CommandError::new(
-                    ErrorCode::InvalidArgument,
-                    "Unknown host.",
-                ));
-            }
-            Err(CommandError::new(
-                ErrorCode::NotAllowed,
-                tauminus_agents::launch::LaunchError::NoRevocableMode.to_string(),
-            ))
-        }
-    }
-}
-
-/// Reads the local launch default, reporting unreadable settings. Saved hosts
-/// always use supervised mode.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn agent_host_mode(
-    state_db: State<'_, crate::settings::StateDb>,
-    host_id: Option<String>,
-) -> Result<LaunchModeView, CommandError> {
-    let host = host_ref(host_id.as_deref())?;
-    stored_host_mode(state_db.store.as_ref().ok(), &host)
-        .await
-        .map(Into::into)
-}
-
-/// Sets the device-local default agent launch mode for a host. Enabling
-/// `fullAccess` is refused on saved or unknown hosts and requires an explicit
-/// native confirmation dialog naming the host.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn agent_set_host_mode(
-    agents: State<'_, AgentsState>,
-    hosts: State<'_, crate::hosts::Hosts>,
-    state_db: State<'_, crate::settings::StateDb>,
-    host_id: Option<String>,
-    mode: LaunchModeView,
-) -> Result<LaunchModeView, CommandError> {
-    let host = host_ref(host_id.as_deref())?;
-    if let HostRef::Saved(id) = &host
-        && hosts.book()?.reading().await.host(id).is_none()
-    {
-        return Err(CommandError::new(
-            ErrorCode::InvalidArgument,
-            "Unknown host.",
-        ));
-    }
-    if mode == LaunchModeView::FullAccess {
-        let host_label = full_access_host_label(&hosts, &host).await?;
-        if !agents
-            .consent
-            .approve(AgentConsentPrompt::FullAccess(host_label))
-            .await
-        {
-            return Err(CommandError::new(
-                ErrorCode::Cancelled,
-                "Full access was not confirmed.",
-            ));
-        }
-        // Check the host again after the dialog closes.
-        let _ = full_access_host_label(&hosts, &host).await?;
-    }
-    let store = state_db
-        .store
-        .as_ref()
-        .map_err(|reason| CommandError::new(ErrorCode::StoreFailed, reason.clone()))?;
-    let key = AgentMode::host_setting_key(&host);
-    let result = if mode == LaunchModeView::Supervised {
-        store.delete_setting(key).await.map(|_| ())
-    } else {
-        store
-            .put_setting(key, AgentMode::from(mode).id().to_owned())
-            .await
-    };
-    result.map_err(|error| CommandError::new(ErrorCode::StoreFailed, error.to_string()))?;
-    Ok(mode)
-}
-
-/// The current process's approval arguments are fixed at spawn.
-#[tauri::command]
-#[specta::specta]
-pub(crate) async fn agent_set_session_mode(
-    agents: State<'_, AgentsState>,
-    key: AgentKeyView,
-    mode: LaunchModeView,
-) -> Result<LaunchModeView, CommandError> {
-    let key = key.try_into()?;
-    let row = agents.sessions.row(&key).ok_or(AgentError::NotFound)?;
-    if row.launch_mode == Some(mode.into()) {
-        return Ok(mode);
-    }
-    Err(CommandError::new(
-        ErrorCode::NotAllowed,
-        "The running process's launch mode is fixed. Start a new session to change it.",
-    ))
-}
+pub(crate) mod policy;
 
 /// Starts an agent in a new runtime session and answers with its key. The
 /// session opens without agent forwarding and gets no password fill or
@@ -1879,7 +1742,7 @@ pub(crate) async fn agent_start<R: tauri::Runtime>(
     let host = request.host.clone();
     let mut link = launch_link(&hosts, &links, &host).await?;
     let store = state_db.store.as_ref().ok();
-    request.mode = resolved_host_mode(store, &host).await;
+    request.mode = policy::interactive_mode(store, &request).await;
     let requested_access = request.orchestration.is_some();
     if requested_access && selection.is_some() {
         return Err(CommandError::new(
@@ -1897,10 +1760,7 @@ pub(crate) async fn agent_start<R: tauri::Runtime>(
         None
     };
     let checked = if requested_access {
-        Some(
-            consent::approve_parent(&app, &agents, projects.projects()?, &mut request, store)
-                .await?,
-        )
+        Some(consent::approve_parent(&app, &agents, projects.projects()?, &mut request).await?)
     } else {
         None
     };
@@ -2238,15 +2098,13 @@ pub(crate) async fn agent_resume(
     let old: SessionKey = key.try_into()?;
     let host = old.host.clone();
     let link = launch_link(&hosts, &links, &host).await?;
-    let current_default = resolved_host_mode(agents.state_store.as_ref(), &host).await;
 
     let sessions = Arc::clone(&agents.sessions);
     // As a start: it runs to its record even if this call is dropped.
-    let started = tauri::async_runtime::spawn(async move {
-        sessions.resume_on_link(&old, link, current_default).await
-    })
-    .await
-    .map_err(|error| CommandError::new(ErrorCode::Internal, error.to_string()))?;
+    let started =
+        tauri::async_runtime::spawn(async move { sessions.resume_on_link(&old, link).await })
+            .await
+            .map_err(|error| CommandError::new(ErrorCode::Internal, error.to_string()))?;
     followed(&agents, &hosts, &links, &host, &started).await;
     Ok((&started?).into())
 }

@@ -156,7 +156,6 @@ export function SftpPage({
   const finishConflicts = (choices?: ReadonlyMap<number, ConflictChoice>) => {
     pending?.resolve(choices);
     setPending(undefined);
-    if (!choices) setNotice("Transfer cancelled. No files were copied.");
   };
   const prepareCopy = (
     roots: readonly CopySource[],

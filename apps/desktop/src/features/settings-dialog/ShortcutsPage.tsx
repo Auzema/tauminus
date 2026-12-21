@@ -3,8 +3,9 @@
 
 import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { composing } from "@/design/focus.ts";
 import { Button, IconButton, TextInput } from "@/design/index.ts";
-import { AppMark, TerminalMark, Undo, WarningCircle } from "@/design/icons.tsx";
+import { Undo, WarningCircle } from "@/design/icons.tsx";
 import {
   ACTIONS,
   type Action,
@@ -24,6 +25,46 @@ import {
   withBindings,
   withoutPlatform,
 } from "@/features/keymap/editing.ts";
+
+const categories = [
+  "Application",
+  "Tabs & navigation",
+  "Panes",
+  "Terminal actions",
+  "Hosts & connections",
+  "Files & tools",
+  "Sessions & automation",
+] as const;
+
+function category(action: Action) {
+  switch (action.split(".")[0]) {
+    case "tab":
+      return categories[1];
+    case "pane":
+      return categories[2];
+    case "terminal":
+      return action.startsWith("terminal.zoom") ? categories[0] : categories[3];
+    case "hosts":
+    case "vault":
+    case "sync":
+    case "forwards":
+    case "serial":
+      return categories[4];
+    case "files":
+    case "snippets":
+    case "history":
+    case "captures":
+      return categories[5];
+    case "broadcast":
+    case "recording":
+    case "recordings":
+    case "triggers":
+    case "tmux":
+      return categories[6];
+    default:
+      return categories[0];
+  }
+}
 
 /** What the editor needs from the app: the platform and each action's name. */
 export interface ShortcutsSetup {
@@ -69,10 +110,12 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
   const [prompt, setPrompt] = useState<Prompt>();
   const [errors, setErrors] = useState<Partial<Record<Action, string>>>({});
   const [status, setStatus] = useState("");
+  const [resetError, setResetError] = useState("");
   const [asking, setAsking] = useState(false);
   const keys = useRef(new Map<Action, HTMLButtonElement>());
   const promptCancel = useRef<HTMLButtonElement>(null);
   const askCancel = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const resetButton = useRef<HTMLButtonElement>(null);
   const wasAsking = useRef(false);
   const hintId = useId();
@@ -83,13 +126,16 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
 
   const troubled = new Set<string>(problems.map((p) => p.action));
   const changed = ACTIONS.filter((action) => isChanged(keymap, action, platform)).length;
+  const count = changed + problems.length;
+  const resetLabel = `Reset ${count} App keyboard shortcut ${count === 1 ? "entry" : "entries"} to defaults`;
   const needle = query.trim().toLowerCase();
   const matches = (words: string) => needle === "" || words.toLowerCase().includes(needle);
   const rows = ACTIONS.map((action) => ({ action, label: labelOf(action) })).filter(
-    ({ action, label }) => matches(`${label} app ${showAll(keymap.chords(action))}`),
+    ({ action, label }) =>
+      matches(category(action)) || matches(`${label} ${showAll(keymap.chords(action))}`),
   );
   const terminalRows = Object.entries(terminalShortcuts(platform)).filter(([chord, label]) =>
-    matches(`${label} terminal ${show(chord)}`),
+    matches(`${label} sent to terminal fixed ${show(chord)}`),
   );
 
   // A prompt or a confirm takes focus when it opens; a closed confirm gives it back.
@@ -183,24 +229,23 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
     setStatus("");
   };
 
-  const stopRecording = (note: string) => {
+  const stopRecording = () => {
     setRecording(undefined);
     setHint(undefined);
-    setStatus(note);
   };
 
   const onKey = (action: Action) => (e: KeyboardEvent<HTMLButtonElement>) => {
-    if (recording !== action) return;
+    if (recording !== action || composing(e.nativeEvent)) return;
     const got = recordKey(e, platform);
     if (got.kind === "leave") {
-      stopRecording("Recording cancelled.");
+      stopRecording();
       return;
     }
     e.preventDefault();
     e.stopPropagation();
     if (got.kind === "wait") return;
     if (got.kind === "cancel") {
-      stopRecording("Recording cancelled.");
+      stopRecording();
       return;
     }
     if (got.kind === "refused") {
@@ -211,7 +256,6 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
     setHint(undefined);
     const now = keymap.chords(action);
     if (now.length === 1 && now[0] === got.chord) {
-      setStatus(`${show(got.chord)} already runs ${labelOf(action)}.`);
       return;
     }
     propose(action, [got.chord]);
@@ -223,21 +267,23 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
     if (!asked) return;
     focusKey(asked.action);
     if (!use) {
-      setStatus("Nothing changed.");
       return;
     }
     await commit(asked.action, asked.chords, asked.clashes);
   };
 
   const resetAll = async () => {
+    wasAsking.current = false;
+    search.current?.focus();
     setAsking(false);
+    setResetError("");
     setPrompt(undefined);
     try {
       await update((saved) => withoutPlatform(saved, platform));
       setErrors({});
       setStatus("Keyboard shortcuts reset to defaults.");
     } catch (error) {
-      setStatus(`Could not reset Keyboard shortcuts. ${message(error)}`);
+      setResetError(`Could not reset Keyboard shortcuts. ${message(error)}`);
     }
   };
 
@@ -250,13 +296,14 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
         <div className="tm-kbd-clash-text" role="alert">
           {prompt.clashes.map(({ chord, owner }) => (
             <p key={chord}>
-              <kbd>{show(chord)}</kbd> is already used by <strong>{labelOf(owner)}</strong>.
+              <kbd className="tm-keycap">{show(chord)}</kbd> is already used by{" "}
+              <strong>{labelOf(owner)}</strong>.
             </p>
           ))}
           {prompt.shellKeys.map((chord) => (
             <p key={chord}>
-              <kbd>{show(chord)}</kbd> is a key the shell uses for editing. The terminal will no
-              longer receive it.
+              <kbd className="tm-keycap">{show(chord)}</kbd> is a key the shell uses for editing.
+              The terminal will no longer receive it.
             </p>
           ))}
         </div>
@@ -290,8 +337,9 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
           </p>
         </div>
         {asking ? (
-          <fieldset className="tm-set-confirm" aria-label="Confirm reset">
-            <span>Reset Keyboard shortcuts to defaults?</span>
+          <fieldset className="tm-set-confirm" aria-label={resetLabel}>
+            <span className="tm-set-wide">{resetLabel}?</span>
+            <span className="tm-set-small">Reset ({count})?</span>
             <Button
               size="sm"
               ref={askCancel}
@@ -309,21 +357,14 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
               Reset
             </Button>
           </fieldset>
-        ) : (
-          <Button
-            size="sm"
-            ref={resetButton}
-            disabled={changed === 0 && problems.length === 0}
-            {...(changed === 0 && problems.length === 0
-              ? { reason: "Nothing changed in this group" }
-              : {})}
-            onClick={() => setAsking(true)}
-          >
+        ) : count > 0 ? (
+          <Button size="sm" ref={resetButton} onClick={() => setAsking(true)}>
             Reset group
           </Button>
-        )}
+        ) : null}
       </div>
       <TextInput
+        ref={search}
         type="search"
         className="tm-kbd-search"
         aria-label="Search shortcuts"
@@ -356,102 +397,123 @@ export function ShortcutsPage({ platform, labelOf, text, update }: ShortcutsPage
           </ul>
         </div>
       ) : null}
-      <output className="tm-kbd-status">{status}</output>
-      <ul className="tm-kbd-list" aria-label="Shortcuts">
-        {rows.map(({ action, label }) => {
-          const chords = keymap.chords(action);
-          const defaults = defaultsOf(action, platform);
-          const isRecording = recording === action;
-          // A row with a saved entry that could not be used can be reset too, which removes it.
-          const rowChanged = isChanged(keymap, action, platform) || troubled.has(action);
-          const shellKeys = chords.filter(isShellKey);
-          const error = errors[action];
-          return (
-            <li key={action} data-clash={prompt?.action === action || undefined}>
-              <span className="tm-set-trunc">{label}</span>
-              <span className="tm-kbd-to">
-                <AppMark /> App
-              </span>
-              <button
-                type="button"
-                ref={(el) => {
-                  if (el) keys.current.set(action, el);
-                  else keys.current.delete(action);
-                }}
-                className="tm-kbd-key"
-                data-recording={isRecording || undefined}
-                aria-label={
-                  isRecording
-                    ? `Recording a shortcut for ${label}. Press the keys, or Escape to cancel.`
-                    : `Edit shortcut for ${label}, now ${showAll(chords)}`
-                }
-                aria-describedby={isRecording ? hintId : undefined}
-                onClick={() => {
-                  if (!isRecording) startRecording(action);
-                }}
-                onKeyDown={onKey(action)}
-                onBlur={() => {
-                  if (isRecording) stopRecording("Recording cancelled.");
-                }}
-              >
-                {isRecording ? (
-                  <span>Press keys. Esc cancels</span>
-                ) : chords.length > 0 ? (
-                  chords.map((chord) => <kbd key={chord}>{show(chord)}</kbd>)
-                ) : (
-                  <kbd>Unassigned</kbd>
-                )}
-              </button>
-              <IconButton
-                size="sm"
-                icon={<Undo />}
-                label={
-                  rowChanged ? `Reset ${label} to ${showAll(defaults)}` : `Reset ${label} shortcut`
-                }
-                disabled={!rowChanged}
-                {...(rowChanged ? {} : { reason: "Already the default" })}
-                onClick={() => {
-                  setStatus("");
-                  setRecording(undefined);
-                  propose(action, defaults);
-                }}
-              />
-              {isRecording ? (
-                // Mounted with the recorder, so a refusal is read out when it appears.
-                <output id={hintId} className="tm-kbd-note">
-                  {hint}
-                </output>
-              ) : null}
-              {error ? (
-                <p className="tm-kbd-note tm-set-error" role="alert">
-                  {error}
-                </p>
-              ) : null}
-              {shellKeys.length > 0 && !isRecording ? (
-                <p className="tm-kbd-note tm-set-warn">
-                  The terminal no longer receives {showAll(shellKeys)}.
-                </p>
-              ) : null}
-              {promptFor(action)}
-            </li>
-          );
-        })}
-        {terminalRows.map(([chord, label]) => (
-          <li key={chord} data-terminal>
-            <span className="tm-set-trunc">{label}</span>
-            <span className="tm-kbd-to" data-terminal>
-              <TerminalMark /> Terminal
-            </span>
-            <span
-              className="tm-kbd-fixed"
-              aria-label={`${label}, ${show(chord)}, passed to the terminal`}
-            >
-              <kbd>{show(chord)}</kbd>
-            </span>
-            <span />
-          </li>
-        ))}
-      </ul>
+      <output className="tm-sr">{status}</output>
+      {resetError && (
+        <p role="alert" className="tm-set-error">
+          {resetError}
+        </p>
+      )}
+      {categories.map((group) => {
+        const actions = rows.filter(({ action }) => category(action) === group);
+        if (!actions.length) return null;
+        return (
+          <section key={group}>
+            <h3 className="tm-set-gh">{group}</h3>
+            <ul className="tm-kbd-list" aria-label={group}>
+              {actions.map(({ action, label }) => {
+                const chords = keymap.chords(action);
+                const defaults = defaultsOf(action, platform);
+                const isRecording = recording === action;
+                // A row with a saved entry that could not be used can be reset too, which removes it.
+                const rowChanged = isChanged(keymap, action, platform) || troubled.has(action);
+                const shellKeys = chords.filter(isShellKey);
+                const error = errors[action];
+                return (
+                  <li key={action} data-clash={prompt?.action === action || undefined}>
+                    <span className="tm-set-trunc">{label}</span>
+                    <button
+                      type="button"
+                      ref={(el) => {
+                        if (el) keys.current.set(action, el);
+                        else keys.current.delete(action);
+                      }}
+                      className="tm-kbd-key"
+                      data-recording={isRecording || undefined}
+                      aria-label={
+                        isRecording
+                          ? `Recording a shortcut for ${label}. Press the keys, or Escape to cancel.`
+                          : `Edit shortcut for ${label}, now ${showAll(chords)}`
+                      }
+                      aria-describedby={isRecording ? hintId : undefined}
+                      onClick={() => {
+                        if (!isRecording) startRecording(action);
+                      }}
+                      onKeyDown={onKey(action)}
+                      onBlur={() => {
+                        if (isRecording) stopRecording();
+                      }}
+                    >
+                      {isRecording ? (
+                        <span>Press keys. Esc cancels</span>
+                      ) : chords.length > 0 ? (
+                        chords.map((chord) => (
+                          <kbd className="tm-keycap" key={chord}>
+                            {show(chord)}
+                          </kbd>
+                        ))
+                      ) : (
+                        <span>Unassigned</span>
+                      )}
+                    </button>
+                    <IconButton
+                      size="sm"
+                      icon={<Undo />}
+                      label={
+                        rowChanged
+                          ? `Reset ${label} to ${showAll(defaults)}`
+                          : `Reset ${label} shortcut`
+                      }
+                      disabled={!rowChanged}
+                      {...(rowChanged ? {} : { reason: "Already the default" })}
+                      onClick={() => {
+                        setStatus("");
+                        setRecording(undefined);
+                        propose(action, defaults);
+                      }}
+                    />
+                    {isRecording ? (
+                      // Mounted with the recorder, so a refusal is read out when it appears.
+                      <output id={hintId} className="tm-kbd-note">
+                        {hint}
+                      </output>
+                    ) : null}
+                    {error ? (
+                      <p className="tm-kbd-note tm-set-error" role="alert">
+                        {error}
+                      </p>
+                    ) : null}
+                    {shellKeys.length > 0 ? (
+                      <p className="tm-kbd-note tm-set-warn">
+                        The terminal no longer receives {showAll(shellKeys)}.
+                      </p>
+                    ) : null}
+                    {promptFor(action)}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        );
+      })}
+      {terminalRows.length > 0 && (
+        <section>
+          <h3 className="tm-set-gh">Sent to terminal</h3>
+          <ul className="tm-kbd-list" aria-label="Sent to terminal">
+            {terminalRows.map(([chord, label]) => (
+              <li key={chord} data-terminal>
+                <span className="tm-set-trunc">{label}</span>
+                <span
+                  className="tm-kbd-fixed"
+                  aria-label={`${label}, ${show(chord)}, passed to the terminal`}
+                >
+                  Fixed <kbd className="tm-keycap">{show(chord)}</kbd>
+                </span>
+                <span />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {rows.length === 0 && terminalRows.length === 0 ? (
         <p className="tm-set-empty">No shortcut matches “{query.trim()}”.</p>
       ) : null}

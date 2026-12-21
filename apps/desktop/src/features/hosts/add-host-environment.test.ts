@@ -138,7 +138,7 @@ describe("runtimeOptions", () => {
     expect(options.map((o) => o.label)).toEqual([
       "Reuse installed",
       "Install tmux",
-      "Install Herdr Core",
+      "Show install steps",
       "Continue without persistence",
     ]);
     for (const option of options) expect(option.survives).not.toBe("");

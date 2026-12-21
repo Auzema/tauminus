@@ -48,6 +48,17 @@
   color: var(--tm-muted);
   font-size: var(--tm-fs-xs);
 }
+/* The hidden picker still sizes the header when controls wrap. */
+.tm-host-tools-target:has(> .tm-ht-context) {
+  position: relative;
+}
+.tm-ht-context {
+  position: absolute;
+  font-size: var(--tm-fs-sm);
+}
+.tm-ht-context ~ * {
+  visibility: hidden;
+}
 .tm-host-tools-target label,
 .tm-host-tools-pick {
   display: inline-flex;
@@ -105,13 +116,13 @@
     background var(--tm-dur-fast) var(--tm-ease),
     color var(--tm-dur-fast) var(--tm-ease);
 }
-.tm-ht-nav > button:hover:not(:disabled) {
+.tm-ht-nav > button:hover:not(:disabled, [aria-current="page"]) {
   background: var(--tm-hover);
   color: var(--tm-text);
 }
 .tm-ht-nav > button[aria-current="page"] {
-  background: var(--tm-select);
-  color: var(--tm-select-text);
+  background: var(--tm-accent-soft);
+  color: var(--tm-accent);
   font-weight: 600;
 }
 .tm-ht-nav > button:disabled {
@@ -156,13 +167,68 @@
 .tm-ht-page > .tm-btn {
   align-self: flex-start;
 }
+.tm-ht-page:is([aria-label="Hosts"], [aria-label="Groups"]) {
+  background: transparent;
+  padding: var(--tm-space-1) var(--tm-space-1) var(--tm-space-4) var(--tm-space-2);
+  gap: 0;
+}
+.tm-ht-page[aria-label="Hosts"] > h4 {
+  margin: calc(var(--tm-space-4) + var(--tm-space-1)) 0 var(--tm-space-2);
+}
+.tm-ht-page[aria-label="Hosts"] > dl,
+.tm-ht-page[aria-label="Hosts"] > section {
+  background: var(--tm-elev);
+  padding: var(--tm-space-3) var(--tm-space-4);
+}
+.tm-ht-page[aria-label="Hosts"] > section {
+  margin-bottom: var(--tm-space-2);
+  border-radius: var(--tm-radius-xl);
+}
+.tm-ht-page > dl:first-of-type,
+.tm-ht-group:first-of-type {
+  border-start-start-radius: var(--tm-radius-xl);
+  border-start-end-radius: var(--tm-radius-xl);
+}
+.tm-ht-page > dl:last-of-type,
+.tm-ht-group:last-of-type {
+  border-end-start-radius: var(--tm-radius-xl);
+  border-end-end-radius: var(--tm-radius-xl);
+}
+.tm-ht-group {
+  display: flex;
+  flex: none;
+  gap: var(--tm-space-2);
+  align-items: center;
+  min-height: var(--tm-touch-target);
+  padding: var(--tm-space-2) var(--tm-space-4);
+  text-align: start;
+  color: var(--tm-text);
+  background: var(--tm-elev);
+  border: 0;
+  cursor: pointer;
+}
+.tm-ht-group:hover,
+.tm-ht-group:focus-visible {
+  background: var(--tm-hover);
+}
+.tm-ht-group span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.tm-ht-group svg {
+  width: 15px;
+  height: 15px;
+  color: var(--tm-muted);
+}
 .tm-ht-head {
   display: flex;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  margin-bottom: var(--tm-space-2);
   align-items: center;
   gap: var(--tm-space-2);
 }
 .tm-ht-head > .tm-btn {
+  flex: none;
   margin-left: auto;
 }
 .tm-ht-actions {
@@ -170,7 +236,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--tm-space-2);
-  margin-top: 10px;
 }
 .tm-ht-head > .tm-btn svg,
 .tm-ht-actions .tm-btn svg {
@@ -200,7 +265,7 @@
   font-weight: 500;
   overflow-wrap: anywhere;
 }
-.tm-ht-head > div {
+.tm-ht-head > h3 {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -258,7 +323,7 @@
 }
 .tm-host-tools-icon[aria-expanded="true"],
 .tm-host-tools-icon[data-active] {
-  background: var(--tm-select);
+  background: var(--tm-hover);
   color: var(--tm-text);
 }
 .tm-host-tools-filter {
@@ -363,7 +428,7 @@
   color: var(--tm-text);
 }
 .tm-ht-tabs > button:is([aria-selected="true"], [aria-pressed="true"]) {
-  background: var(--tm-select);
+  background: var(--tm-hover);
   color: var(--tm-text);
   font-weight: 500;
 }
@@ -371,12 +436,6 @@
   opacity: 0.5;
 }
 
-/* The guard helper and the agent tokens sit under the host's actions, each
-   apart from what is above it. */
-.tm-ht-actions + h3,
-.tm-ht-actions ~ section[aria-label="Agent tokens"] {
-  margin-top: var(--tm-space-3);
-}
 .tm-ht-actions ~ section {
   display: grid;
   justify-items: start;

@@ -242,7 +242,7 @@ describe("Add host steps 3 to 5", () => {
     await expect.element(results.getByText("Shells: bash, zsh (login: bash)")).toBeVisible();
     await expect.element(results.getByText("Runtimes: tmux 3.4")).toBeVisible();
     await expect.element(page.getByRole("radio", { name: /Reuse installed/ })).toBeChecked();
-    await button("Continue").click();
+    await button("Save and review").click();
 
     await expect.element(current("Ready")).toHaveAttribute("aria-current", "step");
     await expect.element(page.getByText("lab is ready.")).toBeVisible();
@@ -331,7 +331,7 @@ describe("Add host steps 3 to 5", () => {
     await expect.element(tmux).toHaveAttribute("aria-disabled", "true");
     await expect.element(page.getByText("tmux 3.4 is installed")).toBeInTheDocument();
     await expect
-      .element(page.getByRole("radio", { name: /Install Herdr Core/ }))
+      .element(page.getByRole("radio", { name: /Show install steps/ }))
       .not.toHaveAttribute("aria-disabled");
   });
 
@@ -347,7 +347,7 @@ describe("Add host steps 3 to 5", () => {
       );
     await page.getByRole("radio", { name: /Continue without persistence/ }).click();
     await expect.element(survives).toHaveTextContent("Sessions end when the connection drops.");
-    await button("Continue").click();
+    await button("Review").click();
     await expect.element(page.getByText("Plain SSH, no persistence")).toBeVisible();
     made.projects.removeFolder(HOST_ID, HOME);
     await button("Open lab").click();
@@ -373,7 +373,7 @@ describe("Add host steps 3 to 5", () => {
     await page.getByRole("button", { name: "Default shell" }).click();
     await page.getByRole("option", { name: /zsh/ }).click();
     await page.getByRole("radio", { name: /Continue without persistence/ }).click();
-    await button("Continue").click();
+    await button("Save and review").click();
 
     // The preflight connection has ended. Browsing needs its own live login.
     made.projects.requirePassword(HOST_ID);
@@ -449,11 +449,11 @@ describe("Add host steps 3 to 5", () => {
       await dialog.getByRole("button", { name: "Install tmux" }).click();
       await dialog.getByRole("button", { name: "Hide" }).click();
       await page.getByRole("radio", { name: /Continue without persistence/ }).click();
-      if (when === "after") await button("Continue").click();
+      if (when === "after") await button("Review").click();
       release();
       await expect.poll(async () => (await installs.status(HOST_ID)).phase).toBe("ended");
       expect(preflight.runs).toEqual([HOST_ID]);
-      if (when === "before") await button("Continue").click();
+      if (when === "before") await button("Review").click();
       await expect.element(page.getByText("Plain SSH, no persistence")).toBeVisible();
       await button("Open lab").click();
       await expect.poll(() => made.closed).toEqual(["closed"]);
@@ -471,7 +471,7 @@ describe("Add host steps 3 to 5", () => {
       .toHaveAttribute("aria-disabled", "true");
     await expect.element(page.getByText(OLD_TMUX.tmuxControl.reason).first()).toBeInTheDocument();
     await page.getByRole("radio", { name: /Continue without persistence/ }).click();
-    await button("Continue").click();
+    await button("Review").click();
     await expect.element(page.getByText("Plain SSH, no persistence")).toBeVisible();
     await button("Back").click();
     await page.getByRole("radio", { name: /Update tmux/ }).click();
@@ -518,7 +518,7 @@ describe("Add host steps 3 to 5", () => {
       }
       const selected = path === "retry" ? /Reuse installed/ : /Continue without persistence/;
       await expect.element(page.getByRole("radio", { name: selected })).toBeChecked();
-      await button("Continue").click();
+      await button(path === "retry" ? "Save and review" : "Review").click();
       await expect
         .element(
           page.getByText(
@@ -568,7 +568,7 @@ describe("Add host steps 3 to 5", () => {
     await expect.element(steps().getByRole("listitem")).toHaveLength(5);
     const status = page.getByRole("status").filter({ hasText: /^Step \d of 5/ });
     await expect.element(status).toHaveTextContent("Step 4 of 5: Choose environment");
-    await button("Continue").click();
+    await button("Save and review").click();
     await expect.element(status).toHaveTextContent("Step 5 of 5: Ready");
   });
 
@@ -579,7 +579,7 @@ describe("Add host steps 3 to 5", () => {
     await connect();
     await page.getByRole("button", { name: "Default shell" }).click();
     await page.getByRole("option", { name: /zsh/ }).click();
-    await button("Continue").click();
+    await button("Save and review").click();
     await expect.element(current("Ready")).toHaveAttribute("aria-current", "step");
     expect(preflight.savedShells).toEqual(["/usr/bin/zsh"]);
   });
@@ -588,7 +588,7 @@ describe("Add host steps 3 to 5", () => {
     const made = await setup(new ScriptedPreflight(WITH_TMUX), { projectOnHost: true });
     await open(made, true);
     await button("Connect & check environment").click();
-    await button("Continue").click();
+    await button("Save and review").click();
     await button("Open lab").click();
     await expect.poll(() => made.closed).toEqual(["closed"]);
     const projects = made.app.projects.getSnapshot().projects.filter((p) => p.host === HOST_ID);
@@ -628,7 +628,7 @@ describe("Add host steps 3 to 5", () => {
     await page.getByRole("radio", { name: /Install tmux/ }).click();
     // Nothing is installed now: the old install no longer stands for it.
     await expect.element(button("Install tmux")).toBeVisible();
-    expect(button("Continue").elements()).toHaveLength(0);
+    expect(button("Review").elements()).toHaveLength(0);
   });
 
   it("keeps the selected shell and runtime while saving, and opens the confirmed choice", async () => {
@@ -648,7 +648,7 @@ describe("Add host steps 3 to 5", () => {
     const shell = page.getByRole("button", { name: "Default shell" });
     await shell.click();
     await page.getByRole("option", { name: /zsh/ }).click();
-    await button("Continue").click();
+    await button("Save and review").click();
     await expect.element(shell).toHaveAttribute("aria-disabled", "true");
     await expect
       .element(page.getByRole("radio", { name: /Continue without persistence/ }))
@@ -672,11 +672,11 @@ describe("Add host steps 3 to 5", () => {
     await connect();
     await page.getByRole("button", { name: "Default shell" }).click();
     await page.getByRole("option", { name: /zsh/ }).click();
-    await button("Continue").click();
+    await button("Save and review").click();
     await expect
       .element(page.getByRole("alert"))
       .toHaveTextContent("The default shell was not saved: disk full");
-    await button("Continue").click();
+    await button("Save and review").click();
     await expect.element(page.getByText("lab is ready.")).toBeVisible();
     await expect.element(button("Open lab")).not.toHaveAttribute("aria-disabled");
     expect(preflight.savedShells).toEqual(["/usr/bin/zsh"]);
@@ -700,8 +700,8 @@ describe("Add host steps 3 to 5", () => {
     const made = await setup(new ScriptedPreflight(WITH_TMUX));
     await open(made);
     await connect();
-    await expect.element(button("Continue")).toHaveFocus();
-    await button("Continue").click();
+    await expect.element(button("Save and review")).toHaveFocus();
+    await button("Save and review").click();
     await expect.element(button("Open lab")).toHaveFocus();
   });
 
@@ -709,7 +709,7 @@ describe("Add host steps 3 to 5", () => {
     const made = await setup(new ScriptedPreflight(WITH_TMUX));
     await open(made);
     await connect();
-    await button("Continue").click();
+    await button("Save and review").click();
     await expect.element(current("Ready")).toHaveAttribute("aria-current", "step");
     await userEvent.keyboard("{Escape}");
     await expect.poll(() => made.closed).toEqual(["closed"]);
@@ -727,9 +727,9 @@ describe("Add host steps 3 to 5", () => {
     await button("Retry preflight").click();
     await expect.element(current("Choose environment")).toHaveAttribute("aria-current", "step");
     await expect.element(page.getByRole("radio", { name: /Reuse installed/ })).toBeChecked();
-    await expect.element(button("Continue")).toBeVisible();
+    await expect.element(button("Save and review")).toBeVisible();
     expect(button("Install tmux").elements()).toHaveLength(0);
-    await button("Continue").click();
+    await button("Save and review").click();
     await expect
       .element(
         page.getByText("tmux 3.4, installed now and its version re-checked", { exact: true }),
@@ -739,7 +739,7 @@ describe("Add host steps 3 to 5", () => {
     await button("Back").click();
     await button("Back").click();
     await button("Connect & check environment").click();
-    await button("Continue").click();
+    await button("Save and review").click();
     await expect.element(page.getByText("tmux 3.4", { exact: true })).toBeVisible();
   });
 });

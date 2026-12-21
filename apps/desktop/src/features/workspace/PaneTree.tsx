@@ -80,8 +80,7 @@ export const SEPARATOR_LABEL = {
  * Renders one tab's layout: nested resizable groups with a terminal in each
  * leaf, every pane a rounded card and 4 px of space between cards. The
  * space resizes the panes and paints nothing, only the pointer changes.
- * Panes without focus are dimmed once the tab holds more than one, and
- * each of them shows Maximize and Close in its corner on hover.
+ * In a split, each pane shows Maximize and Close in its corner on hover.
  */
 export function PaneTree({
   workspace,
@@ -492,7 +491,7 @@ function TerminalPane({
   tabId: string;
   tabName: string | undefined;
   focused: boolean;
-  /** Whether the tab holds more than this pane; only then are panes dimmed. */
+  /** Whether the tab holds more than this pane. */
   split: boolean;
   filling: PaneId | undefined;
   broadcast: Broadcast | undefined;
@@ -560,7 +559,6 @@ function TerminalPane({
         // The containing block is the tab's container: the groups between are static.
         fills ? "absolute inset-0 z-10" : "relative h-full",
         hidden && "invisible",
-        split && !focused && !fills && "pane-dim",
         broadcasting && "[container:pane_/size]",
         // Outline the pane whose sharing options are being previewed.
         sharePreview &&
@@ -602,7 +600,6 @@ function TerminalPane({
       )}
       <TerminalView
         controller={controller}
-        localWindows={shell?.localOs === "Windows"}
         className="min-h-0 flex-1"
         {...(onUnlockVault ? { onUnlockVault } : {})}
         {...(onReview ? { onReview } : {})}

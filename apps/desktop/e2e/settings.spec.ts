@@ -4,17 +4,18 @@
 import { expect, test } from "@playwright/test";
 import { dialogs, frame, settings } from "./pages/index.ts";
 
-test("opens from Ctrl+comma, the app menu and the palette, one dialog each time", async ({
+test("opens from the sidebar, the app menu and the palette, one dialog each time", async ({
   page,
 }) => {
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
   const dialog = settings(page).dialog;
 
-  await settings(page).openWithShortcut();
+  await page.keyboard.press("Control+,");
+  await expect(dialog).toHaveCount(0);
+  await settings(page).footerButton.click();
   await expect(dialog).toBeVisible();
-  // A second press while it is open does not stack another dialog.
-  await settings(page).openWithShortcut();
+  await page.keyboard.press("Control+,");
   await expect(dialogs(page).named()).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
@@ -34,7 +35,7 @@ test("a theme chosen in Settings applies, survives a reload and reaches the stor
 }) => {
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).choose("Theme", "Dark");
   await expect(page.locator("html")).toHaveClass(/dark/);
   await settings(page).choose("Density", "Compact");
@@ -45,7 +46,7 @@ test("a theme chosen in Settings applies, survives a reload and reaches the stor
   await expect(page.locator("html")).toHaveAttribute("data-density", "compact");
   // The page keeps no `tauminus.theme` key; the store holds the value.
   expect(await page.evaluate(() => window.localStorage.getItem("tauminus.theme"))).toBeNull();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).choose("Theme", "System");
   await expect(page.locator("html")).not.toHaveClass(/dark/);
 });
@@ -53,7 +54,7 @@ test("a theme chosen in Settings applies, survives a reload and reaches the stor
 test("the interface font chosen in Settings reaches the page and its buttons", async ({ page }) => {
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).choose("Interface font", /Segoe UI/);
   const families = await page.evaluate(() => [
     getComputedStyle(document.body).fontFamily,
@@ -80,7 +81,7 @@ test("host labels update on the collapsed rail and keep their setting after relo
   const label = host.getByText("Local", { exact: true });
   const toggle = prefs.dialog.getByRole("switch", { name: "Host names under rail icons" });
   const changeLabels = async (enabled: boolean) => {
-    await prefs.openWithShortcut();
+    await prefs.open();
     await prefs.group("Workspace & navigation");
     await expect(toggle).toBeChecked({ checked: !enabled });
     await toggle.press("Space");
@@ -158,7 +159,7 @@ test("a shortcut recorded in Settings runs the action, shows in the palette and 
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
   const before = await frame(page).tabs.count();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Keyboard shortcuts");
   await settings(page).record("New local terminal", "Control+Alt+N");
   await expect(settings(page).shortcutKey("New local terminal")).toHaveText("Ctrl+Alt+N");
@@ -201,12 +202,12 @@ for (const hasTouch of [false, true]) {
         }) => {
           await page.goto("/");
           await expect(frame(page).tabs.first()).toBeVisible();
-          await settings(page).openWithShortcut();
+          await settings(page).open();
           await settings(page).group("Terminal");
           await page.setViewportSize({ width: 1200, height: 460 });
           const dialog = settings(page).dialog;
           await dialog.getByRole("button", { name: "Check environment" }).click();
-          const count = dialog.getByRole("button", { name: "2 agents not installed" });
+          const help = dialog.getByRole("button", { name: "About this environment" });
           const pane = dialog.locator(".tm-set-main");
           const settleScroll = () =>
             page.evaluate(
@@ -215,28 +216,28 @@ for (const hasTouch of [false, true]) {
                   requestAnimationFrame(() => requestAnimationFrame(() => done())),
                 ),
             );
-          await count.focus();
+          await help.focus();
           await page.keyboard.press("Shift+Tab");
           const paneBox = (await pane.boundingBox())!;
           await page.mouse.move(paneBox.x + pointer.x, paneBox.y + paneBox.height * pointer.y);
-          const before = await count.evaluate((button) => {
+          const before = await help.evaluate((button) => {
             const scroller = button.closest<HTMLElement>(".tm-set-main")!;
             scroller.scrollTop +=
               button.getBoundingClientRect().top - scroller.getBoundingClientRect().bottom - 4;
             return scroller.scrollTop;
           });
           await settleScroll();
-          const countBox = await count.boundingBox();
-          expect(countBox!.y).toBeGreaterThan(paneBox.y + paneBox.height);
+          const helpBox = await help.boundingBox();
+          expect(helpBox!.y).toBeGreaterThan(paneBox.y + paneBox.height);
           await page.keyboard.press("Tab");
           await settleScroll();
-          await expect(count).toBeFocused();
+          await expect(help).toBeFocused();
           expect(await pane.evaluate((el) => el.scrollTop)).toBeGreaterThan(before);
           const tip = page.getByRole("tooltip");
           // Give both hover timers a chance to replace or dismiss the focused help.
           await page.waitForTimeout(550);
-          await expect(tip).toHaveText("Claude Code, Gemini CLI");
-          const anchor = (await count.boundingBox())!;
+          await expect(tip).toHaveText("What the last check found on This computer.");
+          const anchor = (await help.boundingBox())!;
           const box = (await tip.boundingBox())!;
           expect(
             Math.min(
@@ -247,7 +248,7 @@ for (const hasTouch of [false, true]) {
           await page.keyboard.press("Escape");
           await settleScroll();
           await expect(tip).toHaveCount(0);
-          await expect(count).toBeFocused();
+          await expect(help).toBeFocused();
           await expect(dialog).toBeVisible();
         });
       },
@@ -257,45 +258,47 @@ for (const hasTouch of [false, true]) {
 
 test.describe("Environment help", () => {
   test.use({ hasTouch: true });
-  test("reveals the missing agents with touch, mouse and keyboard", async ({ page }) => {
+  test("reveals environment help with touch, mouse and keyboard", async ({ page }) => {
     await page.goto("/");
     await expect(frame(page).tabs.first()).toBeVisible();
-    await settings(page).openWithShortcut();
+    await settings(page).open();
     await settings(page).group("Terminal");
     const dialog = settings(page).dialog;
     const check = dialog.getByRole("button", { name: "Check environment" });
     await check.click();
-    const missing = dialog.getByText("2 agents not installed", { exact: true });
+    const help = dialog.getByRole("button", { name: "About this environment", exact: true });
     const tip = page.getByRole("tooltip");
     // The panel follows the settings rows: scroll to it first, as a person
     // would, since a scroll hides an open tooltip.
-    await missing.scrollIntoViewIfNeeded();
+    await help.scrollIntoViewIfNeeded();
     await page.evaluate(
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
-    await missing.hover();
-    await expect(tip).toHaveText("Claude Code, Gemini CLI");
+    await help.hover();
+    await expect(tip).toHaveText("What the last check found on This computer.");
     await page.keyboard.press("Escape");
-    await missing.tap();
-    await expect(tip).toHaveText("Claude Code, Gemini CLI");
-    await dialog.getByRole("heading", { name: "Environment" }).click();
+    await help.tap();
+    await expect(tip).toHaveText("What the last check found on This computer.");
+    // Dismiss nearby. Jumping back to the group heading scrolls the anchor
+    // away and a later scroll event can dismiss the next mouse tooltip.
+    await dialog.getByText(/^Checked /).click();
     await expect(tip).toHaveCount(0);
-    await missing.click();
-    await expect(tip).toHaveText("Claude Code, Gemini CLI");
+    await help.click();
+    await expect(tip).toHaveText("What the last check found on This computer.");
     await page.keyboard.press("Escape");
     await expect(tip).toHaveCount(0);
-    await expect(missing).toBeFocused();
+    await expect(help).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await page.keyboard.press("Tab");
-    await expect(missing).toBeFocused();
+    await expect(help).toBeFocused();
     expect(
-      await missing.evaluate(
+      await help.evaluate(
         (el) => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none",
       ),
     ).toBe(true);
     const openAndDismiss = async (key: "Enter" | "Space") => {
       await page.keyboard.press(key);
-      await expect(tip).toHaveText("Claude Code, Gemini CLI");
+      await expect(tip).toHaveText("What the last check found on This computer.");
       await page.keyboard.press("Escape");
       await expect(tip).toHaveCount(0);
       await page.evaluate(
@@ -304,7 +307,7 @@ test.describe("Environment help", () => {
             requestAnimationFrame(() => requestAnimationFrame(() => done())),
           ),
       );
-      await expect(missing).toBeFocused();
+      await expect(help).toBeFocused();
       await expect(dialog).toBeVisible();
     };
     await openAndDismiss("Enter");
@@ -316,10 +319,15 @@ test.describe("Environment help", () => {
 test("the Terminal group checks This computer and chooses its default shell", async ({ page }) => {
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Terminal");
   const dialog = settings(page).dialog;
-  await expect(dialog.getByText("Not checked yet.")).toBeVisible();
+  await expect(dialog.getByText("Check which shells are available.")).toBeVisible();
+  await dialog.getByText("Appearance and behavior", { exact: true }).click();
+  const row = dialog.locator('[data-setting="terminal.scrollback"]');
+  await expect(row.locator("label")).toHaveAttribute("data-tip", "Syncs");
+  await expect(row.locator(".tm-set-meta")).toHaveText("Applies after Apply");
+  await expect(row.locator(".tm-set-meta")).not.toHaveCSS("margin-left", "0px");
   await dialog.getByRole("button", { name: "Check environment" }).click();
   await expect(dialog.getByText("Shells", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: /Default shell/ }).click();
@@ -336,9 +344,9 @@ test("a font size chosen in Terminal settings resizes the open terminal and surv
   await expect(rows).toBeVisible();
   const size = () => rows.evaluate((el) => getComputedStyle(el).fontSize);
   expect(await size()).toBe("13px");
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Terminal");
-  const field = settings(page).dialog.getByRole("textbox", { name: "Font size" });
+  const field = settings(page).dialog.getByRole("spinbutton", { name: "Size" });
   // A size outside 10 to 20 is refused and changes nothing.
   await field.fill("21");
   await expect(
@@ -358,7 +366,7 @@ test("the Connections group keeps a connect timeout across a reload and reads 'A
 }) => {
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Connections & hosts");
   const dialog = settings(page).dialog;
   await expect(dialog.getByText("Applies after reconnecting").first()).toBeVisible();
@@ -367,7 +375,7 @@ test("the Connections group keeps a connect timeout across a reload and reads 'A
   await expect(dialog.getByText("Applied 1 setting.")).toBeVisible();
   await page.reload();
   await expect(frame(page).tabs.first()).toBeVisible();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Connections & hosts");
   await expect(dialog.getByRole("textbox", { name: "Connect timeout" })).toHaveValue("60");
 });
@@ -399,7 +407,7 @@ for (const { scenario, width, name } of [
         .click();
     } else {
       await expect(frame(page).tabs.first()).toBeVisible();
-      await prefs.openWithShortcut();
+      await prefs.open();
     }
     await prefs.group("Connections & hosts");
     await prefs.choose("Settings scope", `Host: ${name}`);
@@ -413,11 +421,11 @@ for (const { scenario, width, name } of [
     await expect(prefs.dialog.getByRole("button", { name: "Settings scope" })).toBeInViewport({
       ratio: 1,
     });
-    await expect(pane.getByRole("button", { name: `Override for ${name}` }).first()).toBeInViewport(
-      {
-        ratio: 1,
-      },
-    );
+    const pin = pane.getByRole("button", { name: "Pin value" }).first();
+    await pin.focus();
+    await expect(pin).toBeInViewport({
+      ratio: 1,
+    });
     await prefs.tagText.focus();
     await page.keyboard.press("Tab");
     await expect(run).toBeFocused();
@@ -443,7 +451,7 @@ test("About shows and copies the same local diagnostics without network requests
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await expect(settings(page).dialog).toBeVisible();
   const requests: string[] = [];
   page.on("request", (request) => requests.push(request.url()));
@@ -453,7 +461,7 @@ test("About shows and copies the same local diagnostics without network requests
   const report = await dialog.getByLabel("Diagnostics", { exact: true }).innerText();
   expect(report).toContain("User names, addresses, paths and secrets removed.");
   await dialog.getByRole("button", { name: "Copy diagnostics" }).click();
-  await expect(dialog.getByText("Diagnostics copied.")).toBeVisible();
+  await expect(page.getByText("Diagnostics copied.")).toBeVisible();
   // Windows uses CRLF on the system clipboard. Compare the displayed lines verbatim.
   const clipboard = await page.evaluate(() => navigator.clipboard.readText());
   expect(clipboard.replaceAll("\r\n", "\n")).toBe(report);
@@ -541,7 +549,7 @@ test.describe("Narrow Settings", () => {
 test("Files describes manual saves and Security opens the known-hosts tool", async ({ page }) => {
   await page.goto("/");
   await expect(frame(page).tabs.first()).toBeVisible();
-  await settings(page).openWithShortcut();
+  await settings(page).open();
   await settings(page).group("Files & transfers");
   const dialog = settings(page).dialog;
   await expect(dialog.getByText(/Read-only files and failed saves save by hand/)).toBeVisible();
@@ -554,6 +562,31 @@ test("Files describes manual saves and Security opens the known-hosts tool", asy
   await expect(page.getByRole("heading", { name: "Known hosts", exact: true })).toBeVisible();
 });
 
+for (const width of [820, 680, 390, 320]) {
+  test(`the full App scope stays readable at ${width}px`, async ({ page }) => {
+    await page.goto("/");
+    await expect(frame(page).tabs.first()).toBeVisible();
+    await settings(page).open();
+    const scope = page.getByRole("button", { name: /^(Settings scope|Phạm vi cài đặt)$/u });
+    const label = scope.locator(".tm-select-value");
+    await expect(label).toHaveText("App: This computer and synced devices");
+    if (width === 820) {
+      await settings(page).choose("Interface language", "Tiếng Việt");
+      await expect(label).toHaveText("Ứng dụng: máy tính này và các thiết bị đồng bộ");
+    }
+    await page.evaluate(() => document.fonts.ready);
+    await page.setViewportSize({ width, height: 800 });
+    await expect(scope).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        label.evaluate(
+          (e) => e.scrollWidth <= e.clientWidth && e.scrollHeight <= e.parentElement!.clientHeight,
+        ),
+      )
+      .toBe(true);
+  });
+}
+
 for (const viewport of [
   { width: 1120, height: 720 },
   { width: 1440, height: 900 },
@@ -562,7 +595,7 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     await page.goto("/");
     await expect(frame(page).tabs.first()).toBeVisible();
-    await settings(page).openWithShortcut();
+    await settings(page).open();
     const dialog = settings(page).dialog;
     const groups = dialog.getByRole("navigation", { name: "Settings groups" }).getByRole("button");
     await expect(groups).toHaveCount(12);

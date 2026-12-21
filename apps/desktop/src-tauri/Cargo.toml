@@ -31,6 +31,8 @@ sha2 = { version = "=0.11.3", default-features = false }
 tauri-build.workspace = true
 
 [dependencies]
+# Read system font metadata on each desktop OS without mapping untrusted files.
+fontdb = { version = "0.23", default-features = false, features = ["fs", "fontconfig"] }
 crc32fast = "1.5"
 anyhow.workspace = true
 # The emulator exposes PNGs through a unary gRPC call. HTTP/2 runs over the

@@ -19,6 +19,7 @@ import {
   type HookEntryView,
   type HostFamilyView,
   type LaunchModeView,
+  type YoloPolicyView,
 } from "./bindings.ts";
 import { SessionCommandError } from "./sessions.ts";
 
@@ -33,6 +34,7 @@ export type {
   AgentStartResultView,
   AgentStartView,
   LaunchModeView,
+  YoloPolicyView,
 };
 
 /**
@@ -81,12 +83,8 @@ export interface AgentsClient {
   seen(key: AgentKeyView, device?: "desktop" | "phone", serial?: string): Promise<void>;
   noticePane?(key: AgentKeyView | null): Promise<void>;
   muteNotices?(key: AgentKeyView, muted: boolean | null): Promise<boolean>;
-  /** Reads the saved launch mode for `hostId` (`null` is this computer). */
-  hostMode(hostId: string | null): Promise<LaunchModeView>;
-  /** Sets the saved launch mode for `hostId` (`null` is this computer). */
-  setHostMode(hostId: string | null, mode: LaunchModeView): Promise<LaunchModeView>;
-  /** Checks an existing launch mode. A running process cannot change its approval arguments. */
-  setSessionMode(key: AgentKeyView, mode: LaunchModeView): Promise<LaunchModeView>;
+  hostMode(): Promise<YoloPolicyView>;
+  setHostMode(revision: number, enabled: boolean, selected: string[]): Promise<YoloPolicyView>;
 }
 
 /** One string per key, to keep rows in a map: equal keys, equal strings. */
@@ -190,7 +188,7 @@ export const tauriAgents: AgentsClient = {
   seen: async (key, device, serial) => {
     await unwrap(commands.agentSeen(key, device ?? null, serial ?? null));
   },
-  hostMode: (hostId) => unwrap(commands.agentHostMode(hostId)),
-  setHostMode: (hostId, mode) => unwrap(commands.agentSetHostMode(hostId, mode)),
-  setSessionMode: (key, mode) => unwrap(commands.agentSetSessionMode(key, mode)),
+  hostMode: () => unwrap(commands.agentHostMode()),
+  setHostMode: (revision, enabled, selected) =>
+    unwrap(commands.agentSetHostMode(revision, enabled, selected)),
 };

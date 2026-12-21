@@ -812,8 +812,7 @@ impl OrchestrationPermit {
         if record.agent.as_ref() != Some(&self.launch)
             || record.state.has_exited()
             || !grant.is_active()
-            || (self.mode == Some(AgentMode::FullAccess)
-                && grant.parent_mode != AgentMode::FullAccess)
+            || (self.mode == Some(AgentMode::Yolo) && grant.parent_mode != AgentMode::Yolo)
         {
             return Err(crate::ports::Withheld::Stale);
         }
@@ -1923,25 +1922,21 @@ impl AgentSessions {
 
     /// Starts the conversation of `key` again in a new session, with the
     /// same agent, project and folder. The old record stays.
-    /// Without a device default this entry resumes supervised.
     ///
     /// # Errors
     /// [`AgentError::NotFound`], [`AgentError::NoConversation`] when the
     /// record has no conversation reference or no known agent, and the
     /// errors of [`Self::start`].
     pub async fn resume(&self, key: &SessionKey) -> Result<SessionKey, AgentError> {
-        self.resume_on_link(key, None, AgentMode::Supervised).await
+        self.resume_on_link(key, None).await
     }
 
     /// Resumes the conversation on the saved link captured for this launch.
-    /// The caller supplies the device default read for this request. The new
-    /// launch uses the more restrictive of that default and the recorded mode.
-    /// A retry after capacity recovery keeps the mode selected for this request.
+    /// A new process never inherits an elevated launch policy.
     pub async fn resume_on_link(
         &self,
         key: &SessionKey,
         link: Option<crate::ports::AgentLink>,
-        current_default: AgentMode,
     ) -> Result<SessionKey, AgentError> {
         let (mut start, project) = {
             let book = self.book();
@@ -1949,11 +1944,7 @@ impl AgentSessions {
             let (Some(cli), Some(conversation)) = (record.cli, record.conversation.clone()) else {
                 return Err(AgentError::NoConversation);
             };
-            let mode = if current_default == AgentMode::Supervised {
-                AgentMode::Supervised
-            } else {
-                record.launch_mode.unwrap_or_default()
-            };
+            let mode = AgentMode::Normal;
             let start = AgentStart {
                 host: key.host.clone(),
                 retry_binding: None,

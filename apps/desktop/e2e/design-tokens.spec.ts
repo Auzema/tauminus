@@ -54,7 +54,7 @@ test("density and size change the rendered control", async ({ page }) => {
   expect(await height()).toBeLessThan(base);
   const root = () => page.evaluate(() => getComputedStyle(document.documentElement).fontSize);
   expect(await root()).toBe("16px");
-  await page.evaluate(() => document.documentElement.setAttribute("data-ui-size", "large"));
+  await page.evaluate(() => document.documentElement.style.setProperty("--tm-fs-md", "14px"));
   expect(await root()).toBe("17px");
 });
 
@@ -88,7 +88,7 @@ test("a coarse pointer keeps 16 px field text and 40 px targets at the small UI 
   // The settings apply the appearance as the app starts; set the attributes after that.
   await expect(frame(page).tabs.first()).toBeVisible();
   expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-  await page.evaluate(() => document.documentElement.setAttribute("data-ui-size", "small"));
+  await page.evaluate(() => document.documentElement.style.setProperty("--tm-fs-md", "12px"));
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe(
     "15px",
   );

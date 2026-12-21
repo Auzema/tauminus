@@ -6,6 +6,14 @@ import type { Entry } from "./catalog.ts";
 import { groupLabel } from "./search.ts";
 
 const entries: Readonly<Record<string, readonly [string, string]>> = {
+  "appearance.zoom": [
+    "Thu phóng ứng dụng",
+    "Thay đổi tỷ lệ toàn bộ ứng dụng trên thiết bị này, gồm cả dòng lệnh.",
+  ],
+  "terminal.weight": ["Độ đậm phông chữ", "Độ đậm của chữ thường trong dòng lệnh."],
+  "terminal.boldWeight": ["Độ đậm chữ đậm", "Độ đậm khi dòng lệnh hiển thị chữ đậm."],
+  "terminal.spacing": ["Khoảng cách ký tự", "Khoảng trống thêm giữa các ký tự trong dòng lệnh."],
+  "terminal.scrollSpeed": ["Tốc độ cuộn", "Độ nhạy khi cuộn chuột trong dòng lệnh."],
   "appearance.uiSize": [
     "Cỡ chữ giao diện",
     "Thay đổi cỡ chữ giao diện. Cỡ chữ dòng lệnh được đặt trong mục Dòng lệnh.",

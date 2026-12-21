@@ -5,15 +5,18 @@ import { useUiText } from "@/design/language.ts";
 import { type CSSProperties, useId, useState } from "react";
 
 import { composing, shown as onScreen } from "@/design/focus.ts";
-import { Button, Select, Switch, TextInput } from "@/design/index.ts";
+import { Button, IconButton, Select, Switch, TextInput } from "@/design/index.ts";
 import type { SelectOption } from "@/design/index.ts";
 import {
   type IdentityView,
   type SettingValue,
   type SettingView,
   settingFromSpec,
+  typographyStep,
 } from "@/ipc/index.ts";
 
+import { Minus, Plus, Undo } from "@/design/icons.tsx";
+import "./number-stepper.css";
 import { FONT_FALLBACK } from "./appearance.ts";
 import type { Entry } from "./catalog.ts";
 
@@ -25,16 +28,6 @@ const EFFECT: Record<SettingView["apply"], string | undefined> = {
   reconnect: "Applies after reconnecting",
   restart: "Applies after restarting Tauminus",
 };
-
-/**
- * Where the shown value comes from, in words (spec 22.2-R3). As in the
- * reference, only Host scope says it: in App scope a value is the App's.
- */
-function sourceNote(view: SettingView, hostName: string | undefined): string | undefined {
-  if (hostName === undefined) return undefined;
-  if (view.source === "host") return `Overridden for ${hostName}`;
-  return view.source === "default" ? "Inherited from App (default)" : "Inherited from App";
-}
 
 /** The room a field leaves at its right for its unit. */
 function unitWidth(unit: string): CSSProperties & Record<`--${string}`, string> {
@@ -79,6 +72,8 @@ function identityOptions(identities: readonly IdentityView[], value: string): Se
 }
 
 interface RowProps {
+  appValue?: SettingValue | undefined;
+  offline?: boolean;
   entry: Entry;
   identities?: readonly IdentityView[] | undefined;
   /** `undefined` when the store has no such setting. */
@@ -89,7 +84,7 @@ interface RowProps {
   pending: SettingValue | undefined;
   error: string | undefined;
   fontAvailable: (family: string) => boolean;
-  onChange: (value: SettingValue) => void;
+  onChange: (value: SettingValue, direction?: -1 | 1) => void;
   onOverride: () => void;
   overrideLabel?: string;
   onUseApp: () => void;
@@ -98,6 +93,8 @@ interface RowProps {
 /** One setting: label, description, control, and what it says about its value. */
 export function SettingRow({
   entry,
+  appValue,
+  offline,
   identities,
   view,
   host,
@@ -111,7 +108,8 @@ export function SettingRow({
 }: RowProps) {
   const t = useUiText();
   const controlId = useId();
-  const noteId = useId();
+  const metaId = useId();
+  const storageId = useId();
   if (!view) {
     return (
       <div className="tm-set-row">
@@ -126,16 +124,34 @@ export function SettingRow({
   const current = settingFromSpec(view.value);
   const shown = pending ?? current;
   const inherited = host !== undefined && view.source !== "host";
-  const selectHost = entry.id === "notify.mute" && host === undefined;
-  const lockReason = selectHost
-    ? "Select a host scope to mute it."
-    : inherited
-      ? "Inherited from App. Choose Override to change it."
-      : undefined;
+  const lockReason =
+    offline && view.storedOnHost ? "Connect to this host to edit this setting." : undefined;
+  const disabled = Boolean(lockReason);
   const missing =
     entry.font && typeof shown === "string" && !fontAvailable(shown) ? shown : undefined;
+  const onHost = host && view.storedOnHost;
+  const showStorage = onHost || entry.id === "agents.defaultRuntime";
+  const storage = t(
+    onHost ? "Stored on the host" : view.device || view.localOnly ? "This device only" : "Syncs",
+  );
+  const noteId = showStorage ? metaId : `${storageId} ${metaId}`;
   const control = (() => {
     const kind = view.kind;
+    if (kind.type === "int" && typeof shown === "number" && view.default.int !== undefined) {
+      return (
+        <NumberStepper
+          id={controlId}
+          describedBy={noteId}
+          entry={entry}
+          kind={kind}
+          value={shown}
+          initial={view.default.int}
+          pendingEdit={view.apply !== "now"}
+          disabled={disabled}
+          onChange={onChange}
+        />
+      );
+    }
     if (kind.type === "bool" && entry.id === "files.autoSave") {
       return (
         <Select
@@ -145,7 +161,7 @@ export function SettingRow({
             { value: "after", label: "After a short delay" },
             { value: "off", label: "Off" },
           ]}
-          disabled={inherited}
+          disabled={disabled}
           aria-describedby={noteId}
           onChange={(choice) => onChange(choice === "after")}
         />
@@ -156,7 +172,8 @@ export function SettingRow({
         <Switch
           id={controlId}
           checked={shown === true}
-          disabled={inherited || selectHost}
+          disabled={disabled}
+          aria-describedby={noteId}
           {...(lockReason ? { reason: lockReason } : {})}
           onChange={onChange}
         />
@@ -182,7 +199,7 @@ export function SettingRow({
           value={String(shown)}
           options={options}
           describeValue={entry.id === "connections.identity"}
-          disabled={inherited}
+          disabled={disabled}
           {...(lockReason ? { reason: lockReason } : {})}
           aria-describedby={noteId}
           onChange={onChange}
@@ -198,7 +215,7 @@ export function SettingRow({
         unit={entry.unit}
         placeholder={entry.placeholder}
         validateText={entry.validateText}
-        disabled={inherited}
+        disabled={disabled}
         // An instant setting takes effect on each write (a shorter retention deletes
         // history), so it waits until the edit is done; a pending one waits for Apply.
         whenDone={view.apply === "now"}
@@ -206,29 +223,40 @@ export function SettingRow({
       />
     );
   })();
-  const source = sourceNote(view, host?.name);
+  const app = inherited ? current : appValue;
+  const valueLabel =
+    entry.id === "connections.identity"
+      ? (identities?.find((i) => i.id === app)?.name ?? (app ? "Unavailable" : "None"))
+      : typeof app === "boolean"
+        ? app
+          ? "On"
+          : "Off"
+        : (app ?? "Unavailable");
   const effect = EFFECT[view.apply];
   return (
-    <div className="tm-set-row" data-inherited={inherited || undefined}>
+    <div className="tm-set-row" data-setting={entry.id}>
       <div className="tm-set-text">
-        <label htmlFor={controlId} className="tm-set-label">
+        <label htmlFor={controlId} className="tm-set-label" data-tip={storage}>
           {entry.label}
         </label>
-        <p id={noteId} className="tm-set-meta">
-          {source ? (
-            <span className={view.source === "host" ? "tm-set-over" : undefined}>
-              {view.source === "host" ? source : t(source)}
-            </span>
-          ) : null}
-          <span>
-            {t(
-              host && view.storedOnHost
-                ? "Stored on the host"
-                : view.device || view.localOnly
-                  ? "This device only"
-                  : "Syncs",
-            )}
+        {!showStorage && (
+          <span hidden id={storageId}>
+            {storage}
           </span>
+        )}
+        <p id={metaId} className="tm-set-meta">
+          {host && !inherited && (
+            <span className="tm-set-over" data-tip={`${t("App")}: ${valueLabel}`}>
+              Custom
+            </span>
+          )}
+          {host && (
+            <span className="tm-sr">
+              {inherited ? "Inherited from App" : "Host override"}. App value {valueLabel}
+            </span>
+          )}
+          {lockReason && <span aria-hidden="true">{lockReason}</span>}
+          {showStorage && <span>{storage}</span>}
           {effect ? <span>{t(effect)}</span> : null}
           {pending !== undefined ? <span>Not applied yet</span> : null}
           {missing ? (
@@ -237,6 +265,31 @@ export function SettingRow({
             </span>
           ) : null}
         </p>
+        {host ? (
+          inherited ? (
+            <Button
+              className="tm-set-link tm-set-pin"
+              size="sm"
+              variant="ghost"
+              disabled={disabled || pending !== undefined}
+              reason={lockReason ?? "Apply or discard the pending change first."}
+              onClick={onOverride}
+            >
+              {overrideLabel ?? "Pin value"}
+            </Button>
+          ) : (
+            <Button
+              className="tm-set-link"
+              size="sm"
+              variant="ghost"
+              disabled={disabled}
+              {...(lockReason ? { reason: lockReason } : {})}
+              onClick={onUseApp}
+            >
+              Use app value
+            </Button>
+          )
+        ) : null}
         <p className="tm-set-desc" data-tip={entry.description}>
           {entry.description}
         </p>
@@ -246,21 +299,126 @@ export function SettingRow({
           </p>
         ) : null}
       </div>
-      <div className="tm-set-ctl">
-        {control}
-        {host ? (
-          inherited ? (
-            <Button size="sm" onClick={onOverride}>
-              {overrideLabel ?? `Override for ${host.name}`}
-            </Button>
-          ) : (
-            <Button size="sm" onClick={onUseApp}>
-              Use app value
-            </Button>
-          )
-        ) : null}
-      </div>
+      <div className="tm-set-ctl">{control}</div>
     </div>
+  );
+}
+
+function NumberStepper({
+  id,
+  describedBy,
+  entry,
+  kind,
+  value,
+  initial,
+  pendingEdit,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  describedBy: string;
+  entry: Entry;
+  kind: Extract<SettingView["kind"], { type: "int" }>;
+  value: number;
+  initial: number;
+  pendingEdit: boolean;
+  disabled: boolean;
+  onChange: (n: number, direction?: -1 | 1) => void;
+}) {
+  const t = useUiText();
+  const [draft, setDraft] = useState<string>();
+  const { min, max } = kind;
+  const precision = typographyStep(entry.id);
+  // Scrollback steps by 1000 but accepts any in-range integer typed by the user.
+  const step = precision ?? (entry.id === "terminal.scrollback" ? 1000 : 1);
+  const unit = entry.unit ?? "";
+  const error =
+    draft === undefined
+      ? undefined
+      : (problem(kind, draft) ??
+        (precision && Number(draft) % precision ? `${t("Step size")} ${step}${unit}` : undefined));
+  const current = draft === undefined || error ? value : Number(draft);
+  const commit = (n: number, direction?: -1 | 1) => {
+    setDraft(undefined);
+    if (!disabled && n !== value && n >= min && n <= max)
+      onChange(n, draft === undefined ? direction : undefined);
+  };
+  const button = (action: "Increase" | "Decrease" | "Reset", target: number) => (
+    <IconButton
+      size="sm"
+      label={`${t(action)} ${entry.label}`}
+      icon={action === "Reset" ? <Undo /> : action === "Increase" ? <Plus /> : <Minus />}
+      disabled={disabled || target === current || target < min || target > max}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() =>
+        commit(target, action === "Increase" ? 1 : action === "Decrease" ? -1 : undefined)
+      }
+    />
+  );
+  return (
+    <span className="tm-set-num">
+      <span className="tm-number-stepper">
+        {button("Reset", initial)}
+        <span className="tm-number-control">
+          {button("Decrease", Math.max(min, current - step))}
+          <TextInput
+            style={{ width: Math.max(4, String(max).length) + "ch" }}
+            id={id}
+            inputMode="numeric"
+            {...(precision
+              ? { type: "number", min, max, step, "aria-valuetext": current + unit }
+              : { type: "text" })}
+            disabled={disabled}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? `${describedBy} ${id}-error` : describedBy}
+            value={draft ?? value}
+            onFocus={(e) => {
+              if (draft === undefined) e.currentTarget.select();
+            }}
+            onChange={(e) => {
+              const text = e.currentTarget.value;
+              if (!precision && pendingEdit && !problem(kind, text)) commit(Number(text));
+              else setDraft(text);
+            }}
+            onBlur={(e) => {
+              if (onScreen(e.currentTarget)) commit(current);
+            }}
+            onKeyDown={(e) => {
+              if (composing(e.nativeEvent) || e.ctrlKey || e.metaKey || e.altKey) return;
+              switch (e.key) {
+                case "Enter":
+                  commit(current);
+                  break;
+                case "ArrowUp":
+                  commit(Math.min(max, current + step), 1);
+                  break;
+                case "ArrowDown":
+                  commit(Math.max(min, current - step), -1);
+                  break;
+                case "Home":
+                  if (!precision) return;
+                  commit(min);
+                  break;
+                case "End":
+                  if (!precision) return;
+                  commit(max);
+                  break;
+                default:
+                  return;
+              }
+              e.preventDefault();
+            }}
+          />
+          {unit && <span aria-hidden="true">{unit}</span>}
+          {button("Increase", Math.min(max, current + step))}
+        </span>
+      </span>
+      {error && (
+        <span id={`${id}-error`} className="tm-set-error" role="alert">
+          {error}
+        </span>
+      )}
+    </span>
   );
 }
 

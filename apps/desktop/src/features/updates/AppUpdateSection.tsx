@@ -63,11 +63,7 @@ export function AppUpdateSection({
 
   const busy = state.phase === "checking" || state.phase === "downloading";
   const installedText = state.current ? `Tauminus ${state.current}` : "Loading…";
-  const latestText = state.update
-    ? `Tauminus ${state.update.version}`
-    : state.phase === "up-to-date"
-      ? installedText
-      : "Not checked this session";
+  const latestText = state.update ? `Tauminus ${state.update.version}` : "Not checked this session";
 
   const showUpdateDetails =
     state.update !== undefined &&
@@ -88,7 +84,7 @@ export function AppUpdateSection({
   return (
     <section className="tm-set-upd-section" aria-label="Application update">
       <div className="tm-set-subhead">
-        <h3 className="tm-set-gh">Application update on This computer</h3>
+        <h3 className="tm-set-gh">Application</h3>
         <Button
           size="sm"
           icon={<Refresh />}
@@ -104,18 +100,24 @@ export function AppUpdateSection({
         </Button>
       </div>
 
-      <dl className="tm-set-kv">
-        <dt>Installed</dt>
-        <dd>{installedText}</dd>
-        <dt>Latest</dt>
-        <dd>{latestText}</dd>
-      </dl>
+      {state.phase !== "up-to-date" && (
+        <dl className="tm-set-kv">
+          <dt>Installed</dt>
+          <dd>{installedText}</dd>
+          {latestText !== installedText && (
+            <>
+              <dt>Latest</dt>
+              <dd>{latestText}</dd>
+            </>
+          )}
+        </dl>
+      )}
 
       <output className="tm-set-upd">
         {state.phase === "up-to-date" && (
           <p className="tm-set-upd-line">
             <CheckCircle className="tm-upd-ok" />
-            <span>Up to date.</span>
+            <span>{installedText} · Up to date</span>
           </p>
         )}
 
@@ -295,7 +297,7 @@ export function AppUpdateSection({
                           // A toast can cover the restart warning and actions on a phone.
                           if (phoneLayout()) {
                             requestAnimationFrame(() => {
-                              postponedNotice.current?.scrollIntoView({ block: "nearest" });
+                              postponedNotice.current?.scrollIntoView({ block: "center" });
                             });
                           } else {
                             notify?.(

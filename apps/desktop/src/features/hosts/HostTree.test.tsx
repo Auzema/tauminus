@@ -299,7 +299,7 @@ describe("HostTree", () => {
     expect(getComputedStyle(projectName).fontSize).toBe("13px");
   });
 
-  it("tags a production host prod in mono, neutral, and shows a host's own tag instead", async () => {
+  it("tags a production host prod in mono, neutral, and shows a host's own label independently", async () => {
     const { screen } = await show();
     const tag = () => item("web").element().querySelector<HTMLElement>(".tm-host-tag");
     expect(tag()?.textContent).toBe("prod");
@@ -320,7 +320,7 @@ describe("HostTree", () => {
           selectedProject={undefined}
           activeTab="t1"
           titleOf={(id) => ({ subscribe: () => () => {}, title: `title ${id}`, defaultTitle: "" })}
-          tagOf={(host) => (host.id === "db" ? { label: "edge", color: "blue" } : null)}
+          tagOf={() => ({ label: "prod", color: "neutral" })}
           onSelectProject={() => {}}
           onActivateTab={() => {}}
           onNewTerminal={() => {}}
@@ -329,12 +329,15 @@ describe("HostTree", () => {
         />
       </div>,
     );
-    await expect.poll(() => tag()).toBeNull();
+    expect(tag()?.textContent).toBe("prod");
     const own = item("db").element().querySelector<HTMLElement>(".tm-host-tag");
+    expect(tag()?.querySelector("svg")).not.toBeNull();
+    expect(item("web").element().querySelectorAll(".tm-host-tag")).toHaveLength(2);
+    expect(own?.querySelector("svg")).toBeNull();
     expect([own?.textContent, own?.dataset["color"], own?.dataset["tip"]]).toEqual([
-      "edge",
-      "blue",
-      "Host tag",
+      "prod",
+      "neutral",
+      "Display label",
     ]);
   });
 

@@ -570,13 +570,13 @@
   --tm-space-6: 24px;
   --tm-font-ui: "Geist Variable", system-ui, sans-serif;
   --tm-font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
-  --tm-fs-root: 16px;
-  --tm-fs-2xs: 10px;
-  --tm-fs-xs: 11px;
-  --tm-fs-sm: 12px;
+  --tm-fs-root: calc(var(--tm-fs-md) + 3px);
+  --tm-fs-2xs: calc(var(--tm-fs-md) - 3px);
+  --tm-fs-xs: calc(var(--tm-fs-md) - 2px);
+  --tm-fs-sm: calc(var(--tm-fs-md) - 1px);
   --tm-fs-md: 13px;
-  --tm-fs-lg: 14px;
-  --tm-fs-xl: 16px;
+  --tm-fs-lg: calc(var(--tm-fs-md) + 1px);
+  --tm-fs-xl: calc(var(--tm-fs-md) + 3px);
   /* Fixed pixels: UI Size and density never shrink a touch target or its text. */
   --tm-touch-target: 40px;
   --tm-touch-field-text: 16px;
@@ -593,6 +593,7 @@
   --tm-dur-fast: 120ms;
   --tm-dur: 180ms;
   --tm-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --tm-switch-off: oklch(0.62 0.008 250);
   /* Keyboard focus without colour, as the reference draws it: a 1 px neutral ring. */
   --tm-focus-ring: 1px solid var(--tm-muted);
   /* A field or chip drawn as a tinted fill instead of an outline. */
@@ -612,26 +613,6 @@
 }
 
 /* Settings > Appearance writes these attributes on the root element. */
-:root[data-ui-size="small"] {
-  --tm-fs-root: 15px;
-  --tm-fs-2xs: 9px;
-  --tm-fs-xs: 10px;
-  --tm-fs-sm: 11px;
-  --tm-fs-md: 12px;
-  --tm-fs-lg: 13px;
-  --tm-fs-xl: 15px;
-}
-
-:root[data-ui-size="large"] {
-  --tm-fs-root: 17px;
-  --tm-fs-2xs: 11px;
-  --tm-fs-xs: 12px;
-  --tm-fs-sm: 13px;
-  --tm-fs-md: 14px;
-  --tm-fs-lg: 15px;
-  --tm-fs-xl: 17px;
-}
-
 :root[data-density="compact"] {
   --tm-ctl-h: 26px;
   --tm-ctl-h-sm: 22px;

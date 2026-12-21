@@ -19,6 +19,7 @@ import {
   type AgentStartResultView,
   type AgentStartView,
   type LaunchModeView,
+  type YoloPolicyView,
   agentKeyId,
 } from "./agents.ts";
 import type { AgentCapabilitiesView, ErrorCode, HostFamilyView, SupportView } from "./bindings.ts";
@@ -139,9 +140,26 @@ export class FakeAgents implements AgentsClient {
   /** Every key this device was told it showed, in order. */
   readonly seenCalls: AgentKeyView[] = [];
   capabilityRows?: AgentCapabilitiesView[];
-  readonly #hostModes = new Map<string | null, LaunchModeView>();
-  /** Optional test hook for native full-access consent; defaults to approved. */
-  confirmFullAccess: ((hostId: string | null) => boolean | Promise<boolean>) | undefined;
+  policy: YoloPolicyView = {
+    revision: 0,
+    enabled: false,
+    selected: [],
+    available: [
+      {
+        id: "codex",
+        flags: ["--dangerously-bypass-approvals-and-sandbox"],
+        path: "/usr/bin/codex",
+        version: "codex 1.0",
+      },
+      {
+        id: "claude-code",
+        flags: ["--permission-mode", "bypassPermissions"],
+        path: "/usr/bin/claude",
+        version: "2.1.0",
+      },
+    ],
+  };
+  confirmYolo: (() => boolean | Promise<boolean>) | undefined;
 
   gateInput(session?: number, confirmed?: AgentInputConfirmationView | null): AgentInputGateView {
     if (!confirmed || session === undefined) return { kind: "allowed" };
@@ -222,30 +240,39 @@ export class FakeAgents implements AgentsClient {
     this.cancels.length = 0;
     this.#awaitingReport.clear();
     this.seenCalls.length = 0;
-    this.#hostModes.clear();
-    this.confirmFullAccess = undefined;
+    this.policy = new FakeAgents().policy;
+    this.confirmYolo = undefined;
   }
 
-  hostMode(hostId: string | null): Promise<LaunchModeView> {
-    return Promise.resolve(this.#hostModes.get(hostId) ?? "supervised");
+  hostMode(): Promise<YoloPolicyView> {
+    return Promise.resolve(this.policy);
   }
-
-  async setHostMode(hostId: string | null, mode: LaunchModeView): Promise<LaunchModeView> {
-    if (mode === "fullAccess") {
-      if (hostId !== null) {
-        throw failure("not_allowed", "Full access is available only for agents on this computer.");
-      }
-      if (this.confirmFullAccess && !(await this.confirmFullAccess(hostId))) {
-        throw failure("cancelled", "Full access confirmation was cancelled.");
-      }
-    }
-    this.#hostModes.set(hostId, mode);
-    return mode;
-  }
-
-  async setSessionMode(key: AgentKeyView, mode: LaunchModeView): Promise<LaunchModeView> {
-    if (this.#row(key).launchMode === mode) return mode;
-    throw failure("not_allowed", "The running process's launch mode is fixed.");
+  async setHostMode(
+    revision: number,
+    enabled: boolean,
+    selected: string[],
+  ): Promise<YoloPolicyView> {
+    if (
+      enabled &&
+      (!selected.length ||
+        selected.some((id) => !this.policy.available.some((tool) => tool.id === id)))
+    )
+      throw failure("not_allowed", "Unsupported tool.");
+    if (
+      enabled &&
+      (!this.policy.enabled || selected.some((id) => !this.policy.selected.includes(id))) &&
+      this.confirmYolo &&
+      !(await this.confirmYolo())
+    )
+      throw failure("cancelled", "YOLO was not confirmed.");
+    if (revision !== this.policy.revision) throw failure("not_allowed", "Rescan and review again.");
+    this.policy = {
+      ...this.policy,
+      revision: revision + 1,
+      enabled,
+      selected: enabled ? selected : this.policy.selected,
+    };
+    return this.policy;
   }
 
   capabilities(family?: HostFamilyView): Promise<AgentCapabilitiesView[]> {
@@ -302,10 +329,7 @@ export class FakeAgents implements AgentsClient {
       executable: null,
     };
     this.starts.push(request);
-    const mode =
-      key.hostId !== null || (await this.hostMode(null)) === "supervised"
-        ? "supervised"
-        : (row.launchMode ?? "supervised");
+    const mode = "normal";
     return this.#add(request, row.conversation, false, mode);
   }
 
@@ -409,14 +433,12 @@ export class FakeAgents implements AgentsClient {
   ): AgentKeyView {
     const mode =
       resumeMode ??
-      (request.hostId === null ? (this.#hostModes.get(null) ?? "supervised") : "supervised");
-    if (mode === "fullAccess" && request.hostId !== null) {
-      throw failure("not_allowed", "Full access is available only for agents on this computer.");
-    }
-    const hasApprovalMode = ["claude-code", "codex", "gemini-cli"].includes(request.cli);
-    if (mode === "fullAccess" && !hasApprovalMode) {
-      throw failure("not_allowed", "This CLI has no approval-mode arguments.");
-    }
+      (request.hostId === null &&
+      !request.orchestration &&
+      this.policy.enabled &&
+      this.policy.selected.includes(request.cli)
+        ? "yolo"
+        : "normal");
     this.#next += 1;
     const made = plain
       ? {
@@ -437,7 +459,7 @@ export class FakeAgents implements AgentsClient {
       made.pane,
       plain,
     );
-    if (hasApprovalMode) row.launchMode = mode;
+    row.launchMode = mode;
     this.#rows.set(agentKeyId(made.key), row);
     this.#emit({ kind: "row", row });
     return made.key;

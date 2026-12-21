@@ -3,8 +3,15 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Button, Select } from "@/design/index.ts";
-import { Cancelled, CheckCircle, NotInstalled, Offline, UpdateAvailable } from "@/design/icons.tsx";
+import { Button } from "@/design/index.ts";
+import {
+  Cancelled,
+  CheckCircle,
+  NotInstalled,
+  Offline,
+  Refresh,
+  UpdateAvailable,
+} from "@/design/icons.tsx";
 import { isBusy } from "@/features/settings-dialog/write.ts";
 import { InstallDialog } from "@/features/settings-dialog/InstallDialog.tsx";
 import type { HostChoice } from "@/features/settings-dialog/SettingsDialog.tsx";
@@ -117,32 +124,10 @@ interface Props {
 const local = { id: null, name: "This computer", online: true, ssh: true, endpoint: "" } as const;
 
 export function HostDependenciesSection({ client, installs, hosts, scope }: Props) {
-  const [choice, setChoice] = useState<string>();
-  const selected = scope === undefined ? choice : "host:" + scope;
-  const host = selected === "local" ? local : hosts.find((h) => "host:" + h.id === selected);
-  if (choice !== undefined && !host && scope === undefined) setChoice(undefined);
+  const host = scope === undefined ? local : hosts.find((h) => h.id === scope);
   return (
     <section className="tm-set-upd-section" aria-label="Host dependencies">
-      <div className="tm-set-subhead">
-        <h3 className="tm-set-gh">Host dependencies</h3>
-        {scope === undefined ? (
-          <span className="tm-set-inline-label">
-            <span aria-hidden="true">Host</span>
-            <Select
-              aria-label="Dependency host"
-              placeholder="Choose a host"
-              value={host ? selected : undefined}
-              onChange={setChoice}
-              options={[
-                { value: "local", label: local.name },
-                ...hosts.map((h) => ({ value: "host:" + h.id, label: h.name })),
-              ]}
-            />
-          </span>
-        ) : (
-          <span>{host?.name}</span>
-        )}
-      </div>
+      {!host && <p className="tm-set-note">Host unavailable</p>}
       {host &&
         (host.ssh === false ? (
           <p className="tm-set-note">Dependency checks require an SSH host or This computer.</p>
@@ -278,9 +263,11 @@ function HostInventory({
   // The newest check of this host, said once beside its button.
   const times = rows.flatMap((row) => (row.checkedMs === null ? [] : [row.checkedMs]));
   const checked = times.length > 0 ? Math.max(...times) : null;
+  const unchecked = rows.length > 0 && rows.every((r) => r.status === "notChecked");
   const renderRow = (row: HostDependencyView) => (
     <DependencyRow
       key={row.id}
+      sharedState={unchecked && !checkFailed}
       row={row}
       checked={checked}
       blocked={blocked}
@@ -294,16 +281,22 @@ function HostInventory({
   return (
     <>
       <div className="tm-set-subhead">
-        <span className="tm-set-inline-label">
+        <h3 className="tm-set-gh">{host === null ? "Dependencies · This computer" : "Runtime"}</h3>
+        <span className="tm-set-inline-label flex-wrap">
+          {checked !== null && !checking ? <span>Checked {checkedAt(checked)}</span> : null}
+          {online && checked === null && unchecked && !checking && !checkFailed ? (
+            <span>Not checked</span>
+          ) : null}
           <Button
+            icon={<Refresh />}
             size="sm"
+            busy={checking}
             disabled={busy || !online}
             {...(blocked ? { reason: blocked } : {})}
             onClick={() => read(true)}
           >
             {checking ? "Checking…" : "Check dependencies"}
           </Button>
-          {checked !== null && !checking ? <span>Checked {checkedAt(checked)}</span> : null}
         </span>
         {slot && installs ? (
           <Button size="sm" onClick={() => setDialog(slot)}>
@@ -311,7 +304,13 @@ function HostInventory({
           </Button>
         ) : null}
       </div>
-      {!online ? <p className="tm-set-note">Host is offline</p> : null}
+      {!online ? (
+        <p className="tm-set-note">
+          {checked === null
+            ? "Connect to " + name + " to check installed runtimes and agent CLIs."
+            : "Host is offline"}
+        </p>
+      ) : null}
       {error ? (
         <p role="alert">
           {checkFailed ? "Check failed. " : ""}
@@ -324,7 +323,7 @@ function HostInventory({
         render={renderRow}
       />
       <DependencyList
-        title={`Agent CLIs on ${name}`}
+        title="Agent CLIs"
         rows={rows.filter((row) => row.id !== "tmux" && row.id !== "herdr")}
         render={renderRow}
       />
@@ -372,6 +371,7 @@ function DependencyList({
 
 /** One dependency on one line, its actions at the right, as the reference lists them. */
 function DependencyRow({
+  sharedState,
   row,
   checked,
   blocked,
@@ -381,6 +381,7 @@ function DependencyRow({
   canInstall,
   onRun,
 }: {
+  sharedState: boolean;
   row: HostDependencyView;
   checked: number | null;
   blocked: string | undefined;
@@ -394,24 +395,26 @@ function DependencyRow({
   const runtime = row.id === "tmux" ? "tmux" : row.id === "herdr" ? "herdr-core" : undefined;
   const reason =
     blocked ?? (checkFailed ? "Check the host again" : canUpdate(row, online, checking));
-  const action = row.action ?? (row.status === "notInstalled" ? "install" : "update");
+  const action = row.action;
   const status = checkFailed ? "checkFailed" : row.status;
   const label = labels[row.id] ?? row.id;
   return (
     <section aria-label={label} className="tm-dep">
       <div className="tm-dep-main">
         <strong>{label}</strong>
-        <output className="tm-dep-state" data-state={status}>
-          {marks[status]}
-          {states[status]}
-        </output>
+        {!sharedState && (
+          <output className="tm-dep-state" data-state={status}>
+            {marks[status]}
+            {states[status]}
+          </output>
+        )}
         <span className="tm-dep-meta">{facts(row, runtime !== undefined, checked)}</span>
         {runtime && row.compatibility ? (
           <span className="tm-dep-meta">{row.compatibility}</span>
         ) : null}
       </div>
       <div className="tm-dep-act">
-        {runtime && canInstall ? (
+        {runtime && canInstall && action ? (
           <Button
             variant={reason ? "secondary" : "primary"}
             disabled={Boolean(reason)}
@@ -422,7 +425,7 @@ function DependencyRow({
           </Button>
         ) : null}
         {row.instructions ? (
-          <Button aria-expanded={how} onClick={() => setHow(!how)}>
+          <Button variant="ghost" aria-expanded={how} onClick={() => setHow(!how)}>
             {how ? "Hide instructions" : "Open instructions"}
           </Button>
         ) : null}

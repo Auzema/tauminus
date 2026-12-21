@@ -45,7 +45,7 @@ async function newHost(
     await choose(dialog, "Group", fields.group, true);
     if (!user) await dialog.getByLabel(/^User/u).fill("");
   }
-  if (fields.tags) await dialog.getByLabel(/^Tags/u).fill(fields.tags);
+  if (fields.tags) await dialog.getByLabel(/^Host tags/u).fill(fields.tags);
   await dialog.getByRole("button", { name: "Save" }).click();
   await frame(page).closeHostTools();
 }
@@ -483,24 +483,25 @@ test.describe("host tree", () => {
     await frame(page).ready();
   });
 
-  test("sets a host's tag from Edit Tag… and resets it to prod", async ({ page }) => {
+  test("changes a display label without hiding production", async ({ page }) => {
     const tag = (text: string) =>
       frame(page).host("prod-web").locator(".tm-host-tag").getByText(text, { exact: true });
-    await frame(page).hostAction("prod-web", "Edit Tag\u2026");
+    await frame(page).hostAction("prod-web", "Host settings");
     const set = settings(page);
     await expect(set.tag).toBeVisible();
-    await expect(set.tagText).toHaveValue("prod");
+    await expect(set.tagText).toHaveValue("");
     await set.tagText.fill("live");
     await set.tagColour("Green").check();
     await expect(set.tagColour("Green")).toBeChecked();
     await page.keyboard.press("Escape");
     await expect(set.dialog).toHaveCount(0);
+    await expect(tag("prod")).toBeVisible();
     await expect(tag("live")).toBeVisible();
     await expect(tag("live")).toHaveAttribute("data-color", "green");
 
-    await frame(page).hostAction("prod-web", "Edit Tag\u2026");
+    await frame(page).hostAction("prod-web", "Host settings");
     await set.tag.getByRole("button", { name: "Reset" }).click();
-    await expect(set.tagText).toHaveValue("prod");
+    await expect(set.tagText).toHaveValue("");
     await page.keyboard.press("Escape");
     await expect(tag("prod")).toHaveAttribute("data-color", "neutral");
   });

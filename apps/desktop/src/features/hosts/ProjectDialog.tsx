@@ -1102,7 +1102,7 @@ const Row = memo(function Row({
       aria-describedby={note ? noteId : undefined}
       className={cx(
         "flex h-[30px] items-center gap-2 rounded-(--tm-row-radius) pr-1.5 pl-2 text-[13px] outline-none hover:bg-hover focus-visible:outline-hidden focus-visible:-outline-offset-2 focus-visible:shadow-[inset_0_0_0_1px_var(--color-muted)]",
-        selected ? "bg-select text-foreground" : "text-text-2",
+        selected ? "bg-accent-soft text-accent" : "text-text-2",
         denied !== null && "text-faint",
       )}
     >

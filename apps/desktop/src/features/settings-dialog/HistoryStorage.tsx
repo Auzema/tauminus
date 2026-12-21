@@ -1,16 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import type { Workbench } from "@/app/workbench.ts";
-import { Button, Select } from "@/design/index.ts";
+import { Button, Dialog, Select } from "@/design/index.ts";
+import { SessionLogsPanel } from "@/features/recording/SessionLogsPanel.tsx";
+import { Unlock } from "@/features/vault/KeysPage.tsx";
 import { Download } from "@/design/icons.tsx";
 import { messageOf } from "@/features/hosts/hosts-store.ts";
 import { sizeText } from "@/features/command-output/records.ts";
 import type { CommandOutputsClient, OutputUsageSpec } from "@/ipc/index.ts";
 
 type Scope = "tab" | "host" | "all";
-const labels = { tab: "This tab", host: "This host", all: "Everything on this computer" } as const;
+const labels = {
+  tab: "Current tab",
+  host: "Local shell",
+  all: "Everything on this computer",
+} as const;
 
 export function HistoryStorage({
   shell,
@@ -22,20 +28,20 @@ export function HistoryStorage({
   const history = shell.terminalTools.history;
   const recordings = shell.recordings;
   const [origin] = useState(() => {
-    const tab = shell.workspace.activeTab;
-    const host = hostId ?? shell.hostActions.focusedHost()?.id ?? null;
-    const label =
-      shell.hosts.getSnapshot().view.hosts.find((item) => item.id === host)?.label ??
-      "This computer";
+    const tab = hostId === undefined ? shell.workspace.activeTab : undefined;
+    const host = hostId ?? null;
     const sessions = tab ? shell.terminalTools.historySessionsForTab(tab) : Promise.resolve([]);
     return {
       host,
-      label,
       tab: tab?.name || (tab ? shell.tabNames.getSnapshot().get(tab.id) : undefined),
       sessions,
     };
   });
-  const [scope, setScope] = useState<Scope>("tab");
+  const { view } = useSyncExternalStore(shell.hosts.subscribe, shell.hosts.getSnapshot);
+  const host = origin.host === null ? undefined : view.hosts.find((h) => h.id === origin.host);
+  const label = host?.label ?? labels.host;
+  const [exporting, setExporting] = useState(false);
+  const [scope, setScope] = useState<Scope>(hostId === undefined ? "tab" : "host");
   const [location, setLocation] = useState("");
   const [sessionIds, setSessionIds] = useState<readonly string[]>([]);
   const [confirmation, setConfirmation] = useState<Scope>();
@@ -44,6 +50,7 @@ export function HistoryStorage({
   const locationId = useId();
   useEffect(() => {
     let current = true;
+    if (origin.host !== null) return undefined;
     void history?.storage().then(
       (path) => {
         if (current) setLocation(path);
@@ -69,15 +76,22 @@ export function HistoryStorage({
     scope === "tab"
       ? `This tab (${origin.tab ?? "terminal"})`
       : scope === "host"
-        ? `This host (${origin.label})`
+        ? label
         : labels.all;
+  const missing = () =>
+    origin.host !== null && !shell.hosts.getSnapshot().view.hosts.some((h) => h.id === origin.host);
   const prepare = () => {
     if (!history || (scope === "tab" && !sessionIds.length)) return;
     setMessage("");
     setConfirmation(scope);
   };
   const remove = async () => {
-    if (!confirmation || !history) return;
+    if (!confirmation || !history || busy) return;
+    if (missing()) {
+      setMessage("This host is no longer saved.");
+      setConfirmation(undefined);
+      return;
+    }
     setBusy(true);
     let commands = 0;
     let logs = 0;
@@ -108,7 +122,7 @@ export function HistoryStorage({
         `Deleted ${commands} command${commands === 1 ? "" : "s"} and ${logs} recording${logs === 1 ? "" : "s"}.` +
           (active ? ` Kept ${active} active recording${active === 1 ? "" : "s"}.` : "") +
           (unclassified
-            ? ` Kept ${unclassified} incomplete recording${unclassified === 1 ? "" : "s"} with missing metadata. Choose “Everything on this computer” to include ${unclassified === 1 ? "it" : "them"}.`
+            ? ` Kept ${unclassified} incomplete recording${unclassified === 1 ? "" : "s"} with missing metadata.${origin.host === null ? ` Choose “Everything on this computer” to include ${unclassified === 1 ? "it" : "them"}.` : ""}`
             : ""),
       );
     } catch (error) {
@@ -121,8 +135,15 @@ export function HistoryStorage({
     }
   };
 
+  if (origin.host !== null && !host) return <p role="alert">This host is no longer saved.</p>;
   return (
     <>
+      {exporting && recordings && (
+        <Dialog size="lg" title={"Export a log from " + label} onClose={() => setExporting(false)}>
+          <ExportLogs shell={shell} host={origin.host} />
+        </Dialog>
+      )}
+      <h3 className="tm-set-gh">{host ? "Session logs · " + label : "Storage and export"}</h3>
       <section aria-label="History storage" className="tm-set-rows">
         {location && (
           <div className="tm-set-row">
@@ -150,13 +171,15 @@ export function HistoryStorage({
             <div className="tm-set-text">
               <span className="tm-set-label">Export</span>
               <p className="tm-set-desc">
-                One session log at a time. Secrets typed at sign-in prompts are never recorded.
+                {host ? "Session logs for " + label : "Local session logs"}
               </p>
             </div>
             <Button
               icon={<Download />}
               aria-label="Export one log..."
-              onClick={() => shell.hostActions.openTerminalTools("Session logs", origin.host)}
+              onClick={() =>
+                missing() ? setMessage("This host is no longer saved.") : setExporting(true)
+              }
             >
               Export…
             </Button>
@@ -165,20 +188,24 @@ export function HistoryStorage({
         <div className="tm-set-row tm-set-row-center">
           <div className="tm-set-inline">
             <span className="tm-set-label">Delete history</span>
-            <span className="tm-set-desc">Scope</span>
-            <Select
-              aria-label="Delete scope"
-              className="tm-set-delete-scope"
-              value={scope}
-              disabled={busy || !!confirmation}
-              options={(["tab", "host", "all"] as const).map((item) => ({
-                value: item,
-                label: labels[item],
-              }))}
-              onChange={(next) => {
-                if (next === "tab" || next === "host" || next === "all") setScope(next);
-              }}
-            />
+            {origin.host !== null ? (
+              <span className="tm-set-desc">{label} only</span>
+            ) : (
+              <Select
+                aria-label="Delete scope"
+                className="tm-set-delete-scope"
+                value={scope}
+                disabled={busy || !!confirmation}
+                options={(["tab", "host", "all"] as const).map((item) => ({
+                  value: item,
+                  label:
+                    item === "tab" && origin.tab ? labels.tab + " · " + origin.tab : labels[item],
+                }))}
+                onChange={(next) => {
+                  if (next === "tab" || next === "host" || next === "all") setScope(next);
+                }}
+              />
+            )}
           </div>
           {!confirmation && (
             <Button
@@ -211,8 +238,39 @@ export function HistoryStorage({
           {message}
         </output>
       </section>
-      {shell.terminalTools.outputsClient && (
+      {origin.host === null && shell.terminalTools.outputsClient && (
         <FullOutputStorage client={shell.terminalTools.outputsClient} />
+      )}
+    </>
+  );
+}
+
+/** Keep the export and its retry mounted without closing Settings and losing pending edits. */
+function ExportLogs({ shell, host }: { shell: Workbench; host: string | null }) {
+  const [retry, setRetry] = useState<() => void>();
+  useEffect(() => {
+    if (!retry) return undefined;
+    const unsubscribe = shell.vault.subscribe(() => {
+      if (!shell.vault.getSnapshot().status?.unlocked) return;
+      unsubscribe();
+      setRetry(undefined);
+      retry();
+    });
+    return unsubscribe;
+  }, [retry, shell]);
+  if (!shell.recordings) return null;
+  return (
+    <>
+      <SessionLogsPanel
+        exportOnly
+        client={shell.recordings}
+        host={host}
+        onUnlock={(resume) => void shell.vault.retryOrAsk(resume, () => setRetry(() => resume))}
+      />
+      {retry && (
+        <Dialog title="Unlock vault to export" onClose={() => setRetry(undefined)}>
+          <Unlock store={shell.vault} />
+        </Dialog>
       )}
     </>
   );
@@ -253,12 +311,18 @@ function FullOutputStorage({ client }: { client: CommandOutputsClient }) {
     client.usage().then(setUsage, () => setUsage(undefined));
   };
   const empty = usage?.files === 0;
+  const reason = empty
+    ? "No full output is stored"
+    : message
+      ? "Full output storage could not be checked"
+      : "Checking full output storage";
   return (
     <section aria-label="Full output storage" className="tm-set-rows">
       <div className="tm-set-row tm-set-row-center">
         <div className="tm-set-text">
-          <span className="tm-set-label">Full output</span>
+          <span className="tm-set-label">Stored command output</span>
           <p className="tm-set-desc">
+            This computer ·{" "}
             {usage
               ? `${usage.files} command${usage.files === 1 ? "" : "s"} · ${sizeText(usage.bytes ?? 0)}`
               : "…"}
@@ -269,6 +333,7 @@ function FullOutputStorage({ client }: { client: CommandOutputsClient }) {
             variant="danger"
             aria-label="Delete all full output..."
             disabled={busy || !usage || empty}
+            reason={busy ? "Deleting full output" : reason}
             onClick={() => {
               setMessage("");
               setAsking(true);
@@ -280,7 +345,9 @@ function FullOutputStorage({ client }: { client: CommandOutputsClient }) {
       </div>
       {asking && (
         <fieldset aria-label="Confirm full output deletion" className="tm-set-confirm">
-          <p className="tm-set-desc">Delete all kept full output? Command history stays.</p>
+          <p className="tm-set-desc">
+            Delete all kept command output on this computer? Command history stays.
+          </p>
           <div className="tm-set-actions">
             <Button disabled={busy} onClick={() => setAsking(false)}>
               Cancel

@@ -151,7 +151,8 @@ it("reviews a billable launch for the selected local project and keeps the form 
   expect(client.create).not.toHaveBeenCalled();
   await page.getByLabelText("Expiry (hours)", { exact: true }).fill("2");
   await button("Review launch").click();
-  await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
+  await expect.element(button("Review launch")).toBeEnabled();
+  await expect.element(page.getByText("Cancelled.", { exact: true })).not.toBeInTheDocument();
   expect(client.create).toHaveBeenCalledExactlyOnceWith({
     scope,
     worktree: local.id,
@@ -210,7 +211,8 @@ it("keeps successful scope results alongside scan failures and uses the selected
   await expect.element(warning).toBeVisible();
   expect(warning.element().textContent).toContain("us-west-2");
   await second.getByRole("button", { name: "Review termination" }).click();
-  await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
+  await expect.element(second.getByRole("button", { name: "Review termination" })).toBeEnabled();
+  await expect.element(page.getByText("Cancelled.", { exact: true })).not.toBeInTheDocument();
   expect(client.terminate).toHaveBeenCalledExactlyOnceWith(target);
   await expect.element(second).toBeVisible();
   await second.getByRole("button", { name: "Review termination" }).click();
@@ -247,7 +249,8 @@ it("counts one instance across AWS profile aliases and cleans up with its succes
   expect(client.ssh).toHaveBeenCalledExactlyOnceWith(verified);
   await button("Review termination").click();
   expect(client.terminate).toHaveBeenCalledExactlyOnceWith(verified);
-  await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
+  await expect.element(button("Review termination")).toBeEnabled();
+  await expect.element(page.getByText("Cancelled.", { exact: true })).not.toBeInTheDocument();
 });
 
 it.each([
@@ -387,7 +390,8 @@ it("sends a managed launch only after the user chooses a checkout and reviews th
     expect(create).not.toHaveBeenCalled();
     await ttl.fill("2");
     await button("Review managed launch").click();
-    await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
+    await expect.element(button("Review managed launch")).toBeEnabled();
+    await expect.element(page.getByText("Cancelled.", { exact: true })).not.toBeInTheDocument();
     expect(create).toHaveBeenCalledExactlyOnceWith(
       {
         projectId: local.id,
@@ -623,7 +627,8 @@ it("launches a DigitalOcean Droplet and keeps cleanup available when console pin
   const line = "TAUMINUS_DO_HOST_KEY_V1 " + ocean.team + " 8001 " + row.clientToken + " " + key;
   await input.fill(line);
   await button("Review console pin").click();
-  await expect.element(page.getByText("Cancelled.", { exact: true })).toBeVisible();
+  await expect.element(button("Review console pin")).toBeEnabled();
+  await expect.element(page.getByText("Cancelled.", { exact: true })).not.toBeInTheDocument();
   expect(client.ssh).toHaveBeenCalledWith(row, line);
   expect(page.getByText("Config path").query()).toBeNull();
   client.ssh.mockResolvedValueOnce({

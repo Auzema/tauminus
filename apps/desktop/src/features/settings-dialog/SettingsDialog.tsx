@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Tauminus contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { settingsQueue } from "./settings-queue.ts";
 import { LanguageContext, uiText } from "@/design/language.ts";
 import { translatedCatalog } from "./catalog-language.ts";
-import { useContext } from "react";
+import { useContext, useLayoutEffect } from "react";
 import { ManagedServiceSettings } from "./ManagedServiceSettings.tsx";
 import { AboutDiagnostics } from "./AboutDiagnostics.tsx";
 import { AppearancePreview } from "./AppearancePreview.tsx";
@@ -65,11 +66,19 @@ import type { UpdatesStore } from "@/features/updates/updates-store.ts";
 import { ConnectionActions } from "./ConnectionActions.tsx";
 import { AgentInventory } from "./AgentInventory.tsx";
 import { tmuxUnavailable, useAgentInventory } from "./use-agent-inventory.ts";
-import { LocalAgentDefault } from "./LocalAgentDefault.tsx";
+import { NextSshConnection } from "./NextSshConnection.tsx";
+import { TerminalSettings, useTerminalFonts } from "./TerminalSettings.tsx";
 import { EnvironmentPanel } from "./EnvironmentPanel.tsx";
 
 import { SecurityCards } from "./SecurityCards.tsx";
-import { CATALOG, catalogForTray, type Entry, GROUPS, type GroupId } from "./catalog.ts";
+import {
+  secondary as secondaryRows,
+  CATALOG,
+  catalogForTray,
+  type Entry,
+  GROUPS,
+  type GroupId,
+} from "./catalog.ts";
 
 import { readKeymap } from "./readers.ts";
 import { groupLabel, searchEntries, SUGGESTIONS } from "./search.ts";
@@ -82,6 +91,14 @@ import { isProd } from "@/features/hosts/hosts-store.ts";
 import { TagEditor } from "./TagEditor.tsx";
 import "./settings-dialog.css";
 
+const HOST_GROUPS = new Set<GroupId>([
+  "terminal",
+  "connections",
+  "agents",
+  "notifications",
+  "history",
+  "updates",
+]);
 const GROUP_ICONS = {
   appearance: Preferences,
   workspace: PaneLayout,
@@ -168,13 +185,6 @@ function stored(list: readonly SettingView[], id: string): SettingValue | undefi
   return view ? settingFromSpec(view.value) : undefined;
 }
 
-/** Runs `job` after every job queued before it on `chain`, whether those worked or not. */
-function queued<T>(chain: { current: Promise<unknown> }, job: () => Promise<T>): Promise<T> {
-  const next = chain.current.then(job, job);
-  chain.current = next.catch(() => undefined);
-  return next;
-}
-
 /** The list with the unconfirmed instant edits laid over it, so a late answer never undoes one. */
 function lay(
   edits: ReadonlyMap<string, { value: SettingValue }>,
@@ -187,17 +197,19 @@ function lay(
   });
 }
 
-/** Whether a reset of group `g` left the scope as asked: defaults in App, no override in a host. */
-function resetApplied(list: readonly SettingView[], g: string, host: string | undefined): boolean {
-  return list
-    .filter((v) => v.group === g && (host === undefined || v.host))
-    .every((v) => (host === undefined ? v.source === "default" : v.source !== "host"));
+/** Group reset also clears settings edited outside the catalog, such as display labels. */
+function resetCount(list: readonly SettingView[], group: string, host: string | undefined): number {
+  return list.filter(
+    (v) =>
+      v.group === group &&
+      (host === undefined ? v.source !== "default" : v.host && v.source === "host"),
+  ).length;
 }
 
 /** `view` showing `value` as an edit of its scope would leave it. */
 function shown(view: SettingView, value: SettingValue, host: string | undefined): SettingView {
   const source: SettingView["source"] =
-    host !== undefined ? "host" : view.device ? "device" : "app";
+    host !== undefined ? view.source : view.device ? "device" : "app";
   return Object.assign({}, view, { value: settingToSpec(value), source });
 }
 
@@ -240,8 +252,10 @@ export function SettingsDialog({
   const [showGroup, setShowGroup] = useState(initialGroup !== undefined);
   const groupNav = useRef<HTMLElement>(null);
   const groupContent = useRef<HTMLDivElement>(null);
-  const [group, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
+  const [requestedGroup, setGroup] = useState<GroupId>(initialGroup ?? "appearance");
   const [hostId, setHostId] = useState<string | undefined>(initialHost);
+  const group =
+    hostId !== undefined && !HOST_GROUPS.has(requestedGroup) ? "terminal" : requestedGroup;
   const [query, setQuery] = useState("");
   const [highlightDraft, setHighlightDraft] = useState<HighlightDraft>();
   const highlightDirty = hasHighlightEdits(highlightDraft);
@@ -259,11 +273,14 @@ export function SettingsDialog({
   const inheritedLanguage = useContext(LanguageContext);
   const language = views ? readAppearance(views).language : inheritedLanguage;
   const t = (label: string) => uiText(language, label);
+  const title = (g: GroupId) =>
+    hostId !== undefined && g === "updates" ? "Dependencies" : t(groupLabel(g));
   const catalog = useMemo(() => {
     return catalogForTray(translatedCatalog(baseCatalog, language), trayAvailable);
   }, [baseCatalog, trayAvailable, language]);
   const loadError = failed && failed.host === hostId ? failed.why : undefined;
   const askKey = `${hostId ?? ""}\u0000${group}`;
+  if (askingFor && askingFor !== askKey) setAskingFor(undefined);
   const asking = askingFor === askKey;
   const setAsking = (on: boolean) => setAskingFor(on ? askKey : undefined);
   const cancelResetOnEscape = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -291,7 +308,7 @@ export function SettingsDialog({
       setGroup(initialGroup);
       setQuery("");
     }
-    if (initialHost) setHostId(initialHost);
+    setHostId(initialHost);
   }
 
   // A host that is not saved (any more) cannot be a scope: fall back to App and say so.
@@ -299,21 +316,47 @@ export function SettingsDialog({
   if (hostId !== undefined && !hosts.some((h) => h.id === hostId)) {
     setGone(hostId);
     setHostId(undefined);
-    setPending((p) => Object.fromEntries(Object.entries(p).filter(([, v]) => v.host !== hostId)));
+    setAsking(false);
   }
+  const available = (p: Pend) => p.host === undefined || hosts.some((h) => h.id === p.host);
+  if (Object.values(pending).some((p) => !available(p))) {
+    setPending(Object.fromEntries(Object.entries(pending).filter(([, p]) => available(p))));
+    setStatus("Drafts for a removed host were discarded.");
+  }
+  const currentHosts = useRef(hosts);
+  useLayoutEffect(() => {
+    currentHosts.current = hosts;
+  }, [hosts]);
+  const requireTarget = (id: string | undefined) => {
+    if (id !== undefined && !currentHosts.current.some((h) => h.id === id))
+      throw new Error("This host is no longer saved.");
+  };
 
   // What handlers need to read without waiting for a render: the list on
   // screen, the instant edits not yet confirmed, the write queue and the
   // number of the newest read.
   const live = useRef<{ host: string | undefined; list: SettingView[] } | undefined>(undefined);
   const inflight = useRef(new Map<string, { value: SettingValue; host: string | undefined }>());
-  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const localQueue = useMemo(() => settingsQueue(), []);
+  const enqueue = historyShell?.settings.enqueue ?? localQueue;
   const newest = useRef<object | undefined>(undefined);
   /** Per scope, how many answers from the store were taken in. A read that started before one is stale. */
   const revisions = useRef(new Map<string, number>());
   /** The drafts an Apply is writing right now, by key: the value each will leave in the store. */
   const saving = useRef(new Map<string, SettingValue>());
+  const lastAppWrite = useRef<readonly SettingView[] | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const hub = historyShell?.settings;
+    if (!hub) return undefined;
+    return hub.subscribeApp(() => {
+      // Our own accepted App list is already on screen. External changes (including sync)
+      // need a fresh read, with the same stale-read and draft handling as a scope switch.
+      if (hostId !== undefined || lastAppWrite.current !== hub.getViews()) {
+        setAttempt((n) => n + 1);
+      }
+    });
+  }, [historyShell, hostId]);
 
   const setList = (next: { host: string | undefined; list: SettingView[] }) => {
     live.current = next;
@@ -342,15 +385,14 @@ export function SettingsDialog({
       setList({ host: forHost, list: next });
       if (forHost === undefined) showAppearance(next);
     }
+    if (forHost === undefined) lastAppWrite.current = list;
     onChange?.(list, forHost);
   };
-
-  /** Runs `job` after every job queued before it, whether those worked or not. */
-  const enqueue = <T,>(job: () => Promise<T>): Promise<T> => queued(chain, job);
 
   /** One write or reset through the queue, settled when the store answers Busy, then taken in. */
   const send = (forHost: string | undefined, op: () => Promise<SettingView[]>) =>
     enqueue(async () => {
+      requireTarget(forHost);
       const list = await runSettled(client, forHost, op);
       accept(list, forHost);
       return list;
@@ -378,7 +420,7 @@ export function SettingsDialog({
         }
         // A write was taken in since this read began, so the list may be older than the store.
         // Read again behind the writes still queued, which cannot overlap it.
-        queued(chain, () => client.list(hostId)).then(
+        enqueue(() => client.list(hostId)).then(
           (fresh) => {
             if (newest.current === mine) show(fresh);
           },
@@ -394,7 +436,7 @@ export function SettingsDialog({
     return () => {
       newest.current = undefined;
     };
-  }, [client, hostId, attempt, inflight, live, newest, revisions, chain]);
+  }, [client, hostId, attempt, inflight, live, newest, revisions, enqueue]);
 
   const host = hostId === undefined ? undefined : hosts.find((h) => h.id === hostId);
   const hostScope = host && hostId !== undefined ? { id: hostId, name: host.name } : undefined;
@@ -403,7 +445,7 @@ export function SettingsDialog({
   /** Whether the entry can take a value in this scope. */
   const scopable = (entry: Entry): boolean => {
     if (hostId === undefined) return true;
-    return byId.get(entry.id)?.host === true;
+    return HOST_GROUPS.has(entry.group) && byId.get(entry.id)?.host === true;
   };
 
   const fail = (key: string, error: unknown) =>
@@ -455,7 +497,11 @@ export function SettingsDialog({
     send(forHost, () => write(entry.id, value, forHost)).then(
       (list) => {
         settle();
-        if (stored(list, entry.id) === value) return;
+        if (
+          stored(list, entry.id) === value &&
+          (forHost === undefined || list.find((v) => v.id === entry.id)?.source === "host")
+        )
+          return;
         // Busy, and the store did not take it in the end.
         const back = withInflight(list, forHost);
         if (live.current?.host === forHost) setList({ host: forHost, list: back });
@@ -505,11 +551,19 @@ export function SettingsDialog({
     if (hostId === undefined) return;
     const key = pendKey(hostId, entry.id);
     clearError(key);
-    dropPending(key);
+    const draft = pending[key];
     const forHost = hostId;
     send(forHost, () => client.clearOverride(forHost, entry.id)).then(
       (list) => {
-        if (list.find((v) => v.id === entry.id)?.source === "host") {
+        if (list.find((v) => v.id === entry.id)?.source !== "host") {
+          if (draft)
+            setPending((now) => {
+              if (now[key] !== draft) return now;
+              const next = { ...now };
+              delete next[key];
+              return next;
+            });
+        } else {
           fail(key, new Error("the store was busy and did not take the change"));
         }
       },
@@ -552,18 +606,14 @@ export function SettingsDialog({
   const keymapText = views && hostId === undefined ? readKeymap(views) : undefined;
   /** Changed shortcuts count in App scope only: they have no host overrides. */
   const changedIn = (g: GroupId): number =>
-    g === "shortcuts" ? shortcutsChanged() : catalogChanged(g);
+    g === "shortcuts" ? shortcutsChanged() : resetCount(views ?? [], g, hostId);
   const shortcutsChanged = () =>
     shortcuts && views && hostId === undefined ? changedCount(keymapText, shortcuts.platform) : 0;
-  const catalogChanged = (g: GroupId): number =>
-    entriesOf(g).filter((e) => {
-      const v = byId.get(e.id);
-      return (
-        v !== undefined && (hostId === undefined ? v.source !== "default" : v.source === "host")
-      );
-    }).length;
 
   const pendingList = Object.values(pending);
+  const scopeName = (id: string | undefined) =>
+    id === undefined ? "App" : (hosts.find((h) => h.id === id)?.name ?? "Removed host");
+  const draftScopes = [...new Set(pendingList.map((p) => scopeName(p.host)))];
   const dirty = pendingList.length > 0;
   const needs = [
     ...new Set(
@@ -597,9 +647,13 @@ export function SettingsDialog({
               );
               if (reason) throw new Error(reason);
             }
+            requireTarget(p.host);
             return write(p.id, p.value, p.host);
           });
-          if (stored(list, p.id) !== p.value) {
+          if (
+            stored(list, p.id) !== p.value ||
+            (p.host !== undefined && list.find((v) => v.id === p.id)?.source !== "host")
+          ) {
             throw new Error("the store was busy and did not take the change");
           }
           clearError(key);
@@ -629,7 +683,13 @@ export function SettingsDialog({
     const after = notes.size > 0 ? ` Takes effect after you ${[...notes].join(" and ")}.` : "";
     setStatus(
       left > 0
-        ? `Applied ${saved.length} of ${results.length} settings. ${left} could not be saved.`
+        ? `Applied ${saved.length} of ${results.length} settings. ${left} could not be saved. ${results
+            .filter((r) => !r.ok)
+            .map(
+              ({ p }) =>
+                scopeName(p.host) + " · " + (catalog.find((e) => e.id === p.id)?.label ?? p.id),
+            )
+            .join(", ")}`
         : `Applied ${saved.length} ${saved.length === 1 ? "setting" : "settings"}.${after}`,
     );
   };
@@ -676,7 +736,7 @@ export function SettingsDialog({
     );
     send(forHost, () => client.resetGroup(g, forHost)).then(
       (list) => {
-        if (!resetApplied(list, g, forHost)) {
+        if (resetCount(list, g, forHost) !== 0) {
           // The store answered Busy and did not take it: report what it holds, keep the drafts.
           setStatus(
             `Could not reset ${t(groupLabel(g))}. The store was busy and did not apply it.`,
@@ -700,6 +760,23 @@ export function SettingsDialog({
   };
 
   const searching = query.trim() !== "";
+  const fontView = useTerminalFonts(client, group === "terminal" || searching);
+  const [defaults, setDefaults] = useState<SettingView[]>([]);
+  useEffect(() => {
+    if (hostId === undefined || !views?.some((v) => v.source === "host")) return undefined;
+    let active = true;
+    client.list().then(
+      (list) => {
+        if (active) setDefaults(list);
+      },
+      () => {
+        if (active) setDefaults([]);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, hostId, views]);
   const matches = useMemo(() => searchEntries(catalog, query), [catalog, query]);
   const shownMatches = matches.filter(scopable);
   const hiddenMatches = matches.length - shownMatches.length;
@@ -707,30 +784,39 @@ export function SettingsDialog({
     ? hostScope !== undefined &&
       host?.ssh !== false &&
       shownMatches.some((entry) => entry.id === "agents.defaultRuntime")
-    : group === "agents";
+    : group === "agents" && host?.ssh !== false;
   const agentInventory = useAgentInventory(
     preflight,
     hostId ?? null,
-    Boolean(views && showsAgentInventory),
+    Boolean(!gone && views && showsAgentInventory),
   );
 
   const row = (entry: Entry) => {
     const key = pendKey(hostId, entry.id);
     const props = {
       entry,
-      view: byId.get(entry.id),
+      view: fontView(byId.get(entry.id)),
+      offline: host?.online === false,
+      appValue: stored(defaults, entry.id),
       host: hostScope,
       pending: pending[key]?.value,
       error: errors[key],
       fontAvailable,
-      onChange: (v: SettingValue) => change(entry, v),
+      onChange: (v: SettingValue, direction?: -1 | 1) => {
+        if (entry.id === "appearance.zoom" && historyShell && direction) {
+          clearError(key);
+          void historyShell.settings
+            .zoomApplication(direction)
+            .catch((error: unknown) => fail(key, error));
+        } else change(entry, v);
+      },
       onOverride: () => override(entry),
       onUseApp: () => clearHostOverride(entry),
     };
     if (entry.id === "agents.defaultRuntime") {
       return (
         <AgentRuntimeSetting
-          key={entry.id}
+          key={key}
           {...props}
           ssh={host?.ssh}
           check={agentInventory}
@@ -738,12 +824,27 @@ export function SettingsDialog({
         />
       );
     }
-    return <SettingRow key={entry.id} {...props} identities={identities} />;
+    return <SettingRow key={key} {...props} identities={identities} />;
   };
 
-  const goto = (g: GroupId) => {
+  const focusSetting = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!views || searching || !focusSetting.current) return;
+    const field = Array.from(
+      groupContent.current?.querySelectorAll<HTMLElement>("[data-setting]") ?? [],
+    ).find((el) => el.dataset["setting"] === focusSetting.current);
+    const details = field?.closest("details");
+    if (details) details.open = true;
+    field?.querySelector("label")?.control?.focus();
+    focusSetting.current = undefined;
+  }, [views, searching]);
+  const goto = (g: GroupId, setting?: string) => {
+    focusSetting.current = setting;
+    setAsking(false);
+    if (groupContent.current) groupContent.current.scrollTop = 0;
+    setGone(undefined);
     setShowGroup(true);
-    if (compact) requestAnimationFrame(() => groupContent.current?.focus());
+    if (compact && !setting) requestAnimationFrame(() => groupContent.current?.focus());
     setGroup(g);
     setQuery("");
   };
@@ -773,21 +874,6 @@ export function SettingsDialog({
     }
     if (!views) return <output className="tm-set-note">Loading settings</output>;
     if (!searching && group === "shortcuts" && shortcuts) {
-      if (hostId !== undefined) {
-        return (
-          <div className="tm-set-page">
-            <div className="tm-set-head">
-              <div>
-                <h2>{t(groupLabel(group))}</h2>
-              </div>
-            </div>
-            <div className="tm-set-note">
-              <p>Keyboard shortcuts are app-wide. Switch to App scope to change them.</p>
-              {switchToApp}
-            </div>
-          </div>
-        );
-      }
       return (
         <ShortcutsPage
           platform={shortcuts.platform}
@@ -811,12 +897,26 @@ export function SettingsDialog({
           {groups.map((g) => (
             <section key={g} aria-label={t(groupLabel(g))}>
               <h3 className="tm-set-gh">
-                <button type="button" className="tm-set-link" onClick={() => goto(g)}>
+                <button
+                  type="button"
+                  className="tm-set-link"
+                  onClick={() => goto(g, shownMatches.find((e) => e.group === g)?.id)}
+                >
                   {t(groupLabel(g))}
                 </button>
               </h3>
               <div className="tm-set-rows">
-                {shownMatches.filter((e) => e.group === g).map(row)}
+                {shownMatches
+                  .filter((e) => e.group === g)
+                  .map((e) =>
+                    !hostScope && e.id === "notify.mute" ? (
+                      <p key={e.id} className="tm-set-note">
+                        Select a host in Scope to mute its notifications.
+                      </p>
+                    ) : (
+                      row(e)
+                    ),
+                  )}
               </div>
             </section>
           ))}
@@ -826,7 +926,19 @@ export function SettingsDialog({
                 {hiddenMatches} {hiddenMatches === 1 ? "match is" : "matches are"} app-wide and
                 hidden in Host scope.
               </p>
-              {switchToApp}
+              {matches.some((e) => e.id === "terminal.font") ? (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setHostId(undefined);
+                    goto("terminal", "terminal.font");
+                  }}
+                >
+                  App → Font
+                </Button>
+              ) : (
+                switchToApp
+              )}
             </div>
           ) : null}
         </div>
@@ -834,29 +946,56 @@ export function SettingsDialog({
     }
     const meta = GROUPS.find((g) => g.id === group);
     const all = entriesOf(group);
-    const listed = all.filter(scopable);
+    const listed = all.filter((e) => scopable(e) && (hostScope || e.id !== "notify.mute"));
+    const section = secondaryRows[group];
+    const more = listed.filter((e) => section?.[1].includes(e.id));
+    const primary = listed.filter((e) => !more.includes(e));
+    const block = (heading: string, ids: string[]) => {
+      const rows = ids.flatMap((id) => primary.filter((entry) => entry.id === id));
+      if (!rows.length) return null;
+      return (
+        <>
+          <h3 className="tm-set-gh">{t(heading)}</h3>
+          <div className="tm-set-rows">{rows.map(row)}</div>
+        </>
+      );
+    };
+    const fold = section && more.length > 0 && (
+      <details
+        key={askKey}
+        className="tm-set-fold"
+        ref={(el) => {
+          if (
+            el &&
+            (more.some((e) => pending[pendKey(hostId, e.id)] || errors[pendKey(hostId, e.id)]) ||
+              (group === "history" && stored(views, "history.keepFullOutput") === true))
+          )
+            el.open = true;
+        }}
+      >
+        <summary>{t(section[0])}</summary>
+        <div className="tm-set-rows">{more.map(row)}</div>
+      </details>
+    );
     const showHighlights = group === "notifications" && Boolean(historyShell?.triggers);
     const n = changedIn(group);
-    const what =
-      hostId === undefined
-        ? `Reset ${t(groupLabel(group))} to defaults`
-        : `Remove ${n} ${host?.name ?? "host"} ${n === 1 ? "override" : "overrides"} in ${t(groupLabel(group))}`;
+    const what = hostScope
+      ? `Remove ${n} ${hostScope.name} ${n === 1 ? "override" : "overrides"} in ${title(group)}`
+      : `Reset ${n} App ${n === 1 ? "setting" : "settings"} in ${title(group)} to defaults`;
     return (
       <div className="tm-set-page">
         <div className="tm-set-head">
           <div>
-            <h2>{t(groupLabel(group))}</h2>
-            <p>
-              {hostScope
-                ? // A page whose settings are all app-wide has nothing inherited: it says so below.
-                  `Host scope for ${hostScope.name}.${listed.length > 0 ? " Values marked Inherited come from the app." : ""}`
-                : t("App scope. Hosts inherit these values unless they override them.")}
-            </p>
+            <h2>{title(group)}</h2>
+            {hostScope && (
+              <p>Unchanged settings follow App. Edits apply only to {hostScope.name}.</p>
+            )}
           </div>
-          {all.length > 0 && listed.length > 0 ? (
+          {n > 0 ? (
             asking ? (
-              <fieldset className="tm-set-confirm" aria-label={t("Confirm reset")}>
-                <span>{what}?</span>
+              <fieldset className="tm-set-confirm" aria-label={what}>
+                <span className="tm-set-wide">{what}?</span>
+                <span className="tm-set-small">Reset ({n})?</span>
                 <Button
                   size="sm"
                   ref={cancelReset}
@@ -880,8 +1019,6 @@ export function SettingsDialog({
                 variant="ghost"
                 ref={resetButton}
                 icon={<Undo />}
-                disabled={n === 0}
-                {...(n === 0 ? { reason: t("Nothing changed in this group") } : {})}
                 onClick={() => setAsking(true)}
               >
                 {t(hostId === undefined ? "Reset group" : "Reset overrides")}
@@ -890,7 +1027,7 @@ export function SettingsDialog({
           ) : null}
         </div>
         {group === "about" && historyShell && <AboutDiagnostics shell={historyShell} />}
-        {group === "updates" && updates ? (
+        {group === "updates" && !gone && !hostScope && updates ? (
           <AppUpdateSection
             store={updates}
             impact={restartImpact}
@@ -898,7 +1035,7 @@ export function SettingsDialog({
             notify={notify}
           />
         ) : null}
-        {group === "updates" && dependencies ? (
+        {group === "updates" && !gone && dependencies ? (
           <HostDependenciesSection
             key={hostId ?? ""}
             client={dependencies}
@@ -918,7 +1055,42 @@ export function SettingsDialog({
               ? `${t(groupLabel(group))} settings arrive with milestone ${meta.fills}.`
               : "Nothing to set here yet."}
           </p>
-        ) : all.length === 0 ? null : listed.length === 0 ? (
+        ) : group === "terminal" ? (
+          <TerminalSettings
+            reveal={(id) =>
+              pending[pendKey(hostId, id)] !== undefined || Boolean(errors[pendKey(hostId, id)])
+            }
+            key={hostId ?? ""}
+            entries={listed}
+            views={views}
+            row={row}
+            host={Boolean(hostScope)}
+          >
+            {(secondary) =>
+              agentInventory.preflight && !gone ? (
+                hostScope && host?.ssh === false ? (
+                  <p className="tm-set-note">
+                    Shell checks cover This computer and SSH hosts. {hostScope.name} is not an SSH
+                    host.
+                  </p>
+                ) : (
+                  <EnvironmentPanel
+                    online={host?.online !== false}
+                    secondary={secondary}
+                    key={hostId ?? ""}
+                    client={agentInventory.preflight}
+                    installs={installs}
+                    host={hostScope ? hostScope.id : null}
+                    label={hostScope ? hostScope.name : "This computer"}
+                    notify={notify}
+                  />
+                )
+              ) : (
+                secondary
+              )
+            }
+          </TerminalSettings>
+        ) : all.length === 0 || (hostScope && group === "history") ? null : listed.length === 0 ? (
           <div className="tm-set-note">
             <p>
               {showHighlights
@@ -929,7 +1101,58 @@ export function SettingsDialog({
             {switchToApp}
           </div>
         ) : (
-          <div className="tm-set-rows">{listed.map(row)}</div>
+          <>
+            {group === "appearance" ? (
+              <>
+                {block("General", ["appearance.theme", "appearance.language"])}
+                {block("Size and fonts", [
+                  "appearance.zoom",
+                  "appearance.uiFont",
+                  "appearance.uiSize",
+                ])}
+                <AppearancePreview />
+                {block("Layout and motion", [
+                  "appearance.density",
+                  "appearance.avatars",
+                  "appearance.motion",
+                ])}
+              </>
+            ) : group === "workspace" ? (
+              <>
+                {block("Startup", ["workspace.onLaunch"])}
+                {block("Sidebar", ["workspace.railLabels", "workspace.agentsRegion"])}
+                {block("Window", ["workspace.closeButton", "workspace.minimizeButton"])}
+              </>
+            ) : group === "files" ? (
+              <>
+                {block("File behavior", ["files.open", "files.preview", "files.hidden"])}
+                {block("Editor", ["files.autoSave", "files.wrap", "files.tabSize"])}
+                {block("Transfers", ["files.destination", "files.concurrent", "files.historyKeep"])}
+              </>
+            ) : group === "notifications" ? (
+              <>
+                {block(hostScope ? "Delivery on this host" : "Delivery", [
+                  "notify.os",
+                  "notify.quiet",
+                  "notify.mute",
+                ])}
+                {block("Agent activity", [
+                  "notify.input",
+                  "notify.failed",
+                  "notify.interrupted",
+                  "notify.completed",
+                ])}
+              </>
+            ) : group === "agents" ? (
+              block(
+                "Session behavior",
+                primary.map((e) => e.id),
+              )
+            ) : (
+              <div className="tm-set-rows">{primary.map(row)}</div>
+            )}
+            {group !== "agents" && fold}
+          </>
         )}
         {/* As the reference: the settings first, then the vault, keys and sync. */}
         {group === "security" && historyShell && (
@@ -949,72 +1172,68 @@ export function SettingsDialog({
             onReviewed={(ids) => historyShell.hostActions.syncReviewed(ids)}
           />
         )}
-        {/* After the settings, as the reference ends Terminal with each host's shell. */}
-        {group === "terminal" && agentInventory.preflight ? (
-          hostScope && host?.ssh === false ? (
-            <p className="tm-set-note">
-              Shell checks cover This computer and SSH hosts. {hostScope.name} is not an SSH host.
-            </p>
-          ) : (
-            <EnvironmentPanel
-              client={agentInventory.preflight}
-              installs={installs}
-              host={hostScope ? hostScope.id : null}
-              label={hostScope ? hostScope.name : "This computer"}
-              notify={notify}
-            />
-          )
-        ) : null}
-        {group === "appearance" && !hostScope && <AppearancePreview />}
-        {group === "agents" && (
+        {group === "agents" && !gone && (
           <>
-            {agents && hostId === undefined && <LocalAgentDefault agents={agents} />}
-            <HookEntries
-              key={hostId ?? ""}
-              agents={agents}
-              host={hostId ?? null}
-              label={hostScope?.name ?? "This computer"}
-            />
-            {preflight && (
+            {host?.ssh !== false && (
+              <HookEntries
+                key={hostId ?? ""}
+                agents={agents}
+                host={hostId ?? null}
+                label={hostScope?.name ?? "This computer"}
+              />
+            )}
+            {preflight && host?.ssh !== false && (
               <AgentInventory
+                label={hostScope?.name ?? "This computer"}
+                local={hostId === undefined}
                 key={`inventory-${hostId ?? ""}`}
                 check={agentInventory}
                 agents={agents}
-                online={host?.ssh !== false && host?.online !== false}
+                online={host?.online !== false}
               />
             )}
-            <p className="tm-set-desc tm-set-block">
-              Tauminus starts an agent only when you choose it in New tab. It never launches or
-              chains agents by itself.
-            </p>
-            <p className="tm-set-desc">
-              Restore attaches only to the original session. When it is gone, start a new one from
-              New tab.
-            </p>
           </>
         )}
+        {group === "agents" && listed.length > 0 && fold}
         {group === "notifications" && historyShell?.triggers && (
-          <HighlightSettings
-            key={hostId ?? ""}
-            store={historyShell.triggers}
-            hosts={historyShell.hosts}
-            hostId={hostId}
-            draft={highlightDraft}
-            setDraft={setHighlightDraft}
-            leaveEditor={(then) => {
-              if (highlightDirty) leave.current?.(then);
-              else then();
-            }}
-          />
+          <details className="tm-set-fold" key={askKey} open={highlightDirty || undefined}>
+            <summary>Highlights</summary>
+            <HighlightSettings
+              key={hostId ?? ""}
+              store={historyShell.triggers}
+              hosts={historyShell.hosts}
+              hostId={hostId}
+              draft={highlightDraft}
+              setDraft={setHighlightDraft}
+              leaveEditor={(then) => {
+                if (highlightDirty) leave.current?.(then);
+                else then();
+              }}
+            />
+          </details>
         )}
         {/* After the settings, as the reference orders them: location, export, deletion. */}
-        {group === "history" && historyShell && (
+        {group === "history" && !gone && historyShell && (
           <HistoryStorage key={hostId ?? ""} shell={historyShell} hostId={hostId} />
         )}
-        {group === "connections" && !hostScope && <ManagedServiceSettings />}
+        {group === "connections" && !hostScope && (
+          <details className="tm-set-fold">
+            <summary>Managed VMs</summary>
+            <ManagedServiceSettings />
+          </details>
+        )}
         {group === "connections" ? (
           hostScope ? (
             <>
+              {historyShell && host?.ssh !== false && (
+                <NextSshConnection
+                  views={views}
+                  key={"ssh:" + hostScope.id}
+                  shell={historyShell}
+                  host={hostScope.id}
+                />
+              )}
+              <h3 className="tm-set-gh">{t("Host identity")}</h3>
               <TagEditor
                 key={hostScope.id}
                 hostName={hostScope.name}
@@ -1028,6 +1247,7 @@ export function SettingsDialog({
                   {errors[pendKey(hostScope.id, TAG_SETTING)]}
                 </p>
               )}
+              <h3 className="tm-set-gh">{t("Host actions")}</h3>
               <ConnectionActions
                 host={hostScope.id}
                 label={hostScope.name}
@@ -1044,8 +1264,7 @@ export function SettingsDialog({
             </>
           ) : (
             <p className="tm-set-desc tm-set-block">
-              Pick a host in Scope to override these for one host, re-run its preflight or open it
-              in Host tools.
+              Select a host in Scope to change its connection settings.
             </p>
           )
         ) : null}
@@ -1081,8 +1300,8 @@ export function SettingsDialog({
             <output className="tm-set-foot">
               {status ? <span className="tm-set-status">{status}</span> : null}
               {dirty ? (
-                <span>
-                  {`${pendingList.length} ${pendingList.length === 1 ? "change" : "changes"} not applied${needs.length > 0 ? `. ${needs.join(", ")}` : ""}`}
+                <span className="tm-set-pending">
+                  {`${pendingList.length} ${pendingList.length === 1 ? "change" : "changes"} not applied${draftScopes.length > 1 || pendingList.some((p) => p.host !== hostId) ? " (" + draftScopes.join(", ") + ")" : ""}${needs.length > 0 ? `. ${needs.join(", ")}` : ""}`}
                 </span>
               ) : null}
             </output>
@@ -1120,7 +1339,7 @@ export function SettingsDialog({
             data-tip={
               hostId === undefined
                 ? t("App scope. Hosts inherit these values unless they override them.")
-                : "Host scope. Rows marked Inherited use the App value."
+                : "Edit a value to change it for this host only."
             }
           >
             <span>{t("Scope")}</span>
@@ -1129,6 +1348,10 @@ export function SettingsDialog({
               value={hostId ?? ""}
               onChange={(v) => {
                 setGone(undefined);
+                setAsking(false);
+                if (groupContent.current) groupContent.current.scrollTop = 0;
+                if (v && !HOST_GROUPS.has(group))
+                  requestAnimationFrame(() => groupContent.current?.focus());
                 setHostId(v === "" ? undefined : v);
               }}
               options={[
@@ -1161,8 +1384,7 @@ export function SettingsDialog({
           )}
         </div>
         <nav ref={groupNav} className="tm-set-nav" aria-label={t("Settings groups")}>
-          {GROUPS.map((g) => {
-            const n = views ? changedIn(g.id) : 0;
+          {GROUPS.filter((g) => !hostId || HOST_GROUPS.has(g.id)).map((g) => {
             const here = !searching && group === g.id;
             const Icon = GROUP_ICONS[g.id];
             return (
@@ -1174,15 +1396,7 @@ export function SettingsDialog({
                 onClick={() => goto(g.id)}
               >
                 <Icon />
-                <span className="tm-set-trunc">{t(g.label)}</span>
-                {n > 0 ? (
-                  <span
-                    className="tm-set-count"
-                    aria-label={`${n} ${hostId === undefined ? "changed" : n === 1 ? "override" : "overrides"}`}
-                  >
-                    {n}
-                  </span>
-                ) : null}
+                <span className="tm-set-trunc">{title(g.id)}</span>
               </button>
             );
           })}
