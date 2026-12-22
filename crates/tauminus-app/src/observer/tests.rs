@@ -1,0 +1,972 @@
+// SPDX-FileCopyrightText: 2026 Tauminus contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tauminus_domain::agent_status::{Activity, InputKind, Source};
+use tauminus_domain::{HostId, HostRef, SessionId};
+
+use super::fake::{
+    FakeConsumer, FakeProbe, FakeProducer, SCENARIO_PIDS, identity, in_pane, local, scenarios,
+    status,
+};
+use super::*;
+use crate::ports::{
+    Candidate, CliId, ConnectionInstance, ExitWatchError, ForegroundProbe, ForegroundRead,
+    ObserverCapability, PaneBinding, ProbeRoot, ReadFailure, RunGeneration, StablePane,
+    Unavailable, UnsupportedReason,
+};
+
+fn sid(n: u64) -> SessionId {
+    SessionId::new(n)
+}
+
+fn drain(stream: &mut ObservationStream) -> Vec<StreamItem> {
+    std::iter::from_fn(|| stream.try_next()).collect()
+}
+
+fn changes(stream: &mut ObservationStream) -> Vec<ObservationChange> {
+    drain(stream)
+        .into_iter()
+        .map(|item| match item {
+            StreamItem::Change(change) => change,
+            StreamItem::Gap => panic!("unexpected gap"),
+        })
+        .collect()
+}
+
+fn remote() -> HostRef {
+    HostRef::Saved(HostId::parse("0190a8c4-1d2e-7f00-8000-000000000001").unwrap())
+}
+
+/// An SSH session on a saved host: its adapter mints no probe root.
+fn ssh(session: u64) -> PaneAttach {
+    PaneAttach {
+        binding: PaneBinding {
+            host: remote(),
+            instance: ConnectionInstance::new(9),
+            session: sid(session),
+            pane: Some(StablePane::new(4)),
+        },
+        root: None,
+        managed: false,
+    }
+}
+
+/// A local session launched as a managed agent.
+fn managed(session: u64) -> PaneAttach {
+    PaneAttach {
+        managed: true,
+        ..local(session)
+    }
+}
+
+#[test]
+fn cli_ids_have_a_fixed_shape() {
+    for good in ["claude-code", "codex", "gemini-cli", "omp", "a1", "x"] {
+        assert_eq!(
+            CliId::new(good).map(|id| id.as_str().to_owned()),
+            Some(good.into())
+        );
+    }
+    let long = "a".repeat(CliId::MAX_LEN + 1);
+    for bad in [
+        "",
+        "Claude",
+        "-codex",
+        "codex-",
+        "co--dex",
+        "1codex",
+        "/usr/bin/codex",
+        "C:\\codex.exe",
+        "codex --yolo",
+        "KEY=value",
+        "codex.exe",
+        long.as_str(),
+    ] {
+        assert_eq!(CliId::new(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_process_identity_never_shows_its_numbers() {
+    let process = ProcessIdentity::new(48_213, 133_000_000_123);
+    assert_eq!(format!("{process:?}"), "ProcessIdentity(..)");
+    assert_eq!(
+        (process.pid(), process.started()),
+        (48_213, 133_000_000_123)
+    );
+    let read = ForegroundRead::Candidate(Candidate {
+        cli: CliId::new("codex").unwrap(),
+        process,
+    });
+    let shown = format!("{read:?}");
+    assert!(
+        !shown.contains("48213") && !shown.contains("133000000123"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_switch_off_gives_every_pane_to_the_legacy_path() {
+    let hub = ObservationHub::new(ObserverMode::Legacy);
+    assert!(hub.register_backend(HostRef::Local, ObserverCapability::Supported));
+    assert_eq!(
+        hub.capability(&HostRef::Local),
+        ObserverCapability::Unsupported(UnsupportedReason::Disabled)
+    );
+    hub.batch(|b| b.mark_managed(sid(2)));
+    for session in [1, 2] {
+        assert_eq!(
+            hub.claim(local(session)),
+            DetectorClaim::Legacy(UnsupportedReason::Disabled)
+        );
+    }
+    let result =
+        hub.batch(|b| b.report(sid(1), RunGeneration::new(1), identity(7), status("codex")));
+    assert_eq!(result, Err(Rejected::UnknownSession));
+    assert_eq!(
+        hub.detector(sid(1)),
+        Some(DetectorClaim::Legacy(UnsupportedReason::Disabled))
+    );
+    assert_eq!(hub.snapshot().rows, []);
+    assert_eq!(hub.snapshot().watermark, 0);
+    assert_eq!(hub.sizes(), [0; 5], "nothing is kept with the switch off");
+}
+
+#[test]
+fn an_unsupported_backend_says_why_and_never_holds_a_row() {
+    let hub = ObservationHub::new(ObserverMode::Passive);
+    assert_eq!(
+        hub.capability(&HostRef::Local),
+        ObserverCapability::Unsupported(UnsupportedReason::Platform)
+    );
+    assert_eq!(
+        hub.capability(&remote()),
+        ObserverCapability::Unsupported(UnsupportedReason::Remote)
+    );
+    assert_eq!(
+        hub.claim(ssh(3)),
+        DetectorClaim::Legacy(UnsupportedReason::Remote)
+    );
+    assert_eq!(
+        hub.claim(local(1)),
+        DetectorClaim::Legacy(UnsupportedReason::Platform)
+    );
+    let result =
+        hub.batch(|b| b.report(sid(3), RunGeneration::new(1), identity(7), status("codex")));
+    assert_eq!(result, Err(Rejected::UnknownSession));
+    assert_eq!(hub.snapshot().rows, []);
+
+    // A backend registered later takes no pane that the legacy path holds.
+    assert!(hub.register_backend(HostRef::Local, ObserverCapability::Supported));
+    assert_eq!(
+        hub.claim(local(1)),
+        DetectorClaim::Legacy(UnsupportedReason::Platform)
+    );
+    assert!(matches!(
+        hub.claim(local(2)),
+        DetectorClaim::Observer { .. }
+    ));
+    // A capability is constant for the probe's life.
+    assert!(!hub.register_backend(
+        HostRef::Local,
+        ObserverCapability::Unsupported(UnsupportedReason::Platform)
+    ));
+    assert_eq!(
+        hub.capability(&HostRef::Local),
+        ObserverCapability::Supported
+    );
+    hub.release(sid(1));
+    assert_eq!(hub.detector(sid(1)), None);
+}
+
+#[test]
+fn only_the_switch_reports_disabled() {
+    let hub = ObservationHub::new(ObserverMode::Passive);
+    assert!(!hub.register_backend(
+        HostRef::Local,
+        ObserverCapability::Unsupported(UnsupportedReason::Disabled)
+    ));
+    assert_eq!(
+        hub.capability(&HostRef::Local),
+        ObserverCapability::Unsupported(UnsupportedReason::Platform)
+    );
+}
+
+#[test]
+fn a_stream_without_a_probe_root_stays_on_the_legacy_path() {
+    // A WSL shell, a serial line or SSH behind a local PTY: the host is
+    // supported, but the stream's adapter minted no root.
+    let p = FakeProducer::new();
+    let wsl = PaneAttach {
+        root: None,
+        ..local(1)
+    };
+    assert_eq!(
+        p.hub.claim(wsl),
+        DetectorClaim::Legacy(UnsupportedReason::Remote)
+    );
+    assert_eq!(
+        p.found(1, RunGeneration::new(1), "codex", 10),
+        Err(Rejected::UnknownSession)
+    );
+    assert_eq!(p.hub.snapshot().rows, []);
+}
+
+#[test]
+fn a_managed_launch_is_claimed_managed_before_any_read() {
+    let p = FakeProducer::new();
+    let mut stream = p.hub.subscribe();
+    assert_eq!(p.hub.claim(managed(1)), DetectorClaim::Managed);
+    assert_eq!(p.hub.detector(sid(1)), Some(DetectorClaim::Managed));
+    assert_eq!(
+        p.found(1, RunGeneration::new(1), "claude-code", 10),
+        Err(Rejected::Managed)
+    );
+    assert_eq!(drain(&mut stream), [], "no row comes and goes");
+    p.hub.release(sid(1));
+    assert_eq!(p.hub.sizes(), [0; 5]);
+}
+
+#[test]
+fn the_view_reads_the_claim_the_attach_path_made() {
+    let p = FakeProducer::new();
+    assert_eq!(p.hub.detector(sid(1)), None);
+    let g = p.attach(1);
+    assert_eq!(
+        p.hub.detector(sid(1)),
+        Some(DetectorClaim::Observer { generation: g })
+    );
+    p.hub.claim(managed(2));
+    assert_eq!(p.hub.detector(sid(2)), Some(DetectorClaim::Managed));
+    p.hub.claim(ssh(3));
+    assert_eq!(
+        p.hub.detector(sid(3)),
+        Some(DetectorClaim::Legacy(UnsupportedReason::Remote))
+    );
+    for session in [1, 2, 3] {
+        p.hub.release(sid(session));
+        assert_eq!(p.hub.detector(sid(session)), None);
+    }
+}
+
+#[test]
+fn a_claim_is_fixed_for_the_session_and_released_at_its_end() {
+    let p = FakeProducer::new();
+    let first = p.attach(1);
+    assert_eq!(
+        p.hub.claim(local(1)),
+        DetectorClaim::Observer { generation: first }
+    );
+    let other = p.attach(2);
+    assert!(other > first, "generations only grow");
+    p.found(1, first, "codex", 10).unwrap();
+    p.hub.release(sid(1));
+    assert_eq!(p.hub.snapshot().rows, []);
+    assert_eq!(
+        p.found(1, first, "codex", 10),
+        Err(Rejected::UnknownSession),
+        "a late read after the session ended"
+    );
+    let again = p.attach(1);
+    assert!(
+        again > other,
+        "a released session never gets its old generation back"
+    );
+}
+
+#[test]
+fn changes_are_numbered_without_holes_and_match_the_snapshot() {
+    let p = FakeProducer::new();
+    let mut stream = p.hub.subscribe();
+    let g1 = p.attach(1);
+    let g2 = p.attach(2);
+    let a = p.found(1, g1, "claude-code", 10).unwrap();
+    let b = p.found(2, g2, "codex", 11).unwrap();
+    p.stale(1, g1).unwrap();
+    let got = changes(&mut stream);
+    assert_eq!(
+        got.iter().map(|c| c.seq).collect::<Vec<_>>(),
+        [1, 2, 3],
+        "a claim alone changes no row"
+    );
+    let snapshot = p.hub.snapshot();
+    assert_eq!(snapshot.watermark, 3);
+    assert_eq!(
+        snapshot
+            .rows
+            .iter()
+            .map(|row| (row.id, row.revision, row.status.stale))
+            .collect::<Vec<_>>(),
+        [(a, 2, true), (b, 1, false)]
+    );
+    assert_ne!(a, b);
+}
+
+#[test]
+fn a_batch_is_coalesced_before_it_is_numbered() {
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    let mut stream = p.hub.subscribe();
+    let id = p
+        .hub
+        .batch(|b| {
+            let id = b.report(sid(1), g, identity(10), status("codex"))?;
+            b.mark_stale(sid(1), g)?;
+            b.report(sid(1), g, identity(10), status("codex"))?;
+            Ok::<_, Rejected>(id)
+        })
+        .unwrap();
+    let got = changes(&mut stream);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].seq, 1);
+    let ChangeKind::Upsert(row) = &got[0].kind else {
+        panic!("an upsert")
+    };
+    assert_eq!((row.id, row.revision, row.status.stale), (id, 1, false));
+
+    // A report that changes nothing publishes nothing.
+    p.found(1, g, "codex", 10).unwrap();
+    assert_eq!(drain(&mut stream), []);
+
+    // A run that starts and ends in one batch never shows.
+    let g2 = p.attach(2);
+    p.hub.batch(|b| {
+        b.report(sid(2), g2, identity(20), status("codex")).unwrap();
+        b.advance(sid(2), g2).unwrap();
+    });
+    assert_eq!(drain(&mut stream), []);
+}
+
+#[test]
+fn a_replacement_in_one_batch_removes_before_it_adds() {
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    let old = p.found(1, g, "claude-code", 10).unwrap();
+    let mut stream = p.hub.subscribe();
+    let new = p.hub.batch(|b| {
+        let next = b.exited(sid(1), g, identity(10)).unwrap();
+        b.report(sid(1), next, identity(11), status("codex"))
+            .unwrap()
+    });
+    let got = changes(&mut stream);
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].kind, ChangeKind::Removed(old));
+    let ChangeKind::Upsert(row) = &got[1].kind else {
+        panic!("an upsert")
+    };
+    assert_eq!((row.id, row.revision), (new, 1));
+    assert!(row.generation > g);
+    assert_eq!(got[1].seq, got[0].seq + 1);
+}
+
+#[test]
+fn stale_generations_and_out_of_order_reads_are_dropped() {
+    let p = FakeProducer::new();
+    let g1 = p.attach(1);
+    p.found(1, g1, "claude-code", 10).unwrap();
+    // A reset: what the pane had ends.
+    let g2 = p.hub.batch(|b| b.advance(sid(1), g1)).unwrap();
+    assert!(g2 > g1);
+    assert_eq!(p.hub.snapshot().rows, []);
+    // A read issued before the reset resolves after it.
+    assert_eq!(
+        p.found(1, g1, "claude-code", 10),
+        Err(Rejected::StaleGeneration)
+    );
+    assert_eq!(p.stale(1, g1), Err(Rejected::StaleGeneration));
+    // An exit callback for the old run arrives late.
+    assert_eq!(p.exited(1, g1, 10), Err(Rejected::StaleGeneration));
+    // A prompt return read under the old generation arrives late.
+    assert_eq!(
+        p.hub.batch(|b| b.advance(sid(1), g1)),
+        Err(Rejected::StaleGeneration)
+    );
+    // The new generation's run is untouched by any of it.
+    let id = p.found(1, g2, "codex", 11).unwrap();
+    assert_eq!(p.exited(1, g2, 10), Err(Rejected::IdentityChanged));
+    let rows = p.hub.snapshot().rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].id, rows[0].generation), (id, g2));
+}
+
+#[test]
+fn an_exit_before_binding_fences_the_reads_issued_before_it() {
+    // A candidate is being confirmed; it exits while a second read of it is
+    // in flight. That read must not bind the dead process.
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    let next = p.exited(1, g, 10).unwrap();
+    assert!(next > g);
+    assert_eq!(p.found(1, g, "codex", 10), Err(Rejected::StaleGeneration));
+    assert_eq!(p.hub.snapshot().rows, []);
+    assert_eq!(
+        p.hub.claim(local(1)),
+        DetectorClaim::Observer { generation: next }
+    );
+}
+
+#[test]
+fn another_process_in_the_same_generation_is_refused() {
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    p.found(1, g, "claude-code", 10).unwrap();
+    assert_eq!(
+        p.found(1, g, "claude-code", 99),
+        Err(Rejected::IdentityChanged),
+        "a reused name or id is not the same run"
+    );
+}
+
+#[test]
+fn a_transient_failure_keeps_the_run_stale_and_a_good_read_freshens_it() {
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    let id = p.found(1, g, "claude-code", 10).unwrap();
+    p.stale(1, g).unwrap();
+    let rows = p.hub.snapshot().rows;
+    assert_eq!((rows[0].id, rows[0].status.stale), (id, true));
+    p.found(1, g, "claude-code", 10).unwrap();
+    let rows = p.hub.snapshot().rows;
+    assert_eq!(
+        (rows[0].id, rows[0].status.stale, rows[0].revision),
+        (id, false, 3)
+    );
+    // Without a run, a failure changes nothing.
+    let g2 = p.attach(2);
+    let mut stream = p.hub.subscribe();
+    p.stale(2, g2).unwrap();
+    assert_eq!(drain(&mut stream), []);
+}
+
+#[test]
+fn a_rebind_to_the_same_stable_pane_keeps_the_run_stale_under_a_new_session() {
+    let p = FakeProducer::new();
+    let g = p.attach_as(in_pane(4, 1));
+    let id = p.found(4, g, "claude-code", 10).unwrap();
+    let rebound = p.rebind_to(4, in_pane(5, 1)).unwrap();
+    assert!(rebound > g);
+    let rows = p.hub.snapshot().rows;
+    assert_eq!(
+        (
+            rows[0].id,
+            rows[0].session,
+            rows[0].generation,
+            rows[0].status.stale
+        ),
+        (id, sid(5), rebound, true)
+    );
+    assert_eq!(
+        p.found(4, g, "claude-code", 10),
+        Err(Rejected::UnknownSession)
+    );
+    assert_eq!(
+        p.found(5, g, "claude-code", 10),
+        Err(Rejected::StaleGeneration)
+    );
+    assert_eq!(p.found(5, rebound, "claude-code", 10), Ok(id));
+    assert!(!p.hub.snapshot().rows[0].status.stale);
+    assert_eq!(
+        p.hub.claim(local(5)),
+        DetectorClaim::Observer {
+            generation: rebound
+        }
+    );
+    // A rebind onto a session that is claimed already is refused, also by
+    // the legacy path.
+    p.attach(6);
+    assert_eq!(p.rebind_to(5, in_pane(6, 1)), Err(Rejected::SessionTaken));
+    p.hub.claim(PaneAttach {
+        root: None,
+        ..in_pane(7, 1)
+    });
+    assert_eq!(p.rebind_to(5, in_pane(7, 1)), Err(Rejected::SessionTaken));
+    assert_eq!(p.rebind(40, 41), Err(Rejected::UnknownSession));
+}
+
+#[test]
+fn a_rebind_reaching_another_shell_keeps_no_run() {
+    let p = FakeProducer::new();
+    // Two plain PTY sessions share the local instance but no shell.
+    let g = p.attach(1);
+    let id = p.found(1, g, "claude-code", 10).unwrap();
+    let mut stream = p.hub.subscribe();
+    p.rebind(1, 2).unwrap();
+    assert_eq!(changes(&mut stream)[0].kind, ChangeKind::Removed(id));
+    // Another stable pane of the same server is another shell too.
+    let g = p.attach_as(in_pane(3, 1));
+    p.found(3, g, "claude-code", 11).unwrap();
+    p.rebind_to(3, in_pane(4, 2)).unwrap();
+    assert_eq!(p.hub.snapshot().rows, []);
+}
+
+#[test]
+fn a_reconnect_after_release_falls_back_to_a_claim() {
+    let p = FakeProducer::new();
+    let g = p.attach_as(in_pane(1, 1));
+    p.found(1, g, "claude-code", 10).unwrap();
+    // The reconnect window passed: the end path released the old session.
+    p.hub.release(sid(1));
+    assert_eq!(p.rebind_to(1, in_pane(2, 1)), Err(Rejected::UnknownSession));
+    // The attach path claims the new session instead, with no run.
+    let fresh = p.attach_as(in_pane(2, 1));
+    assert!(fresh > g);
+    assert_eq!(p.hub.snapshot().rows, []);
+    // A new session with no probe root is refused and claimed as legacy.
+    let g = p.attach_as(in_pane(3, 1));
+    let unobservable = PaneAttach {
+        root: None,
+        ..in_pane(4, 1)
+    };
+    assert_eq!(
+        p.rebind_to(3, unobservable.clone()),
+        Err(Rejected::Unobservable)
+    );
+    assert_eq!(
+        p.hub.claim(unobservable),
+        DetectorClaim::Legacy(UnsupportedReason::Remote)
+    );
+    assert_eq!(
+        p.hub.claim(in_pane(3, 1)),
+        DetectorClaim::Observer { generation: g },
+        "a refused rebind changes nothing"
+    );
+}
+
+#[test]
+fn a_rebind_to_a_new_server_or_another_host_keeps_no_run() {
+    let p = FakeProducer::new();
+    let g = p.attach_as(in_pane(1, 1));
+    let id = p.found(1, g, "claude-code", 10).unwrap();
+    let mut stream = p.hub.subscribe();
+    let mut other_server = in_pane(2, 1);
+    other_server.binding.instance = ConnectionInstance::new(7);
+    let rebound = p.hub.batch(|b| b.rebind(sid(1), other_server)).unwrap();
+    assert!(rebound > g);
+    assert_eq!(changes(&mut stream)[0].kind, ChangeKind::Removed(id));
+    assert_eq!(p.hub.snapshot().rows, []);
+    assert_eq!(
+        p.hub.claim(local(2)),
+        DetectorClaim::Observer {
+            generation: rebound
+        }
+    );
+    assert_eq!(
+        p.hub.batch(|b| b.rebind(sid(2), ssh(3))),
+        Err(Rejected::OtherHost)
+    );
+}
+
+#[test]
+fn a_batch_that_panics_still_publishes_what_it_changed() {
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    let id = p.found(1, g, "codex", 10).unwrap();
+    let mut consumer = FakeConsumer::connect(&p.hub);
+    let hub = &p.hub;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        hub.batch(|b| {
+            b.advance(sid(1), g).unwrap();
+            panic!("the producer failed mid-batch");
+        });
+    }));
+    assert!(caught.is_err());
+    consumer.pump(&p.hub);
+    assert_eq!(
+        p.hub.snapshot().rows,
+        [],
+        "the removed run is not left behind"
+    );
+    assert_eq!(consumer.mirror().rows().count(), 0);
+    assert_eq!(p.found(1, g, "codex", 10), Err(Rejected::StaleGeneration));
+    let _ = id;
+}
+
+#[test]
+fn formatting_the_hub_inside_a_batch_does_not_wait_for_the_lock() {
+    let p = FakeProducer::new();
+    let shown = p.hub.batch(|_| format!("{:?}", p.hub));
+    assert_eq!(shown, "ObservationHub { mode: Passive, .. }");
+}
+
+#[test]
+fn a_managed_match_wins_atomically_and_for_good() {
+    let p = FakeProducer::new();
+    let g = p.attach(3);
+    let id = p.found(3, g, "claude-code", 10).unwrap();
+    let mut stream = p.hub.subscribe();
+    p.managed(3);
+    let got = changes(&mut stream);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].kind, ChangeKind::Removed(id));
+    assert_eq!(p.found(3, g, "claude-code", 10), Err(Rejected::Managed));
+    assert_eq!(
+        p.hub.batch(|b| b.advance(sid(3), g)),
+        Err(Rejected::Managed)
+    );
+    assert_eq!(p.hub.claim(local(3)), DetectorClaim::Managed);
+    assert_eq!(p.rebind(3, 9), Err(Rejected::Managed));
+
+    // A session managed from its launch is never the observer's.
+    assert_eq!(p.hub.claim(managed(7)), DetectorClaim::Managed);
+    assert_eq!(p.hub.claim(local(7)), DetectorClaim::Managed);
+    // Nor can a rebind move a run onto it.
+    let g8 = p.attach(8);
+    p.found(8, g8, "codex", 11).unwrap();
+    assert_eq!(p.rebind(8, 7), Err(Rejected::Managed));
+
+    // A mark for a session with no claim is ignored, so none outlives it.
+    p.managed(70);
+    assert_eq!(p.hub.detector(sid(70)), None);
+    // The mark goes with the session.
+    p.hub.release(sid(7));
+    assert!(matches!(
+        p.hub.claim(local(7)),
+        DetectorClaim::Observer { .. }
+    ));
+}
+
+#[test]
+fn a_consumer_that_falls_behind_gets_a_gap_and_catches_up() {
+    let hub = ObservationHub::with_capacity(ObserverMode::Passive, 4);
+    hub.register_backend(HostRef::Local, ObserverCapability::Supported);
+    let mut consumer = FakeConsumer::connect(&hub);
+    let mut generations = Vec::new();
+    for session in 1..=10 {
+        let DetectorClaim::Observer { generation } = hub.claim(local(session)) else {
+            panic!("claimed")
+        };
+        generations.push(generation);
+        hub.batch(|b| b.report(sid(session), generation, identity(100), status("codex")))
+            .unwrap();
+    }
+    consumer.pump(&hub);
+    assert_eq!(consumer.snapshots(), 2, "one gap, one new snapshot");
+    let snapshot = hub.snapshot();
+    assert_eq!(
+        consumer.mirror().rows().cloned().collect::<Vec<_>>(),
+        snapshot.rows
+    );
+    assert_eq!(consumer.mirror().watermark(), Some(snapshot.watermark));
+    // And it follows the stream again from there.
+    hub.batch(|b| b.mark_stale(sid(1), generations[0])).unwrap();
+    consumer.pump(&hub);
+    assert_eq!(consumer.snapshots(), 2);
+    assert_eq!(
+        consumer.mirror().rows().cloned().collect::<Vec<_>>(),
+        hub.snapshot().rows
+    );
+}
+
+#[test]
+fn only_subscribing_before_the_snapshot_sees_every_change() {
+    let p = FakeProducer::new();
+    let g = p.attach(1);
+    // Wrong order: a change between the snapshot and the subscription is lost.
+    let mut late = ObservationMirror::default();
+    late.load(p.hub.snapshot());
+    let id = p.found(1, g, "codex", 10).unwrap();
+    let mut late_stream = p.hub.subscribe();
+    assert_eq!(late_stream.try_next(), None);
+    assert_eq!(late.rows().count(), 0, "the run is missing for good");
+    // Right order: subscribe, then snapshot, then drain.
+    let mut consumer = FakeConsumer::connect(&p.hub);
+    p.stale(1, g).unwrap();
+    consumer.pump(&p.hub);
+    assert_eq!(consumer.snapshots(), 1);
+    let rows: Vec<_> = consumer
+        .mirror()
+        .rows()
+        .map(|r| (r.id, r.status.stale))
+        .collect();
+    assert_eq!(rows, [(id, true)]);
+}
+
+#[test]
+fn the_mirror_ignores_duplicates_and_asks_for_a_snapshot_on_a_hole() {
+    let p = FakeProducer::new();
+    let mut stream = p.hub.subscribe();
+    let g = p.attach(1);
+    p.found(1, g, "codex", 10).unwrap();
+    p.stale(1, g).unwrap();
+    p.found(1, g, "codex", 10).unwrap();
+    let got = changes(&mut stream);
+    assert_eq!(got.len(), 3);
+
+    let mut mirror = ObservationMirror::default();
+    assert_eq!(
+        mirror.apply(StreamItem::Change(got[0].clone())),
+        Applied::NeedsSnapshot,
+        "nothing applies before a snapshot"
+    );
+    mirror.load(ObservationSnapshot {
+        watermark: 0,
+        rows: Vec::new(),
+    });
+    assert_eq!(
+        mirror.apply(StreamItem::Change(got[0].clone())),
+        Applied::Applied
+    );
+    assert_eq!(
+        mirror.apply(StreamItem::Change(got[0].clone())),
+        Applied::Ignored
+    );
+    assert_eq!(
+        mirror.apply(StreamItem::Change(got[2].clone())),
+        Applied::NeedsSnapshot,
+        "change 2 is missing"
+    );
+    assert_eq!(mirror.watermark(), None);
+    mirror.load(p.hub.snapshot());
+    assert_eq!(
+        mirror.apply(StreamItem::Change(got[1].clone())),
+        Applied::Ignored
+    );
+    assert_eq!(mirror.apply(StreamItem::Gap), Applied::NeedsSnapshot);
+
+    // An older revision under a newer number is ignored.
+    let mut mirror = ObservationMirror::default();
+    mirror.load(p.hub.snapshot());
+    let mut older = got[0].clone();
+    older.seq = 4;
+    assert_eq!(mirror.apply(StreamItem::Change(older)), Applied::Ignored);
+    assert_eq!(mirror.watermark(), Some(4));
+}
+
+#[test]
+fn subscribing_before_the_snapshot_converges_under_a_concurrent_producer() {
+    let p = Arc::new(FakeProducer::new());
+    let generations: Vec<_> = (1..=8).map(|s| p.attach(s)).collect();
+    let written = Arc::new(AtomicUsize::new(0));
+    let producer = {
+        let p = Arc::clone(&p);
+        let written = Arc::clone(&written);
+        std::thread::spawn(move || {
+            for round in 0..200_u32 {
+                for (session, &generation) in (1..=8).zip(&generations) {
+                    let mut run = status("codex");
+                    run.activity = if round % 2 == 0 {
+                        Activity::Working
+                    } else {
+                        Activity::NeedsInput
+                    };
+                    run.input_kind = (round % 2 == 1).then_some(InputKind::Permission);
+                    run.source = Some(Source::Screen);
+                    p.report(session, generation, 500, run).unwrap();
+                    written.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        })
+    };
+    // Connect while the producer runs.
+    while written.load(Ordering::Relaxed) < 100 && !producer.is_finished() {
+        std::thread::yield_now();
+    }
+    let mut consumer = FakeConsumer::connect(&p.hub);
+    while !producer.is_finished() {
+        consumer.pump(&p.hub);
+    }
+    producer.join().unwrap();
+    consumer.pump(&p.hub);
+    let snapshot = p.hub.snapshot();
+    assert_eq!(consumer.mirror().watermark(), Some(snapshot.watermark));
+    assert_eq!(
+        consumer.mirror().rows().cloned().collect::<Vec<_>>(),
+        snapshot.rows
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_wait_loses_nothing_and_a_dropped_stream_unsubscribes() {
+    let p = FakeProducer::new();
+    let mut stream = p.hub.subscribe();
+    let dropped = p.hub.subscribe();
+    let wait = tokio::time::timeout(std::time::Duration::from_millis(5), stream.next()).await;
+    assert!(wait.is_err(), "nothing to read yet");
+    drop(dropped);
+    let g = p.attach(1);
+    p.found(1, g, "codex", 10).unwrap();
+    let item = stream.next().await;
+    assert!(matches!(
+        item,
+        Some(StreamItem::Change(ObservationChange { seq: 1, .. }))
+    ));
+    assert_eq!(p.hub.changes.receiver_count(), 1);
+    drop(stream);
+    assert_eq!(p.hub.changes.receiver_count(), 0);
+    // Publishing with no subscriber is fine.
+    p.stale(1, g).unwrap();
+    assert_eq!(p.hub.snapshot().watermark, 2);
+}
+
+#[tokio::test]
+async fn a_stream_ends_when_the_hub_does() {
+    let hub = ObservationHub::new(ObserverMode::Passive);
+    let mut stream = hub.subscribe();
+    drop(hub);
+    assert_eq!(stream.next().await, None);
+}
+
+#[test]
+fn the_fake_probe_reads_a_batch_in_one_pass_and_in_order() {
+    let probe = FakeProbe::new(ObserverCapability::Supported);
+    let (a, b, c) = (ProbeRoot::new(1), ProbeRoot::new(2), ProbeRoot::new(3));
+    let claude = ForegroundRead::Candidate(Candidate {
+        cli: CliId::new("claude-code").unwrap(),
+        process: identity(11),
+    });
+    probe.set(a, claude.clone());
+    probe.set(b, ForegroundRead::Failed(ReadFailure::Snapshot));
+    let reads = probe.read(&[c, a, b]);
+    assert_eq!(probe.batches(), 1);
+    assert_eq!(
+        reads,
+        [
+            ForegroundRead::Unavailable(Unavailable::RootUnknown),
+            claude,
+            ForegroundRead::Failed(ReadFailure::Snapshot),
+        ]
+    );
+    assert_eq!(probe.capability(), ObserverCapability::Supported);
+}
+
+#[test]
+fn an_exit_wait_fires_once_and_never_after_it_is_dropped() {
+    let probe = FakeProbe::new(ObserverCapability::Supported);
+    let run = identity(11);
+    probe.set(
+        ProbeRoot::new(1),
+        ForegroundRead::Candidate(Candidate {
+            cli: CliId::new("codex").unwrap(),
+            process: run,
+        }),
+    );
+    let fired = Arc::new(AtomicUsize::new(0));
+    let count = |fired: &Arc<AtomicUsize>| {
+        let fired = Arc::clone(fired);
+        Box::new(move || {
+            fired.fetch_add(1, Ordering::Relaxed);
+        })
+    };
+    let kept = probe.watch_exit(run, count(&fired)).unwrap();
+    let dropped = probe.watch_exit(run, count(&fired)).unwrap();
+    assert_eq!(probe.waits(), 2);
+    drop(dropped);
+    assert_eq!(probe.waits(), 1);
+    probe.exit(run);
+    probe.exit(run);
+    assert_eq!(fired.load(Ordering::Relaxed), 1);
+    drop(kept);
+    assert!(matches!(
+        probe.watch_exit(identity(99), count(&fired)),
+        Err(ExitWatchError::Gone)
+    ));
+}
+
+#[test]
+fn dropping_a_watch_waits_for_its_running_callback() {
+    let probe = Arc::new(FakeProbe::new(ObserverCapability::Supported));
+    let run = identity(11);
+    probe.set(
+        ProbeRoot::new(1),
+        ForegroundRead::Candidate(Candidate {
+            cli: CliId::new("codex").unwrap(),
+            process: run,
+        }),
+    );
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let watch = probe
+        .watch_exit(
+            run,
+            Box::new(move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }),
+        )
+        .unwrap();
+    let exiting = {
+        let probe = Arc::clone(&probe);
+        std::thread::spawn(move || probe.exit(run))
+    };
+    started_rx.recv().unwrap();
+    let dropping = std::thread::spawn(move || drop(watch));
+    for _ in 0..1000 {
+        std::thread::yield_now();
+        assert!(
+            !dropping.is_finished(),
+            "the drop returned during the callback"
+        );
+    }
+    release_tx.send(()).unwrap();
+    exiting.join().unwrap();
+    dropping.join().unwrap();
+    assert_eq!(probe.waits(), 0);
+}
+
+#[test]
+fn a_hundred_open_and_close_cycles_leave_nothing_behind() {
+    let p = FakeProducer::new();
+    for session in 1..=100 {
+        p.hub.claim(ssh(session + 2000));
+        p.hub.release(sid(session + 2000));
+        let g = p.attach(session);
+        p.found(session, g, "codex", 10).unwrap();
+        if session % 3 == 0 {
+            p.managed(session);
+        }
+        if session % 5 == 0 {
+            p.rebind(session, session + 1000).ok();
+            p.hub.release(sid(session + 1000));
+        }
+        p.hub.release(sid(session));
+    }
+    assert_eq!(p.hub.sizes(), [0; 5]);
+    assert_eq!(p.hub.snapshot().rows, []);
+}
+
+#[test]
+fn the_fixture_scenarios_hold_the_contract_and_carry_no_process_id() {
+    let all = scenarios();
+    assert_eq!(
+        all.iter().map(|s| s.name).collect::<Vec<_>>(),
+        ["replacement", "stale", "managed-takeover", "reconnect"]
+    );
+    for scenario in &all {
+        let mut mirror = ObservationMirror::default();
+        mirror.load(ObservationSnapshot {
+            watermark: 0,
+            rows: Vec::new(),
+        });
+        for change in &scenario.changes {
+            assert_eq!(
+                mirror.apply(StreamItem::Change(change.clone())),
+                Applied::Applied,
+                "{}",
+                scenario.name
+            );
+        }
+        assert_eq!(
+            mirror.watermark(),
+            Some(scenario.end.watermark),
+            "{}",
+            scenario.name
+        );
+        assert_eq!(
+            mirror.rows().cloned().collect::<Vec<_>>(),
+            scenario.end.rows,
+            "{}",
+            scenario.name
+        );
+        let shown = format!("{scenario:?}");
+        for pid in SCENARIO_PIDS {
+            assert!(!shown.contains(&pid.to_string()), "{}", scenario.name);
+        }
+    }
+    let hub = FakeProducer::new();
+    hub.attach(1);
+    let shown = format!("{:?}", hub.hub);
+    assert!(shown.starts_with("ObservationHub"), "{shown}");
+}

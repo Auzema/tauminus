@@ -934,6 +934,21 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
   set that fails to parse is refused with its line number and the previous
   set stays active.
 
+### Passive agent observation
+
+Agent CLIs started by hand in an ordinary shell are observed, not managed
+([ADR 0051](adr/0051-passive-agent-observation.md)). A `ForegroundProbe`
+adapter reads batches of PTY roots in one pass and registers exit waits; it
+answers each root with one of five states (no foreground, other process,
+candidate, unavailable, failed), and its capability is separate from any
+read. `ObservationHub` in `tauminus-app` keeps at most one run per claimed
+pane, fences every report by the pane's run generation, gives managed
+agents exact precedence, and publishes coalesced, numbered upserts and
+removals that a consumer follows from a snapshot. The desktop serializes
+them as `ObservedAgentView`, whose fields are an allowlist with no process
+detail. `ObserverMode` is the one switch between this path and the legacy
+`ForegroundWatch`, and each pane is claimed by one detector for its life.
+
 ### Concurrency
 
 | Shared state | Protected by |
@@ -945,6 +960,7 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
 | PTY reader, writer, and waiter | One OS thread each, communicating by channel |
 | Shell reaped or alive (`ProcessGuard`) | `Mutex<bool>`, held while signalling and while reaping |
 | PTY master | `Mutex`, shared by the writer (resize) and the terminator (foreground group) |
+| Observed runs (`ObservationHub`) | `std::sync::Mutex`, never held across `.await`; changes go out on a bounded `broadcast` under it |
 
 ### Workspace
 

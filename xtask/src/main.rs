@@ -16,6 +16,8 @@ mod guard_helper;
 mod updater;
 
 const BINDINGS: &str = "apps/desktop/src/ipc/bindings.ts";
+/// The observer's sanitized fixtures, generated from the same wire types.
+const OBSERVED_FIXTURES: &str = "apps/desktop/src/ipc/observed-agent-fixtures.ts";
 
 const HELP: &str = "\
 Usage: cargo xtask <task>
@@ -142,20 +144,26 @@ fn bindings(root: &Path) -> Result<()> {
             "--package",
             "tauminus-desktop",
             "--locked",
+            "--",
             "export_typescript_bindings",
+            "export_observed_agent_fixtures",
         ],
     )
 }
 
-/// The test suite regenerates the bindings; a diff means the committed file is
-/// stale.
+/// The test suite regenerates the bindings and the observer fixtures; a diff
+/// means a committed file is stale.
 fn check_bindings(root: &Path) -> Result<()> {
     run_command(
         Command::new("git")
-            .args(["diff", "--exit-code", "--", BINDINGS])
+            .args(["diff", "--exit-code", "--", BINDINGS, OBSERVED_FIXTURES])
             .current_dir(root),
     )
-    .with_context(|| format!("{BINDINGS} is out of date; run `cargo xtask bindings` and commit it"))
+    .with_context(|| {
+        format!(
+            "{BINDINGS} or {OBSERVED_FIXTURES} is out of date; run `cargo xtask bindings` and commit it"
+        )
+    })
 }
 
 /// Normal dependencies each inner crate may have. The compiler already stops

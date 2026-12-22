@@ -3459,6 +3459,50 @@ export type NoticeView = {
 };
 
 /**
+ *  One numbered change of the observed runs. Apply in order; see
+ *  [`ObservedAgentSnapshotView`].
+ */
+export type ObservedAgentChangeView = { kind: "upsert"; seq: number; row: ObservedAgentView } | { kind: "removed"; seq: number; observationId: string };
+
+/**
+ *  Every observed run, and the number of the last change included. Subscribe
+ *  first, then load this; drop changes at or below the watermark, apply the
+ *  next, and load a new snapshot on a gap or a hole.
+ */
+export type ObservedAgentSnapshotView = {
+	watermark: number,
+	rows: ObservedAgentView[],
+};
+
+/**
+ *  One agent run found in an ordinary terminal pane. It supports focus and
+ *  the explanation of its source only.
+ */
+export type ObservedAgentView = {
+	/**  Opaque; stays the same while the same process runs in the pane. */
+	observationId: string,
+	/**  The pane's session: the target of a focus. */
+	sessionId: SessionHandle,
+	/**  The observer's epoch for the pane binding. */
+	generation: number,
+	/**  The product catalog's id for the CLI. */
+	cliId: string,
+	activity: ActivityView,
+	inputKind: InputKindView | null,
+	/**  How the last turn ended; `null` is not known, never success. */
+	result: TurnResultView | null,
+	/**  The source of the latest evidence for the activity. */
+	source: EvidenceSourceView | null,
+	/**  Kept through a transient failure or a disconnect; it may have ended. */
+	stale: boolean,
+	/**  Counts this observation's upserts, from 1. */
+	revision: number,
+};
+
+/**  Whether a backend can observe runs; never part of a row. */
+export type ObserverCapabilityView = { status: "supported" } | { status: "unsupported"; reason: UnsupportedReasonView };
+
+/**
  *  Which branches are open: hosts follow `hostsOpen` and tab lists follow
  *  `projectsOpen`, except the nodes in `flipped`, which take the opposite.
  */
@@ -3549,6 +3593,13 @@ export type OverrideView = {
 	id: string,
 	value: SettingValueSpec,
 };
+
+/**
+ *  Which detector owns a pane, decided once in the backend's attach path.
+ *  `observer`: the view starts no foreground watch. `legacy`: the view keeps
+ *  today's behaviour. `managed`: the managed agent path marks the pane.
+ */
+export type PaneDetectorView = { detector: "observer" } | { detector: "legacy"; reason: UnsupportedReasonView } | { detector: "managed" };
 
 export type PaneDirectoryView = {
 	id: string,
@@ -4828,6 +4879,18 @@ export type UnavailableReasonSpec =
 "plainAgent" | 
 /**  An exit was observed before saving the workspace. */
 "plainAgentExited";
+
+/**  Why a backend cannot observe runs. */
+export type UnsupportedReasonView = 
+/**  The internal switch keeps the legacy foreground path. */
+"disabled" | 
+/**  No native adapter for this operating system yet. */
+"platform" | 
+/**
+ *  The shell's processes are outside this machine's process tree as
+ *  the observer reads it: a remote host, a serial line, a WSL shell.
+ */
+"remote";
 
 /**
  *  Answer to `update_check`: always carries the running app's version, plus the

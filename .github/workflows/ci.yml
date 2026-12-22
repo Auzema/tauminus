@@ -208,7 +208,7 @@ jobs:
 
       - name: Check generated IPC bindings are committed
         if: runner.os == 'Linux'
-        run: git diff --exit-code -- apps/desktop/src/ipc/bindings.ts
+        run: git diff --exit-code -- apps/desktop/src/ipc/bindings.ts apps/desktop/src/ipc/observed-agent-fixtures.ts
 
   packaged-main-csp:
     name: Packaged main webview CSP (Linux)

@@ -41,6 +41,7 @@ pub mod listeners;
 mod local;
 mod mosh;
 pub mod notify;
+pub mod observer;
 pub mod ports;
 pub mod preflight;
 mod preview;

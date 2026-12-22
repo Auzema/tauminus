@@ -797,6 +797,334 @@ pub trait Terminator: Send + Sync + 'static {
     fn foreground(&self) -> Foreground {
         Foreground::Idle
     }
+
+    /// The root the passive observer's probe reads for this session
+    /// (ADR 0051): minted by the stream's adapter when the session starts.
+    /// `None` for streams whose adapter has no [`ForegroundProbe`], and for
+    /// a local PTY whose shell's processes are not this machine's to read
+    /// (`wsl.exe`, an SSH client): an agent is never inferred from those.
+    fn probe_root(&self) -> Option<ProbeRoot> {
+        None
+    }
+}
+
+// Passive agent observation (ADR 0051, issue #1044). The observer finds agent
+// CLIs started by hand in ordinary shells. The adapter below reads process
+// state; `crate::observer` turns its reads into runs and publishes them.
+//
+// Who owns each part of a run's binding:
+//
+// | Part | Owner | Lives for |
+// |---|---|---|
+// | Host ([`HostRef`]) | The session's connection layer | The session |
+// | Connection or server instance ([`ConnectionInstance`]) | The connection layer, or the server that holds the panes | One connection or server process |
+// | Session ([`tauminus_domain::SessionId`]) | `SessionManager` | The session; never reused |
+// | Stable pane ([`StablePane`]), where the transport has one | The transport's adapter | The pane, across reattaches |
+// | Root ([`ProbeRoot`]: the shell the PTY started) | The stream's adapter mints it ([`Terminator::probe_root`]); only its probe resolves it | The session |
+// | Verified start identity (a [`ProcessIdentity`]) | The [`ForegroundProbe`] adapter, which checks lineage, start time and executable | One run |
+// | Run generation ([`RunGeneration`]) | The observer (`ObservationHub`) | One epoch of a pane binding |
+//
+// A run is never joined by label, title, working folder or process id alone.
+
+/// An agent CLI's identifier as the observer reports it, such as
+/// `claude-code` or `codex`. Opaque here: the product catalog (#1056) owns
+/// the list and its meaning. An adapter makes one only from the catalog id
+/// of the product it verified, never from a process name, an argument or
+/// anything else it read; until the catalog exists, the ids the PTY already
+/// recognizes (`ForegroundAgent`). The shape check is a second line, not
+/// the rule: 1 to [`CliId::MAX_LEN`] bytes of lowercase ASCII letters,
+/// digits and single inner hyphens, starting with a letter, which keeps out
+/// paths, command lines, `KEY=value` pairs and text, but not every short
+/// lowercase word.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CliId(Box<str>);
+
+impl CliId {
+    pub const MAX_LEN: usize = 32;
+
+    /// The id, or `None` when `id` does not have an id's shape. O(n).
+    pub fn new(id: &str) -> Option<Self> {
+        let bytes = id.as_bytes();
+        let shaped = (1..=Self::MAX_LEN).contains(&bytes.len())
+            && bytes[0].is_ascii_lowercase()
+            && bytes[bytes.len() - 1] != b'-'
+            && bytes
+                .iter()
+                .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !id.contains("--");
+        shaped.then(|| Self(id.into()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A process as the adapter verified it: its id and its start time, which
+/// together survive process-id reuse. It stays inside the observer and its
+/// adapter: it has no serializer, and its `Debug` shows neither number, so no
+/// log, IPC message or telemetry event carries a PID.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProcessIdentity {
+    pid: u32,
+    started: u64,
+}
+
+impl ProcessIdentity {
+    /// `started` is the adapter's start time for the process, in whatever
+    /// unit its platform reports (a Windows creation `FILETIME`, Linux
+    /// start ticks): only equality matters.
+    pub const fn new(pid: u32, started: u64) -> Self {
+        Self { pid, started }
+    }
+
+    /// For the adapter that verified it.
+    pub const fn pid(self) -> u32 {
+        self.pid
+    }
+
+    /// For the adapter that verified it.
+    pub const fn started(self) -> u64 {
+        self.started
+    }
+}
+
+impl fmt::Debug for ProcessIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProcessIdentity(..)")
+    }
+}
+
+/// The observer's epoch for one pane binding. The observer allocates a new
+/// one, above every earlier one, on reset, rebind, run replacement and end.
+/// Every read, timer, exit callback and activity report carries the
+/// generation it was issued under, and the observer drops it once the pane
+/// has a newer one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RunGeneration(u64);
+
+impl RunGeneration {
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// The connection or server process a session belongs to. A reconnect that
+/// reaches a new server gets a new one, so a process id or pane number from
+/// the old server never matches the new.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConnectionInstance(u64);
+
+impl ConnectionInstance {
+    /// The local machine's PTYs, for the life of this app process.
+    pub const LOCAL: Self = Self(0);
+
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// A pane identity that survives a reattach, where the transport has one (a
+/// transport's own pane id). Plain PTY sessions have none, so a run never
+/// survives a rebind between two of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StablePane(u64);
+
+impl StablePane {
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// An adapter's handle to the root of one session's process tree, the shell
+/// its PTY started. The stream's adapter mints it when the session starts
+/// ([`Terminator::probe_root`]) and only the same adapter's
+/// [`ForegroundProbe`] resolves it, to whatever its platform needs: a
+/// verified shell identity and its descendants on Windows, the PTY's
+/// foreground process group on Linux. A registry key, not a process id: the
+/// number means nothing outside the adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProbeRoot(u64);
+
+impl ProbeRoot {
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// Where one pane is observed: the key of a run's binding, without the
+/// generation, which the observer adds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PaneBinding {
+    pub host: HostRef,
+    pub instance: ConnectionInstance,
+    pub session: tauminus_domain::SessionId,
+    pub pane: Option<StablePane>,
+}
+
+/// Whether a backend can observe agent runs at all. Constant for a probe's
+/// life, and separate from any read: a transient
+/// [`ForegroundRead::Unavailable`] or [`ForegroundRead::Failed`] never makes
+/// a backend unsupported, and an unsupported backend never yields a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObserverCapability {
+    Supported,
+    Unsupported(UnsupportedReason),
+}
+
+/// Why a backend cannot observe runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UnsupportedReason {
+    /// The composition switch selects the legacy foreground path. Only the
+    /// observer reports this; an adapter reports `Platform` or `Remote`.
+    Disabled,
+    /// This operating system has no native adapter yet.
+    Platform,
+    /// The session's processes are not this machine's process tree to read:
+    /// its transport offers no trustworthy process identity (SSH, Telnet,
+    /// serial, Mosh, a WSL shell, until a host-bound capability exists), so
+    /// its stream has no probe root. Also for a local serial line or a WSL
+    /// shell: "remote" from this machine's process tree, not a remote host.
+    Remote,
+}
+
+/// One read of one root, in five states the observer treats differently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForegroundRead {
+    /// Nothing runs in front of the root: the shell waits at its prompt. A
+    /// verified end of the run the pane had, if any.
+    NoForeground,
+    /// Something runs in front of the root that is no agent CLI the adapter
+    /// verified: another program, a helper, a one-shot command, a generic
+    /// interpreter, an ambiguous background job or a same-name executable.
+    /// Never ends a run: an agent's own tools run in front of it. Only
+    /// `NoForeground`, a verified exit or a candidate with another identity
+    /// does.
+    OtherProcess,
+    /// An agent CLI runs in front of the root with a verified identity. Only
+    /// a candidate: the observer binds a run under its own confirmation rule.
+    Candidate(Candidate),
+    /// The adapter could not look this time, for an expected reason.
+    /// Transient: the observer keeps the run it had, marked stale, and
+    /// retries. Never an exit.
+    Unavailable(Unavailable),
+    /// The adapter's system call failed. Transient as well, handled as
+    /// `Unavailable`, and counted as an error.
+    Failed(ReadFailure),
+}
+
+/// A verified agent CLI in front of a root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub cli: CliId,
+    pub process: ProcessIdentity,
+}
+
+/// Why a read could not look. Carries no system text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unavailable {
+    /// The system refused access to a process in the root's tree.
+    AccessDenied,
+    /// The adapter does not know the root: the shell is still starting, or
+    /// its session ended.
+    RootUnknown,
+    /// The connection to the host is down. Not an exit.
+    Disconnected,
+    /// The host or session is suspended. Not an exit.
+    Suspended,
+}
+
+/// Which system call failed. Carries no system text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadFailure {
+    /// The process list could not be taken.
+    Snapshot,
+    /// A process's identity could not be queried.
+    Identity,
+}
+
+/// Runs once when a verified process exits, on a thread of the adapter's.
+/// It must not block or take a lock: it only signals the observer without
+/// waiting, and the observer then applies the exit in its own task. Anything
+/// more can deadlock against [`ExitWatch`]'s drop. The signal is never lost,
+/// since the wait fires once and nothing polls an idle prompt: the callback
+/// sets its watch's own flag and wakes the observer (an atomic and a
+/// `Notify`), and the observer collects every set flag. A bounded queue
+/// whose `try_send` can fail is not enough.
+pub type ExitCallback = Box<dyn FnOnce() + Send + 'static>;
+
+/// A registered exit wait. Dropping it unregisters the wait and returns only
+/// once no callback can run any more, a callback already running included
+/// (Windows `UnregisterWaitEx` with `INVALID_HANDLE_VALUE`). The observer
+/// drops it on reset, rebind, run replacement and end, and the adapter closes
+/// the process handle only after that.
+///
+/// So the drop can wait, the observer never drops a watch inside an
+/// `ObservationHub::batch`, while holding a lock a callback could need, or
+/// from inside its own callback.
+pub trait ExitWatch: Send + 'static {}
+
+/// Why an exit wait could not be registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExitWatchError {
+    /// The process is no longer the verified one: it exited, or its id now
+    /// names another process. A verified end of the run.
+    Gone,
+    /// As [`ForegroundRead::Unavailable`]: the run stays, marked stale.
+    Unavailable(Unavailable),
+    /// As [`ForegroundRead::Failed`]: the run stays, marked stale.
+    Failed(ReadFailure),
+}
+
+/// Reads which agent CLI runs in front of PTY roots, and waits for verified
+/// exits. One per backend (the local machine; later a host-bound helper).
+/// Implementations: the native adapters in `tauminus-pty` (#1045 and
+/// #1051 to #1055), and the fake in `crate::observer::fake`.
+pub trait ForegroundProbe: Send + Sync + 'static {
+    /// Constant for the probe's life.
+    fn capability(&self) -> ObserverCapability;
+
+    /// Reads every root in one pass: one process list for the whole batch
+    /// (one Toolhelp snapshot and parent index on Windows). Returns exactly
+    /// one read per root, in the order of `roots`; a root this adapter did
+    /// not mint, or whose session ended, reads as
+    /// [`Unavailable::RootUnknown`]. Blocking: the observer calls it off the
+    /// async workers and never from the terminal pump.
+    ///
+    /// The observer merges the probes of every pane that fall due close
+    /// together into one call per backend, with at most one call in flight,
+    /// and applies reads in the order it issued them. So panes that get
+    /// evidence together cost one pass, and within one generation no read
+    /// is ever older than the last one applied.
+    fn read(&self, roots: &[ProbeRoot]) -> Vec<ForegroundRead>;
+
+    /// Calls `exited` once when `process` exits, from any thread, unless the
+    /// returned watch is dropped first. Registering for a process that is
+    /// already gone returns [`ExitWatchError::Gone`] and never calls `exited`.
+    ///
+    /// # Errors
+    /// [`ExitWatchError`] when no wait could be registered.
+    fn watch_exit(
+        &self,
+        process: ProcessIdentity,
+        exited: ExitCallback,
+    ) -> Result<Box<dyn ExitWatch>, ExitWatchError>;
 }
 
 /// One interactive byte stream: a local shell on a PTY, or a shell channel on

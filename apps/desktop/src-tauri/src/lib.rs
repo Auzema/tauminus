@@ -38,6 +38,7 @@ mod links;
 mod migration_notice;
 mod mosh;
 mod notices;
+mod observed_agents;
 mod preflight;
 mod preview;
 mod projects;
@@ -460,7 +461,13 @@ macro_rules! registered_commands {
 /// Collect the registered commands and their types for the TypeScript bindings.
 pub fn specta_builder<R: tauri::Runtime>() -> tauri_specta::Builder<R> {
     use tauri_specta::collect_commands;
-    tauri_specta::Builder::<R>::new().commands(registered_commands!(collect_commands))
+    tauri_specta::Builder::<R>::new()
+        .commands(registered_commands!(collect_commands))
+        // The observer's wire types (ADR 0051), ahead of the commands that carry them (#1047).
+        .typ::<observed_agents::ObservedAgentChangeView>()
+        .typ::<observed_agents::ObservedAgentSnapshotView>()
+        .typ::<observed_agents::ObserverCapabilityView>()
+        .typ::<observed_agents::PaneDetectorView>()
 }
 
 /// Build the runtime dispatcher without materializing Specta's export-only type graph.
