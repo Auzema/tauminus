@@ -26,6 +26,7 @@ import { InspectorStore } from "./inspector-store.ts";
 import { GitDiffTab } from "./GitDiffTab.tsx";
 import { Inspector } from "./Inspector.tsx";
 import { PaneTree } from "@/features/workspace/PaneTree.tsx";
+import { FIRST_REPLY } from "@/features/terminal/test-support.ts";
 
 const branches = (paths: readonly string[] = []): BranchSnapshot => ({
   paths: [...paths],
@@ -2749,7 +2750,7 @@ it("stops finding in the terminal an open file covers, and offers no find there"
     new Promise<void>((done) => controller.terminal.write(text, done));
   await write("hit\r\n");
   controller.find.open("hit");
-  await vi.waitFor(() => expect(controller.find.state.count).toBe(1));
+  await vi.waitFor(() => expect(controller.find.state.count).toBe(1), FIRST_REPLY);
   expect(f.shell.commands.unavailableReason("terminal.find")).toBeUndefined();
   await view.getByRole("treeitem", { name: /^README/ }).dblClick();
   await expect.element(view.getByRole("textbox", { name: "Edit README" })).toBeVisible();
