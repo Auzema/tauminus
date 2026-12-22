@@ -12,7 +12,10 @@
 
 use std::cmp::Ordering;
 
-/// The agent CLIs the host check looks for.
+use crate::agent_product::{AgentProduct, Key};
+
+/// The agent CLIs the host check looks for, by their probe group
+/// ([`Key::ProbeGroup`]).
 pub const AGENT_CLIS: [&str; 4] = ["claude", "codex", "opencode", "gemini"];
 
 /// The longest version a registry answer may give.
@@ -24,7 +27,8 @@ pub struct CliPackage {
     pub name: &'static str,
 }
 
-/// The package a CLI installed from `source` follows. `source` is the package
+/// The package a CLI installed from `source` follows, from the product
+/// catalog's release package for the probe group `cli`. `source` is the package
 /// layout the host check identified ("Node package", "Homebrew Cellar", "Nix
 /// store"), or `None` when it identified none. A Nix store or Homebrew formula
 /// copy follows its own channel, whose versions npm does not name: none. Any
@@ -35,13 +39,8 @@ pub fn package_for(cli: &str, source: Option<&str>) -> Option<CliPackage> {
     if matches!(source, Some("Nix store" | "Homebrew Cellar")) {
         return None;
     }
-    let name = match cli {
-        "claude" => "@anthropic-ai/claude-code",
-        "codex" => "@openai/codex",
-        "opencode" => "opencode-ai",
-        "gemini" => "@google/gemini-cli",
-        _ => return None,
-    };
+    let product = AgentProduct::from_key(Key::ProbeGroup, cli)?;
+    let name = product.profile().keys.release_package?;
     Some(CliPackage { name })
 }
 
@@ -116,6 +115,18 @@ mod tests {
         assert_eq!(name("codex", Some("Homebrew Cellar")), None);
         assert_eq!(name("gemini", Some("Nix store")), None);
         assert_eq!(name("tmux", None), None);
+        // Probe groups only: a product id is another key space.
+        assert_eq!(name("claude-code", None), None);
+        assert_eq!(name("hermes", None), None);
+    }
+
+    #[test]
+    fn the_checked_clis_are_the_catalogs_probe_groups() {
+        let groups: Vec<_> = AgentProduct::ALL
+            .into_iter()
+            .filter_map(|product| product.key(Key::ProbeGroup))
+            .collect();
+        assert_eq!(groups, AGENT_CLIS);
     }
 
     #[test]

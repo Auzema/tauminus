@@ -80,6 +80,40 @@ fn native_claude(exe: &Path) -> bool {
             .is_some_and(|dir| dir.ends_with(".local/share/claude/versions"))
 }
 
+/// The Node package entry points host installation inventory uses, matched
+/// on whole trailing components of the script a Node runtime runs.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+const NODE_ENTRY_POINTS: [(&str, ForegroundAgent); 4] = [
+    (
+        "node_modules/@anthropic-ai/claude-code/cli.js",
+        ForegroundAgent::ClaudeCode,
+    ),
+    (
+        "node_modules/@openai/codex/bin/codex.js",
+        ForegroundAgent::Codex,
+    ),
+    (
+        "node_modules/opencode-ai/bin/opencode",
+        ForegroundAgent::OpenCode,
+    ),
+    (
+        "node_modules/@google/gemini-cli/dist/index.js",
+        ForegroundAgent::GeminiCli,
+    ),
+];
+
+/// The console scripts a Python interpreter may run, matched the same way.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+const PYTHON_ENTRY_POINTS: [(&str, ForegroundAgent); 1] = [("bin/hermes", ForegroundAgent::Hermes)];
+
+/// The agent whose entry point ends `path`, if any.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn entry_point(table: &[(&str, ForegroundAgent)], path: &Path) -> Option<ForegroundAgent> {
+    table
+        .iter()
+        .find_map(|&(suffix, id)| path.ends_with(suffix).then_some(id))
+}
+
 /// Only a supported interpreter may use its first script argument to identify an agent.
 /// An ordinary executable's operands are never read, even if one happens to name an agent.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
@@ -115,31 +149,9 @@ fn classify<R: Read>(name: &str, cmdline: impl FnOnce() -> Option<R>) -> Foregro
         return Foreground::Running;
     };
     let found = if python {
-        path.ends_with("bin/hermes")
-            .then_some(ForegroundAgent::Hermes)
+        entry_point(&PYTHON_ENTRY_POINTS, path)
     } else {
-        // The same Node package entry points used by host installation inventory.
-        [
-            (
-                "node_modules/@anthropic-ai/claude-code/cli.js",
-                ForegroundAgent::ClaudeCode,
-            ),
-            (
-                "node_modules/@openai/codex/bin/codex.js",
-                ForegroundAgent::Codex,
-            ),
-            (
-                "node_modules/opencode-ai/bin/opencode",
-                ForegroundAgent::OpenCode,
-            ),
-            (
-                "node_modules/@google/gemini-cli/dist/index.js",
-                ForegroundAgent::GeminiCli,
-            ),
-        ]
-        .into_iter()
-        .find_map(|(suffix, id)| path.ends_with(suffix).then_some(id))
-        .or_else(|| {
+        entry_point(&NODE_ENTRY_POINTS, path).or_else(|| {
             let parent = path.parent()?;
             if !parent.ends_with("bin") && !parent.ends_with("node_modules/.bin") {
                 return None;
@@ -239,6 +251,59 @@ mod tests {
             .iter()
             .map(|&(pid, parent, name)| (pid, parent, name.to_owned()))
             .collect()
+    }
+
+    /// Every name and script entry point recognized here is catalog evidence
+    /// for the same product (`tauminus_domain::agent_product`): the test walks
+    /// the tables `classify` reads, so a new entry needs a catalog entry.
+    #[test]
+    fn recognized_names_and_entry_points_are_catalog_evidence() {
+        use tauminus_domain::agent_product::{EntryKind, by_entry_point, candidates};
+        let commands = [
+            "claude",
+            "codex",
+            "opencode",
+            "gemini",
+            "hermes",
+            "omp",
+            "pi",
+            "cursor-agent",
+        ];
+        let agents: Vec<_> = commands.map(|c| agent(c).unwrap()).into();
+        assert_eq!(agents, ForegroundAgent::ALL);
+        for (command, found) in commands.into_iter().zip(agents) {
+            assert!(
+                candidates(command).any(|c| c.product == found.candidate()),
+                "{command}"
+            );
+        }
+        let tables = [
+            ("node", "/lib/", &NODE_ENTRY_POINTS[..], EntryKind::Script),
+            (
+                "python3",
+                "/test/venv/",
+                &PYTHON_ENTRY_POINTS[..],
+                EntryKind::Python,
+            ),
+        ];
+        for (interpreter, prefix, table, kind) in tables {
+            for &(suffix, id) in table {
+                let path = format!("{prefix}{suffix}");
+                let argv = format!("{interpreter}\0{path}\0");
+                assert_eq!(
+                    classify(interpreter, || Some(argv.as_bytes())),
+                    Foreground::Agent(id),
+                    "{path}"
+                );
+                assert_eq!(
+                    by_entry_point(&path, kind).collect::<Vec<_>>(),
+                    [id.candidate()],
+                    "{path} is not a {kind:?} entry point of the same product"
+                );
+            }
+        }
+        // The catalog's generic `agent` alias stays unmatched here.
+        assert_eq!(agent("agent"), None);
     }
 
     #[test]

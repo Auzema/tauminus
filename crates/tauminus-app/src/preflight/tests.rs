@@ -3385,3 +3385,24 @@ async fn local_agent_probe_rechecks_only_one_cli_without_replacing_saved_results
     let inventory = preflight.inventory_get(&HostRef::Local).await.unwrap();
     assert_eq!(inventory.probes, [] as [ProbeResult; 0]);
 }
+
+/// The agent probe groups are the catalog's, so the saved inventory keys
+/// (`claude`, `gemini`) keep naming the same products.
+#[test]
+fn agent_probe_groups_are_the_catalogs() {
+    use tauminus_domain::agent_product::{AgentProduct, Key};
+    let agents: Vec<_> = scripts::GROUPS
+        .into_iter()
+        .filter(|group| AgentProduct::from_key(Key::ProbeGroup, group).is_some())
+        .collect();
+    assert_eq!(agents, tauminus_domain::agent_release::AGENT_CLIS);
+    for group in agents {
+        let product = AgentProduct::from_key(Key::ProbeGroup, group).unwrap();
+        assert_eq!(product.key(Key::ProbeGroup), Some(group));
+        // The command it looks for is the product's primary alias.
+        assert!(
+            tauminus_domain::agent_product::candidates(group).any(|c| c.product == product),
+            "{group}"
+        );
+    }
+}

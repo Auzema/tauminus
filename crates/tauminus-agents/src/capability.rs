@@ -125,3 +125,80 @@ fn claude_code(family: Option<OsFamily>) -> Capabilities {
 pub fn matrix(family: Option<OsFamily>) -> [Capabilities; AgentCli::ALL.len()] {
     AgentCli::ALL.map(|cli| capabilities(cli, family))
 }
+
+#[cfg(test)]
+mod tests {
+    use tauminus_domain::agent_product::{AgentProduct, Fact, Key, Permit};
+
+    use super::*;
+    use crate::launch::supervised_args;
+    use crate::rules::{BUILT_IN, RuleSet};
+
+    const FAMILIES: [Option<OsFamily>; 3] = [None, Some(OsFamily::Posix), Some(OsFamily::Windows)];
+
+    /// The catalog's permits are declarations this test holds the matrix and
+    /// the launch adapter to: what they use must be permitted, so turning a
+    /// permit off fails this test until the code stops using it.
+    #[test]
+    fn the_matrix_and_launch_adapter_stay_inside_the_catalog_permits() {
+        for cli in AgentCli::ALL {
+            let Some(product) = AgentProduct::for_cli(cli) else {
+                assert_eq!(cli, AgentCli::Custom);
+                continue;
+            };
+            let permits = product.profile().permits;
+            for family in FAMILIES {
+                let caps = capabilities(cli, family);
+                if !matches!(caps.launch, Support::Unavailable(_)) {
+                    assert_eq!(permits.launch, Permit::Supported, "{cli:?}");
+                }
+                if !matches!(caps.pre_tool_hook, Support::Unavailable(_)) {
+                    assert_eq!(permits.hooks, Permit::Supported, "{cli:?}");
+                }
+            }
+            if !supervised_args(cli).is_empty() {
+                assert_eq!(permits.supervised, Permit::Supported, "{cli:?}");
+            }
+        }
+    }
+
+    /// Every status source a launch can have beyond its process is one the
+    /// catalog lists for the product, and a product with a built-in screen
+    /// rule set lists screen rules.
+    #[test]
+    fn status_sources_and_rule_sets_agree_with_the_catalog() {
+        for cli in AgentCli::ALL {
+            let Some(product) = AgentProduct::for_cli(cli) else {
+                continue;
+            };
+            let listed = product.profile().status.known().unwrap_or_default();
+            for family in FAMILIES {
+                let status = capabilities(cli, family).status;
+                assert!(
+                    status == Source::Process || listed.contains(&status),
+                    "{cli:?} {family:?}"
+                );
+            }
+        }
+        let mut rule_sets = Vec::new();
+        for src in BUILT_IN {
+            let set = RuleSet::parse(src).unwrap();
+            let product = AgentProduct::from_key(Key::RuleSet, set.agent())
+                .unwrap_or_else(|| panic!("{} has no product", set.agent()));
+            assert!(
+                matches!(product.profile().status, Fact::Known(s) if s.contains(&Source::Screen)),
+                "{product:?}"
+            );
+            // A launched pane's screen tap is keyed by its adapter's id.
+            if product.profile().launch.is_some() {
+                assert_eq!(product.key(Key::LaunchAdapter), Some(set.agent()));
+            }
+            rule_sets.push(product);
+        }
+        let with_screen: Vec<_> = AgentProduct::ALL
+            .into_iter()
+            .filter(|p| matches!(p.profile().status, Fact::Known(s) if s.contains(&Source::Screen)))
+            .collect();
+        assert_eq!(rule_sets, with_screen);
+    }
+}

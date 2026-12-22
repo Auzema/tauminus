@@ -934,6 +934,38 @@ Pump ─tap─► PaneTap (never waits) ─bounded queue (256 KiB, 64 messages)�
   set that fails to parse is refused with its line number and the previous
   set stays active.
 
+### Agent products
+
+`tauminus_domain::agent_product` is the catalog of the agent CLIs Tauminus
+can recognize (epic #1042). Each product has a stable id, a display name,
+candidate command names, the package entry points and install sources that
+can confirm it, the platforms its vendor supports, the status sources
+Tauminus reads from it and the release channel of each install source. A
+fact not confirmed by the vendor's documentation or registry is `Unknown`.
+
+- A command name is only a candidate. `agent`, `goose` and `amp` also name
+  other programs, and `pi` named Oh My Pi in its early releases. Identity
+  needs more evidence, such as a registered entry point.
+- Recognition is kept apart from `AgentCli`, the launch adapters. A product
+  reaches one only through its explicit `launch` mapping. Launch, install,
+  update, hooks and supervised mode are separate permits, and every product
+  records all five: a launchable product states each one, and a product
+  with no launch adapter has all five off. Permits are declarations checked
+  by tests, not a runtime gate: nothing reads them at runtime. Tests hold
+  the capability matrix and the launch adapter inside them, so turning one
+  off fails those tests but stops nothing by itself, and #1040 must enforce
+  its gates where it acts rather than rely on flipping a permit. A permit
+  never grants anything. Today Claude Code, Codex, OpenCode and Gemini CLI
+  map to the four built-in adapters. Grants and launch eligibility stay
+  with the launch policy.
+- Saved data keeps its keys. `Key` maps each older key space to a product
+  and back: preflight probe groups, which also key host inventory rows and
+  the saved launch arguments `agents.{group}Args` (`claude`, `gemini`), the
+  foreground badge (`claude-code`, `cursor`), screen rule sets and the
+  `AgentCli` ids in workspace files, launch records and the launch policy
+  (`claude-code`, `gemini-cli`). A custom command has no product. Tests in the domain, app,
+  PTY, agents and desktop crates hold each key space to the catalog.
+
 ### Passive agent observation
 
 Agent CLIs started by hand in an ordinary shell are observed, not managed

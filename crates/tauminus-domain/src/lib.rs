@@ -11,6 +11,7 @@ pub mod agent_gate;
 pub mod agent_journal;
 pub mod agent_launch;
 pub mod agent_orchestration;
+pub mod agent_product;
 pub mod agent_release;
 pub mod agent_status;
 pub mod agent_token;

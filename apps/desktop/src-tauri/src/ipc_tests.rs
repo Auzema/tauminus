@@ -717,6 +717,22 @@ fn foreground_ipc_reports_only_activity_and_a_known_badge() {
     }
 }
 
+/// The badge ids the webview reads are the catalog's foreground keys, so
+/// the eight existing marks keep their ids.
+#[test]
+fn foreground_badge_ids_are_the_catalogs_foreground_keys() {
+    use tauminus_app::ports::{Foreground, ForegroundAgent};
+    use tauminus_domain::agent_product::Key;
+
+    for agent in ForegroundAgent::ALL {
+        let view = crate::commands::ForegroundView::from(Foreground::Agent(agent));
+        assert_eq!(
+            serde_json::to_value(view).unwrap(),
+            json!({"running": true, "agent": agent.candidate().key(Key::Foreground)})
+        );
+    }
+}
+
 fn save_password_identity(
     app: &App<tauri::test::MockRuntime>,
     master: &str,

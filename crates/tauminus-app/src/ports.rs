@@ -13,6 +13,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use tauminus_domain::agent_product::AgentProduct;
 use tauminus_domain::agent_status::Evidence;
 use tauminus_domain::command_output::OutputId;
 use tauminus_domain::{
@@ -775,6 +776,37 @@ pub enum ForegroundAgent {
     Omp,
     Pi,
     Cursor,
+}
+
+impl ForegroundAgent {
+    pub const ALL: [Self; 8] = [
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::OpenCode,
+        Self::GeminiCli,
+        Self::Hermes,
+        Self::Omp,
+        Self::Pi,
+        Self::Cursor,
+    ];
+
+    /// The catalog product this badge suggests. The PTY names it from a
+    /// command name or a package entry point, so it is a candidate, not an
+    /// identity: never select a launch adapter, a permit or a grant from it.
+    /// A launch adapter comes only from what Tauminus itself launched.
+    #[must_use]
+    pub const fn candidate(self) -> AgentProduct {
+        match self {
+            Self::ClaudeCode => AgentProduct::ClaudeCode,
+            Self::Codex => AgentProduct::Codex,
+            Self::OpenCode => AgentProduct::OpenCode,
+            Self::GeminiCli => AgentProduct::GeminiCli,
+            Self::Hermes => AgentProduct::HermesAgent,
+            Self::Omp => AgentProduct::OhMyPi,
+            Self::Pi => AgentProduct::Pi,
+            Self::Cursor => AgentProduct::CursorCli,
+        }
+    }
 }
 
 /// Ends a terminal stream from outside its input queue.
@@ -5776,5 +5808,45 @@ mod delivery_tests {
         assert_eq!(pending.load(Ordering::Acquire), 1);
         drop(next.lock().unwrap().take());
         assert_eq!(pending.load(Ordering::Acquire), 0);
+    }
+}
+
+#[cfg(test)]
+mod foreground_agent_tests {
+    use tauminus_domain::agent_product::{AgentProduct, Key};
+
+    use super::ForegroundAgent;
+
+    /// The badge ids the desktop already sends stay what they were, and
+    /// each names one catalog product.
+    #[test]
+    fn each_badge_is_one_product_with_its_saved_foreground_id() {
+        let ids = ForegroundAgent::ALL.map(|agent| agent.candidate().key(Key::Foreground));
+        assert_eq!(
+            ids,
+            [
+                "claude-code",
+                "codex",
+                "opencode",
+                "gemini-cli",
+                "hermes",
+                "omp",
+                "pi",
+                "cursor",
+            ]
+            .map(Some)
+        );
+        let products = AgentProduct::ALL
+            .into_iter()
+            .filter(|product| product.key(Key::Foreground).is_some())
+            .count();
+        assert_eq!(products, ForegroundAgent::ALL.len());
+        for agent in ForegroundAgent::ALL {
+            let id = agent.candidate().key(Key::Foreground).unwrap();
+            assert_eq!(
+                AgentProduct::from_key(Key::Foreground, id),
+                Some(agent.candidate())
+            );
+        }
     }
 }

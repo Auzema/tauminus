@@ -982,3 +982,17 @@ async fn a_link_whose_target_the_record_cannot_hold_leaves_the_cli_uncompared() 
     let claude = dependencies(&checked).remove(2);
     assert_eq!(claude.status, DependencyStatus::Installed);
 }
+
+/// Agent rows keep their saved ids, the catalog's probe groups.
+#[test]
+fn agent_dependency_rows_are_keyed_by_catalog_probe_groups() {
+    use tauminus_domain::agent_product::{AgentProduct, Key};
+    let rows = dependencies(&HostInventory::default());
+    let agents: Vec<_> = rows
+        .iter()
+        .map(|row| row.id)
+        .filter(|id| AgentProduct::from_key(Key::ProbeGroup, id).is_some())
+        .collect();
+    // Every agent CLI the host check probes has its row, under its saved id.
+    assert_eq!(agents, tauminus_domain::agent_release::AGENT_CLIS);
+}
