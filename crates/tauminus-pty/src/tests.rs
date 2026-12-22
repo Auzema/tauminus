@@ -669,6 +669,218 @@ mod unix {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use super::*;
+    use tauminus_app::ports::ForegroundAgent;
+
+    /// Copies a system program's bytes under another name. The copy keeps
+    /// Apple's signature for its old path, and the kernel kills it on launch,
+    /// so it is signed ad hoc. Only the bytes are copied: `codesign` can fail
+    /// on extended attributes that `fs::copy` carries over.
+    async fn copy_as(program: &str, to: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(to, std::fs::read(program).unwrap()).unwrap();
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let signed = tokio::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(to)
+            .output()
+            .await
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+    }
+
+    struct Shell {
+        terminator: Arc<Box<dyn Terminator>>,
+        input: mpsc::Sender<TerminalInput>,
+        events: mpsc::Receiver<TerminalEvent>,
+        output: Vec<u8>,
+    }
+
+    impl Shell {
+        fn start() -> Self {
+            let handle = NativePtyLauncher
+                .launch(&shell("/bin/sh", &["-i"]), TerminalSize::default())
+                .unwrap();
+            Self {
+                terminator: Arc::new(handle.terminator),
+                input: handle.input,
+                events: handle.events,
+                output: Vec::new(),
+            }
+        }
+
+        async fn type_line(&self, line: &str) {
+            let line = format!("{line}\r").into_bytes();
+            self.input.send(TerminalInput::Data(line)).await.unwrap();
+        }
+
+        fn drain(&mut self) {
+            while let Ok(event) = self.events.try_recv() {
+                if let TerminalEvent::Output(chunk) = event {
+                    self.output.extend(chunk);
+                }
+            }
+        }
+
+        /// Waits until the output holds `marker` twice: once echoed with the
+        /// command line, once printed by the command.
+        async fn printed(&mut self, marker: &str) {
+            let seen = tokio::time::timeout(TIMEOUT, async {
+                loop {
+                    self.drain();
+                    if String::from_utf8_lossy(&self.output)
+                        .matches(marker)
+                        .count()
+                        >= 2
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            assert!(
+                seen.is_ok(),
+                "no {marker}: {}",
+                String::from_utf8_lossy(&self.output)
+            );
+        }
+
+        async fn probe(&self) -> Foreground {
+            let probe = Arc::clone(&self.terminator);
+            tokio::task::spawn_blocking(move || probe.foreground())
+                .await
+                .unwrap()
+        }
+
+        /// Waits until the foreground probe reports `want`.
+        async fn shows(&mut self, want: Foreground) {
+            let mut last = Foreground::Idle;
+            let seen = tokio::time::timeout(TIMEOUT, async {
+                loop {
+                    self.drain();
+                    last = self.probe().await;
+                    if last == want {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            assert!(seen.is_ok(), "wanted {want:?}, last saw {last:?}");
+        }
+
+        /// Ctrl+C ends the program and the shell takes the terminal back.
+        async fn interrupt(&mut self) {
+            self.input.send(TerminalInput::Data(vec![3])).await.unwrap();
+            self.shows(Foreground::Idle).await;
+        }
+    }
+
+    impl Drop for Shell {
+        fn drop(&mut self) {
+            self.terminator.kill();
+        }
+    }
+
+    fn quoted(path: &Path) -> String {
+        format!("'{}'", path.display())
+    }
+
+    /// A command typed in an interactive shell gets its own foreground group,
+    /// and its executable's name alone marks an agent.
+    #[tokio::test]
+    async fn a_typed_agent_is_identified_from_its_own_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("codex");
+        copy_as("/bin/sleep", &codex).await;
+        let mut shell = Shell::start();
+        shell.shows(Foreground::Idle).await;
+        shell.type_line(&format!("{} 30", quoted(&codex))).await;
+        shell.shows(Foreground::Agent(ForegroundAgent::Codex)).await;
+        shell.interrupt().await;
+    }
+
+    /// Once a lookalike program has certainly started, it only shows that
+    /// something runs.
+    #[tokio::test]
+    async fn a_lookalike_name_is_only_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("codex-notes");
+        copy_as("/bin/sleep", &notes).await;
+        let mut shell = Shell::start();
+        shell.shows(Foreground::Idle).await;
+        // The marker prints before the shell starts the program; the pause
+        // covers the shell's fork and exec.
+        shell
+            .type_line(&format!("echo lookalike-ready; {} 30", quoted(&notes)))
+            .await;
+        shell.printed("lookalike-ready").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for _ in 0..5 {
+            assert_eq!(shell.probe().await, Foreground::Running);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shell.interrupt().await;
+    }
+
+    /// An interpreter named like Node with an agent script under `bin` is read
+    /// through the kernel's real argument buffer.
+    #[tokio::test]
+    async fn an_interpreter_running_an_installed_agent_script_is_identified() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = dir.path().join("node");
+        copy_as("/bin/bash", &node).await;
+        let bin: PathBuf = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let script = bin.join("codex");
+        // The trailing command keeps bash from replacing itself with sleep.
+        std::fs::write(&script, "sleep 30\n:\n").unwrap();
+        let mut shell = Shell::start();
+        shell.shows(Foreground::Idle).await;
+        shell
+            .type_line(&format!("{} {}", quoted(&node), quoted(&script)))
+            .await;
+        shell.shows(Foreground::Agent(ForegroundAgent::Codex)).await;
+        shell.interrupt().await;
+    }
+
+    /// With an empty `argv[0]`, the interpreter runs its first argument, here
+    /// commands from the terminal, and the agent script after it is only an
+    /// operand. Counting from the wrong argument would take it for the script.
+    #[tokio::test]
+    async fn an_empty_first_argument_does_not_shift_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = dir.path().join("node");
+        copy_as("/bin/bash", &node).await;
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let script = bin.join("codex");
+        std::fs::write(&script, "sleep 30\n:\n").unwrap();
+        let mut shell = Shell::start();
+        shell.shows(Foreground::Idle).await;
+        shell
+            .type_line(&format!(
+                "echo empty-ready; (exec -a '' {} /dev/stdin {})",
+                quoted(&node),
+                quoted(&script)
+            ))
+            .await;
+        shell.printed("empty-ready").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for _ in 0..5 {
+            assert_eq!(shell.probe().await, Foreground::Running);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        shell.interrupt().await;
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;

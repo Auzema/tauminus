@@ -289,7 +289,15 @@ impl Terminator for PtyTerminator {
                 .process_group_leader();
             foreground::in_front(leader, self.shell_pid)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            let (leader, tty) = {
+                let master = self.master.lock().unwrap_or_else(PoisonError::into_inner);
+                (master.process_group_leader(), master.tty_name())
+            };
+            foreground::macos::in_front(leader, self.shell_pid, tty.as_deref())
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             Foreground::Idle
         }
