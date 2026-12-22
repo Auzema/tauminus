@@ -73,6 +73,11 @@ export function wrapEffect(on: boolean): StateEffect<unknown> {
   return wrapping.reconfigure(on ? EditorView.lineWrapping : []);
 }
 
+/** Whether a document soft wraps its long lines now. */
+export function wrapsLines(state: EditorState): boolean {
+  return wrapping.get(state) === EditorView.lineWrapping;
+}
+
 /** Holds the content's accessible name, which Save as changes. */
 const label = new Compartment();
 
@@ -145,7 +150,7 @@ interface DocumentSetup {
   readonly wrap?: boolean;
   /** Ctrl+S (Cmd+S on macOS), only while the editor has focus. */
   readonly save: () => void;
-  /** Alt+Z, as VS Code has it: soft wrap on or off for every open document. */
+  /** Alt+Z, as VS Code has it: soft wrap on or off for every open document, from this one's. */
   readonly toggleWrap?: () => void;
 }
 

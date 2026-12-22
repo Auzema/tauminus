@@ -71,7 +71,14 @@ export const editorTheme = EditorView.theme({
     fontSize: "var(--tm-fs-md)",
   },
   "&.cm-focused": { outline: "none" },
-  ".cm-scroller": { fontFamily: "var(--tm-font-mono)", lineHeight: "1.6" },
+  // Ligatures off, as in the preview beside it: CodeMirror's text is not in
+  // `pre` or `code`, so the app's rule for those does not reach it.
+  ".cm-scroller": {
+    fontFamily: "var(--tm-font-mono)",
+    lineHeight: "1.6",
+    fontFeatureSettings: "normal",
+    fontVariantLigatures: "none",
+  },
   ".cm-content": { caretColor: "var(--tm-text)", padding: "var(--tm-space-2) 0" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--tm-text)" },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":

@@ -268,10 +268,14 @@ tools, Add host, the editor):
   tooltips on the right (Source/Split/Preview segmented, Word wrap, Reveal,
   Send path to agent, Close). Save is filled only while dirty; the save state
   is text, not a pill.
-- Markdown preview: a centred column of at most 820 px; h1 and h2 ruled;
+- Markdown preview: JetBrains Mono at the source's size (`--tm-fs-md`) and
+  line height (1.6), ligatures off, in a centred column of 88 body
+  characters; a short heading scale carried by weight, h1 and h2 ruled;
   tables bordered with a `--tm-fill` header row and their own horizontal
   scroll; code blocks on `--tm-fill` with a border, radius and horizontal
-  scroll; inline code as a chip. Both editor panes use thin scrollbars.
+  scroll; inline code as a tinted chip in the body face and size. In split
+  view the source soft wraps unless Alt+Z turned wrap off since the setting
+  last changed. Both editor panes use thin scrollbars.
 - Menus: an unavailable row is dim (label and note in `--tm-dim`, icon
   faded). A menu opened from a button at the right of a bar hangs from the
   button's right edge (`Menu align="end"`).

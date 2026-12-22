@@ -5,14 +5,16 @@
 // preview's source line marks and the split view's scroll sync.
 
 import "@/app/styles.css";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
+
+import { SessionCommandError } from "@/ipc/sessions.ts";
 
 import { EditorStore } from "./editor-store.ts";
 import { renderMarkdown } from "./markdown-preview.ts";
 import { type SourceScroll, linkScroll, topForLine, normalize, measure } from "./scroll-sync.ts";
-import { Mounted, disposeShells, fixture, textbox, viewOf } from "./test-support.tsx";
+import { Mounted, disposeShells, fixture, mod, textbox, toEnd, viewOf } from "./test-support.tsx";
 
 afterEach(() => {
   disposeShells();
@@ -116,6 +118,145 @@ it("Alt+Z holds until the setting changes, which then wins", () => {
   setting.wrap = true;
   for (const changed of watchers) changed();
   expect(store.getSnapshot().wrap).toBe(true);
+});
+
+it("soft wraps the source beside a preview until Alt+Z turns it off", async () => {
+  const f = await fixture();
+  await f.files.write("p", "note.md", "# Report\n\n" + "word ".repeat(60) + "\n");
+  await render(<Mounted f={f} />);
+  f.store.open(f.request("note.md"));
+  const editor = page.getByRole("region", { name: "Editor: note.md" });
+  const view = await viewOf("note.md");
+  const wrap = editor.getByRole("button", { name: "Word wrap" });
+  const wrapping = () => view.contentDOM.classList.contains("cm-lineWrapping");
+  // The setting is off, yet split view wraps the half-width source.
+  expect(f.store.getSnapshot().wrap).toBe(false);
+  await expect.poll(wrapping).toBe(true);
+  await expect.element(wrap).toHaveAttribute("aria-pressed", "true");
+
+  // Source alone follows the setting again.
+  await editor.getByRole("button", { name: "Source" }).click();
+  await expect.poll(wrapping).toBe(false);
+  await expect.element(wrap).toHaveAttribute("aria-pressed", "false");
+  await editor.getByRole("button", { name: "Split" }).click();
+  await expect.poll(wrapping).toBe(true);
+
+  // Alt+Z flips what the document shows, and split view keeps that choice.
+  view.focus();
+  await userEvent.keyboard("{Alt>}z{/Alt}");
+  await expect.poll(wrapping).toBe(false);
+  await expect.element(wrap).toHaveAttribute("aria-pressed", "false");
+  await editor.getByRole("button", { name: "Source" }).click();
+  await editor.getByRole("button", { name: "Split" }).click();
+  await expect.poll(wrapping).toBe(false);
+  await wrap.click();
+  await expect.poll(wrapping).toBe(true);
+  expect(f.store.getSnapshot()).toMatchObject({ wrap: true, wrapChosen: true });
+});
+
+it("sets the preview in the source's mono face, size and line height, in a column of 88 characters", async () => {
+  const f = await fixture();
+  await f.files.write("p", "note.md", "# Report\n\nBody with `code` in it.\n\n```\nblock\n```\n");
+  await render(<Mounted f={f} />);
+  f.store.open(f.request("note.md"));
+  const view = await viewOf("note.md");
+  const preview = page.getByLabelText("Markdown preview");
+  await expect.element(preview.getByRole("heading", { name: "Report" })).toBeVisible();
+  const article = preview.element();
+  const styleOf = (selector: string) => {
+    const element = article.querySelector(selector);
+    if (!element) throw new Error(`No ${selector} in the preview`);
+    return getComputedStyle(element);
+  };
+  const body = getComputedStyle(article);
+  const source = getComputedStyle(view.scrollDOM);
+  expect(body.fontFamily).toContain("JetBrains Mono");
+  expect(body.fontFamily).toBe(source.fontFamily);
+  expect(body.fontSize).toBe(getComputedStyle(view.dom).fontSize);
+  expect(body.lineHeight).toBe(source.lineHeight);
+  expect(body.fontVariantLigatures).toBe("none");
+  // Ligatures off in both columns, so "->" and "!=" read the same on each side.
+  expect(source.fontVariantLigatures).toBe(body.fontVariantLigatures);
+  expect(source.fontFeatureSettings).toBe(body.fontFeatureSettings);
+
+  const paragraph = styleOf("p");
+  const heading = styleOf("h1");
+  const size = Number.parseFloat(body.fontSize);
+  expect(paragraph.maxWidth).toBe(`${size * 0.6 * 88}px`);
+  // A larger heading keeps the same column.
+  expect(heading.maxWidth).toBe(paragraph.maxWidth);
+  expect(Number.parseFloat(heading.fontSize)).toBeGreaterThan(size);
+
+  // Code is marked by a tint, not a face or size of its own.
+  const inline = styleOf("p code");
+  expect(inline.fontSize).toBe(body.fontSize);
+  expect(inline.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(styleOf("pre code").fontSize).toBe(body.fontSize);
+});
+
+it("Save as from a failed save to a .md name shows the preview, which follows typing, beside wrapped source", async () => {
+  const f = await fixture();
+  await render(<Mounted f={f} />);
+  vi.mocked(f.client.write).mockRejectedValueOnce(
+    new SessionCommandError({ code: "not_allowed", message: "Permission denied (os error 13)" }),
+  );
+  f.store.open(f.request("notes.txt"));
+  await toEnd("notes.txt");
+  await userEvent.keyboard(` ${"word ".repeat(60)}\n\n# Heading`);
+  await userEvent.keyboard(`{${mod()}>}s{/${mod()}}`);
+  const editor = page.getByRole("region", { name: "Editor: notes.txt" });
+  await expect.element(editor.getByRole("alert")).toBeVisible();
+  expect(editor.getByLabelText("Markdown preview").elements()).toHaveLength(0);
+
+  await editor.getByRole("alert").getByRole("button", { name: "Save as…" }).click();
+  const name = editor.getByRole("textbox", { name: "Save as name" });
+  await name.fill("notes.md");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => f.text("notes.md")).toContain("# Heading");
+  const moved = page.getByRole("region", { name: "Editor: notes.md" });
+  const preview = moved.getByLabelText("Markdown preview");
+  await expect.element(preview.getByRole("heading", { name: "Heading" })).toBeVisible();
+  await expect
+    .element(moved.getByRole("button", { name: "Split" }))
+    .toHaveAttribute("aria-pressed", "true");
+  const view = await viewOf("notes.md");
+  await expect.poll(() => view.contentDOM.classList.contains("cm-lineWrapping")).toBe(true);
+  await expect
+    .element(moved.getByRole("button", { name: "Word wrap" }))
+    .toHaveAttribute("aria-pressed", "true");
+
+  // The preview renders what is typed after the move.
+  await toEnd("notes.md");
+  await userEvent.keyboard("\n\n## Added");
+  await expect.element(preview.getByRole("heading", { name: "Added" })).toBeVisible();
+});
+
+it("Save as to a .md name keeps the text's focus and the line at its top", async () => {
+  const f = await fixture();
+  const lines = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join("\n");
+  await f.files.write("p", "long.txt", `${lines}\n`);
+  await render(<Mounted f={f} />);
+  f.store.open(f.request("long.txt"));
+  const before = await viewOf("long.txt");
+  // The pointer rests on the text, so the preview it splits off does not take the lead.
+  await userEvent.hover(textbox("long.txt"), { position: { x: 4, y: 4 } });
+  before.focus();
+  before.dispatch({ selection: { anchor: before.state.doc.line(150).from } });
+  before.scrollDOM.scrollTop = before.lineBlockAt(before.state.doc.line(120).from).top;
+  await frame();
+  const topLine = (view: typeof before) =>
+    view.state.doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from).number;
+  expect(topLine(before)).toBe(120);
+
+  expect(await f.store.saveAs("p", "long.md")).toBeUndefined();
+  await expect
+    .element(page.getByLabelText("Markdown preview").getByText("line 1", { exact: false }))
+    .toBeInTheDocument();
+  const after = await viewOf("long.md");
+  expect(after).not.toBe(before);
+  await expect.poll(() => after.hasFocus).toBe(true);
+  await expect.poll(() => topLine(after)).toBe(120);
+  expect(after.state.selection.main.head).toBe(after.state.doc.line(150).from);
 });
 
 it("marks each preview block with the source line it starts on, and draws no link target", () => {

@@ -393,18 +393,25 @@
   scrollbar-color: var(--tm-scroll-hover) transparent;
 }
 
-/* The preview reads like GitHub's: a centred column, a heading scale, ruled
-   tables and filled code blocks, all from the app's tokens. */
+/* The preview reads like the source beside it: JetBrains Mono at the editor's
+   size and line height, in a centred column about 88 characters wide. In one
+   face, structure comes from weight, a short heading scale, rules and tinted
+   fills rather than a change of font. Ligatures stay off, as in code blocks. */
 .tm-editor-preview {
+  /* JetBrains Mono advances 0.6 em, so this is 88 body characters for every
+     child, headings included, where 88ch would grow with each heading's size. */
+  --tm-md-measure: calc(var(--tm-fs-md) * 0.6 * 88);
   position: relative;
   min-width: 0;
   overflow: auto;
   padding: var(--tm-space-4) var(--tm-space-6) 40vh;
   border-inline-start: 1px solid var(--tm-line);
   background: var(--tm-pane);
-  font-family: var(--tm-font-ui);
-  font-size: var(--tm-fs-lg);
-  line-height: 1.65;
+  font-family: var(--tm-font-mono);
+  font-size: var(--tm-fs-md);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  line-height: 1.6;
   color: var(--tm-text);
   overflow-wrap: break-word;
 }
@@ -416,7 +423,7 @@
   box-shadow: inset 0 0 0 1px var(--tm-line-strong);
 }
 .tm-editor-preview > * {
-  max-width: 820px;
+  max-width: var(--tm-md-measure);
   margin-inline: auto;
 }
 .tm-editor-preview > :first-child {
@@ -428,7 +435,7 @@
 .tm-editor-preview blockquote,
 .tm-editor-preview pre,
 .tm-editor-preview .tm-md-table {
-  margin-block: 0 14px;
+  margin-block: 0 1em;
 }
 .tm-editor-preview h1,
 .tm-editor-preview h2,
@@ -436,35 +443,39 @@
 .tm-editor-preview h4,
 .tm-editor-preview h5,
 .tm-editor-preview h6 {
-  margin-block: 24px 12px;
+  margin-block: 1.6em 0.6em;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.35;
   color: var(--tm-text);
 }
+/* Mono runs wide, so the steps are short: 18, 16, 14 and 13 px at the default
+   size. Weight carries the rest. */
 .tm-editor-preview h1 {
-  padding-bottom: 6px;
+  padding-bottom: 0.3em;
   border-bottom: 1px solid var(--tm-line);
-  font-size: 1.85em;
+  font-size: 1.385em;
+  font-weight: 700;
 }
 .tm-editor-preview h2 {
-  padding-bottom: 5px;
+  padding-bottom: 0.3em;
   border-bottom: 1px solid var(--tm-line);
-  font-size: 1.45em;
+  font-size: 1.23em;
+  font-weight: 700;
 }
 .tm-editor-preview h3 {
-  font-size: 1.2em;
+  font-size: 1.077em;
 }
 .tm-editor-preview h4 {
   font-size: 1em;
 }
 .tm-editor-preview h5,
 .tm-editor-preview h6 {
-  font-size: 0.9em;
+  font-size: 1em;
   color: var(--tm-muted);
 }
 .tm-editor-preview ul,
 .tm-editor-preview ol {
-  padding-inline-start: 1.6em;
+  padding-inline-start: 3ch;
   list-style: disc;
 }
 .tm-editor-preview ol {
@@ -476,7 +487,7 @@
 .tm-editor-preview li + li,
 .tm-editor-preview li > ul,
 .tm-editor-preview li > ol {
-  margin-top: 3px;
+  margin-top: 0.2em;
 }
 .tm-editor-preview li > p {
   margin: 0;
@@ -486,16 +497,16 @@
 }
 .tm-editor-preview .tm-md-task {
   list-style: none;
-  margin-inline-start: -1.3em;
+  margin-inline-start: -2.5ch;
 }
 .tm-editor-preview .tm-md-task > input {
-  margin: 0 6px 0 0;
+  margin: 0 1ch 0 0;
   vertical-align: -1px;
   accent-color: var(--tm-accent);
 }
 .tm-editor-preview blockquote {
-  padding: 2px 0 2px 14px;
-  border-inline-start: 3px solid var(--tm-line-strong);
+  padding: 0.1em 0 0.1em 2ch;
+  border-inline-start: 2px solid var(--tm-line-strong);
   color: var(--tm-muted);
 }
 .tm-editor-preview blockquote > :last-child {
@@ -505,24 +516,29 @@
   color: var(--tm-accent);
   text-decoration: underline;
   text-decoration-color: var(--tm-accent-soft);
-  text-underline-offset: 2px;
+  text-underline-offset: 3px;
+}
+.tm-editor-preview .tm-md-link:hover {
+  text-decoration-color: currentColor;
 }
 .tm-editor-preview hr {
   height: 1px;
-  margin-block: 24px;
+  margin-block: 1.6em;
   border: 0;
   background: var(--tm-line);
 }
+/* Code is already in the body's face, so a tint marks it instead. It keeps the
+   body size, so an 80-column block fits the column without scrolling. */
 .tm-editor-preview code {
-  padding: 1px 5px;
+  padding: 0.1em 0.4ch;
   border-radius: var(--tm-radius-xs);
   background: var(--tm-fill);
   font-family: var(--tm-font-mono);
-  font-size: 0.86em;
+  font-size: 1em;
 }
 .tm-editor-preview pre {
   overflow: auto;
-  padding: 12px 14px;
+  padding: 0.75em 2ch;
   border: 1px solid var(--tm-line);
   border-radius: var(--tm-radius);
   background: var(--tm-fill);
@@ -532,7 +548,7 @@
   padding: 0;
   border-radius: 0;
   background: none;
-  font-size: var(--tm-fs-sm);
+  font-size: 1em;
   white-space: pre;
 }
 /* A wide table scrolls in its box; cells never break inside a word. */
@@ -542,12 +558,11 @@
 .tm-editor-preview table {
   border-collapse: collapse;
   border-spacing: 0;
-  font-size: var(--tm-fs-sm);
   line-height: 1.5;
 }
 .tm-editor-preview th,
 .tm-editor-preview td {
-  padding: 6px 12px;
+  padding: 0.35em 1.5ch;
   border: 1px solid var(--tm-line);
   text-align: start;
   vertical-align: top;
@@ -564,7 +579,7 @@
   background: var(--tm-hover);
 }
 .tm-editor-preview strong {
-  font-weight: 600;
+  font-weight: 700;
 }
 .tm-editor-image {
   align-items: center;

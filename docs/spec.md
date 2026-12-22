@@ -1015,7 +1015,10 @@ runtime reports):
   leads.
 - Long lines do not soft wrap by default (`files.wrap`, default off). Alt+Z
   or the Word wrap button toggles wrapping for every open document until the
-  setting changes.
+  setting changes. That choice is held in memory only, so a restart also
+  ends it.
+- Split view soft wraps the source even with `files.wrap` off, unless Alt+Z
+  or the Word wrap button turned wrap off since the setting last changed.
 - The header shows the save state as quiet text ("Saved HH:MM", "Unsaved"
   with a dot, "Not saved", "Read-only"). Save is a filled button only while
   there are unsaved changes.
