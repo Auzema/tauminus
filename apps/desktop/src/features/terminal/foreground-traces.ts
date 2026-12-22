@@ -18,11 +18,15 @@ import type { ForegroundView } from "@/ipc/sessions.ts";
  * through a transient read failure or a disconnect). Checkpoints sit between events,
  * never on one, so a schedule within the contract's bounds meets them: a
  * start that appears within 2 s of a submit or an attach shows within 3 s,
- * and a mark goes within 3 s of a verified exit. Two are tighter, so a
- * scenario shows what it tests before its reset or replacement (1450 ms in
- * "late read after reset", 790 ms in "out-of-order read"): they assume the
- * epic's probes at 150, 550, 1300 and 2000 ms and its two-sample rule, and
- * a change to that rule updates them with its reason (ADR 0051, Limits).
+ * and a mark goes within 3 s of a verified exit.
+ *
+ * The two late-read scenarios slow the read that would confirm the agent
+ * under the epic's schedule (probes 150, 550, 1300 and 2000 ms after a
+ * submit; a confirming read about 350 ms after the first sample), and the
+ * legacy read 800 ms after a submit. That read is still in flight at the
+ * reset or replacement, and a checkpoint just after it resolves expects no
+ * mark, so an observer that applies its stale result fails. A change to
+ * that schedule moves the slow windows with its reason (ADR 0051, Limits).
  */
 export interface ForegroundScenario {
   readonly name: string;
@@ -113,7 +117,7 @@ export const FOREGROUND_SCENARIOS: readonly ForegroundScenario[] = [
     ],
     expected: [
       { at: 3000, agent: "claude-code" },
-      { at: 4300, agent: "claude-code" },
+      { at: 4300, agent: "claude-code", stale: true },
       { at: 9000, agent: "claude-code", stale: false },
     ],
   },
@@ -129,11 +133,12 @@ export const FOREGROUND_SCENARIOS: readonly ForegroundScenario[] = [
       { at: 100, kind: "submit" },
       { at: 1500, kind: "exit" },
     ],
-    slowReads: [{ from: 850, to: 950, ms: 1000 }],
+    // The confirming read at about 1000 ms, and the legacy read at 900 ms,
+    // resolve at about 2000 and 1900 ms: after the exit.
+    slowReads: [{ from: 850, to: 1050, ms: 1000 }],
     expected: [
-      { at: 1450, agent: "codex" },
       { at: 1550, agent: null },
-      { at: 2000, agent: null },
+      { at: 2050, agent: null },
       { at: 6000, agent: null },
     ],
   },
@@ -196,8 +201,8 @@ export const FOREGROUND_SCENARIOS: readonly ForegroundScenario[] = [
     world: [
       { session: 1, from: 0, to: 200, read: IDLE },
       { session: 1, from: 200, read: CLAUDE },
-      { session: 2, from: 0, to: 1300, read: IDLE },
-      { session: 2, from: 1300, read: CODEX },
+      { session: 2, from: 0, to: 2800, read: IDLE },
+      { session: 2, from: 2800, read: CODEX },
     ],
     events: [
       { at: 0, kind: "attach", session: 1 },
@@ -205,12 +210,16 @@ export const FOREGROUND_SCENARIOS: readonly ForegroundScenario[] = [
       { at: 1000, kind: "replace", session: 2 },
       { at: 1200, kind: "submit" },
     ],
-    slowReads: [{ from: 800, to: 1000, ms: 1600 }],
+    // The confirming read at about 600 ms, the probe at 650 ms and the
+    // legacy read at 900 ms resolve at 2200, 2250 and 2500 ms: after the
+    // replacement, while the new shell is still idle (checkpoints 2300 and
+    // 2600).
+    slowReads: [{ from: 550, to: 950, ms: 1600 }],
     expected: [
-      { at: 790, agent: "claude-code" },
       { at: 1100, agent: null },
-      { at: 2700, agent: "codex" },
-      { at: 4300, agent: "codex" },
+      { at: 2300, agent: null },
+      { at: 2600, agent: null },
+      { at: 6000, agent: "codex" },
     ],
   },
 ];

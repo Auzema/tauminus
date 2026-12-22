@@ -142,8 +142,8 @@ function shownAt(timeline: readonly Transition[], at: number): string | null {
 }
 
 /**
- * What the legacy watch shows for each scenario on main bb01295, the #1044
- * baseline: every change of its mark, and the checkpoints of the observer
+ * What the legacy watch shows for each scenario, recorded on main bb01295
+ * for #1044 and again for #1087 after the late-read scenarios moved: every change of its mark, and the checkpoints of the observer
  * trace it misses. The misses are the failures #1046 and #1047 fix: an idle
  * first read stops detection (slow start, run replacement), one failed read
  * drops the mark and stops reading (read failure), a read that resolves
@@ -164,7 +164,7 @@ const LEGACY_BASELINE: Record<string, { timeline: Transition[]; misses: number[]
       [1900, "codex"],
       [4900, null],
     ],
-    misses: [1450, 2000],
+    misses: [2050],
   },
   attach: { timeline: [], misses: [3000, 9000] },
   "run replacement": {
@@ -186,7 +186,7 @@ const LEGACY_BASELINE: Record<string, { timeline: Transition[]; misses: number[]
       [2500, "claude-code"],
       [2810, "codex"],
     ],
-    misses: [790, 2700],
+    misses: [2600],
   },
 };
 

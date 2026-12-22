@@ -288,15 +288,18 @@ with no new evidence, is missed until the next interaction in that pane.
 The scripts in `foreground-traces.ts` allow for this: each start appears
 within 2 s of its evidence and must show within 3 s.
 
-A few checkpoints are tighter than that bound, so that a scenario also
-shows what it tests before its reset or replacement: Codex at 1450 ms in
-"late read after reset" and Claude Code at 790 ms in "out-of-order read".
-They assume the epic's proposed schedule (probes at 150, 550, 1300 and
-2000 ms) and its two-sample rule (two reads of one identity at least
-300 ms apart). The epic lets #1046 revise that rule on evidence, including
-the interactive evidence it asks for and what an attach may use; a change
-that does so updates the affected checkpoints in the same pull request,
-with the reason.
+Two scenarios test a late read: "late read after reset" and "out-of-order
+read". Each slows the read that would confirm the agent under the epic's
+proposed schedule (probes at 150, 550, 1300 and 2000 ms, and its two-sample
+rule: two reads of one identity at least 300 ms apart), plus the legacy read
+800 ms after a submit. That read is still in flight at the reset or the
+replacement, and a checkpoint just after it resolves expects no mark
+(2050 ms; 2300 and 2600 ms), so an observer that applies a stale result
+fails. `foreground-traces.test.ts` replays both on that schedule, with and
+without dropping stale reads. The epic lets #1046 revise the schedule or the
+rule on evidence, including the interactive evidence it asks for and what an
+attach may use; a change that does so moves the slow windows and those
+checkpoints in the same pull request, with the reason.
 
 ## Consequences
 
