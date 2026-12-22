@@ -2,13 +2,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Explicit host dependency checks and update reviews (spec 22.3).
+//!
+//! An agent CLI's row keeps three things apart: what the host has (the probe, and the
+//! install source the facts read resolved for it, until host inventory resolves sources
+//! itself), which release read can judge that copy (`agent_release`), and install
+//! support, which agent CLIs never get: their rows carry no action.
 
 use super::*;
 use crate::inventory::{MAX_OUTPUT, RuntimeState};
 use crate::ports::ExecRequest;
 use crate::state::StateError;
-use tauminus_domain::agent_release;
-use tauminus_domain::preflight::{LatestRelease, TmuxPackage};
+use tauminus_domain::agent_product::{AgentProduct, Fact, InstallSource, Key};
+use tauminus_domain::agent_release::{
+    self, Advice, ChannelRead, CliPackage, Installation, InstalledVersion, Provenance,
+};
+use tauminus_domain::preflight::{LatestRelease, ProbeResult, TmuxPackage};
+
+/// One registry answer of a dependency check: the product, the package asked for, and
+/// the answer or why there is none.
+type Answer = (AgentProduct, CliPackage, Result<String, String>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Update {
@@ -53,100 +65,176 @@ pub struct HostDependency {
     pub action: Option<DependencyAction>,
 }
 
+/// The runtime rows, then one row per agent CLI the host check probes, in catalog order.
 pub fn dependencies(inventory: &HostInventory) -> Vec<HostDependency> {
-    ["tmux", "herdr", "claude", "codex", "opencode", "gemini"]
-        .map(|id| dependency(inventory, id))
-        .into()
+    let runtimes = ["tmux", "herdr"].map(|id| dependency(inventory, id));
+    let agents = agent_release::probed_clis()
+        .map(|(product, cli)| agent_dependency(inventory, product, cli));
+    runtimes.into_iter().chain(agents).collect()
+}
+
+/// What a probe says of the program it looks for, `found` or not.
+fn probe_status(probe: Option<&ProbeResult>, found: bool) -> DependencyStatus {
+    use DependencyStatus as S;
+    match probe.map(|p| p.status) {
+        None => S::NotChecked,
+        Some(CheckStatus::Failed) => S::CheckFailed,
+        Some(CheckStatus::Unsupported) => S::Unsupported,
+        Some(CheckStatus::NotFound | CheckStatus::Found) if !found => S::NotInstalled,
+        Some(CheckStatus::NotFound | CheckStatus::Found) => S::Installed,
+    }
+}
+
+/// The probe's reason, except a clean negative probe's, which says what the state
+/// already says.
+fn probe_reason(probe: Option<&ProbeResult>, status: DependencyStatus) -> Option<String> {
+    let reason = probe.and_then(|p| p.reason.clone());
+    let clean = status == DependencyStatus::NotInstalled
+        && reason.as_deref() == Some(crate::preflight::Reason::NotInstalled.message());
+    reason.filter(|_| !clean)
 }
 
 fn dependency(inventory: &HostInventory, id: &'static str) -> HostDependency {
     use DependencyStatus as S;
-    let runtime = matches!(id, "tmux" | "herdr");
     let name = if id == "herdr" { "herdr-core" } else { id };
-    let probe = inventory.probe(if runtime { "runtimes" } else { id });
+    let probe = inventory.probe("runtimes");
     let binary = probe.and_then(|p| p.data.iter().find(|d| d.name == name));
     let version = binary.and_then(|d| d.version.clone());
-    let status = match probe.map(|p| p.status) {
-        None => S::NotChecked,
-        Some(CheckStatus::Failed) => S::CheckFailed,
-        Some(CheckStatus::Unsupported) => S::Unsupported,
-        Some(CheckStatus::NotFound | CheckStatus::Found) if binary.is_none() => S::NotInstalled,
-        Some(CheckStatus::NotFound | CheckStatus::Found) => S::Installed,
-    };
+    let status = probe_status(probe, binary.is_some());
     let mut row = HostDependency {
-        id, status, version, available_version: None, permission: None,
-        source: binary.map(|d| d.path.clone()), reason: probe.and_then(|p| p.reason.clone()),
-        checked_ms: probe.map(|p| p.checked_ms), compatibility: None, action: None,
-        instructions: Some(match id {
-            "tmux" => MANUAL_GENERIC, "herdr" => MANUAL_HERDR,
-            "claude" => "Check the Claude Code installation method on this host. Follow the matching update instructions at https://code.claude.com/docs/en/setup.",
-            "codex" => "Check how Codex CLI was installed on this host. Follow the matching instructions at https://developers.openai.com/codex/cli/.",
-            "opencode" => "Check the OpenCode installation method on this host, then follow its instructions at https://opencode.ai/docs/.",
-            _ => "Use the Gemini CLI instructions for the installation method on this host at https://geminicli.com/docs/get-started/installation/.",
-        }.to_owned()),
-    };
-    // A clean negative probe's own reason says what the state already says.
-    if status == S::NotInstalled
-        && row.reason.as_deref() == Some(crate::preflight::Reason::NotInstalled.message())
-    {
-        row.reason = None;
-    }
-    if id != "tmux" {
-        if id == "herdr" {
-            row.compatibility =
-                Some("Requires Herdr core protocol generation 1, version 0.1.22 or later.".into());
-            if binary.is_some() && !matches!(status, S::CheckFailed) {
-                row.status = S::Unsupported;
-                row.reason = Some(Refusal::HerdrUnsupported.message().into());
+        id,
+        status,
+        version,
+        available_version: None,
+        permission: None,
+        source: binary.map(|d| d.path.clone()),
+        reason: probe_reason(probe, status),
+        checked_ms: probe.map(|p| p.checked_ms),
+        compatibility: None,
+        action: None,
+        instructions: Some(
+            if id == "herdr" {
+                MANUAL_HERDR
+            } else {
+                MANUAL_GENERIC
             }
-        } else if let Some((_, manager)) = inventory
-            .agent_sources
-            .get(id)
-            .filter(|(path, _)| binary.is_some_and(|d| d.path == *path))
-        {
-            row.source = Some(manager.clone());
-            row.instructions = Some(format!(
-                "Use the {} that provides {} on this host. {}",
-                manager,
-                name,
-                row.instructions.as_deref().unwrap_or("")
-            ));
-        }
-        // A CLI whose package was not identified keeps only its path as the source.
-        // Only a read from the check that found this copy applies: a copy found since, by a
-        // connect check, has not been compared with any release yet.
-        if row.status == S::Installed
-            && let Some(latest) = inventory.agent_latest.get(id)
-            && probe.is_some_and(|p| p.checked_ms == latest.checked_ms)
-        {
-            newest_release(&mut row, latest);
+            .to_owned(),
+        ),
+    };
+    if id == "herdr" {
+        row.compatibility =
+            Some("Requires Herdr core protocol generation 1, version 0.1.22 or later.".into());
+        if binary.is_some() && !matches!(status, S::CheckFailed) {
+            row.status = S::Unsupported;
+            row.reason = Some(Refusal::HerdrUnsupported.message().into());
         }
         return row;
     }
     tmux_dependency(inventory, row)
 }
 
-/// What each CLI keeps of the registry's answer: a copy on its own channel (Nix store,
-/// Homebrew formula) keeps nothing, and its earlier read is dropped. So does a copy the
-/// facts read did not resolve to its file (a space in its path, for one): its layout is
-/// unknown, and it may be such a copy. With no facts read at all (Windows) every CLI
-/// follows npm.
+/// Where to read how `product` updates. A product without its own line gets a generic
+/// one that names it.
+fn agent_instructions(product: AgentProduct) -> String {
+    match product {
+        AgentProduct::ClaudeCode => "Check the Claude Code installation method on this host. Follow the matching update instructions at https://code.claude.com/docs/en/setup.".to_owned(),
+        AgentProduct::Codex => "Check how Codex CLI was installed on this host. Follow the matching instructions at https://developers.openai.com/codex/cli/.".to_owned(),
+        AgentProduct::OpenCode => "Check the OpenCode installation method on this host, then follow its instructions at https://opencode.ai/docs/.".to_owned(),
+        AgentProduct::GeminiCli => "Use the Gemini CLI instructions for the installation method on this host at https://geminicli.com/docs/get-started/installation/.".to_owned(),
+        other => format!(
+            "Check how {} was installed on this host and update it through that method.",
+            other.name()
+        ),
+    }
+}
+
+/// An agent CLI's row, under its probe group `cli`: what the probe found, the package
+/// layout the facts read named for it, and what its verified release channel says.
+/// Never an action: Tauminus installs and updates no agent CLI.
+fn agent_dependency(
+    inventory: &HostInventory,
+    product: AgentProduct,
+    cli: &'static str,
+) -> HostDependency {
+    let probe = inventory.probe(cli);
+    let binary = probe.and_then(|p| p.data.iter().find(|d| d.name == cli));
+    let status = probe_status(probe, binary.is_some());
+    let mut row = HostDependency {
+        id: cli,
+        status,
+        version: binary.and_then(|d| d.version.clone()),
+        available_version: None,
+        // A CLI whose package was not identified keeps only its path as the source.
+        source: binary.map(|d| d.path.clone()),
+        permission: None,
+        compatibility: None,
+        reason: probe_reason(probe, status),
+        instructions: Some(agent_instructions(product)),
+        checked_ms: probe.map(|p| p.checked_ms),
+        action: None,
+    };
+    if let Some((_, manager)) = inventory
+        .agent_sources
+        .get(cli)
+        .filter(|(path, _)| binary.is_some_and(|d| d.path == *path))
+    {
+        row.source = Some(manager.clone());
+        row.instructions = Some(format!(
+            "Use the {} that provides {} on this host. {}",
+            manager,
+            cli,
+            row.instructions.as_deref().unwrap_or("")
+        ));
+    }
+    // Only a read from the check that found this very copy applies: a copy found since,
+    // by a connect check, has not been compared with any release yet.
+    if row.status == DependencyStatus::Installed
+        && let Some(latest) = inventory.agent_latest.get(cli)
+        && probe.is_some_and(|p| p.checked_ms == latest.checked_ms)
+        && binary.is_some_and(|d| latest.path.as_deref() == Some(d.path.as_str()))
+    {
+        release_advice(&mut row, product, latest);
+    }
+    row
+}
+
+/// The install source of the copy of `cli` the facts read resolved to its file, by the
+/// same rule as the layout its row shows ([`facts::agent_layout`]): npm only for a
+/// Node package, so a store copy and one with no known layout are unknown and go
+/// uncompared. Host inventory (#1057) takes this over.
+fn inspected_source(facts: &HostFacts, product: AgentProduct, cli: &str) -> Fact<InstallSource> {
+    match facts.agent_targets.get(cli) {
+        Some(target) if facts::agent_layout(product, target) == Some(facts::NODE_PACKAGE) => {
+            agent_release::npm_source_at(product, target)
+        }
+        _ => Fact::Unknown,
+    }
+}
+
+/// What each CLI keeps of the registry's answers: only the answer for the package its
+/// copy came from, on the channel the catalog verified. A copy from another source or
+/// package (a native installer, Nix, Homebrew, `@opencode/cli` for `OpenCode`), one whose
+/// source is unknown, and one the facts read did not resolve to its file (a space in its
+/// path, for one) keep nothing, and lose their earlier read. With no facts read (Windows)
+/// no source is known, so no answer is kept.
 fn latest_releases(
-    answers: Vec<(&'static str, Result<String, String>)>,
+    answers: Vec<Answer>,
     facts: Option<&HostFacts>,
     at: i64,
 ) -> Vec<(String, Option<LatestRelease>)> {
     answers
         .into_iter()
-        .map(|(cli, answer)| {
-            let source = facts
-                .and_then(|f| f.agent_sources.get(cli))
-                .map(|(_, layout)| layout.as_str());
-            // The copy the read resolved, if any. With no facts read every CLI follows npm.
-            let path = facts.map(|f| f.agent_inspected.get(cli));
-            let inspected = path.is_none_or(|path| path.is_some());
-            if !inspected || agent_release::package_for(cli, source).is_none() {
-                return (cli.to_owned(), None);
+        .filter_map(|(product, package, answer)| {
+            let cli = product.key(Key::ProbeGroup)?;
+            // The copy the read resolved, if any.
+            let path = facts.and_then(|f| f.agent_inspected.get(cli));
+            let source = match (facts, path) {
+                (Some(facts), Some(_)) => inspected_source(facts, product, cli),
+                _ => Fact::Unknown,
+            };
+            let copy = Installation::from_source(product, source, None);
+            if agent_release::release_lookup(&copy) != Some(package) {
+                return Some((cli.to_owned(), None));
             }
             let (version, failed) = match answer.as_deref().map(agent_release::release) {
                 Ok(Some(version)) => (Some(version.to_owned()), None),
@@ -157,54 +245,60 @@ fn latest_releases(
                 version,
                 failed,
                 checked_ms: at,
-                path: path.flatten().cloned(),
+                path: path.cloned(),
+                package: Some(package.name.to_owned()),
             };
-            (cli.to_owned(), Some(read))
+            Some((cli.to_owned(), Some(read)))
         })
         .collect()
 }
 
-/// Stores this check's reads: a CLI's read replaces its earlier one, and a CLI that gets
-/// none (its own channel) loses the earlier one. No reads (`None`) change nothing.
+/// Drops the earlier read of every CLI this check read for. Its own answers are saved by
+/// `verify_releases` once the link each was read through is verified, so the stored
+/// inventory never holds an answer that was not, even while the check runs. No reads
+/// (`None`) change nothing.
 fn record_releases(
     inventory: &mut HostInventory,
     releases: Option<&[(String, Option<LatestRelease>)]>,
 ) {
-    for (cli, read) in releases.into_iter().flatten() {
-        match read {
-            // Kept at once only where no link needs checking (no facts read: Windows). An
-            // answer read through a link waits for `verify_releases`, so the stored inventory
-            // never holds an answer that was not verified, even while the check runs.
-            Some(read) if read.path.is_none() => {
-                inventory.agent_latest.insert(cli.clone(), read.clone());
-            }
-            _ => {
-                inventory.agent_latest.remove(cli);
-            }
-        }
+    for (cli, _) in releases.into_iter().flatten() {
+        inventory.agent_latest.remove(cli);
     }
 }
 
-/// An installed CLI against the newest release its registry named at the last check.
-fn newest_release(row: &mut HostDependency, latest: &LatestRelease) {
-    use std::cmp::Ordering;
-    if let Some(newest) = &latest.version {
-        let standing = row
-            .version
-            .as_deref()
-            .and_then(|have| agent_release::compare(have, newest));
+/// An installed CLI against the newest release of the package its copy was matched to
+/// when the check kept the read. A read without a package, or with one the catalog no
+/// longer verifies for the product, says nothing.
+fn release_advice(row: &mut HostDependency, product: AgentProduct, latest: &LatestRelease) {
+    let Some(package) = latest.package.as_deref() else {
+        return;
+    };
+    let version = row.version.clone().map(|text| InstalledVersion {
+        text,
+        provenance: Provenance::Reported,
+    });
+    let copy = Installation::from_source(
+        product,
+        agent_release::npm_source(product, package),
+        version,
+    );
+    let latest = match (&latest.version, &latest.failed) {
+        (Some(newest), _) => Ok(newest.as_str()),
+        (None, Some(why)) => Err(why.as_str()),
+        (None, None) => return,
+    };
+    match agent_release::advise(&copy, &ChannelRead { package, latest }) {
+        Advice::UpdateAvailable(newest) => {
+            row.status = DependencyStatus::UpdateAvailable;
+            row.available_version = Some(newest.to_owned());
+        }
+        Advice::UpToDate => row.status = DependencyStatus::UpToDate,
+        Advice::ReadFailed(why) => {
+            row.reason = Some(format!("Could not read the newest release: {why}."));
+        }
         // Newer than the registry's newest is not proof of being current: it stays
         // Installed, so a wrong answer never reads as reassurance.
-        match standing {
-            Some(Ordering::Less) => {
-                row.status = DependencyStatus::UpdateAvailable;
-                row.available_version = Some(newest.clone());
-            }
-            Some(Ordering::Equal) => row.status = DependencyStatus::UpToDate,
-            Some(Ordering::Greater) | None => {}
-        }
-    } else if let Some(why) = &latest.failed {
-        row.reason = Some(format!("Could not read the newest release: {why}."));
+        Advice::Inconclusive | Advice::Unmatched => {}
     }
 }
 
@@ -365,6 +459,31 @@ fn package_facts(facts: &HostFacts, at: i64) -> TmuxPackage {
     }
 }
 
+/// Stores the package layout the facts read named for each probed agent CLI whose probe
+/// answered in this check, and forgets the layout of one it named none for.
+pub(super) fn record_agent_sources(
+    inventory: &mut HostInventory,
+    result: &Result<HostFacts, Refusal>,
+) {
+    let Ok(facts) = result else {
+        return;
+    };
+    for (_, cli) in agent_release::probed_clis() {
+        if inventory
+            .probe(cli)
+            .is_some_and(|p| matches!(p.status, CheckStatus::Found | CheckStatus::NotFound))
+        {
+            if let Some(source) = facts.agent_sources.get(cli) {
+                inventory
+                    .agent_sources
+                    .insert(cli.to_owned(), source.clone());
+            } else {
+                inventory.agent_sources.remove(cli);
+            }
+        }
+    }
+}
+
 pub(super) fn record_package(
     inventory: &mut HostInventory,
     result: &Result<HostFacts, Refusal>,
@@ -372,20 +491,6 @@ pub(super) fn record_package(
 ) {
     match result {
         Ok(facts) => {
-            for id in ["claude", "codex", "opencode", "gemini"] {
-                if inventory
-                    .probe(id)
-                    .is_some_and(|p| matches!(p.status, CheckStatus::Found | CheckStatus::NotFound))
-                {
-                    if let Some(source) = facts.agent_sources.get(id) {
-                        inventory
-                            .agent_sources
-                            .insert(id.to_owned(), source.clone());
-                    } else {
-                        inventory.agent_sources.remove(id);
-                    }
-                }
-            }
             if inventory
                 .probe("runtimes")
                 .is_some_and(|p| p.status == CheckStatus::Failed)
@@ -532,6 +637,7 @@ impl HostInstalls {
                         .tmux_package
                         .as_ref()
                         .and_then(|p| p.server_version.clone());
+                    record_agent_sources(inventory, &result);
                     record_package(inventory, &result, at);
                     record_releases(inventory, releases.as_deref());
                     if let Some(package) = inventory.tmux_package.as_mut() {
@@ -564,16 +670,13 @@ impl HostInstalls {
             .await)
     }
 
-    /// The host's facts, read while npm is asked for every CLI's newest release: the
-    /// requests need nothing from the host.
+    /// The host's facts, read while npm is asked for every checked package's newest
+    /// release: the requests need nothing from the host.
     async fn read_sources(
         &self,
         host: &HostRef,
         lease: &InstallLease,
-    ) -> (
-        Result<HostFacts, Refusal>,
-        Option<Vec<(&'static str, Result<String, String>)>>,
-    ) {
+    ) -> (Result<HostFacts, Refusal>, Option<Vec<Answer>>) {
         let facts = async {
             if lease.family == OsFamily::Posix {
                 self.read_facts(host, lease).await
@@ -655,22 +758,35 @@ impl HostInstalls {
             .unwrap_or(inventory)
     }
 
-    /// The newest release of every agent CLI's npm package, asked of all four on every
-    /// check, whatever the host has, so the requests never tell which CLIs it has. They
-    /// need nothing from the host, so they run while it is read. `None` when no registry
-    /// is wired.
-    async fn npm_answers(&self) -> Option<Vec<(&'static str, Result<String, String>)>> {
-        let registry = self.releases.as_deref()?;
-        let ask = |cli: &'static str| async move {
-            let answer = match agent_release::package_for(cli, None) {
-                Some(package) => registry.latest(&package).await,
-                None => Err("no package".to_owned()),
-            };
-            (cli, answer)
-        };
-        let [claude, codex, opencode, gemini] = agent_release::AGENT_CLIS;
-        let (a, b, c, d) = tokio::join!(ask(claude), ask(codex), ask(opencode), ask(gemini));
-        Some(vec![a, b, c, d])
+    /// The newest release of every package in `agent_release::checked_packages`, one
+    /// request each on every check, whatever the host has, so the requests never tell
+    /// which CLIs it has, and a catalog product without a release package adds none. They
+    /// need nothing from the host, so they run at once while it is read. `None` when no
+    /// registry is wired.
+    async fn npm_answers(&self) -> Option<Vec<Answer>> {
+        let registry = self.releases.as_ref()?;
+        let mut asks = tokio::task::JoinSet::new();
+        let mut answers: Vec<Answer> = Vec::new();
+        let mut tasks = Vec::new();
+        for (product, package) in agent_release::checked_packages() {
+            let registry = Arc::clone(registry);
+            let task = asks.spawn(async move { registry.latest(&package).await });
+            tasks.push(task.id());
+            answers.push((
+                product,
+                package,
+                Err("the request did not finish".to_owned()),
+            ));
+        }
+        while let Some(joined) = asks.join_next_with_id().await {
+            // A request whose task stopped keeps its failed answer, and the row says so.
+            if let Ok((id, answer)) = joined
+                && let Some(at) = tasks.iter().position(|task| *task == id)
+            {
+                answers[at].2 = answer;
+            }
+        }
+        Some(answers)
     }
 
     pub(super) async fn review_update(

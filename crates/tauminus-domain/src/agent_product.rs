@@ -726,8 +726,14 @@ static CATALOG: [Profile; 18] = [
     // https://github.com/anomalyco/opencode: install script with an `update`
     // setting, npm `@opencode/cli` (bins `opencode`, `opencode2`), Homebrew
     // `opencode` and `anomalyco/tap/opencode-v2`; macOS, Linux and Windows.
-    // `opencode-ai` is the package the host check reads today; whether it
-    // is still the right channel is for the update advice to settle.
+    // `opencode-ai` stays the package the host check reads, and only its own
+    // copies are compared with it. Checked on the npm registry on 2026-12-22:
+    // it is not deprecated and its `latest` tag names its newest stable
+    // release (1.19.6, 2026-11-17), so **Up to date** is true for that
+    // package, while `@opencode/cli` is at 2.6.7. A copy of `@opencode/cli`
+    // gets no advice, because its channel is not verified here. If
+    // `opencode-ai` is deprecated, its channel becomes `Unknown`, as Pi's
+    // old package's.
     Profile {
         product: AgentProduct::OpenCode,
         id: "opencode",
@@ -922,6 +928,10 @@ static CATALOG: [Profile; 18] = [
         &[
             vendor(Fact::Known(Channel::SelfUpdate)),
             npm("@ampcode/cli"),
+            // The former name still releases in step: on 2026-12-22 both
+            // packages' `latest` dist-tag named 0.0.1797912038-g99059a, both
+            // were modified that day, and neither release is deprecated. If
+            // it stops, its channel becomes `Unknown`, as Pi's old package's.
             npm("@sourcegraph/amp"),
         ],
         platforms(Os::Unknown, Os::Supported, Os::Supported),

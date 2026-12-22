@@ -3395,7 +3395,10 @@ fn agent_probe_groups_are_the_catalogs() {
         .into_iter()
         .filter(|group| AgentProduct::from_key(Key::ProbeGroup, group).is_some())
         .collect();
-    assert_eq!(agents, tauminus_domain::agent_release::AGENT_CLIS);
+    let probed: Vec<_> = tauminus_domain::agent_release::probed_clis()
+        .map(|(_, cli)| cli)
+        .collect();
+    assert_eq!(agents, probed);
     for group in agents {
         let product = AgentProduct::from_key(Key::ProbeGroup, group).unwrap();
         assert_eq!(product.key(Key::ProbeGroup), Some(group));

@@ -126,9 +126,14 @@ pub struct LatestRelease {
     pub version: Option<String>,
     pub failed: Option<String>,
     pub checked_ms: i64,
-    /// The executable the facts read resolved when the answer was kept; `None` where no
-    /// facts are read (Windows). The answer applies only to that copy.
+    /// The executable the facts read resolved when the answer was kept. The answer applies
+    /// only to that copy. A check keeps no answer without one, so `None` only comes from
+    /// data an earlier version saved, and judges no copy.
     pub path: Option<String>,
+    /// The npm package this answer was read from, kept only once the copy at `path` was
+    /// found to come from that package. An answer without one, as an earlier version
+    /// saved them, judges no copy.
+    pub package: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

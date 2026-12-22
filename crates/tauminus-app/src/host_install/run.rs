@@ -524,6 +524,7 @@ impl HostInstalls {
                 {
                     slot.committing = true;
                     if let Some(package) = &package {
+                        dependencies::record_agent_sources(inventory, package);
                         dependencies::record_package(inventory, package, at);
                         if plan.update.is_some()
                             && let Some(package) = inventory.tmux_package.as_mut()

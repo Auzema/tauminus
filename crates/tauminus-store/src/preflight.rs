@@ -50,6 +50,8 @@ struct Latest {
     checked_ms: i64,
     #[serde(default)]
     path: Option<String>,
+    #[serde(default)]
+    package: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -288,6 +290,7 @@ mod tests {
                     failed: None,
                     checked_ms: 42,
                     path: Some("/usr/bin/codex".into()),
+                    package: Some("@openai/codex".into()),
                 },
             )]
             .into(),
@@ -338,6 +341,15 @@ mod tests {
         assert_eq!(os.distro_id, None);
         os.distro_id = Some("ubuntu".into());
         assert_eq!(decode(&encode(&inventory).unwrap()).unwrap(), inventory);
+    }
+
+    #[test]
+    fn a_release_read_saved_before_its_package_was_kept_reads_without_one() {
+        let old = r#"{"version":1,"probes":[],"agent_latest":{"claude":{"version":"2.1.5",
+            "failed":null,"checked_ms":7,"path":null}}}"#;
+        let read = &decode(old).unwrap().agent_latest["claude"];
+        assert_eq!(read.version.as_deref(), Some("2.1.5"));
+        assert_eq!(read.package, None);
     }
 
     #[test]

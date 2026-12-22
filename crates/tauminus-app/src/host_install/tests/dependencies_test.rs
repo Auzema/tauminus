@@ -4,12 +4,14 @@
 use std::fmt::Write as _;
 
 use super::*;
-use crate::host_install::dependencies::{DependencyAction, DependencyStatus, dependencies};
+use crate::host_install::dependencies::{
+    DependencyAction, DependencyStatus, HostDependency, dependencies,
+};
 use crate::inventory::{
     Reason, RuntimeFact, RuntimeState, ScanFacts, SessionRecord, SessionScanner,
 };
 use tauminus_domain::preflight::{
-    CheckStatus, Discovery, HostInventory, ProbeResult, SignIn, TmuxPackage,
+    CheckStatus, Discovery, HostInventory, LatestRelease, ProbeResult, SignIn, TmuxPackage,
 };
 use tauminus_domain::{DiscoveredSession, RuntimeId, RuntimeInstance, RuntimeKind, SessionKey};
 
@@ -506,7 +508,7 @@ impl crate::ports::ReleaseRegistry for Releases {
 async fn a_check_compares_each_found_cli_with_its_newest_npm_release_and_keeps_it() {
     let releases = Arc::new(Releases::default());
     let r = rig_with(
-        &facts_inspecting(&["claude", "codex", "opencode"]),
+        &facts_inspecting(&["claude", "codex", "opencode", "gemini"]),
         Some(Arc::clone(&releases) as Arc<dyn crate::ports::ReleaseRegistry>),
     );
     r.host.set_runtimes(Ok(TMUX_34));
@@ -516,6 +518,7 @@ async fn a_check_compares_each_found_cli_with_its_newest_npm_release_and_keeps_i
         .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
     r.host
         .has_cli("opencode", "/usr/local/bin/opencode", "1.0.0");
+    r.host.has_cli("gemini", "/usr/local/bin/gemini", "0.70.0");
     let checked = r.installs.check_dependencies(&r.web).await.unwrap();
     // All four are asked, found or not, so the requests do not tell which the host has.
     let mut asked = locked(&releases.asked).clone();
@@ -554,9 +557,278 @@ async fn a_check_compares_each_found_cli_with_its_newest_npm_release_and_keeps_i
         row("codex").reason.as_deref(),
         Some("Could not read the newest release: npm timed out.")
     );
-    // Not found, so never resolved: its answer is asked for and dropped.
-    assert_eq!(row("gemini").status, DependencyStatus::NotInstalled);
-    assert!(!saved.agent_latest.contains_key("gemini"));
+    // An answer that is no plain version is a failed read.
+    assert_eq!(row("gemini").status, DependencyStatus::Installed);
+    assert_eq!(
+        row("gemini").reason.as_deref(),
+        Some("Could not read the newest release: the registry gave no plain version.")
+    );
+    // Tauminus installs and updates no agent CLI, whatever the advice.
+    for (_, cli) in tauminus_domain::agent_release::probed_clis() {
+        assert_eq!(row(cli).action, None, "{cli}");
+    }
+}
+
+#[tokio::test]
+async fn a_cli_not_found_is_still_asked_for_and_its_answer_dropped() {
+    let (releases, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude"]), wired);
+    r.host.set_runtimes(Ok(TMUX_34));
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(locked(&releases.asked).len(), 4);
+    let rows = dependencies(&checked);
+    let gemini = rows.iter().find(|row| row.id == "gemini").unwrap();
+    assert_eq!(gemini.status, DependencyStatus::NotInstalled);
+    assert_eq!(gemini.action, None, "no install action");
+    assert!(!checked.agent_latest.contains_key("gemini"));
+}
+
+#[tokio::test]
+async fn every_check_asks_once_for_each_checked_package_and_never_for_other_products() {
+    use tauminus_domain::agent_product::AgentProduct;
+    use tauminus_domain::agent_release::checked_packages;
+    let (releases, wired) = registry();
+    let r = rig_with(&facts_inspecting(&["claude", "opencode"]), wired);
+    r.host.set_runtimes(Ok(TMUX_34));
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    r.host
+        .has_cli("opencode", "/usr/local/bin/opencode", "1.0.0");
+    let checked: Vec<_> = checked_packages()
+        .map(|(_, package)| package.name)
+        .collect();
+    for round in 1..=3 {
+        r.clock.0.store(1_000_000 + round, Ordering::SeqCst);
+        r.installs.check_dependencies(&r.web).await.unwrap();
+        let asked = locked(&releases.asked).clone();
+        // One request per checked package per check, no retry, nothing for the other
+        // catalog products, whatever the host has or the registry answers.
+        assert_eq!(asked.len(), checked.len() * usize::try_from(round).unwrap());
+        for chunk in asked.chunks(checked.len()) {
+            let mut chunk = chunk.to_vec();
+            chunk.sort_unstable();
+            let mut want = checked.clone();
+            want.sort_unstable();
+            assert_eq!(chunk, want, "round {round}");
+        }
+    }
+    assert_eq!(checked.len(), 4);
+    assert!(AgentProduct::ALL.len() > checked.len());
+}
+
+#[tokio::test]
+async fn a_native_claude_code_is_not_compared_with_the_npm_release() {
+    // The native installer's link: `~/.local/bin/claude` to a version file of its own.
+    let (releases, wired) = registry();
+    let r = rig_with(
+        &facts_resolving("claude", "/home/me/.local/share/claude/versions/2.1.5"),
+        wired,
+    );
+    r.host.set_runtimes(Ok(TMUX_34));
+    // The table answers 2.1.5 for the npm package: the same numbers, another channel.
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.5 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(locked(&releases.asked).len(), 4, "asked as on any host");
+    assert!(!checked.agent_latest.contains_key("claude"));
+    let claude = dependencies(&checked).remove(2);
+    assert_eq!(claude.status, DependencyStatus::Installed, "not Up to date");
+    assert_eq!(claude.version.as_deref(), Some("2.1.5"));
+    assert_eq!(claude.available_version, None);
+    assert_eq!(claude.reason, None);
+    assert_eq!(claude.action, None);
+}
+
+#[tokio::test]
+async fn opencode_from_its_cli_package_is_not_judged_by_opencode_ai() {
+    // The table answers 1.0.0 for `opencode-ai`, the copy's own version too.
+    for (target, status) in [
+        (
+            "/usr/lib/node_modules/@opencode/cli/bin/opencode.exe",
+            DependencyStatus::Installed,
+        ),
+        (
+            "/usr/lib/node_modules/opencode-ai/bin/opencode",
+            DependencyStatus::UpToDate,
+        ),
+        // A lookalike package directory is neither.
+        (
+            "/usr/lib/node_modules/opencode-ai-next/bin/opencode",
+            DependencyStatus::Installed,
+        ),
+    ] {
+        let (_, wired) = registry();
+        let r = rig_with(&facts_resolving("opencode", target), wired);
+        r.host.set_runtimes(Ok(TMUX_34));
+        r.host
+            .has_cli("opencode", "/usr/local/bin/opencode", "1.0.0");
+        let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+        let rows = dependencies(&checked);
+        let opencode = rows.iter().find(|row| row.id == "opencode").unwrap();
+        assert_eq!(opencode.status, status, "{target}");
+        assert_eq!(opencode.available_version, None, "{target}");
+        assert_eq!(
+            checked
+                .agent_latest
+                .get("opencode")
+                .map(|read| read.package.as_deref()),
+            (status == DependencyStatus::UpToDate).then_some(Some("opencode-ai")),
+            "{target}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_store_copy_of_an_npm_package_is_not_compared_with_npm() {
+    let node = "lib/node_modules/@google/gemini-cli/dist/index.js";
+    for (target, layout) in [
+        (
+            format!("/nix/store/abc-gemini-cli-0.70.0/{node}"),
+            "Nix store",
+        ),
+        (
+            format!("/opt/homebrew/Cellar/gemini-cli/0.70.0/libexec/{node}"),
+            "Homebrew Cellar",
+        ),
+        // Linuxbrew's older prefix: still a keg, so its row never points at npm.
+        (
+            format!("/home/me/.linuxbrew/Cellar/gemini-cli/0.70.0/libexec/{node}"),
+            "Homebrew Cellar",
+        ),
+    ] {
+        let (_, wired) = registry();
+        let r = rig_with(&facts_resolving("gemini", &target), wired);
+        r.host.set_runtimes(Ok(TMUX_34));
+        r.host.has_cli("gemini", "/usr/local/bin/gemini", "0.70.0");
+        let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+        assert!(!checked.agent_latest.contains_key("gemini"), "{target}");
+        let rows = dependencies(&checked);
+        let gemini = rows.iter().find(|row| row.id == "gemini").unwrap();
+        assert_eq!(gemini.status, DependencyStatus::Installed, "{target}");
+        assert_eq!(gemini.source.as_deref(), Some(layout), "{target}");
+        let instructions = gemini.instructions.as_deref().unwrap();
+        assert!(
+            !instructions.contains("Node package"),
+            "{target}: {instructions}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_current_npm_entry_point_shows_its_node_package_beside_its_npm_advice() {
+    let (_, wired) = registry();
+    let target = "/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe";
+    let r = rig_with(&facts_resolving("claude", target), wired);
+    r.host.set_runtimes(Ok(TMUX_34));
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(
+        checked
+            .agent_latest
+            .get("claude")
+            .and_then(|read| read.package.as_deref()),
+        Some("@anthropic-ai/claude-code")
+    );
+    let rows = dependencies(&checked);
+    let claude = rows.iter().find(|row| row.id == "claude").unwrap();
+    assert_eq!(claude.source.as_deref(), Some("Node package"));
+    assert!(
+        claude
+            .instructions
+            .as_deref()
+            .unwrap()
+            .starts_with("Use the Node package that provides claude on this host.")
+    );
+    assert!(claude.available_version.is_some() || claude.status == DependencyStatus::UpToDate);
+}
+
+/// npm whose request for `@openai/codex` stops before it answers; the rest answer as
+/// [`Releases`] does.
+#[derive(Default)]
+struct Stopping(Releases);
+
+impl crate::ports::ReleaseRegistry for Stopping {
+    fn latest<'a>(
+        &'a self,
+        package: &'a tauminus_domain::agent_release::CliPackage,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        let answer = self.0.latest(package);
+        Box::pin(async move {
+            assert_ne!(package.name, "@openai/codex", "the request stops here");
+            answer.await
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_stops_reads_as_failed_and_the_others_still_land() {
+    let stopping = Arc::new(Stopping::default());
+    let r = rig_with(
+        &facts_inspecting(&["claude", "codex"]),
+        Some(Arc::clone(&stopping) as Arc<dyn crate::ports::ReleaseRegistry>),
+    );
+    r.host.set_runtimes(Ok(TMUX_34));
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    r.host
+        .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(locked(&stopping.0.asked).len(), 4);
+    let rows = dependencies(&checked);
+    let row = |id: &str| rows.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(row("codex").status, DependencyStatus::Installed);
+    assert_eq!(
+        row("codex").reason.as_deref(),
+        Some("Could not read the newest release: the request did not finish.")
+    );
+    assert_eq!(row("claude").status, DependencyStatus::UpdateAvailable);
+    assert_eq!(row("claude").available_version.as_deref(), Some("2.1.5"));
+}
+
+/// npm that fails every request.
+#[derive(Default)]
+struct Offline {
+    asked: AtomicUsize,
+}
+
+impl crate::ports::ReleaseRegistry for Offline {
+    fn latest<'a>(
+        &'a self,
+        _: &'a tauminus_domain::agent_release::CliPackage,
+    ) -> BoxFuture<'a, Result<String, String>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err("npm could not be reached".to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn an_unreachable_registry_is_asked_once_per_package_and_each_matched_row_says_so() {
+    let offline = Arc::new(Offline::default());
+    let r = rig_with(
+        &facts_inspecting(&["claude", "codex"]),
+        Some(Arc::clone(&offline) as Arc<dyn crate::ports::ReleaseRegistry>),
+    );
+    r.host.set_runtimes(Ok(TMUX_34));
+    r.host
+        .has_cli("claude", "/usr/local/bin/claude", "2.1.4 (Claude Code)");
+    r.host
+        .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
+    let checked = r.installs.check_dependencies(&r.web).await.unwrap();
+    assert_eq!(offline.asked.load(Ordering::SeqCst), 4, "no retry");
+    let rows = dependencies(&checked);
+    for cli in ["claude", "codex"] {
+        let row = rows.iter().find(|row| row.id == cli).unwrap();
+        assert_eq!(row.status, DependencyStatus::Installed, "{cli}");
+        assert_eq!(
+            row.reason.as_deref(),
+            Some("Could not read the newest release: npm could not be reached."),
+            "{cli}"
+        );
+        assert_eq!(row.action, None, "{cli}");
+    }
 }
 
 #[tokio::test]
@@ -575,10 +847,7 @@ async fn without_a_registry_a_found_cli_stays_installed() {
 #[tokio::test]
 async fn a_copy_on_its_own_channel_is_still_asked_for_and_its_answer_dropped() {
     let releases = Arc::new(Releases::default());
-    let facts_text = format!(
-        "{}codex\t/usr/local/bin/codex\tHomebrew Cellar\n",
-        facts("3.4-1", "3.4-1", "equal")
-    );
+    let facts_text = facts_resolving("codex", "/opt/homebrew/Cellar/codex/0.9.0/bin/codex");
     let r = rig_with(
         &facts_text,
         Some(Arc::clone(&releases) as Arc<dyn crate::ports::ReleaseRegistry>),
@@ -627,21 +896,40 @@ fn registry() -> (
     (releases, wired)
 }
 
-fn codex_from(layout: &str) -> String {
+fn codex_from(target: &str) -> String {
+    facts_resolving("codex", target)
+}
+
+/// The entry point of the npm package each CLI's release is read from, under a global
+/// `node_modules`.
+fn npm_target(cli: &str) -> &'static str {
+    match cli {
+        "claude" => "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+        "codex" => "/usr/lib/node_modules/@openai/codex/bin/codex.js",
+        "opencode" => "/usr/lib/node_modules/opencode-ai/bin/opencode",
+        "gemini" => "/usr/lib/node_modules/@google/gemini-cli/dist/index.js",
+        _ => unreachable!("{cli}"),
+    }
+}
+
+/// The facts read, having resolved `cli` at `/usr/local/bin/<cli>` to the file `target`,
+/// with no layout record.
+fn facts_resolving(cli: &str, target: &str) -> String {
     format!(
-        "{}inspected\tcodex\t/usr/local/bin/codex\ntarget\tcodex\t/opt/codex/bin/codex\ncodex\t/usr/local/bin/codex\t{layout}\n",
+        "{}inspected\t{cli}\t/usr/local/bin/{cli}\ntarget\t{cli}\t{target}\n",
         facts("3.4-1", "3.4-1", "equal")
     )
 }
 
-/// The facts read, having resolved each of `clis` at `/usr/local/bin/<cli>` to its file
-/// `/opt/<cli>/bin/<cli>`, with no known layout.
+/// The facts read, having resolved each of `clis` at `/usr/local/bin/<cli>` to its npm
+/// package's entry point ([`npm_target`]).
 fn facts_inspecting(clis: &[&str]) -> String {
     let mut text = facts("3.4-1", "3.4-1", "equal");
     for cli in clis {
         let _ = write!(
             text,
-            "inspected\t{cli}\t/usr/local/bin/{cli}\ntarget\t{cli}\t/opt/{cli}/bin/{cli}\n"
+            "inspected\t{cli}\t/usr/local/bin/{cli}\ntarget\t{cli}\t{}\n",
+            npm_target(cli)
         );
     }
     text
@@ -681,13 +969,14 @@ async fn a_copy_found_since_by_a_connect_check_is_not_judged_by_an_older_read() 
 #[tokio::test]
 async fn a_copy_that_moves_to_its_own_channel_loses_its_earlier_read() {
     let (_, wired) = registry();
-    let r = rig_with(&codex_from("Node package"), wired);
+    let r = rig_with(&codex_from(npm_target("codex")), wired);
     r.host.set_runtimes(Ok(TMUX_34));
     r.host
         .has_cli("codex", "/usr/local/bin/codex", "codex-cli 0.9.0");
     let first = r.installs.check_dependencies(&r.web).await.unwrap();
     assert!(first.agent_latest.contains_key("codex"));
-    r.host.set_facts(&codex_from("Homebrew Cellar"));
+    r.host
+        .set_facts(&codex_from("/opt/homebrew/Cellar/codex/0.9.0/bin/codex"));
     let second = r.installs.check_dependencies(&r.web).await.unwrap();
     assert!(!second.agent_latest.contains_key("codex"));
 }
@@ -710,18 +999,105 @@ async fn a_failed_facts_read_keeps_the_reads_of_the_last_check() {
 }
 
 #[tokio::test]
-async fn a_windows_host_with_no_facts_read_keeps_every_answer() {
-    let (_, wired) = registry();
+async fn a_windows_host_with_no_facts_read_keeps_no_answer() {
+    let (releases, wired) = registry();
     let r = rig_with(&facts("3.4-1", "3.4-1", "equal"), wired);
     *locked(&r.leases.family) = OsFamily::Windows;
+    // An answer an earlier version kept there, with no copy or package it was matched to.
+    r.store
+        .put(
+            &r.web,
+            &HostInventory {
+                agent_latest: [("claude".to_owned(), legacy_read())].into(),
+                host_binding: Some("b1".into()),
+                ..HostInventory::default()
+            },
+            1,
+        )
+        .await
+        .unwrap();
+    let before = r.installs.dependency_inventory(&r.web).await.unwrap();
+    assert!(before.agent_latest.contains_key("claude"));
     let checked = r.installs.check_dependencies(&r.web).await.unwrap();
-    // No install source can be read there, so every CLI follows npm.
-    let kept: Vec<_> = checked.agent_latest.keys().map(String::as_str).collect();
-    assert_eq!(kept, ["claude", "codex", "gemini", "opencode"]);
-    assert_eq!(
-        checked.agent_latest["claude"].version.as_deref(),
-        Some("2.1.5")
-    );
+    // Asked as on any host, but no install source can be read there yet: a native
+    // installer's copy and an npm one look alike, so no answer is kept, and the old one
+    // goes.
+    assert_eq!(locked(&releases.asked).len(), 4);
+    assert!(checked.agent_latest.is_empty());
+}
+
+/// An answer as an earlier version saved it on Windows: no copy, no package.
+fn legacy_read() -> LatestRelease {
+    LatestRelease {
+        version: Some("2.1.5".into()),
+        failed: None,
+        checked_ms: 10,
+        path: None,
+        package: None,
+    }
+}
+
+/// A Claude Code found at `/usr/local/bin/claude`, version 2.1.4, with `read` kept for it
+/// by the same check.
+fn claude_with(read: LatestRelease) -> HostDependency {
+    let mut inventory = HostInventory::default();
+    inventory.probes.push(found(
+        "claude",
+        "claude",
+        "/usr/local/bin/claude",
+        Some("2.1.4 (Claude Code)"),
+    ));
+    inventory.agent_latest.insert("claude".into(), read);
+    dependencies(&inventory).remove(2)
+}
+
+#[test]
+fn a_read_judges_only_the_copy_and_package_it_was_matched_to() {
+    let matched = LatestRelease {
+        path: Some("/usr/local/bin/claude".into()),
+        package: Some("@anthropic-ai/claude-code".into()),
+        ..legacy_read()
+    };
+    let row = claude_with(matched.clone());
+    assert_eq!(row.status, DependencyStatus::UpdateAvailable);
+    assert_eq!(row.available_version.as_deref(), Some("2.1.5"));
+    assert_eq!(row.action, None, "never an install action");
+    for (why, read) in [
+        ("saved before reads named their package", legacy_read()),
+        (
+            "no package",
+            LatestRelease {
+                package: None,
+                ..matched.clone()
+            },
+        ),
+        (
+            "another copy",
+            LatestRelease {
+                path: Some("/opt/claude/claude".into()),
+                ..matched.clone()
+            },
+        ),
+        (
+            "another product's package",
+            LatestRelease {
+                package: Some("@openai/codex".into()),
+                ..matched.clone()
+            },
+        ),
+        (
+            "an earlier check",
+            LatestRelease {
+                checked_ms: 9,
+                ..matched.clone()
+            },
+        ),
+    ] {
+        let row = claude_with(read);
+        assert_eq!(row.status, DependencyStatus::Installed, "{why}");
+        assert_eq!(row.available_version, None, "{why}");
+        assert_eq!(row.reason, None, "{why}");
+    }
 }
 
 #[test]
@@ -835,10 +1211,11 @@ async fn an_answer_kept_for_one_copy_never_applies_to_another_found_in_the_same_
 async fn an_inspected_path_the_read_cannot_keep_leaves_only_that_cli_uncompared() {
     // A no-break space passes the script's C-locale check but not the path check.
     let (_, wired) = registry();
-    // Both records the script writes for that copy: inspected, and its layout's source.
+    // Both records the script writes for that copy: inspected, and its target.
     let text = format!(
-        "{}inspected\tclaude\t/home/me/Agent\u{a0}Tools/claude\nclaude\t/home/me/Agent\u{a0}Tools/claude\tHomebrew Cellar\n",
-        facts("3.4-1", "3.4-1", "equal")
+        "{}inspected\tclaude\t/home/me/Agent\u{a0}Tools/claude\ntarget\tclaude\t{}\n",
+        facts("3.4-1", "3.4-1", "equal"),
+        npm_target("claude")
     );
     let r = rig_with(&text, wired);
     r.host.set_runtimes(Ok(TMUX_34));
@@ -873,8 +1250,8 @@ async fn an_answer_is_dropped_when_the_link_it_was_read_through_now_leads_elsewh
     r.host.during_facts(move || {
         if counted.fetch_add(1, Ordering::SeqCst) == 1 {
             let moved = facts_inspecting(&["claude"]).replace(
-                "/opt/claude/bin/claude",
-                "/nix/store/abc-claude-2.1.4/bin/claude",
+                npm_target("claude"),
+                "/nix/store/abc-claude-2.1.4/lib/node_modules/@anthropic-ai/claude-code/cli.js",
             );
             host.upgrade().unwrap().set_facts(&moved);
         }
@@ -994,5 +1371,8 @@ fn agent_dependency_rows_are_keyed_by_catalog_probe_groups() {
         .filter(|id| AgentProduct::from_key(Key::ProbeGroup, id).is_some())
         .collect();
     // Every agent CLI the host check probes has its row, under its saved id.
-    assert_eq!(agents, tauminus_domain::agent_release::AGENT_CLIS);
+    let probed: Vec<_> = tauminus_domain::agent_release::probed_clis()
+        .map(|(_, cli)| cli)
+        .collect();
+    assert_eq!(agents, probed);
 }

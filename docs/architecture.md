@@ -965,6 +965,17 @@ fact not confirmed by the vendor's documentation or registry is `Unknown`.
   `AgentCli` ids in workspace files, launch records and the launch policy
   (`claude-code`, `gemini-cli`). A custom command has no product. Tests in the domain, app,
   PTY, agents and desktop crates hold each key space to the catalog.
+- Update advice (`agent_release`) keeps the installed copy apart from the
+  release read. An `Installation` names the product, the install source
+  inventory found for that copy, the channel it follows (the catalog's for
+  that source unless inventory knows another), and its version with where
+  it was read. `release_lookup` gives a copy a registry read only when it comes
+  from the product's release package on that package's npm `latest`
+  channel, and `checked_packages` is the fixed set a dependency check asks
+  for. Any other source, package or channel, or an unknown one, gets no
+  comparison. Until host inventory (#1057) resolves sources, the dependency
+  check takes a copy's source from the facts read on POSIX hosts, and on
+  Windows hosts it is unknown.
 
 ### Passive agent observation
 
