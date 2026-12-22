@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauminus_domain::settings::Value;
 use tauri::ipc::Channel;
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::menu::{MenuBuilder, MenuEvent, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Runtime, State, WebviewWindow};
 
@@ -31,6 +31,9 @@ pub(crate) const TRAY_ID: &str = "main-tray";
 pub(crate) const TRAY_MENU_SHOW: &str = "tray.show";
 /// Tray menu item that opens the Quit confirmation dialog.
 pub(crate) const TRAY_MENU_QUIT: &str = "tray.quit";
+/// The app menu's Quit (macOS, Cmd+Q). A plain item, not `AppKit`'s
+/// `terminate:`, which would end the app without the Quit confirmation.
+pub(crate) const APP_MENU_QUIT: &str = "app.quit";
 /// Maximum wait for an individual Linux tray probe step (D-Bus, `KScreen`, or X11).
 #[cfg_attr(
     not(any(target_os = "linux", test)),
@@ -1501,6 +1504,14 @@ pub(crate) fn on_second_launch<R: Runtime>(app: &AppHandle<R>, _args: Vec<String
     restore_main_window(app);
 }
 
+/// An app menu item was chosen. Quit asks first, as the tray's Quit does
+/// (spec 10-R13), from the window or from the tray.
+pub(crate) fn on_app_menu_event<R: Runtime>(app: &AppHandle<R>, event: &MenuEvent) {
+    if event.id() == APP_MENU_QUIT {
+        request_quit_with_restore(app);
+    }
+}
+
 /// Restores and focuses the main window, invalidates any in-flight hide probe,
 /// and requests the Quit confirmation dialog atomically under `transition_lock`.
 /// Shared by tray Quit, app-menu/palette Quit, and Close-triggered Quit.
@@ -1763,9 +1774,11 @@ mod tests {
     use super::*;
 
     /// The header draws the window buttons (spec 10-R11), so the main window
-    /// has no native frame on any desktop: one set of buttons, not two. It
-    /// stays resizable, and keeps its shadow, which on Windows also gives an
-    /// undecorated window its resize border.
+    /// shows one set of buttons, not two. On Windows and Linux it has no
+    /// native frame; it stays resizable and keeps its shadow, which on
+    /// Windows also gives an undecorated window its resize border. On macOS
+    /// it keeps the system frame for its rounded corners and shadow, with a
+    /// transparent title bar and the native buttons hidden at launch.
     #[test]
     fn the_main_window_has_no_native_title_bar_and_stays_resizable() {
         let conf: serde_json::Value =
@@ -1781,12 +1794,28 @@ mod tests {
         // A title bar style or a hidden title only means something with
         // decorations; none is set to bring the native buttons back.
         assert!(main.get("titleBarStyle").is_none());
-        // No platform file brings the frame back.
-        for file in [
-            "tauri.windows.conf.json",
-            "tauri.macos.conf.json",
-            "tauri.linux.conf.json",
-        ] {
+        // A platform file's `windows` replaces the base list, so the macOS
+        // window must be the base one with only its frame changed: a later
+        // change to the base file (such as `create: false`) must reach it.
+        let mac: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let mac_windows = mac["app"]["windows"].as_array().unwrap();
+        assert_eq!(mac_windows.len(), windows.len());
+        let mut expected = main.clone();
+        let frame = expected.as_object_mut().unwrap();
+        frame.insert("decorations".into(), serde_json::json!(true));
+        frame.insert("titleBarStyle".into(), serde_json::json!("Overlay"));
+        frame.insert("hiddenTitle".into(), serde_json::json!(true));
+        let mac_main = mac_windows
+            .iter()
+            .find(|w| w["label"] == "main")
+            .expect("the macOS main window is configured");
+        assert_eq!(
+            mac_main, &expected,
+            "the macOS window differs beyond its frame"
+        );
+        // No other platform file brings the frame back.
+        for file in ["tauri.windows.conf.json", "tauri.linux.conf.json"] {
             assert!(
                 !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join(file)
@@ -2933,6 +2962,52 @@ plugin=org.kde.plasma.digitalclock
         state.set_channel(channel);
         assert!(!state.has_pending_quit());
         assert_eq!(*seen.lock().unwrap(), vec![LifecycleEvent::QuitRequested]);
+    }
+
+    /// Cmd+Q and the app menu's Quit ask first, from the tray too, and
+    /// never quit by themselves; other items leave the window alone.
+    #[test]
+    fn app_menu_quit_brings_the_window_back_and_asks_to_quit() {
+        use tauri::menu::MenuId;
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let app = mock_builder()
+            .manage(LifecycleState::default())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        let state = app.state::<LifecycleState>();
+        let (channel, seen) = capture_channel();
+        state.set_tray_status(true, false);
+        state.set_channel(channel);
+        hide_to_tray(app.handle(), &window);
+
+        on_app_menu_event(
+            app.handle(),
+            &MenuEvent {
+                id: MenuId::new("other"),
+            },
+        );
+        assert!(state.in_tray());
+
+        on_app_menu_event(
+            app.handle(),
+            &MenuEvent {
+                id: MenuId::new(APP_MENU_QUIT),
+            },
+        );
+        assert!(!state.in_tray());
+        assert!(!state.is_quitting());
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                LifecycleEvent::HiddenToTray,
+                LifecycleEvent::RestoredFromTray,
+                LifecycleEvent::QuitRequested
+            ]
+        );
     }
 
     #[test]

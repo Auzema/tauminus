@@ -130,6 +130,11 @@ javascriptcore-rs = "2"
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard.workspace = true
 
+# Hide the native traffic lights of the main window, whose frame keeps the
+# rounded corners and shadow; the header draws its own buttons.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
+
 [dev-dependencies]
 tauminus-managed = { path = "../../../crates/tauminus-managed" }
 # Compile the native Wry boundary checks against the same locked platform dependencies.

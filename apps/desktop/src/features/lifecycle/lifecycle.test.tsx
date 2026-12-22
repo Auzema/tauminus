@@ -9,12 +9,16 @@ import { render } from "vitest-browser-react";
 
 import { Root } from "@/app/Root.tsx";
 import { Workbench } from "@/app/workbench.ts";
+import { EditorPane } from "@/features/editor/EditorPane.tsx";
+import { EditorStore, type EditorFiles } from "@/features/editor/editor-store.ts";
+import { viewOf } from "@/features/editor/test-support.tsx";
 import { specFor } from "@/features/workspace/session-place.ts";
 import { tooltipText } from "@/design/Tooltip.tsx";
 import { resetTheme } from "@/design/test-support.tsx";
 import { SettingsDialog } from "@/features/settings-dialog/SettingsDialog.tsx";
 import { NO_TRAY_CLOSE_REASON } from "@/features/settings-dialog/catalog.ts";
 import { FakeLifecycle } from "@/ipc/fake-lifecycle.ts";
+import { FakeProjectFilesClient } from "@/ipc/fake-project-files.ts";
 import { fakeFiles } from "@/ipc/fake-files.ts";
 import { fakeForwards } from "@/ipc/fake-forwards.ts";
 import { fakeHosts } from "@/ipc/fake-hosts.ts";
@@ -151,6 +155,46 @@ function pendingTransfers() {
     resolve = done;
   });
   return { promise, resolve };
+}
+
+/** An editor with src/app.ts open and still saved, mounted beside the app. */
+async function openFile(shell: Workbench) {
+  const files = new FakeProjectFilesClient();
+  await files.create("p", "src", "dir");
+  await files.write("p", "src/app.ts", "const a = 1;\n");
+  const client: EditorFiles = {
+    read: (project, path) => files.read(project, path),
+    readRange: (project, path, offset, length) => files.readRange(project, path, offset, length),
+    write: (project, _scope, path, text, options) =>
+      files.save(project, path, text, options.expected),
+  };
+  const editor = new EditorStore();
+  editor.open({
+    projectId: "p",
+    projectName: "Work",
+    host: "This computer",
+    hostId: null,
+    scope: { host: null, root: "/p", context: "test" },
+    files: client,
+    path: "src/app.ts",
+  });
+  await render(
+    <>
+      <Root shell={shell} editor={editor} />
+      <div style={{ position: "relative", width: 640, height: 360 }}>
+        <EditorPane store={editor} projectId="p" shell={shell} />
+      </div>
+    </>,
+  );
+  await viewOf("src/app.ts");
+  return editor;
+}
+
+/** Types into the file; by the view, as a dialog over the app holds the focus. */
+async function makeDirty(editor: EditorStore) {
+  const view = await viewOf("src/app.ts");
+  view.dispatch({ changes: { from: view.state.doc.length, insert: "x" } });
+  await expect.poll(() => editor.getSnapshot().docs.get("p")?.dirty).toBe(true);
 }
 
 function asHtml(el: Element): HTMLElement {
@@ -713,5 +757,63 @@ describe("window lifecycle, tray, Close and Quit (#145)", () => {
     expect(lifecycle.resolveDeferredClose(probeToken, false)).toBe(false);
     expect(lifecycle.windowState).toBe("open");
     await expect.element(page.getByRole("dialog", { name: "Quit tauminus?" })).toBeVisible();
+  });
+
+  describe("unsaved editor text at Quit and restart (ADR 0041)", () => {
+    const UNSAVED = "Unsaved changes to src/app.ts (Work on This computer) are lost";
+
+    it("the Quit dialog names a file with unsaved text before the app is told to quit", async () => {
+      const { shell, lifecycle } = makeShell();
+      await shell.settings.load();
+      const editor = await openFile(shell);
+      const quit = page.getByRole("dialog", { name: "Quit tauminus?" });
+
+      // Saved text: the dialog reads as it always did.
+      lifecycle.triggerTrayQuit();
+      await expect.element(quit).toBeVisible();
+      await expect.element(quit.getByText(/local terminal and agent tab/u)).toBeVisible();
+      expect(quit.getByText(/Unsaved changes/u).query()).toBeNull();
+      await quit.getByRole("button", { name: "Keep running" }).click();
+      await expect.element(quit).not.toBeInTheDocument();
+
+      await makeDirty(editor);
+      lifecycle.triggerTrayQuit();
+      await expect.element(quit.getByText(UNSAVED)).toBeVisible();
+      expect(lifecycle.quitConfirmedCount).toBe(0);
+      await quit.getByRole("button", { name: "Quit tauminus" }).click();
+      await expect.poll(() => lifecycle.quitConfirmedCount).toBe(1);
+    });
+
+    it("the update restart confirmation names a file with unsaved text before restarting", async () => {
+      const restart = vi.fn<UpdatesClient["restart"]>(async () => {});
+      const { shell } = makeShell({
+        updates: {
+          ...fakeUpdates(undefined),
+          version: async () => ({
+            current: "0.1.0",
+            startupError: null,
+            startupUnresolved: false,
+            ready: { current: "0.1.0", version: "0.2.0", postponed: true, error: null },
+          }),
+          restart,
+        },
+      });
+      await shell.settings.load();
+      const editor = await openFile(shell);
+      shell.settings.open({ group: "updates" });
+      await page.getByRole("button", { name: "Restart…" }).click();
+      const impact = page.getByRole("group", { name: "Restart impact" });
+
+      // Saved text: the list reads as it always did.
+      await expect.element(impact.getByText("Nothing is running on this computer.")).toBeVisible();
+      expect(impact.getByText(/Unsaved changes/u).query()).toBeNull();
+
+      await makeDirty(editor);
+      await expect.element(impact.getByText(UNSAVED)).toBeVisible();
+      expect(impact.getByText("Nothing is running on this computer.").query()).toBeNull();
+      expect(restart).not.toHaveBeenCalled();
+      await impact.getByRole("button", { name: "Restart now" }).click();
+      await expect.poll(() => restart.mock.calls.length).toBe(1);
+    });
   });
 });

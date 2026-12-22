@@ -5,7 +5,7 @@ import { Button } from "@/design/Button.tsx";
 import { Dialog } from "@/design/Dialog.tsx";
 import { Power, WarningCircle } from "@/design/icons.tsx";
 
-import type { QuitImpact } from "./quit-impact.ts";
+import { type QuitImpact, unsavedText } from "./quit-impact.ts";
 
 function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : pluralForm}`;
@@ -20,8 +20,9 @@ interface QuitDialogProps {
 /**
  * Quit confirmation dialog (spec 10-R13, 25.3).
  *
- * Lists everything that stops on This computer. "Keep running" takes initial
- * focus and "Quit tauminus" is the danger button.
+ * Lists unsaved editor text that quitting loses and everything that stops
+ * on This computer. "Keep running" takes initial focus and "Quit tauminus"
+ * is the danger button.
  */
 export function QuitDialog({ impact, onKeepRunning, onConfirmQuit }: QuitDialogProps) {
   const transfersLoading = impact.transfersStatus.kind === "loading";
@@ -54,6 +55,12 @@ export function QuitDialog({ impact, onKeepRunning, onConfirmQuit }: QuitDialogP
             Stops on This computer
           </h3>
           <ul className="space-y-1.5">
+            {impact.unsavedFiles.map((file) => (
+              <li key={file.projectId} className="flex items-center gap-2">
+                <WarningCircle className="shrink-0 text-danger" />
+                <span className="min-w-0 break-words">{unsavedText(file)}</span>
+              </li>
+            ))}
             <li className="flex items-center gap-2">
               <WarningCircle className="shrink-0 text-danger" />
               <span>{plural(impact.localTabs, "local terminal and agent tab")}</span>

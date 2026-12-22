@@ -271,7 +271,11 @@ export class WindowLifecycle {
     }
   }
 
-  /** Computes the current Quit impact summary for the Quit dialog. */
+  /**
+   * The current Quit impact without the editor's unsaved files, which this
+   * controller cannot see. The Quit dialog and the restart confirmation use
+   * the impact `Root` computes, which adds them.
+   */
   quitImpact(): QuitImpact {
     let activeForwards = 0;
     if (this.#app.forwards) {

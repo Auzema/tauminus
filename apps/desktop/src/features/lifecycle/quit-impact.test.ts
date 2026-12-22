@@ -70,3 +70,35 @@ describe("plain agents", () => {
     expect(result.plainSshByHost).toEqual([{ hostId: "gpu", hostName: "gpu", count: 1 }]);
   });
 });
+const doc = (projectId: string, dirty: boolean) => ({
+  projectId,
+  projectName: `Project ${projectId}`,
+  host: projectId === "remote" ? "gpu" : "This computer",
+  path: `src/${projectId}.ts`,
+  dirty,
+});
+const impactOf = (documents?: Iterable<ReturnType<typeof doc>>) =>
+  computeQuitImpact({
+    tabs: [],
+    specOf: () => undefined,
+    hosts: [],
+    activeForwards: 0,
+    transfers: [],
+    ...(documents ? { documents } : {}),
+  });
+
+describe("open files with unsaved text (ADR 0041)", () => {
+  it("lists every dirty document, in any project, and only those", () => {
+    // One saving: its text is not confirmed saved yet, so it still counts.
+    const docs = [doc("a", true), doc("clean", false), { ...doc("remote", true), saving: true }];
+    expect(impactOf(docs).unsavedFiles).toEqual([
+      { projectId: "a", projectName: "Project a", host: "This computer", path: "src/a.ts" },
+      { projectId: "remote", projectName: "Project remote", host: "gpu", path: "src/remote.ts" },
+    ]);
+  });
+
+  it("lists none without an editor or with all text saved", () => {
+    expect(impactOf().unsavedFiles).toEqual([]);
+    expect(impactOf([doc("a", false)]).unsavedFiles).toEqual([]);
+  });
+});

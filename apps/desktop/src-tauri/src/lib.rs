@@ -35,6 +35,8 @@ mod ipc_bounds;
 mod layout;
 mod lifecycle;
 mod links;
+#[cfg(target_os = "macos")]
+mod mac_window;
 mod migration_notice;
 mod mosh;
 mod notices;
@@ -1361,12 +1363,32 @@ fn init_logging() {
         .init();
 }
 
+/// The app's builder, with the macOS menu that has no Close Window and whose
+/// Quit asks first.
+fn builder() -> tauri::Builder<tauri::Wry> {
+    let builder = tauri::Builder::default()
+        .on_menu_event(|app, event| lifecycle::on_app_menu_event(app, &event));
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(mac_window::app_menu);
+    builder
+}
+
+/// Builds the main window, then on macOS hides its native buttons. The
+/// hiding stays out of `lifecycle::open_main_window`, which tests call on the
+/// mock runtime, so `AppKit` never gets a fake window handle.
+fn open_main_window(app: &tauri::App<tauri::Wry>) -> tauri::Result<()> {
+    lifecycle::open_main_window(app)?;
+    #[cfg(target_os = "macos")]
+    mac_window::hide_main_traffic_lights(app);
+    Ok(())
+}
+
 pub fn run() -> anyhow::Result<()> {
     init_logging();
 
     // First, as the plugin asks: a second launch hands over to this process and
     // exits before it opens state.db, which only one process may hold.
-    let app = ipc_bounds::configure(lifecycle::single_instance(tauri::Builder::default()));
+    let app = ipc_bounds::configure(lifecycle::single_instance(builder()));
     #[cfg(feature = "bench-terminal-trace")]
     let app = bench_echo::configure(app);
     let app = app
@@ -1388,7 +1410,7 @@ pub fn run() -> anyhow::Result<()> {
             }
             // Only now: a page is what reaches the app's state, so a launch
             // refused above has none.
-            lifecycle::open_main_window(app)?;
+            open_main_window(app)?;
             let update_staging = paths.local_data_dir.join("updates");
             let updates = app.state::<update::Updates>();
             updates.set_staging_dir(update_staging.clone());
@@ -1420,6 +1442,8 @@ pub fn run() -> anyhow::Result<()> {
                         api.prevent_close();
                         lifecycle::handle_close_request(&handle, &this);
                     }
+                    #[cfg(target_os = "macos")]
+                    mac_window::on_event(&this, event);
                     if let tauri::WindowEvent::Resized(_) = event
                         && let Ok(maximized) = this.is_maximized()
                     {

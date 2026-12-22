@@ -1248,6 +1248,20 @@ which switches between the desktop `Frame` and `PhoneFrame`.
 The main window has no native title bar (`decorations: false`): the header
 holds the window buttons and is the drag region (`data-tauri-drag-region`;
 `capabilities/window.json` grants the drag and double-click maximise commands).
+On macOS the window keeps its system frame for the rounded corners and
+shadow, with a transparent title bar under the page
+(`tauri.macos.conf.json`); `mac_window.rs` hides the native traffic lights
+so the header's own buttons are the only ones. It also turns native full
+screen off, because hiding a full-screen window to the tray would leave its
+Space black. The macOS app menu is built there too. It has no Close Window
+item, so Cmd+W reaches the page as Close tab. Its Quit (Cmd+Q) is a plain
+item that opens the Quit confirmation, as the tray's Quit does, instead of
+AppKit's `terminate:`, which would quit at once.
+The Dock's Quit, logout and shutdown still send `terminate:` and quit without
+asking.
+The Quit dialog and the app update's restart confirmation share one impact
+list (`features/lifecycle/quit-impact.ts`). It names open files with unsaved
+text, which quitting loses.
 `design/primitives.css` styles the shared controls with colours from
 `design/tokens.css`.
 

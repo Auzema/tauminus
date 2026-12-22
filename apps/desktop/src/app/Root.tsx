@@ -454,6 +454,11 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
   const projectOf = (pane: PaneId) =>
     active ? paneProjectPath(workspace.terminal(pane)?.spec, active, projects.projects) : undefined;
   const retained = useSyncExternalStore(workspace.subscribe, workspace.getRetainedTerminals);
+  // Quit and an update's restart drop text the editor has not saved (ADR 0041).
+  const editorDocs = useSyncExternalStore(
+    editor?.subscribe ?? noSubscribe,
+    () => editor?.getSnapshot().docs,
+  );
   const shutdownImpact = computeQuitImpact({
     tabs,
     retained,
@@ -463,6 +468,7 @@ function WorkbenchView({ shell, inspector, editor }: RootProps) {
       ? Array.from(forwardsSnapshot.running.values()).filter((f) => f.port !== null).length
       : 0,
     transfers: quitTransfers,
+    ...(editorDocs ? { documents: editorDocs.values() } : {}),
   });
   const watchRestartImpact = useCallback(() => shell.windowLifecycle.watchQuitImpact(), [shell]);
 

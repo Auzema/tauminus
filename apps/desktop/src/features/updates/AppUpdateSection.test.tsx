@@ -105,6 +105,7 @@ describe("AppUpdateSection", () => {
 
     const impact: QuitImpact = {
       localTabs: 2,
+      unsavedFiles: [],
       activeForwards: 1,
       activeTransfers: 3,
       transfersStatus: { kind: "ready" },

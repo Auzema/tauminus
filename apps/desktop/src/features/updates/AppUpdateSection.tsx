@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { phoneLayout } from "@/app/phone-layout.ts";
 import { Button } from "@/design/Button.tsx";
 import { CheckCircle, Download, Offline, Refresh, WarningCircle } from "@/design/icons.tsx";
-import type { QuitImpact } from "@/features/lifecycle/quit-impact.ts";
+import { type QuitImpact, unsavedText } from "@/features/lifecycle/quit-impact.ts";
 
 import type { UpdatesStore } from "./updates-store.ts";
 
@@ -26,6 +26,7 @@ interface AppUpdateSectionProps {
 
 const EMPTY_IMPACT: QuitImpact = {
   localTabs: 0,
+  unsavedFiles: [],
   activeForwards: 0,
   activeTransfers: 0,
   transfersStatus: { kind: "ready" },
@@ -73,6 +74,7 @@ export function AppUpdateSection({
   const notes = state.update?.notes.trim();
   const transfersLoading = impact.transfersStatus.kind === "loading";
   const hasLocalImpact =
+    impact.unsavedFiles.length > 0 ||
     impact.localTabs > 0 ||
     impact.activeForwards > 0 ||
     impact.plainSshByHost.length > 0 ||
@@ -196,6 +198,9 @@ export function AppUpdateSection({
                 <fieldset className="tm-set-impact" aria-label="Restart impact">
                   <strong>Restarting Tauminus on This computer:</strong>
                   <ul>
+                    {impact.unsavedFiles.map((file) => (
+                      <li key={file.projectId}>{unsavedText(file)}</li>
+                    ))}
                     {impact.localTabs > 0 && (
                       <li>{plural(impact.localTabs, "local terminal and agent tab")} stop</li>
                     )}
